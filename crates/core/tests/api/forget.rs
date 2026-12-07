@@ -1,14 +1,14 @@
-//! Forgetting a device, a switch or an access point (#163): `DELETE /api/v1/devices/{id}` and
-//! `DELETE /api/v1/infrastructure/{id}`, the operations `forget_device` and `forget_infrastructure`,
-//! and a rollback that brings one back, even once it was heard again as a new one (#165).
+//! Forgetting a device (#163): `DELETE /api/v1/devices/{id}`, the operation `forget_device`, and a
+//! rollback that brings one back, even once it was heard again as a new one (#165). A switch or an
+//! access point isn't forgotten: it is untrusted (#208).
 
 use serde_json::{Value, json};
 
 use wrenway_hal::{Observation, Presence};
 
 use crate::{
-    links::{HALL_SWITCH, the_household},
-    support::{Kind, TestCore},
+    links::the_household,
+    support::TestCore,
 };
 
 const TABLET: &str = "02:00:00:00:00:01";
@@ -158,95 +158,16 @@ async fn a_changeset_forgets_a_device_and_its_preview_shows_it_gone() {
 }
 
 #[tokio::test]
-async fn a_forgotten_switch_is_gone_with_its_links() {
+async fn nobody_forgets_a_switch_or_an_access_point_since_untrust_does_what_forgetting_did() {
+    // #208: forgotten while online, one is heard again at once; an offline one untrusted is hidden.
     let (core, _) = the_household().await;
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let switch = items(&list).iter().find(|i| i["spec"]["name"] == "hall-switch").unwrap().clone();
-    let id = switch["id"].as_str().unwrap();
-    let path = format!("/api/v1/infrastructure/{id}");
-    let ends = |links: &Value| -> bool {
-        items(links).iter().any(|link| link["status"]["ends"].as_array().unwrap().iter().any(|end| end["item"] == id))
-    };
-    assert!(ends(&core.get("/api/v1/links").await.1), "the switch has a link");
-    assert_eq!(core.mock.radius().unwrap().clients.len(), 1);
-    // Gone from the network, so it isn't heard again at once.
-    core.mock.report(Observation::presence(Presence::offline(HALL_SWITCH)));
-    core.get_until(&path, |item| item["status"]["online"] == false).await;
 
-    let (status, _) = core.delete(&path).await;
+    let (status, _) = core.delete(&format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap())).await;
 
-    assert_eq!(status, 204);
-    assert!(!items(&core.get("/api/v1/infrastructure").await.1).iter().any(|i| i["id"] == id));
-    assert_eq!(core.get(&path).await.0, 404);
-    assert!(!ends(&core.get("/api/v1/links").await.1), "its links are gone");
-    assert!(core.mock.radius().unwrap().clients.is_empty(), "the RADIUS server no longer answers it");
-    assert!(
-        !items(&core.get("/api/v1/devices").await.1)
-            .iter()
-            .any(|d| d["status"]["hardware_addresses"][0] == HALL_SWITCH)
-    );
-}
-
-#[tokio::test]
-async fn a_forgotten_switch_heard_again_is_a_new_one_and_a_rollback_before_brings_back_the_old() {
-    let mut core = TestCore::activated().await;
-    core.answering("127.0.5.2", Kind::Switch, HALL_SWITCH, "hall-switch", "Example GS-8").await;
-    core.heard_answering().await;
-    // It leaves the network, so it isn't heard again until it comes back.
-    core.mock.report(Observation::presence(Presence::offline(HALL_SWITCH)));
-    core.get_until("/api/v1/infrastructure", |list| items(list).iter().any(|i| i["status"]["online"] == false)).await;
-    let switch = core.get("/api/v1/infrastructure").await.1["items"][0].clone();
-    let path = format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap());
-    assert_eq!(core.patch(&path, json!({ "spec": { "name": "Hall" } })).await.0, 200);
-    assert_eq!(core.delete(&path).await.0, 204);
-    assert_eq!(newest_summary(&core.get("/api/v1/revisions").await.1), "Forgot switch \"Hall\"");
-
-    let (status, _) = core.post("/api/v1/revisions/2/rollback", json!({})).await;
-    assert_eq!(status, 201);
-    assert_eq!(core.get(&path).await.1["spec"]["name"], "Hall", "back with its name");
-
-    let (status, _) = core.post("/api/v1/revisions/3/rollback", json!({})).await;
-    assert_eq!(status, 201);
-    assert_eq!(core.get(&path).await.0, 404, "forgotten again");
-    core.heard_answering().await;
-    let (_, list) = core.get("/api/v1/infrastructure").await;
-    let found = items(&list).iter().filter(|i| i["spec"]["kind"] == "switch").collect::<Vec<_>>();
-    let [found] = found.as_slice() else { panic!("one switch: {list}") };
-    assert_eq!(found["id"], switch["id"], "new, under the id it had");
-    assert_eq!(found["spec"], json!({ "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true }));
-    // Rolled back to before the Forget once more, it is Hall again, under the one id.
-    assert_eq!(core.post("/api/v1/revisions/2/rollback", json!({})).await.0, 201);
-    let (_, list) = core.get("/api/v1/infrastructure").await;
-    let switches = items(&list).iter().filter(|i| i["spec"]["kind"] == "switch").collect::<Vec<_>>();
-    let [back] = switches.as_slice() else { panic!("one switch: {list}") };
-    assert_eq!((&back["id"], &back["spec"]["name"]), (&switch["id"], &json!("Hall")));
-}
-
-#[tokio::test]
-async fn an_access_point_online_when_it_is_forgotten_comes_back_as_a_new_one_at_once() {
-    let mut core = TestCore::activated().await;
-    core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
-    core.heard_answering().await;
-    core.mock.report(Observation::presence(Presence::online("02:00:00:00:00:22", Some("127.0.5.3".into()))));
-    let item = core.get_until("/api/v1/infrastructure", |list| list["items"][0]["status"]["online"] == true).await;
-    let path = format!("/api/v1/infrastructure/{}", item["items"][0]["id"].as_str().unwrap());
-
-    assert_eq!(core.delete(&path).await.0, 204);
-
-    assert_eq!(newest_summary(&core.get("/api/v1/revisions").await.1), "Forgot access point \"attic-ap\"");
-    let (_, list) = core.get("/api/v1/infrastructure").await;
-    let again = &list["items"][0];
-    assert_eq!(again["id"], item["items"][0]["id"]);
-    assert_eq!(again["spec"]["name"], "attic-ap");
-    assert_eq!(again["status"]["online"], true);
-}
-
-#[tokio::test]
-async fn the_router_and_an_inferred_switch_are_not_forgotten() {
-    let (core, _) = the_household().await;
-
-    for path in ["/api/v1/infrastructure/appliance", "/api/v1/infrastructure/inferred-appliance-3"] {
-        let (status, refusal) = core.delete(path).await;
-        assert_eq!((status, refusal["code"].as_str()), (422, Some("not_set_up_by_hand")), "{path}");
-    }
+    assert_eq!(status, 405);
+    let operations = json!([{ "op": "forget_infrastructure", "id": switch["id"] }]);
+    let (status, _) = core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": operations } })).await;
+    assert_eq!(status, 422, "no such operation");
 }

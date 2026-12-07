@@ -34,8 +34,8 @@ pub struct Spec {
     /// Whether a switch or an access point is trusted, and so Reported: the household's, so the
     /// appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
     /// Infrastructure network, with an address in its subnet. One reached by cable is trusted from the
-    /// moment it is found (#203), whatever is stored, and `false` for it is refused
-    /// (`trusted_by_cable`): the Black hole keeps it off the network. One reached over Wi-Fi
+    /// moment it is found (#203), until the owner untrusts it (`false`), which stays until the owner
+    /// trusts it again, heard again or after a restart (#208). One reached over Wi-Fi
     /// (`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,
     /// then set up by hand, then checked. The appliance shows it and reports what it can read from
     /// it, but never configures it. One nobody trusted yet is read too, but only to place it. Trust

@@ -573,7 +573,7 @@ mod tests {
 
     /// Sets switch `id` as trusted or not, in the Black hole or not.
     fn switch_set(state: &mut State, id: &str, trusted: bool, black_hole: bool) {
-        let intent = crate::state::InfrastructureIntent { name: format!("switch {id}"), black_hole, trusted };
+        let intent = crate::state::InfrastructureIntent { name: format!("switch {id}"), black_hole, trusted, untrusted: false };
         state.infrastructure.insert(crate::state::InfrastructureId(id.into()), intent);
     }
 

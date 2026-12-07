@@ -1,4 +1,4 @@
-//! The engine's tests: forgetting a device, a switch or an access point (#163).
+//! The engine's tests: forgetting a device (#163), and a switch forgotten before #208.
 
 use super::*;
 
@@ -49,22 +49,20 @@ pub(super) async fn a_forgotten_device_heard_again_is_new_under_its_id_and_a_rol
 }
 
 #[tokio::test]
-pub(super) async fn a_trusted_switch_forgotten_online_comes_back_untrusted_and_a_rollback_to_before_trusts_it_again() {
+pub(super) async fn a_switch_a_document_from_before_forgot_is_listed_nowhere_until_it_is_heard_again_new() {
+    // Nobody forgets a switch or an access point since #208, which untrusts it instead; a state
+    // document, or a revision, from before may still have forgotten one.
     let (engine, _mock, switch) = with_a_switch().await;
-    // Reached over Wi-Fi, so trust is the owner's (#203), and a new one waits for it again.
-    engine.reached_over_wifi(&switch.id).await;
-    engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
-    engine.save_password(PASSWORD, None, None).await.unwrap();
-    engine.activate(root_on_the_web()).await.unwrap();
+    let mut state = engine.store().state().unwrap();
+    state.forgotten_infrastructure.insert(switch.id.clone(), 0);
+    engine.store().save_state(&state).unwrap();
+    assert_eq!(found_items(&engine), vec![]);
+
     engine.observed(presence("02:00:00:00:00:15", true)).await.unwrap();
 
-    engine.forget_infrastructure(&switch.id, root_on_the_web()).await.unwrap();
-
     let [again] = &found_items(&engine)[..] else { panic!("one switch") };
-    assert_eq!((&again.id, again.spec.trusted), (&switch.id, Some(false)), "new, under the id it had");
-    engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
-    let [back] = &found_items(&engine)[..] else { panic!("one switch, no duplicate") };
-    assert_eq!((&back.id, back.spec.trusted), (&switch.id, Some(true)));
+    assert_eq!((&again.id, again.spec.name.as_str()), (&switch.id, "hall-switch"), "new, under the id it had");
+    assert_eq!(again.spec.trusted, Some(true), "trusted by cable (#203)");
 }
 
 #[tokio::test]

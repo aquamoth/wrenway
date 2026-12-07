@@ -1026,48 +1026,6 @@
           }
         }
       },
-      "delete": {
-        "tags": [
-          "infrastructure"
-        ],
-        "summary": "Forget a switch or an access point that is gone for good: everything set for it goes (its name,\nits access group, trust), with its links and the anomalies accepted on it, and it is listed\nnowhere. It is a revision like any change, so a rollback to before it brings it back as it was.\nShould it be heard or found again, it is a new one, in Untrusted: at once, when the appliance sees\nit on the network now.",
-        "operationId": "forget_infrastructure",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "The switch's or access point's id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Forgotten"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "It isn't set up by hand: the appliance itself, or an inferred switch (`not_set_up_by_hand`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      },
       "patch": {
         "tags": [
           "infrastructure"
@@ -1116,7 +1074,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time; or taking trust from one reached by cable (`trusted_by_cable`), which is trusted from the moment it is found",
+            "description": "The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time",
             "content": {
               "application/json": {
                 "schema": {
@@ -4974,7 +4932,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance relies on what it reads from it, answers its RADIUS requests and puts it in the\nInfrastructure network, with an address in its subnet. One reached by cable is trusted from the\nmoment it is found (#203), whatever is stored, and `false` for it is refused\n(`trusted_by_cable`): the Black hole keeps it off the network. One reached over Wi-Fi\n(`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,\nthen set up by hand, then checked. The appliance shows it and reports what it can read from\nit, but never configures it. One nobody trusted yet is read too, but only to place it. Trust\ngoes outward from the appliance, one hop at a time: one behind a switch or an access point\nnobody trusted yet can't be trusted until that one is. Null for the appliance and an inferred\nswitch."
+            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance relies on what it reads from it, answers its RADIUS requests and puts it in the\nInfrastructure network, with an address in its subnet. One reached by cable is trusted from the\nmoment it is found (#203), until the owner untrusts it (`false`), which stays until the owner\ntrusts it again, heard again or after a restart (#208). One reached over Wi-Fi\n(`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,\nthen set up by hand, then checked. The appliance shows it and reports what it can read from\nit, but never configures it. One nobody trusted yet is read too, but only to place it. Trust\ngoes outward from the appliance, one hop at a time: one behind a switch or an access point\nnobody trusted yet can't be trusted until that one is. Null for the appliance and an inferred\nswitch."
           }
         }
       },
@@ -5001,7 +4959,7 @@
               "boolean",
               "null"
             ],
-            "description": "`true` trusts it, which makes it Reported: it is the household's, so the appliance reads it\nover SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no\ncheck first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand\nsetup. `false` stops trusting it."
+            "description": "`true` trusts it, which makes it Reported: it is the household's, so the appliance reads it\nover SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no\ncheck first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand\nsetup. `false` untrusts it, a risky change from Activate on, since the port it is on loses its\ntrunk: one reached by cable too, which then stays untrusted until it is trusted again (#208)."
           }
         },
         "additionalProperties": false
@@ -5796,26 +5754,6 @@
           },
           {
             "type": "object",
-            "description": "Forget a switch or an access point, as `DELETE /infrastructure/{id}` does: everything set for it\ngoes, its links and anomalies with it; found or heard again, it is a new one, in Untrusted.",
-            "required": [
-              "id",
-              "op"
-            ],
-            "properties": {
-              "id": {
-                "type": "string",
-                "example": "1"
-              },
-              "op": {
-                "type": "string",
-                "enum": [
-                  "forget_infrastructure"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
             "description": "Change the household's Wi-Fi, as `PATCH /wifi` does.",
             "required": [
               "spec",
@@ -6005,7 +5943,7 @@
             "items": {
               "$ref": "#/components/schemas/Warning"
             },
-            "description": "Why it is risky, one warning per reason: it may cut the caller's own management access\n(`cuts_your_management_access`), it moves the caller's own device to another access group\n(`moves_your_device`), it changes the WAN (`wan`), it changes an access group's management\naccess (`management_access`) or the VLAN ID of one with it (`group_vlan`), or it moves a switch or\nan access point into the Black hole (`black_hole_infrastructure`). Empty when it is not risky."
+            "description": "Why it is risky, one warning per reason: it may cut the caller's own management access\n(`cuts_your_management_access`), it moves the caller's own device to another access group\n(`moves_your_device`), it changes the WAN (`wan`), it changes an access group's management\naccess (`management_access`) or the VLAN ID of one with it (`group_vlan`), it moves a switch or\nan access point into the Black hole (`black_hole_infrastructure`), or it untrusts one\n(`untrust_infrastructure`). Empty when it is not risky."
           }
         }
       },

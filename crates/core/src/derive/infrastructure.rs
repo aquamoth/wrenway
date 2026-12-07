@@ -349,19 +349,19 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
 /// its hardware address when it gave none), out of the Black hole, and trusted when it is reached by
 /// cable (#203).
 ///
-/// **One reached by cable is trusted, whatever is stored**: Wrenway is home-first, a switch or an
-/// access point on a cable in the home is unlikely to be a threat, and the Black hole, which wins over
-/// trust, keeps one off the network. A stored `trusted: false` was never a choice the owner made (trust
-/// couldn't be withdrawn, and an intent is stored when the owner renames an item or moves it to the
-/// Black hole), so it counts for nothing on one reached by cable. Whether one is reached by cable isn't
-/// known as it is found: an extender's traffic reaches the box's port as a cabled one's does, and only
-/// an access point's reading of its Wi-Fi clients tells it apart. So each counts as reached by cable
-/// until the wiring has its way up pass over an access point's Wi-Fi
+/// **One reached by cable is trusted unless the owner untrusted it**: Wrenway is home-first, a switch
+/// or an access point on a cable in the home is unlikely to be a threat. A stored `trusted: false` was
+/// never a choice the owner made (an intent is stored when the owner renames an item or moves it to
+/// the Black hole), so it counts for nothing on one reached by cable; the owner's Untrust is
+/// `untrusted` (#208), which stays until the owner trusts it again. Whether one is reached by cable
+/// isn't known as it is found: an extender's traffic reaches the box's port as a cabled one's does,
+/// and only an access point's reading of its Wi-Fi clients tells it apart. So each counts as reached
+/// by cable until the wiring has its way up pass over an access point's Wi-Fi
 /// ([`SeenInfrastructure::over_wifi`]): such a one, an extender or one behind it, is trusted only once
 /// the owner trusts it, as before.
 pub fn spec(state: &State, seen: &SeenInfrastructure) -> InfrastructureSpec {
     let intent = state.infrastructure.get(&seen.id).cloned().unwrap_or_else(|| default_intent(seen));
-    let trusted = intent.trusted || !seen.over_wifi;
+    let trusted = intent.trusted || (!seen.over_wifi && !intent.untrusted);
     InfrastructureSpec::of(seen.kind, InfrastructureIntent { trusted, ..intent })
 }
 
@@ -403,7 +403,7 @@ fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
         let address = &seen.hardware_address;
         format!("{kind} {}", address.get(address.len().saturating_sub(5)..).unwrap_or(address))
     });
-    InfrastructureIntent { name, black_hole: false, trusted: false }
+    InfrastructureIntent { name, black_hole: false, trusted: false, untrusted: false }
 }
 
 #[cfg(test)]
@@ -474,7 +474,7 @@ mod tests {
     #[test]
     fn one_someone_set_something_for_has_that_with_the_kind_it_tells() {
         let mut state = State::default();
-        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true };
+        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent.clone());
 
         let spec = spec(&state, &seen(InfrastructureKind::AccessPoint, Some("hall-switch")));
@@ -496,14 +496,14 @@ mod tests {
             "its way up carries the Infrastructure VLAN only once trusted"
         );
 
-        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true };
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         let steps = item(&state).status.hand_setup.expect("the steps to take once it is trusted");
         assert_eq!((steps.trunks, steps.mab, steps.untagged), (vec![], vec![], vec![]), "its ports aren't known");
         assert_eq!(steps.radius_secret.as_deref(), Some("an-example-secret"));
         assert_eq!((steps.radius_port, steps.disconnect_port), (1812, 3799));
 
-        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: true, trusted: true };
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: true, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         assert_eq!(item(&state).status.hand_setup, None);
     }
@@ -519,7 +519,7 @@ mod tests {
         };
         let steps = |state: &State, seen: &SeenInfrastructure| hand_setup(state, seen).unwrap().mac_authentication;
         let mut trusted = State::default();
-        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true };
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
         trusted.infrastructure.insert(InfrastructureId("1".into()), intent);
 
         assert_eq!(hand_setup(&State::default(), &gs1900), None, "no steps before it is trusted (#191)");
@@ -544,16 +544,31 @@ mod tests {
         );
 
         // Renamed before #203, it has `trusted: false` stored, which the owner never chose.
-        let renamed = InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false };
+        let renamed = InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), renamed);
         assert_eq!(item(&state).spec.trusted, Some(true), "a stored false counts for nothing by cable");
         assert_eq!(item(&state).spec.name, "Hall switch");
 
-        let holed = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: false };
+        let holed = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: false, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), holed);
         assert_eq!(item(&state).status.hand_setup, None, "the Black hole wins");
         state.activated = true;
         assert_eq!(placed_in(&state, &switch), GroupId::black_hole());
+    }
+
+    #[test]
+    fn one_reached_by_cable_the_owner_untrusted_stays_untrusted_until_trusted_again() {
+        let mut state = State { activated: true, ..State::default() };
+        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+        let untrusted = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: false, untrusted: true };
+        state.infrastructure.insert(InfrastructureId("1".into()), untrusted);
+        assert!(!spec(&state, &switch).trusted, "the owner's Untrust wins over the cable (#208)");
+        assert_eq!(placed_in(&state, &switch), GroupId::untrusted());
+
+        let trusted = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), trusted);
+        assert!(spec(&state, &switch).trusted);
+        assert_eq!(placed_in(&state, &switch), GroupId::infrastructure());
     }
 
     #[test]
@@ -564,7 +579,7 @@ mod tests {
         assert!(!spec(&state, &extender).trusted, "nobody trusted it");
         assert_eq!(placed_in(&state, &extender), GroupId::setup(), "in the setup group before Activate");
 
-        let trusted = InfrastructureIntent { name: "landing-ap".into(), black_hole: false, trusted: true };
+        let trusted = InfrastructureIntent { name: "landing-ap".into(), black_hole: false, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), trusted);
         assert!(spec(&state, &extender).trusted, "once the owner trusts it");
         assert_eq!(placed_in(&state, &extender), GroupId::infrastructure());
@@ -643,7 +658,7 @@ mod tests {
     }
 
     fn trusted(state: &mut State) {
-        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: true };
+        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
     }
 
@@ -737,7 +752,7 @@ mod tests {
     #[test]
     fn a_switch_in_the_black_hole_stays_where_it_is_heard_and_cuts_off_its_box_port() {
         let mut state = State::default();
-        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true };
+        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
 

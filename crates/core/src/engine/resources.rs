@@ -255,15 +255,6 @@ impl Engine {
         .await
     }
 
-    /// Forgets a switch or an access point (#163), as [`Engine::forget_device`] forgets a device: everything
-    /// set for it goes (its name, its access group, trust, the anomalies accepted on it), and with it its
-    /// links and its place at the HAL (the RADIUS server no longer answers it). Heard or found again,
-    /// it is a new one. Refused for the appliance and an inferred switch, which nobody set up.
-    pub async fn forget_infrastructure(&self, id: &InfrastructureId, by: Option<Author>) -> Result<(), Error> {
-        // It places no device, so it hands the rules no caller.
-        self.write(Operation::ForgetInfrastructure { id: id.clone() }, by, None, |_, _, _| Ok(())).await
-    }
-
     // ---- the household's Wi-Fi ----
 
     /// The household's Wi-Fi, or `None` while the appliance has none to configure.

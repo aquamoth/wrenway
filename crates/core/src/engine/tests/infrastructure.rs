@@ -73,11 +73,11 @@ pub(super) async fn a_switch_heard_is_trusted_by_cable_with_its_steps_and_in_the
 }
 
 #[tokio::test]
-pub(super) async fn a_stored_trusted_false_counts_for_nothing_by_cable_and_trust_isnt_taken_from_one() {
+pub(super) async fn a_stored_trusted_false_counts_for_nothing_by_cable() {
     let (engine, mock, switch) = with_a_switch().await;
     // An intent stored before #203, when the owner renamed it and nobody trusted it.
     let mut state = engine.store().state().unwrap();
-    let intent = state::InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false };
+    let intent = state::InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false };
     state.infrastructure.insert(switch.id.clone(), intent);
     engine.store().save_state(&state).unwrap();
 
@@ -85,18 +85,69 @@ pub(super) async fn a_stored_trusted_false_counts_for_nothing_by_cable_and_trust
     assert_eq!((item.spec.name.as_str(), item.spec.trusted), ("Hall switch", Some(true)));
     mock.clear_calls();
 
-    let untrust = infrastructure_patch(None, None, Some(false));
-    let Err(Error::Refused(refusal)) = engine.update_infrastructure(&switch.id, &untrust, None).await else {
-        panic!("refused")
-    };
-    assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "trusted_by_cable"));
-    assert_eq!(
-        refusal.message(),
-        "\"Hall switch\" is reached by cable, so it is trusted. To keep it off the network, move it to the Black hole."
-    );
     let trust = infrastructure_patch(None, None, Some(true));
     assert_eq!(engine.update_infrastructure(&switch.id, &trust, None).await.unwrap(), item, "trusted already");
     assert_eq!(mock.calls(), vec![], "nothing changed");
+}
+
+#[tokio::test]
+pub(super) async fn a_switch_reached_by_cable_is_untrusted_on_request_as_a_risky_change_its_port_loses_the_trunk_and_trust_brings_it_back()
+ {
+    use super::wiring::heard;
+    let (engine, mock, switch) = with_a_switch().await;
+    let trunks = |mock: &MockHal| mock.networks().expect("the networks area").trunks;
+    engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+    assert_eq!(trunks(&mock), [3]);
+
+    let untrust = infrastructure_patch(None, None, Some(false));
+    let item = engine.update_infrastructure(&switch.id, &untrust, root()).await.unwrap();
+
+    assert_eq!(item.spec.trusted, Some(false));
+    assert_eq!(item.status.hand_setup, None, "no steps while it is untrusted (#191)");
+    assert_eq!(trunks(&mock), Vec::<u32>::new(), "its port loses the trunk");
+    assert_eq!(mock.rate_limits(), Some(throttled(&["02:00:00:00:00:15"])), "Untrusted's rules for its own traffic");
+    assert_eq!(summaries(&engine).last().unwrap(), "Untrusted switch \"hall-switch\"");
+    let window = engine.confirm_window().unwrap().expect("a risky change: it may cut off what is behind it");
+    engine.confirm(window.id, root()).await.unwrap();
+
+    // Heard again, by its presence, its ports and over SNMP, it stays untrusted.
+    hear(&engine, 21).await;
+    engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
+    assert_eq!(engine.infrastructure_item(&switch.id).unwrap().spec.trusted, Some(false));
+    assert_eq!(trunks(&mock), Vec::<u32>::new());
+
+    let trust = infrastructure_patch(None, None, Some(true));
+    let item = engine.update_infrastructure(&switch.id, &trust, root()).await.unwrap();
+    assert_eq!(item.spec.trusted, Some(true));
+    assert!(item.status.hand_setup.is_some());
+    assert_eq!(trunks(&mock), [3]);
+    assert_eq!(engine.confirm_window().unwrap(), None, "trusting it again cuts nobody off");
+    assert!(!engine.store().state().unwrap().infrastructure[&switch.id].untrusted);
+}
+
+#[tokio::test]
+pub(super) async fn a_switch_reached_by_cable_the_owner_untrusted_stays_untrusted_after_a_restart() {
+    use super::wiring::heard;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let id = {
+        let (engine, _, switch) = with_a_switch_in(SqliteStore::open(&path).unwrap()).await;
+        let untrust = infrastructure_patch(None, None, Some(false));
+        assert_eq!(engine.update_infrastructure(&switch.id, &untrust, None).await.unwrap().spec.trusted, Some(false));
+        switch.id
+    };
+
+    let engine = Engine::new(SqliteStore::open(&path).unwrap());
+    let mock = MockHal::new();
+    mock.report(heard(&[("02:00:00:00:00:15", 3)]));
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+    hear(&engine, 21).await;
+
+    assert_eq!(engine.infrastructure_item(&id).unwrap().spec.trusted, Some(false));
+    assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:15"])), "in the setup group until Activate");
+    assert_eq!(mock.networks().unwrap().trunks, Vec::<u32>::new());
 }
 
 #[tokio::test]
