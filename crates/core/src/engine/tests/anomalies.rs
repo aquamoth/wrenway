@@ -25,6 +25,7 @@ fn leased_at(ip_address: &str) -> Observation {
         hardware_address: TABLET.into(),
         ip_address: ip_address.into(),
         hostname: Some("tablet".into()),
+        granted: None,
     })
 }
 

@@ -9,7 +9,8 @@ use crate::{ClockReading, Time};
 /// observation reads `{"lease": {...}}`.) New kinds are new optional fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Observation {
-    // A device asked the appliance's DHCP server for an address and got this lease.
+    // A device asked the appliance's DHCP server for an address and got this lease, or the HAL
+    // reports again a lease the server holds (its `granted` tells which).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<Lease>,
     // What one port of the appliance sees upstream now: a lease from a DHCP server there (a
@@ -189,7 +190,8 @@ pub struct UpstreamLease {
     pub reached_internet: Option<Time>,
 }
 
-/// A lease the appliance's DHCP server handed a device.
+/// A lease the appliance's DHCP server handed a device: granted to it just now, or one the server
+/// already held, reported again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Lease {
     // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
@@ -199,6 +201,13 @@ pub struct Lease {
     // The name the device gave for itself, if it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
+    // When the DHCP server granted it, by the HAL's clock, when the device just asked and got it: a
+    // new lease, or a renewal (its end moved later). Absent for a lease the server already held,
+    // reported again: to a core that starts observing, from the lease file the HAL reads, or as the
+    // server tells its leases again when it starts or reloads. Such a report says nothing of when
+    // the device last asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted: Option<Time>,
 }
 
 /// What the HAL has heard on the box's ports since it started: every hardware address a frame came

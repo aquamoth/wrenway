@@ -67,7 +67,15 @@ fn lease(mac: &str, hostname: Option<&str>) -> Observation {
         hardware_address: mac.into(),
         ip_address: "192.0.2.10".into(),
         hostname: hostname.map(Into::into),
+        granted: None,
     })
+}
+
+/// `lease`, as the DHCP server granted it just now.
+fn granted(mac: &str, hostname: Option<&str>) -> Observation {
+    let mut observation = lease(mac, hostname);
+    observation.lease.as_mut().unwrap().granted = Some(Time("2030-01-01T00:00:00Z".parse().unwrap()));
+    observation
 }
 
 async fn eventually<F: Fn() -> bool>(what: &str, f: F) {
@@ -241,16 +249,16 @@ async fn the_hal_gets_the_whole_reachability_area() {
 #[tokio::test]
 async fn the_observation_stream_starts_with_what_the_hal_knows_then_follows_it() {
     let mock = MockHal::new();
-    mock.report(lease("02:00:00:00:00:01", Some("tablet")));
+    mock.report(granted("02:00:00:00:00:01", Some("tablet")));
     let served = Served::start(mock.clone());
 
     let mut stream = served.client().observe().await.unwrap();
-    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:01", Some("tablet"))));
+    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:01", Some("tablet"))), "held, by now");
 
     // Wait until the mock has a live observer, then report something new.
     eventually("the stream to be observed", || mock.observers() == 1).await;
-    mock.report(lease("02:00:00:00:00:02", None));
-    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:02", None)));
+    mock.report(granted("02:00:00:00:00:02", None));
+    assert_eq!(stream.next().await, Some(granted("02:00:00:00:00:02", None)), "granted just now");
 }
 
 #[tokio::test]

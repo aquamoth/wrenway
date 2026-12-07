@@ -6,9 +6,13 @@
 //! Unbound is the resolver), and none of DHCPv6, relay, TFTP, leasequery or `dhcp-script`. Those are
 //! where every 2026 dnsmasq CVE was (`research/dns-resolver-and-dnsmasq`). Lease events go out on
 //! D-Bus (`enable-dbus`) instead of a script, and the leases are kept at Debian's path on `/var`, so
-//! they survive a reboot. It logs each DHCP exchange to syslog, so to the journal, as it does unless
-//! told otherwise (no `quiet-dhcp`, no `log-facility`): every request with the answer to it, a lease
-//! (`DHCPACK`) or a refusal (`DHCPNAK`, with why), by hardware address and interface.
+//! they survive a reboot. A renewal goes out too (`script-on-renewal`, which gates D-Bus's
+//! `DhcpLeaseUpdated` as it does the script's `old`: dnsmasq 2.91, `lease.c`, `do_script_run`);
+//! without it dnsmasq tells only a new lease, a changed one, and every lease again each time it
+//! starts or reads its hosts again on SIGHUP ([`crate::leases`] tells those apart). It logs each
+//! DHCP exchange to syslog, so to the journal, as it does unless told otherwise (no `quiet-dhcp`,
+//! no `log-facility`): every request with the answer to it, a lease (`DHCPACK`) or a refusal
+//! (`DHCPNAK`, with why), by hardware address and interface.
 //!
 //! It serves the rest of the LAN subnet, around the appliance's own address, for as long as the
 //! DHCP area says (dnsmasq's normal hour when it says nothing). It names the appliance as the
@@ -143,6 +147,7 @@ pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)], lea
          dhcp-hostsfile={HOSTS}\n\
          dhcp-leasefile={LEASE_FILE}\n\
          enable-dbus\n\
+         script-on-renewal\n\
          pid-file=\n"
     ));
     text
@@ -305,7 +310,8 @@ mod tests {
         assert_eq!(handing_out(&settings), ["tag:!known,192.0.2.2,192.0.2.2,255.255.255.252"]);
     }
 
-    /// The locked shape: DHCPv4 only, with no DNS, and none of what 2026's CVEs were in.
+    /// The locked shape: DHCPv4 only, with no DNS, and none of what 2026's CVEs were in. Renewals go
+    /// out on D-Bus (`script-on-renewal`), which runs no script: none is named.
     #[test]
     fn it_is_dhcpv4_only_with_no_dns_dhcpv6_relay_tftp_leasequery_or_script() {
         // A key, or a part of every key, that would turn one of them on (or read another file).
@@ -314,7 +320,8 @@ mod tests {
             let settings = settings(&written);
 
             assert_eq!(values(&settings, "port"), ["0"], "DNS is off");
-            for (key, value) in &settings {
+            assert_eq!(values(&settings, "script-on-renewal"), [""], "a renewal is signalled");
+            for (key, value) in settings.iter().filter(|(key, _)| key != "script-on-renewal") {
                 assert!(!forbidden.iter().any(|f| key.contains(f)), "{key}={value} in:\n{written}");
                 assert!(!value.contains("::") && !value.contains("option6:"), "{key}={value} in:\n{written}");
             }

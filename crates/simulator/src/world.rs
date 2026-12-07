@@ -262,12 +262,20 @@ impl World {
             FIRST_DEVICE_ADDRESS
         };
         let address = Ipv4Addr::from(u32::from(first) + n as u32);
-        let lease = Lease { hardware_address: hardware_address.clone(), ip_address: address.to_string(), hostname };
+        // Kept as a lease the server holds, which a core that connects later hears again; the core
+        // observing now hears it granted, by the simulated clock.
+        let lease = Lease {
+            hardware_address: hardware_address.clone(),
+            ip_address: address.to_string(),
+            hostname,
+            granted: None,
+        };
         match known {
             Some(n) => inner.leases[n] = lease.clone(),
             None => inner.leases.push(lease.clone()),
         }
-        let _ = self.live.send(Observation::lease(lease.clone()));
+        let granted = Lease { granted: Some(Time(inner.now())), ..lease.clone() };
+        let _ = self.live.send(Observation::lease(granted));
         self.plug(&mut inner, &hardware_address, box_port, on);
         // Heard where it answers SNMP, when it does, and otherwise at its lease.
         let answering = inner.snmp.iter().find(|a| a.answering.hardware_address == hardware_address);

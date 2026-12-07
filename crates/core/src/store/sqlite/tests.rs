@@ -8,7 +8,7 @@ use crate::{
 };
 
 fn lease(mac: &str, ip: &str, hostname: Option<&str>) -> Lease {
-    Lease { hardware_address: mac.into(), ip_address: ip.into(), hostname: hostname.map(Into::into) }
+    Lease { hardware_address: mac.into(), ip_address: ip.into(), hostname: hostname.map(Into::into), granted: None }
 }
 
 fn at(text: &str) -> jiff::Timestamp {
