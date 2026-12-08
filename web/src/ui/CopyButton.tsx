@@ -7,13 +7,24 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { cx } from './cx'
 
-/** Copies `text`; `label` names it for a screen reader ("Copy password"). */
-export function CopyButton({ text, label, inline = false }: { text: string; label: string; inline?: boolean }) {
+/**
+ * Copies `text`, or what `fetchText` fetches when pressed, a secret the page never holds before
+ * (an adopted switch's admin password, #205); `label` names it for a screen reader ("Copy password").
+ */
+export function CopyButton({ text, fetchText, label, inline = false }: {
+  text?: string
+  fetchText?: () => Promise<string | undefined>
+  label: string
+  inline?: boolean
+}) {
   const [copied, setCopied] = useState(false)
   // A new text hasn't been copied.
   useEffect(() => setCopied(false), [text])
   if (!navigator.clipboard) return null
-  const copy = () => navigator.clipboard.writeText(text).then(() => setCopied(true), () => setCopied(false))
+  const copy = () => {
+    const written = fetchText ? copyFetched(fetchText) : navigator.clipboard.writeText(text ?? '')
+    return written.then(() => setCopied(true), () => setCopied(false))
+  }
   return (
     <button
       type="button"
@@ -33,6 +44,24 @@ export function CopyButton({ text, label, inline = false }: { text: string; labe
       </svg>
     </button>
   )
+}
+
+/**
+ * Copies a text fetched on the press. A browser lets a page write the clipboard only in the press's
+ * moment, which a fetch can outlast (Safari), so where it can, the clipboard is handed the fetch
+ * itself, a `ClipboardItem` that waits for it.
+ */
+async function copyFetched(fetchText: () => Promise<string | undefined>): Promise<void> {
+  const fetched = fetchText().then((text) => {
+    if (text === undefined) throw new Error('nothing to copy')
+    return text
+  })
+  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
+    const blob = fetched.then((text) => new Blob([text], { type: 'text/plain' }))
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
+  } else {
+    await navigator.clipboard.writeText(await fetched)
+  }
 }
 
 /**

@@ -1,10 +1,10 @@
 // Adoption (#205), at phone width, from first boot's Your network step: a GS1900 as it comes from the
 // factory (`wrenway-sim gs1900`, its SNMP agent and its web UI) is offered Adopt on its sheet, beside
-// its hand-setup steps; adopting it runs each step, shown as it goes, ends "Adopted ✓" with the admin
-// password the router gave it, and the check that follows says "Settings OK ✓". One set up already
-// isn't offered: its Adoption tab warns to factory reset it, and a reset brings Adopt back. One the
-// box hears only on its port, at no address, by its LLDP or its tagged frames (#207), is on the map,
-// and its Adoption tab warns the same.
+// its hand-setup steps; adopting it shows a ring of how far it is, ends "Adopted ✓" with the admin
+// password the router gave it, masked until asked for, and the check that follows says "Settings OK
+// ✓". One set up already isn't offered: its Adoption tab warns to factory reset it, and a reset brings
+// Adopt back. One the box hears only on its port, at no address, by its LLDP or its tagged frames
+// (#207), is on the map, and its Adoption tab warns the same.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -25,7 +25,7 @@ async function sheetOf(testbed: Testbed): Promise<Page> {
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
-test('a factory GS1900 is adopted from its sheet: each step shows as it goes, then its admin password, and its check passes', async ({ testbed }) => {
+test('a factory GS1900 is adopted from its sheet: a ring shows how far it is, its admin password shows only when asked, and its check passes', async ({ testbed }) => {
   await testbed.start()
   const page = await sheetOf(testbed)
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
@@ -44,20 +44,33 @@ test('a factory GS1900 is adopted from its sheet: each step shows as it goes, th
 
   await button(page, 'Adopt').click()
 
-  // Each step as it goes, the hand-setup steps out of the way meanwhile.
-  const steps = sheet.getByRole('list', { name: 'Adoption steps' }).getByRole('listitem')
-  await expect(steps).toHaveCount(8)
+  // A ring of how far it is, the step under way only on hover or a tap; the hand-setup steps out of the way meanwhile.
+  const ring = sheet.getByRole('progressbar', { name: 'Adopting' })
+  await expect(ring).toBeVisible()
+  await expect(ring).toHaveAttribute('aria-valuemax', '8')
+  await expect(sheet.getByRole('tooltip')).toBeHidden()
+  await ring.click()
+  await expect(sheet.getByRole('tooltip')).toBeVisible()
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toHaveCount(0)
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
-  // The admin password it was given, with the copy icon; the router keeps it.
-  type Item = { status: { adoption: { admin_password: string | null } | null } }
+  // The admin password it was given, kept by the router, is in no status and not on the page until asked.
+  type Item = { id: string; status: { hardware_address: string | null; adoption: object | null } }
   const { body } = await testbed.get('/api/v1/infrastructure')
-  const items = (body as { items: (Item & { status: { hardware_address: string | null } })[] }).items
-  const password = items.find((i) => i.status.hardware_address === GS1900)?.status.adoption?.admin_password
+  const item = (body as { items: Item[] }).items.find((i) => i.status.hardware_address === GS1900)!
+  expect(item.status.adoption).not.toHaveProperty('admin_password')
+  const { body: kept } = await testbed.get(`/api/v1/infrastructure/${item.id}/admin-password`)
+  const password = (kept as { admin_password: string }).admin_password
   expect(password).toMatch(/^[a-z2-9]{16}$/)
-  await expect(sheet.getByText(password!, { exact: true })).toBeVisible()
+  expect(await page.content()).not.toContain(password)
+  // The copy icon copies it without showing it; the eye shows it, and hides it again.
   await sheet.getByRole('button', { name: 'Copy admin password' }).click()
+  await expect(sheet.getByRole('button', { name: 'Copied' })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(password)
+  expect(await page.content()).not.toContain(password)
+  await sheet.getByRole('button', { name: 'Show admin password' }).click()
+  await expect(sheet.getByText(password, { exact: true })).toBeVisible()
+  await sheet.getByRole('button', { name: 'Hide admin password' }).click()
+  await expect(sheet.getByText(password, { exact: true })).toHaveCount(0)
   // The router checked it as it would one set up by hand: every step reads back.
   await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
   await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })

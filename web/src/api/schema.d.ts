@@ -403,6 +403,27 @@ export interface paths {
         patch: operations["update_infrastructure"];
         trace?: never;
     };
+    "/api/v1/infrastructure/{id}/admin-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The admin password the router gave a switch it adopted (#205), which it keeps so the owner can
+         *     still sign in to the switch's own settings page. It is in no status, so on no page until the
+         *     owner asks to see or copy it; never cached.
+         */
+        get: operations["admin_password"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/infrastructure/{id}/adopt": {
         parameters: {
             query?: never;
@@ -423,8 +444,8 @@ export interface paths {
          *     management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
          *     only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
          *     saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
-         *     either brings back its factory settings. Once adopted, `status.adoption` shows the admin password
-         *     the router gave it, and the router checks it as it would one set up by hand.
+         *     either brings back its factory settings. Once adopted, the router keeps the admin password it gave
+         *     it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
          */
         post: operations["adopt"];
         delete?: never;
@@ -1076,17 +1097,17 @@ export interface components {
         AccountUpdate: {
             spec: components["schemas"]["AccountSpecPatch"];
         };
+        /** @description The admin password the router gave a switch it adopted. */
+        AdminPassword: {
+            /** @description Its admin user's password, as `admin`, for its own settings page. */
+            admin_password: string;
+        };
         /**
          * @description Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than
          *     the owner by hand, by the same steps, each read back, and saves only once the switch answers
          *     through the router on the Infrastructure VLAN.
          */
         Adoption: {
-            /**
-             * @description The admin password the appliance gave it, kept in the appliance's settings, so the owner can
-             *     still sign in to its own settings page (as `admin`); null until it is adopted.
-             */
-            admin_password?: string | null;
             /**
              * @description Its firmware, as it tells it over SNMP, where it does.
              * @example V2.90(AAZI.3)
@@ -4017,6 +4038,38 @@ export interface operations {
             };
             /** @description The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    admin_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Its admin password */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPassword"];
+                };
+            };
+            /** @description No such switch, or it wasn't adopted (`not_adopted`) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

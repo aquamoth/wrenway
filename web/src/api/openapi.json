@@ -1086,12 +1086,54 @@
         }
       }
     },
+    "/api/v1/infrastructure/{id}/admin-password": {
+      "get": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "The admin password the router gave a switch it adopted (#205), which it keeps so the owner can\nstill sign in to the switch's own settings page. It is in no status, so on no page until the\nowner asks to see or copy it; never cached.",
+        "operationId": "admin_password",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The switch's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Its admin password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPassword"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such switch, or it wasn't adopted (`not_adopted`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/infrastructure/{id}/adopt": {
       "post": {
         "tags": [
           "infrastructure"
         ],
-        "summary": "Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only\nfor a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory\nsettings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and\n`status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`\ntopic), step by step (`status.step`), each read back before the next: the router's port toward\nit carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin\npassword, the router's SNMP community, read-only, and `public` removed, through its web UI; its\nmanagement on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and\nonly then has it save its settings. A step that fails stops it with why (`status.error`), nothing\nsaved on the switch, which the router restarts where it can, or asks the owner to power-cycle:\neither brings back its factory settings. Once adopted, `status.adoption` shows the admin password\nthe router gave it, and the router checks it as it would one set up by hand.",
+        "summary": "Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only\nfor a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory\nsettings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and\n`status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`\ntopic), step by step (`status.step`), each read back before the next: the router's port toward\nit carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin\npassword, the router's SNMP community, read-only, and `public` removed, through its web UI; its\nmanagement on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and\nonly then has it save its settings. A step that fails stops it with why (`status.error`), nothing\nsaved on the switch, which the router restarts where it can, or asks the owner to power-cycle:\neither brings back its factory settings. Once adopted, the router keeps the admin password it gave\nit (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.",
         "operationId": "adopt",
         "parameters": [
           {
@@ -2491,6 +2533,19 @@
         },
         "additionalProperties": false
       },
+      "AdminPassword": {
+        "type": "object",
+        "description": "The admin password the router gave a switch it adopted.",
+        "required": [
+          "admin_password"
+        ],
+        "properties": {
+          "admin_password": {
+            "type": "string",
+            "description": "Its admin user's password, as `admin`, for its own settings page."
+          }
+        }
+      },
       "Adoption": {
         "type": "object",
         "description": "Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than\nthe owner by hand, by the same steps, each read back, and saves only once the switch answers\nthrough the router on the Infrastructure VLAN.",
@@ -2498,13 +2553,6 @@
           "state"
         ],
         "properties": {
-          "admin_password": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The admin password the appliance gave it, kept in the appliance's settings, so the owner can\nstill sign in to its own settings page (as `admin`); null until it is adopted."
-          },
           "firmware": {
             "type": [
               "string",

@@ -222,7 +222,6 @@ fn one_under_way_is_adopting_one_failed_says_why_and_one_adopted_shows_its_passw
     adoptions.ended.insert(InfrastructureId("2".into()), (JobId("7".into()), None));
     let adopted = shown(switch("GS1900-10HP"), &state, &adoptions).status.adoption.unwrap();
     assert_eq!(adopted.state, AdoptionState::Adopted);
-    assert_eq!(adopted.admin_password.as_deref(), Some("k7mq2xv9pt4hn3wa"));
 }
 
 #[test]

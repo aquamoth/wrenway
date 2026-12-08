@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::{
@@ -65,7 +66,12 @@ async fn a_factory_gs1900_is_offered_adopted_by_a_job_and_then_passes_its_check(
     assert_eq!(saved.communities.len(), 1, "the router's community alone");
     let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
     assert_eq!(item["status"]["adoption"]["state"], "adopted");
-    assert_eq!(item["status"]["adoption"]["admin_password"], saved.password.as_str());
+    // Its admin password is in no status, only handed out alone, and never cached.
+    assert_eq!(item["status"]["adoption"].get("admin_password"), None, "{item}");
+    let response = core.client.request(Method::GET, &format!("{path}/admin-password")).send().await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({ "admin_password": saved.password }));
     assert_eq!(item["status"]["adoptable"], false);
 }
 
@@ -78,6 +84,8 @@ async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
 
     let (status, refused) = core.post(&format!("{path}/adopt"), json!({})).await;
     assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
+    let (status, refused) = core.get(&format!("{path}/admin-password")).await;
+    assert_eq!((status, refused["code"].as_str()), (404, Some("not_adopted")), "no password kept for it: {refused}");
     assert!(switch.log().is_empty(), "nothing tried on it: {:?}", switch.log());
 }
 

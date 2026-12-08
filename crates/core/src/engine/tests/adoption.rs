@@ -268,7 +268,8 @@ pub(super) async fn an_adoption_runs_every_step_in_order_saves_last_and_keeps_th
     let password = engine.store().state().unwrap().adopted[SWITCH].admin_password.clone();
     assert_eq!(password.len(), adoption::PASSWORD_LENGTH);
     let adoption = adoption_of(&engine, &id).unwrap();
-    assert_eq!((adoption.state, adoption.admin_password.as_deref()), (AdoptionState::Adopted, Some(password.as_str())));
+    assert_eq!(adoption.state, AdoptionState::Adopted);
+    assert_eq!(engine.admin_password(&id).unwrap(), password, "handed out on its own, never in the status");
     assert!(!log.contains(&password), "the admin password is never logged: {log}");
     let own = engine.store().state().unwrap().snmp_community.unwrap();
     assert!(!log.contains(&own), "nor the community: {log}");

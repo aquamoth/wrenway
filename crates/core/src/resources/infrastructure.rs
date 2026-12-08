@@ -303,9 +303,6 @@ pub struct Adoption {
     /// The adoption under way, or the last one since the appliance started, by its job's id.
     #[schema(value_type = Option<String>)]
     pub job: Option<crate::resources::JobId>,
-    /// The admin password the appliance gave it, kept in the appliance's settings, so the owner can
-    /// still sign in to its own settings page (as `admin`); null until it is adopted.
-    pub admin_password: Option<String>,
 }
 
 /// Where a switch stands with adoption.

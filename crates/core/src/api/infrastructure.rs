@@ -20,6 +20,35 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(get_infrastructure, update_infrastructure))
         .routes(routes!(check))
         .routes(routes!(adopt))
+        .routes(routes!(admin_password))
+}
+
+/// The admin password the router gave a switch it adopted.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AdminPassword {
+    /// Its admin user's password, as `admin`, for its own settings page.
+    pub admin_password: String,
+}
+
+/// The admin password the router gave a switch it adopted (#205), which it keeps so the owner can
+/// still sign in to the switch's own settings page. It is in no status, so on no page until the
+/// owner asks to see or copy it; never cached.
+#[utoipa::path(
+    get,
+    path = "/infrastructure/{id}/admin-password",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's id")),
+    responses(
+        (status = 200, description = "Its admin password", body = AdminPassword),
+        (status = 404, description = "No such switch, or it wasn't adopted (`not_adopted`)", body = ApiError)
+    )
+)]
+async fn admin_password(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+) -> Result<([(axum::http::HeaderName, &'static str); 1], Json<AdminPassword>), Rejection> {
+    let admin_password = engine.admin_password(&InfrastructureId(id))?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], Json(AdminPassword { admin_password })))
 }
 
 /// Every switch and access point the appliance has found.
@@ -122,8 +151,8 @@ async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Res
 /// management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
 /// only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
 /// saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
-/// either brings back its factory settings. Once adopted, `status.adoption` shows the admin password
-/// the router gave it, and the router checks it as it would one set up by hand.
+/// either brings back its factory settings. Once adopted, the router keeps the admin password it gave
+/// it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/adopt",

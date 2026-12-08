@@ -194,6 +194,28 @@ impl Engine {
         Ok(item.ok_or_else(|| no_infrastructure(id))?)
     }
 
+    /// The admin password the appliance gave a switch it adopted (#205), kept in its settings so the
+    /// owner can still sign in to the switch's own settings page. Handed out alone, when asked, and
+    /// never in the switch's status, so it is on no page until the owner asks to see or copy it.
+    pub fn admin_password(&self, id: &InfrastructureId) -> Result<String, Error> {
+        let item = self.infrastructure_item(id)?;
+        let state = self.store().state()?;
+        let kept = item
+            .status
+            .hardware_address
+            .as_deref()
+            .and_then(|address| state.adopted.get(&address.to_ascii_lowercase()))
+            .filter(|_| {
+                item.status.adoption.as_ref().is_some_and(|a| a.state == crate::resources::AdoptionState::Adopted)
+            });
+        Ok(kept.map(|adopted| adopted.admin_password.clone()).ok_or_else(|| {
+            Refusal::not_found(
+                "not_adopted",
+                format!("{} wasn't adopted: the router keeps no password for it.", item.spec.name),
+            )
+        })?)
+    }
+
     /// Every link the appliance worked out, in the order of the box's ports.
     pub fn links(&self) -> Result<Vec<Link>, Error> {
         Ok(self.shown()?.links)
