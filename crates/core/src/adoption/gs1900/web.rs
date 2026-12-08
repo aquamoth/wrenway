@@ -170,4 +170,113 @@ mod tests {
         assert_eq!(community_row(&page, "Read-Only"), None, "an access right isn't a community");
         assert_eq!(community_row(&page, "missing"), None);
     }
+
+    /// The real pages of firmware V2.90(AAZI.3) (`pages/`).
+    mod v2_90 {
+        use super::*;
+
+        macro_rules! page {
+            ($file:literal) => {
+                include_str!(concat!("pages/v2.90-aazi.3/", $file))
+            };
+        }
+
+        /// Every input of a page's form, by name, with its value where it has one.
+        fn inputs(page: &str) -> Vec<(String, Option<String>)> {
+            page.split("<input")
+                .skip(1)
+                .filter_map(|tag| {
+                    let tag = &tag[..tag.find('>')?];
+                    let attribute = |name: &str| {
+                        let at = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+                        Some(tag[at..at + tag[at..].find('"')?].to_string())
+                    };
+                    Some((attribute("name")?, attribute("value")))
+                })
+                .collect()
+        }
+
+        fn names(page: &str) -> Vec<String> {
+            inputs(page).into_iter().map(|(name, _)| name).collect()
+        }
+
+        #[test]
+        fn its_password_change_takes_the_fields_the_driver_sends_each_obfuscated_as_it_obfuscates() {
+            let page = page!("30-change-password.html");
+            assert_eq!(
+                names(page),
+                [
+                    "XSSID",
+                    "usrName",
+                    "usrOldPass",
+                    "usrPass",
+                    "usrPass2",
+                    "usrPassEncode",
+                    "cmd",
+                    "sysSubmit",
+                    "Cancel"
+                ]
+            );
+            assert_eq!(field_value(page, "cmd").as_deref(), Some("31"));
+            assert_eq!(field_value(page, "usrName").as_deref(), Some("admin"));
+            assert_eq!(field_value(page, "XSSID").as_deref(), Some("0123456789ABCDEF0123456789ABCDEF"));
+            // Its script, as `obfuscated` copies it: should a firmware change it, this fails.
+            for line in [
+                "var possible = \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\";",
+                "for( var i=1; i <= (321-len); i++ )",
+                "if (0 == i % 5 && len > 0)",
+                "text += input.charAt(--len);",
+                "else if (i == 123)",
+                "text += Math.floor(lenn/10);",
+                "else if (i == 289)",
+                "text += lenn%10;",
+                "oldPwd.value=encode(oldPwd.value);",
+                "pwd.value=encode(pass.value);",
+                "pass.value=encode(pass.value);",
+                "passChk.value=encode(passChk.value);",
+            ] {
+                assert!(page.contains(line), "its script no longer has: {line}");
+            }
+        }
+
+        #[test]
+        fn its_answer_to_the_password_change_signs_out() {
+            let page = page!("31-password-changed.html");
+            assert!(page.contains("top.location.replace(\"/cgi-bin/dispatcher.cgi?cmd=4\")"));
+            assert_eq!(field_value(page, "XSSID"), None, "no token: a new login follows");
+        }
+
+        #[test]
+        fn its_communities_list_public_alone_at_the_factory_row_0() {
+            let page = page!("2572-communities.html");
+            assert_eq!(field_value(page, "XSSID").as_deref(), Some("0123456789ABCDEF0123456789ABCDEF"));
+            assert_eq!(community_row(page, "public").as_deref(), Some("0"));
+            assert_eq!(community_row(page, "Read-Write"), None);
+            assert_eq!(community_row(page, "Community Name"), None, "the header isn't a row");
+        }
+
+        #[test]
+        fn its_ip_page_gives_every_field_the_management_form_sends_back() {
+            let page = page!("516-ip.html");
+            for (name, value) in [
+                ("ip", "192.0.2.145"),
+                ("netmask", "255.255.255.0"),
+                ("gateway", "192.0.2.1"),
+                ("dns1", "192.0.2.1"),
+                ("dns2", "0.0.0.0"),
+                ("management_vlan", "1"),
+                ("cmd", "517"),
+                ("sysSubmit", "Apply"),
+            ] {
+                assert_eq!(field_value(page, name).as_deref(), Some(value), "{name}");
+            }
+            let mode: Vec<_> = inputs(page).into_iter().filter(|(name, _)| name == "mode").collect();
+            assert_eq!(mode, [("mode".into(), Some("0".into())), ("mode".into(), Some("1".into()))], "static or DHCP");
+        }
+
+        #[test]
+        fn its_answer_to_a_restart_says_it_reboots() {
+            assert!(page!("5889-rebooting.html").contains("Rebooting now..."));
+        }
+    }
 }
