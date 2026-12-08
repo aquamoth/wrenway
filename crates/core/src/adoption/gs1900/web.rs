@@ -1,11 +1,15 @@
 //! A GS1900's web UI, as an adoption uses it (`research/gs1900-adoption`, section 2): every page at
-//! `/cgi-bin/dispatcher.cgi` by number (`cmd`), a session per client address with no cookie, and an
-//! `XSSID` token on every page that its form sends back.
+//! `/cgi-bin/dispatcher.cgi` by number (`cmd`), a session in a cookie (`HTTPS_XSSID`, or
+//! `HTTP_XSSID` over plain HTTP) that its login's check sets, and an `XSSID` token on every page that
+//! its form sends back.
 //!
 //! What the bench proved: the login, the communities' pages and fields, the management form, save
-//! (`cmd=6`) and logout (`cmd=4`). What waits for a bench run: the forced password change's form
-//! (`cmd=31` and its field names) and the restart form (`cmd=5890`, `sysSubmit=Reboot`), which the
-//! research named only by their pages.
+//! (`cmd=6`) and logout (`cmd=4`). What firmware V2.90 showed: the session cookie, and the forced
+//! password change's form (`cmd=31`: `usrOldPass`, `usrPass`, `usrPass2` and `usrPassEncode`, each
+//! obfuscated as at the login), the communities' rows (each name in its first cell, its index in
+//! its delete link, `cmd=2576&_del=N`, kept after another row is deleted), the restart (`cmd=5888`'s
+//! form, posting `cmd=5889` with `sysSubmit=Reboot`; a GET of `cmd=5889` alone restarts it too), and
+//! the management form's `sysSubmit=Apply`.
 
 use std::net::Ipv4Addr;
 
@@ -98,21 +102,31 @@ pub fn field_value(page: &str, name: &str) -> Option<String> {
     Some(tag[value..value + length].to_string())
 }
 
-/// The row index of `community` in the communities page: its delete checkbox's value.
+/// The index of `community`'s row in the communities page, from its delete link (`cmd=2576&_del=N`):
+/// its name is the row's first cell's text, on a line of its own.
 pub fn community_row(page: &str, community: &str) -> Option<String> {
-    page.split("<tr").find(|row| row.contains(&format!(">{community}<"))).and_then(|row| field_value(row, "_del"))
+    let first_cell = |row: &str| {
+        let text = &row[row.find("<div")?..];
+        let text = &text[text.find('>')? + 1..];
+        Some(text[..text.find('<')?].trim().to_string())
+    };
+    let row = page.split("<tr").find(|row| first_cell(row).as_deref() == Some(community))?;
+    let at = row.find("_del=")? + "_del=".len();
+    let digits: String = row[at..].chars().take_while(char::is_ascii_digit).collect();
+    (!digits.is_empty()).then_some(digits)
 }
 
-/// How its login page's script sends a password: 321 random characters, the password reversed into
-/// every fifth (positions 5, 10, …, from 1), the tens of its length at position 123 and the units at
-/// 289. It hides nothing: over plain HTTP the password is as good as in the clear.
+/// How its pages' script sends a password, at the login and the password change: 321 less its length
+/// random characters, the password reversed into every fifth (positions 5, 10, …, from 1), the tens
+/// of its length at position 123 and the units at 289. It hides nothing: over plain HTTP the
+/// password is as good as in the clear.
 pub fn obfuscated(password: &str, mut draw: impl FnMut(usize) -> usize) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let mut chars: Vec<char> = (0..321).map(|_| char::from(ALPHABET[draw(ALPHABET.len())])).collect();
+    let length = password.chars().count();
+    let mut chars: Vec<char> = (0..321 - length).map(|_| char::from(ALPHABET[draw(ALPHABET.len())])).collect();
     for (n, c) in password.chars().rev().enumerate() {
         chars[(n + 1) * 5 - 1] = c;
     }
-    let length = password.chars().count();
     chars[122] = char::from_digit((length / 10 % 10) as u32, 10).unwrap_or('0');
     chars[288] = char::from_digit((length % 10) as u32, 10).unwrap_or('0');
     chars.into_iter().collect()
@@ -125,7 +139,7 @@ mod tests {
     #[test]
     fn a_password_is_obfuscated_as_its_login_page_does_it() {
         let text = obfuscated("Abc123", |n| n - 1);
-        assert_eq!(text.chars().count(), 321);
+        assert_eq!(text.chars().count(), 321 - 6, "as the page's script makes it");
         let at = |n: usize| text.chars().nth(n - 1).unwrap();
         assert_eq!([at(5), at(10), at(15), at(20), at(25), at(30)], ['3', '2', '1', 'c', 'b', 'A']);
         assert_eq!((at(123), at(289)), ('0', '6'));
@@ -134,11 +148,26 @@ mod tests {
 
     #[test]
     fn a_page_s_token_and_a_community_s_row_are_read_from_its_markup() {
-        let page = "<form><input type=\"hidden\" name=\"XSSID\" value=\"abc\"><table>\
-            <tr><td><input type=\"checkbox\" name=\"_del\" value=\"1\"></td><td>public</td></tr>\
-            <tr><td><input type=\"checkbox\" name=\"_del\" value=\"2\"></td><td>other</td></tr></table></form>";
-        assert_eq!(field_value(page, "XSSID").as_deref(), Some("abc"));
-        assert_eq!(community_row(page, "other").as_deref(), Some("2"));
-        assert_eq!(community_row(page, "missing"), None);
+        // As firmware V2.90 writes it, its images left out.
+        let row = |name: &str, access: &str, n: u32| {
+            format!(
+                "<tr>\n<td background=\"/image/bg_5.gif\" width=\"5\"></td>\n<td class=\"font-4\" ><div align=center>\n{name}\n</div></td>\n\
+                 <td class=\"font-4\" ><div align=center>\n{access}\n</div></td>\n<td class=\"font-4\" ><div align=center>\n\
+                 &nbsp;<a href=\"/cgi-bin/dispatcher.cgi?cmd=2573&_edit={n}\" title=\"Edit\"></a>\n\
+                 &nbsp;<a href=\"javascript:deleteConfirm('/cgi-bin/dispatcher.cgi?cmd=2576&_del={n}', 'Are you sure? ');\" title=\"Delete\"></a>\n\
+                 </div></td>\n</tr>\n"
+            )
+        };
+        let page = format!(
+            "<form method=\"post\" action=\"/cgi-bin/dispatcher.cgi\" >\n<input type=\"hidden\" name=\"XSSID\" value=\"E2F2\">\n<table>\
+             <tr>\n<td><div align=center>Community Name</div></td></tr>\n{}{}</table></form>",
+            row("public", "Read-Write", 0),
+            row("other", "Read-Only", 3)
+        );
+        assert_eq!(field_value(&page, "XSSID").as_deref(), Some("E2F2"));
+        assert_eq!(community_row(&page, "public").as_deref(), Some("0"));
+        assert_eq!(community_row(&page, "other").as_deref(), Some("3"), "its index, not its place");
+        assert_eq!(community_row(&page, "Read-Only"), None, "an access right isn't a community");
+        assert_eq!(community_row(&page, "missing"), None);
     }
 }

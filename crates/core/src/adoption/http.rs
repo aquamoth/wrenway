@@ -1,6 +1,7 @@
 //! A switch's web UI, as a driver reaches it: plain HTTP/1.0 requests, one per connection, read
 //! leniently (a GS1900's answers end their header lines in a bare line feed, which strict clients
-//! refuse), over HTTPS where it serves it.
+//! refuse), over HTTPS where it serves it. A cookie it sets goes back with every later request: a
+//! GS1900's session is one.
 //!
 //! **HTTPS with a pinned certificate.** A switch's certificate is self-signed at its first start, so
 //! nothing can vouch for it: the first one it shows is pinned, and every later connection, at its
@@ -33,13 +34,14 @@ enum Scheme {
     Http,
 }
 
-/// A client of one switch's web UI, for one adoption: it keeps how it reached it and the certificate
-/// it pinned.
+/// A client of one switch's web UI, for one adoption: it keeps how it reached it, the certificate it
+/// pinned and the cookies it was given.
 pub struct Web {
     ports: WebPorts,
     answer: Duration,
     scheme: Option<Scheme>,
     pinned: Arc<Mutex<Option<Vec<u8>>>>,
+    cookies: Vec<(String, String)>,
 }
 
 /// An answer: its body. A switch's web UI answers 200 even to what it refuses, so the status says
@@ -48,7 +50,7 @@ pub type Body = String;
 
 impl Web {
     pub fn new(ports: WebPorts, answer: Duration) -> Web {
-        Web { ports, answer, scheme: None, pinned: Arc::default() }
+        Web { ports, answer, scheme: None, pinned: Arc::default(), cookies: Vec::new() }
     }
 
     /// Whether it reaches the web UI over HTTPS, once it has reached it.
@@ -66,8 +68,14 @@ impl Web {
         body: Option<&str>,
     ) -> Result<Option<Body>, Failure> {
         let body = body.unwrap_or_default();
+        let cookies = if self.cookies.is_empty() {
+            String::new()
+        } else {
+            let all: Vec<String> = self.cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
+            format!("Cookie: {}\r\n", all.join("; "))
+        };
         let request = format!(
-            "{method} {target} HTTP/1.0\r\nHost: {at}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {target} HTTP/1.0\r\nHost: {at}\r\n{cookies}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let scheme = match self.scheme {
@@ -95,10 +103,15 @@ impl Web {
                 }
             }
         };
-        match tokio::time::timeout(self.answer, answer).await {
-            Ok(answer) => answer,
-            Err(_) => Ok(None),
+        let bytes = match tokio::time::timeout(self.answer, answer).await {
+            Ok(bytes) => bytes?,
+            Err(_) => return Ok(None),
+        };
+        for (name, value) in cookies_of(&bytes) {
+            self.cookies.retain(|(kept, _)| *kept != name);
+            self.cookies.push((name, value));
         }
+        Ok(body_of(&bytes))
     }
 
     /// A TLS connection to `at`'s web UI, its certificate pinned, or checked against the pinned one.
@@ -129,14 +142,27 @@ impl Web {
     }
 }
 
-/// Sends `request` and reads the answer to its end: its body, read leniently.
-async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &str) -> Result<Option<Body>, Failure> {
+/// Sends `request` and reads the answer to its end, as it came.
+async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &str) -> Result<Vec<u8>, Failure> {
     stream.write_all(request.as_bytes()).await.map_err(|e| Failure::new(format!("its web UI broke off: {e}")))?;
     let mut bytes = Vec::new();
     // A connection closed without a word is no answer; a TLS connection closed without its notice
     // after a whole answer is still the answer.
     let _ = stream.read_to_end(&mut bytes).await;
-    Ok(body_of(&bytes))
+    Ok(bytes)
+}
+
+/// The cookies an HTTP answer sets, by name, read leniently as its body is: `Set-Cookie: a=b; …`.
+pub fn cookies_of(bytes: &[u8]) -> Vec<(String, String)> {
+    let text = String::from_utf8_lossy(bytes);
+    let head = text.split("\n\n").next().unwrap_or_default().split("\r\n\r\n").next().unwrap_or_default();
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("set-cookie"))
+        .filter_map(|(_, value)| value.split(';').next()?.split_once('='))
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+        .filter(|(name, _)| !name.is_empty())
+        .collect()
 }
 
 /// The body of an HTTP answer: what follows the first empty line, whether its lines end in CR LF or
@@ -227,6 +253,15 @@ mod tests {
         assert_eq!(body_of(b"HTTP/1.1 200 OK\r\nA: b\r\n\r\nOK"), Some("OK".into()));
         assert_eq!(body_of(b"HTTP/1.1 200 OK\nContent-Type: text/html\n\nOK"), Some("OK".into()));
         assert_eq!(body_of(b""), None, "no answer");
+    }
+
+    #[test]
+    fn a_cookie_is_read_from_the_head_alone_whether_lines_end_in_cr_lf_or_a_bare_lf() {
+        let answer =
+            b"HTTP/1.1 200 OK\nSet-Cookie: HTTPS_XSSID=0A1B; Secure; HttpOnly; SameSite=Strict \n\nSet-Cookie: x=y";
+        assert_eq!(cookies_of(answer), [("HTTPS_XSSID".to_string(), "0A1B".to_string())]);
+        assert_eq!(cookies_of(b"HTTP/1.1 200 OK\r\nset-cookie: a=1\r\n\r\nOK"), [("a".to_string(), "1".to_string())]);
+        assert!(cookies_of(b"HTTP/1.1 200 OK\r\n\r\nOK").is_empty());
     }
 
     #[test]

@@ -64,9 +64,9 @@ pub(crate) struct Inner {
     saved: Settings,
     faults: BTreeSet<Fault>,
     log: Vec<String>,
-    /// The client signed in to its web UI, by its address, with the token its forms carry; it signs
-    /// in by address, with no cookie.
-    sessions: Vec<(IpAddr, String)>,
+    /// The clients signed in to its web UI, by the session cookie it gave each, with the token its
+    /// forms carry.
+    sessions: Vec<(String, String)>,
     /// Logins under way, by their `authId`, with whether the password was right.
     logins: Vec<(String, IpAddr, bool)>,
     tokens: u64,
@@ -268,17 +268,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The obfuscation its login page's script puts a password through before it sends it, and its
-/// reverse: the password reversed into every fifth of 321 random characters, its length's tens at
-/// position 123 and its units at 289 (positions from 1) (`research/gs1900-adoption`, section 2). The
-/// fake reads it its own way, so a client that writes it wrongly is refused.
+/// The obfuscation its pages' script puts a password through before it sends it, at the login and
+/// the password change, and its reverse: the password reversed into every fifth of 321 less its
+/// length random characters, its length's tens at position 123 and its units at 289 (positions
+/// from 1). The fake reads it its own way, so a client that writes it wrongly is refused.
 pub fn deobfuscate(text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
-    if chars.len() != 321 {
-        return None;
-    }
     let digit = |at: usize| chars.get(at - 1)?.to_digit(10);
     let length = (digit(123)? * 10 + digit(289)?) as usize;
+    if chars.len() + length != 321 {
+        return None;
+    }
     let reversed: Vec<char> = (1..=length).map(|n| chars.get(n * 5 - 1).copied()).collect::<Option<_>>()?;
     Some(reversed.into_iter().rev().collect())
 }

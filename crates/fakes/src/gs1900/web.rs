@@ -4,15 +4,19 @@
 //!
 //! - **Login**, two POSTs: `username`, the password obfuscated ([`super::deobfuscate`]) and
 //!   `login=true;`, answered with an `authId`; then `authId` with `login_chk=true`, answered `OK` once
-//!   the password was right. The session is the client's address: no cookie.
+//!   the password was right, with the session's cookie (`HTTP_XSSID` or `HTTPS_XSSID`), which every
+//!   later request must send back.
 //! - While the admin password is the factory one, every page is the forced change (`cmd=30`), whose
-//!   form (`cmd=31`: `usrOldPass`, `usrPass`, `usrConfirmPass`) sets a new one and ends the session.
+//!   form (`cmd=31`: `usrOldPass`, `usrPass`, `usrPass2` and `usrPassEncode`, each obfuscated as at
+//!   the login) sets a new one and ends the session.
 //! - Every page carries an `XSSID` token, which its form must send back.
-//! - The SNMP communities (`cmd=2572`, a row each, with its index), added by `cmd=2575`
-//!   (`comm_name`, `comm_access` 0 read-only, 1 read-write), deleted by a GET of `cmd=2576&_del=N`.
+//! - The SNMP communities (`cmd=2572`, a row each, its name in its first cell, its index in its
+//!   delete link), added by `cmd=2575` (`comm_name`, `comm_access` 0 read-only, 1 read-write),
+//!   deleted by a GET of `cmd=2576&_del=N`.
 //! - IP and management VLAN (`cmd=516`), set by `cmd=517` (`mode` 1 DHCP, `management_vlan`): a
 //!   change of VLAN moves it at once, so the request gets no answer.
-//! - A GET of `cmd=6` saves; `cmd=5890` with `sysSubmit=Reboot` restarts it; `cmd=4` signs out.
+//! - A GET of `cmd=6` saves; `cmd=5889`, posted by `cmd=5888`'s form with `sysSubmit=Reboot` or a
+//!   GET alone, restarts it; `cmd=4` signs out.
 //!
 //! Its answers break HTTP/1.1 as the real one's do: its header lines end in a bare line feed.
 //!
@@ -35,7 +39,7 @@ impl Gs1900 {
         loop {
             let Ok((stream, peer)) = listener.accept().await else { continue };
             let me = self.clone();
-            tokio::spawn(async move { me.connection(stream, peer.ip()).await });
+            tokio::spawn(async move { me.connection(stream, peer.ip(), "HTTP_XSSID").await });
         }
     }
 
@@ -47,20 +51,24 @@ impl Gs1900 {
             let (me, acceptor) = (self.clone(), acceptor.clone());
             tokio::spawn(async move {
                 if let Ok(stream) = acceptor.accept(stream).await {
-                    me.connection(stream, peer.ip()).await;
+                    me.connection(stream, peer.ip(), "HTTPS_XSSID").await;
                 }
             });
         }
     }
 
-    async fn connection(&self, mut stream: impl AsyncRead + AsyncWrite + Unpin, peer: IpAddr) {
+    /// Answers one request on `stream`, its session's cookie named `cookie`.
+    async fn connection(&self, mut stream: impl AsyncRead + AsyncWrite + Unpin, peer: IpAddr, cookie: &str) {
         let Some(request) = read_request(&mut stream).await else { return };
-        let answer = self.answer(&request, peer);
-        if let Some(body) = answer {
+        let session = request.cookie(cookie).filter(|id| self.inner().sessions.iter().any(|(s, _)| s == id));
+        let answer = self.answer(&request, peer, session);
+        if let Some(Answer { body, session }) = answer {
+            let set = session.map(|id| format!("Set-Cookie: {cookie}={id}; HttpOnly; SameSite=Strict \n"));
             // Header lines end in a bare line feed, as the real one's do.
             let head = format!(
-                "HTTP/1.1 200 OK\nContent-Type: text/html\nContent-Length: {}\nConnection: close\n\n",
-                body.len()
+                "HTTP/1.1 200 OK\nContent-Type: text/html\nContent-Length: {}\n{}Connection: close\n\n",
+                body.len(),
+                set.unwrap_or_default()
             );
             let _ = stream.write_all(head.as_bytes()).await;
             let _ = stream.write_all(body.as_bytes()).await;
@@ -69,8 +77,16 @@ impl Gs1900 {
         // None: it moved away before it answered.
     }
 
-    /// The page for `request` from `peer`, or `None` when it gives no answer.
-    fn answer(&self, request: &Request, peer: IpAddr) -> Option<String> {
+    /// The answer to `request` from `peer`, in `session` when it sent the cookie of one, or `None`
+    /// when it gives no answer.
+    fn answer(&self, request: &Request, peer: IpAddr, session: Option<String>) -> Option<Answer> {
+        self.page_for(request, peer, session).map(|page| match page {
+            Page::Body(body) => Answer { body, session: None },
+            Page::SignedIn(session) => Answer { body: "OK".into(), session: Some(session) },
+        })
+    }
+
+    fn page_for(&self, request: &Request, peer: IpAddr, session: Option<String>) -> Option<Page> {
         let form = |name: &str| request.field(name);
         // Login, first the password, then the check.
         if request.method == "POST" && form("login").is_some() {
@@ -81,53 +97,63 @@ impl Gs1900 {
             inner.tokens += 1;
             let id = format!("{:08}", inner.tokens * 7919 % 100_000_000);
             inner.logins.push((id.clone(), peer, right));
-            return Some(id);
+            return Some(Page::Body(id));
         }
         if request.method == "POST" && form("login_chk").is_some() {
             let id = form("authId").unwrap_or_default();
             let mut inner = self.inner();
             let right = inner.logins.iter().any(|(i, at, right)| *i == id && *at == peer && *right);
             if !right {
-                return Some("FAIL".into());
+                return Some(Page::Body("FAIL".into()));
             }
-            inner.sessions.retain(|(at, _)| *at != peer);
-            inner.sessions.push((peer, String::new()));
+            inner.tokens += 1;
+            let session =
+                format!("{:032X}", u128::from(inner.tokens).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834));
+            inner.sessions.push((session.clone(), String::new()));
             inner.log.push("web: login".into());
-            return Some("OK".into());
+            return Some(Page::SignedIn(session));
         }
-        if !self.inner().sessions.iter().any(|(at, _)| *at == peer) {
-            return Some(page("Login", "", ""));
-        }
+        // Signed in only with the cookie of a session.
+        let Some(session) = session else { return Some(Page::Body(page("Login", "", ""))) };
         let cmd: u32 = form("cmd").and_then(|c| c.parse().ok()).unwrap_or(1);
+        let end = || self.inner().sessions.retain(|(s, _)| *s != session);
         if cmd == 4 {
-            self.inner().sessions.retain(|(at, _)| *at != peer);
-            return Some(page("Logout", "", ""));
+            end();
+            return Some(Page::Body(page("Logout", "", "")));
         }
         // A form carries the token of the page it came from.
         let token_ok = || {
             let token = form("XSSID").unwrap_or_default();
-            self.inner().sessions.iter().any(|(at, t)| *at == peer && !t.is_empty() && *t == token)
+            self.inner().sessions.iter().any(|(s, t)| *s == session && !t.is_empty() && *t == token)
         };
         let factory = self.inner().running.password == super::FACTORY_PASSWORD;
         if factory {
             if request.method == "POST" && cmd == 31 && token_ok() {
-                let (old, new, again) = (form("usrOldPass"), form("usrPass"), form("usrConfirmPass"));
+                let plain = |name: &str| form(name).as_deref().and_then(super::deobfuscate);
+                let (old, new) = (plain("usrOldPass"), plain("usrPass"));
                 if old.as_deref() == Some(super::FACTORY_PASSWORD)
                     && new.is_some()
-                    && new == again
+                    && new == plain("usrPass2")
+                    && new == plain("usrPassEncode")
                     && new.as_deref() != Some(super::FACTORY_PASSWORD)
                 {
                     if !self.fails(Fault::Password) {
                         self.inner().running.password = new.unwrap_or_default();
                     }
-                    let mut inner = self.inner();
-                    inner.log.push("web: admin password".into());
-                    inner.sessions.retain(|(at, _)| *at != peer);
-                    return Some(page("Password changed", "", "Log in again."));
+                    self.note("web: admin password");
+                    end();
+                    return Some(Page::Body(page("Password changed", "", "Log in again.")));
                 }
             }
-            return Some(self.with_token(peer, 30, "Change password", ""));
+            return Some(Page::Body(self.with_token(&session, 30, "Change password", "")));
         }
+        self.signed_in(request, cmd, &session, token_ok).map(Page::Body)
+    }
+
+    /// The page for `request`, `cmd`, signed in as `session`, the admin password no longer the
+    /// factory one.
+    fn signed_in(&self, request: &Request, cmd: u32, session: &str, token_ok: impl Fn() -> bool) -> Option<String> {
+        let form = |name: &str| request.field(name);
         match (request.method.as_str(), cmd) {
             ("GET", 2572) => {
                 let rows: String = self
@@ -137,13 +163,19 @@ impl Gs1900 {
                     .enumerate()
                     .map(|(n, (name, access))| {
                         let access = if *access == Access::ReadOnly { "Read-Only" } else { "Read-Write" };
+                        // As firmware V2.90 writes a row: the name on a line of its own, the index in
+                        // the links.
                         format!(
-                            "<tr><td><input type=\"checkbox\" name=\"_del\" value=\"{}\"></td><td>{name}</td><td>{access}</td></tr>",
-                            n + 1
+                            "<tr>\n<td class=\"font-4\" ><div align=center>\n{name}\n</div></td>\n\
+                             <td class=\"font-4\" ><div align=center>\n{access}\n</div></td>\n\
+                             <td class=\"font-4\" ><div align=center>\n\
+                             &nbsp;<a href=\"/cgi-bin/dispatcher.cgi?cmd=2573&_edit={n}\" title=\"Edit\"></a>\n\
+                             &nbsp;<a href=\"javascript:deleteConfirm('/cgi-bin/dispatcher.cgi?cmd=2576&_del={n}', 'Are you sure you want to do that? ');\" title=\"Delete\"></a>\n\
+                             </div></td>\n</tr>\n"
                         )
                     })
                     .collect();
-                Some(self.with_token(peer, 2572, "SNMP Community", &format!("<table>{rows}</table>")))
+                Some(self.with_token(session, 2572, "SNMP Community", &format!("<table>{rows}</table>")))
             }
             ("POST", 2575) if token_ok() => {
                 let name = form("comm_name").unwrap_or_default();
@@ -156,18 +188,18 @@ impl Gs1900 {
                     self.agent.communities(communities.iter().map(|(c, a)| (c.as_str(), *a)));
                 }
                 self.note("web: add community");
-                Some(self.with_token(peer, 2572, "SNMP Community", ""))
+                Some(self.with_token(session, 2572, "SNMP Community", ""))
             }
             ("GET", 2576) if token_ok() => {
-                let at: usize = form("_del").and_then(|n| n.parse().ok()).unwrap_or(0);
+                let at: usize = form("_del").and_then(|n| n.parse().ok()).unwrap_or(usize::MAX);
                 let mut communities = self.agent.answers();
-                if (1..=communities.len()).contains(&at) {
-                    let gone = communities.remove(at - 1);
+                if at < communities.len() {
+                    let gone = communities.remove(at);
                     self.agent.communities(communities.iter().map(|(c, a)| (c.as_str(), *a)));
                     let what = if gone.0 == PUBLIC { "public" } else { "a community" };
                     self.note(format!("web: delete {what}"));
                 }
-                Some(self.with_token(peer, 2572, "SNMP Community", ""))
+                Some(self.with_token(session, 2572, "SNMP Community", ""))
             }
             ("GET", 516) => {
                 let running = self.inner().running.clone();
@@ -176,7 +208,7 @@ impl Gs1900 {
                     u8::from(running.dhcp),
                     running.management_vlan
                 );
-                Some(self.with_token(peer, 516, "IP Setup", &fields))
+                Some(self.with_token(session, 516, "IP Setup", &fields))
             }
             ("POST", 517) if token_ok() => {
                 let vlan: u16 = form("management_vlan").and_then(|v| v.parse().ok()).unwrap_or(1);
@@ -193,7 +225,7 @@ impl Gs1900 {
                     moved
                 };
                 if !moved {
-                    return Some(self.with_token(peer, 516, "IP Setup", ""));
+                    return Some(self.with_token(session, 516, "IP Setup", ""));
                 }
                 if !self.fails(Fault::Management) {
                     self.tell_management(vlan);
@@ -208,25 +240,26 @@ impl Gs1900 {
                 self.save("web");
                 Some(page("Save", "", "Saved."))
             }
-            ("GET", 5889) => Some(self.with_token(peer, 5889, "Reboot", "")),
-            ("POST", 5890) if token_ok() && form("sysSubmit").as_deref() == Some("Reboot") => {
+            ("GET", 5888) => Some(self.with_token(session, 5888, "Reboot System", "")),
+            // Its form's post, or a GET of it alone, as the real one takes.
+            (_, 5889) => {
                 self.note("web: restart");
                 let me = self.clone();
                 tokio::spawn(async move { me.power_cycle() });
                 Some(page("Reboot", "", "Rebooting now..."))
             }
-            _ => Some(self.with_token(peer, cmd, "Page", "")),
+            _ => Some(self.with_token(session, cmd, "Page", "")),
         }
     }
 
     /// Page `cmd` with a fresh token, which its form must send back.
-    fn with_token(&self, peer: IpAddr, cmd: u32, title: &str, content: &str) -> String {
+    fn with_token(&self, session: &str, cmd: u32, title: &str, content: &str) -> String {
         let token = {
             let mut inner = self.inner();
             inner.tokens += 1;
             let token = format!("{:016x}", inner.tokens.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            if let Some(session) = inner.sessions.iter_mut().find(|(at, _)| *at == peer) {
-                session.1 = token.clone();
+            if let Some(signed_in) = inner.sessions.iter_mut().find(|(s, _)| s == session) {
+                signed_in.1 = token.clone();
             }
             token
         };
@@ -241,15 +274,33 @@ fn page(title: &str, hidden: &str, content: &str) -> String {
     format!("<html><head><title>{title}</title></head><body><form>{hidden}{content}</form></body></html>")
 }
 
-/// A request as the web UI reads it: its method and its fields, from the query and a form body.
+/// What it answers a request: a body, and the cookie of the session a login just began.
+struct Answer {
+    body: String,
+    session: Option<String>,
+}
+
+/// A page, or a login's check passed, which begins a session.
+enum Page {
+    Body(String),
+    SignedIn(String),
+}
+
+/// A request as the web UI reads it: its method, its fields, from the query and a form body, and
+/// its cookies.
 struct Request {
     method: String,
     fields: Vec<(String, String)>,
+    cookies: Vec<(String, String)>,
 }
 
 impl Request {
     fn field(&self, name: &str) -> Option<String> {
         self.fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
+    }
+
+    fn cookie(&self, name: &str) -> Option<String> {
+        self.cookies.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
     }
 }
 
@@ -273,11 +324,16 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Option<Request> 
     let mut lines = head.lines();
     let mut first = lines.next()?.split_whitespace();
     let (method, target) = (first.next()?.to_string(), first.next()?.to_string());
-    let length: usize = lines
-        .filter_map(|l| l.split_once(':'))
-        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse().ok())
-        .unwrap_or(0);
+    let headers: Vec<(&str, &str)> =
+        lines.filter_map(|l| l.split_once(':')).map(|(n, v)| (n.trim(), v.trim())).collect();
+    let header =
+        |name: &'static str| headers.iter().filter(move |(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
+    let length: usize = header("content-length").next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let cookies = header("cookie")
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.split_once('='))
+        .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
+        .collect();
     while bytes.len() < head_end + length {
         let n = stream.read(&mut buffer).await.ok()?;
         if n == 0 {
@@ -288,7 +344,7 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Option<Request> 
     let body = String::from_utf8_lossy(&bytes[head_end..]).into_owned();
     let query = target.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
     let fields = [query.as_str(), body.as_str()].iter().flat_map(|part| form_fields(part)).collect();
-    Some(Request { method, fields })
+    Some(Request { method, fields, cookies })
 }
 
 /// The fields of a form, `a=1&b=2`, decoded.

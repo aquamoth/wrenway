@@ -278,6 +278,10 @@ impl Session for Gs1900Session {
         }
         // Every page is the forced change while the password is the factory one.
         let (_, token) = self.ui.page(at, 30).await?;
+        // Each obfuscated on its own, as its page's script does.
+        let hidden = |text: &str| web::obfuscated(text, crate::random::below);
+        let (old, new, again, encoded) =
+            (hidden(FACTORY_PASSWORD), hidden(password), hidden(password), hidden(password));
         self.ui
             .post(
                 at,
@@ -285,9 +289,10 @@ impl Session for Gs1900Session {
                 &token,
                 &[
                     ("usrName", "admin"),
-                    ("usrOldPass", FACTORY_PASSWORD),
-                    ("usrPass", password),
-                    ("usrConfirmPass", password),
+                    ("usrOldPass", &old),
+                    ("usrPass", &new),
+                    ("usrPass2", &again),
+                    ("usrPassEncode", &encoded),
                 ],
             )
             .await?;
@@ -359,6 +364,7 @@ impl Session for Gs1900Session {
                     ("dns1", &dns1),
                     ("dns2", &dns2),
                     ("management_vlan", &vlan),
+                    ("sysSubmit", "Apply"),
                 ],
             )
             .await;
@@ -402,8 +408,8 @@ impl Session for Gs1900Session {
             if self.login(at).await.is_err() {
                 continue;
             }
-            let Ok((_, token)) = self.ui.page(at, 5889).await else { continue };
-            if self.ui.post(at, 5890, &token, &[("sysSubmit", "Reboot")]).await.is_ok() {
+            let Ok((_, token)) = self.ui.page(at, 5888).await else { continue };
+            if self.ui.post(at, 5889, &token, &[("sysSubmit", "Reboot")]).await.is_ok() {
                 tracing::info!("adoption: the switch at {at} was restarted by its web UI");
                 return true;
             }
