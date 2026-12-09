@@ -107,15 +107,15 @@ async fn an_adoption_stages_vlans_and_ports_applies_them_with_its_management_and
     adopt_rest(&mut *session).await;
     let device = &bench.device;
     assert!(!device.pending(), "confirmed");
-    assert_eq!(device.running("network", "wrenway_vlan1", "ports"), Some(json!(["lan1:u*", "lan2:u*", "lan4:u*"])));
+    assert_eq!(device.running("network", "lan_vlan", "ports"), Some(json!(["lan1:u*", "lan2:u*", "lan4:u*"])));
     assert_eq!(device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan4:t"])));
     assert_eq!(device.running("network", "wrenway_vlan99", "ports"), Some(json!(["lan4:t"])));
-    assert_eq!(device.running("network", "wrenway_vlan99", "device"), Some(json!("br-lan")));
-    assert_eq!(device.running("network", "cfg030f15", "vlan_filtering"), Some(json!("1")));
-    assert_eq!(device.running("network", "lan", "device"), Some(json!("br-lan.99")));
+    assert_eq!(device.running("network", "wrenway_vlan99", "device"), Some(json!("switch")));
+    assert_eq!(device.running("network", "lan", "device"), Some(json!("switch.99")));
     assert_eq!(device.running("network", "lan", "proto"), Some(json!("dhcp")));
     assert_eq!(device.running("network", "lan", "ipaddr"), None, "its fixed address dropped");
-    assert_eq!(device.running("dhcp", "lan", "ignore"), Some(json!("1")), "it serves no addresses");
+    assert!(!device.runs("dhcp", "lan"), "a switch has no DHCP server, and gets none");
+    assert!(changes(device).iter().all(|l| !l.contains(" dhcp ")), "nothing of DHCP touched: {:?}", changes(device));
     let log = changes(device);
     let applied = log.iter().position(|l| l == "uci apply rollback true").expect("applied with rollback");
     assert_eq!(log.iter().filter(|l| l.starts_with("uci apply")).count(), 1, "once, everything together: {log:?}");
@@ -142,9 +142,10 @@ async fn a_failure_at_any_step_leaves_it_at_its_first_boot_settings() {
         bench.device.time_out();
         let device = &bench.device;
         assert!(device.password().is_none_or(|p| p.is_empty()), "{fault:?}: no password");
-        assert!(!device.runs("network", "wrenway_vlan1"), "{fault:?}: no bridge VLAN");
+        assert!(!device.runs("network", "wrenway_vlan10"), "{fault:?}: no VLAN of its own");
+        assert_eq!(device.running("network", "lan_vlan", "ports"), Some(json!("lan1 lan2 lan3 lan4")), "{fault:?}");
         assert_eq!(device.running("network", "lan", "proto"), Some(json!("static")), "{fault:?}");
-        assert_eq!(device.running("network", "lan", "device"), Some(json!("br-lan")), "{fault:?}");
+        assert_eq!(device.running("network", "lan", "device"), Some(json!("switch.1")), "{fault:?}");
         assert_eq!(bench.driver.survey(AT).await.map(|s| s.fresh), Some(Ok(())), "{fault:?}: fresh again");
     }
 }
@@ -210,7 +211,24 @@ async fn a_vlan_no_port_carries_is_staged_without_ports_as_uci_takes_no_empty_li
     session.management(INFRASTRUCTURE).await.unwrap();
     assert_eq!(bench.device.running("network", "wrenway_vlan10", "ports"), None);
     assert_eq!(
-        bench.device.running("network", "wrenway_vlan1", "ports"),
+        bench.device.running("network", "lan_vlan", "ports"),
         Some(json!(["lan1:u*", "lan2:u*", "lan3:u*", "lan4:u*"]))
     );
+}
+
+#[tokio::test]
+async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
+    // OpenWrt's router builds bridge the ports as `br-lan`, with no bridge VLAN, the LAN on it.
+    let bench = bench().await;
+    bench.device.lay_out_as_a_router();
+    let survey = bench.driver.survey(AT).await.expect("it answers");
+    assert_eq!(
+        survey.fresh,
+        Err("It isn't at its first-boot settings: its interface lan isn't on VLAN 1 of a VLAN-aware bridge, as \
+             OpenWrt's switch build puts it."
+            .to_string())
+    );
+    let mut session = bench.driver.session(AT).await;
+    assert!(session.inspect().await.is_err());
+    assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
 }

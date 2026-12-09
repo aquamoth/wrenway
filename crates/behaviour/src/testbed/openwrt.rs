@@ -1,37 +1,52 @@
-//! An OpenWrt switch plugged into a port (#209): OpenWrt's own root filesystem in a container of its
-//! own, booted as a four-port switch at its first-boot settings, as a factory-fresh one would be.
+//! An OpenWrt switch plugged into a port (#209): OpenWrt's switch build in a container of its own,
+//! booted as a four-port switch at its first-boot settings, as a factory-fresh one would be.
 //!
-//! Its ports are `lan1` to `lan4`, bridged as `br-lan` by its first boot, from a `board.json` as a
-//! switch's: `lan4` is the far end of the box's cable, and `lan1` to `lan3` lead to cables waiting
-//! unplugged in the box's container, for clients ([`Testbed::plug_dhcp_client_into_openwrt`]). Each
-//! must exist before OpenWrt boots, so the container waits for them before it runs its init.
+//! OpenWrt publishes no container of its switch build (the `realtek` target, on MIPS), so the lab
+//! makes one of its x86-64 root filesystem (`crates/behaviour/openwrt/Containerfile`, built by the
+//! preflight): without the router packages the switch build hasn't got, so it serves no addresses
+//! and sends no router advertisements, and with a `board.json` as the switch build's `02_network`
+//! writes one: its ports `lan1` to `lan4` in the bridge `switch`, the LAN on it at a fixed
+//! 192.168.1.1/24, each port with a hardware address of its own. `lan4` is the far end of the box's
+//! cable, and `lan1` to `lan3` lead to cables waiting unplugged in the box's container, for clients
+//! ([`Testbed::plug_dhcp_client_into_openwrt`]). Each must exist before OpenWrt boots, so the
+//! container waits for them before it runs its init.
 //!
-//! Its ubus is reached out of band, as a bench's management cable would: the container's own
-//! network (podman's), outside `br-lan`, with its web server published on the host's loopback
-//! ([`OpenWrtSwitch::ubus_port`]). What it does on its ports is all that reaches the box.
+//! Its web server is reached out of band, as a bench's management cable would: the container's own
+//! network (podman's), outside `switch`, its HTTP and HTTPS published on the host's loopback
+//! ([`OpenWrtSwitch::http_port`], [`OpenWrtSwitch::https_port`]). What it does on its ports is all
+//! that reaches the box.
 
 use std::time::{Duration, Instant};
 
 use super::{Client, Testbed, lan::until_forwarding};
 use crate::{
     podman::{exec, podman},
-    preflight::RUN_LABEL,
+    preflight::{RUN_LABEL, prepared},
 };
 
-/// The OpenWrt release the lab runs: its x86-64 root filesystem, as OpenWrt publishes it.
-pub const OPENWRT_IMAGE: &str = "docker.io/openwrt/rootfs:x86-64-25.12.6";
-
-/// The hardware address of its bridge, `br-lan`, and so of its management on any VLAN.
+/// The hardware address of its bridge, `switch`, and so of its management on any VLAN.
 pub const OPENWRT_HARDWARE: &str = "02:00:00:00:00:31";
+
+/// Its bridge, as the switch build names it.
+pub const OPENWRT_BRIDGE: &str = "switch";
 
 /// Its port toward the box.
 pub const OPENWRT_UPLINK: u32 = 4;
 
-/// What its first boot makes of it: a switch's four ports on the LAN, at a fixed address.
+/// What its first boot makes of it, as the switch build's `02_network` does: a switch's four ports
+/// in the bridge `switch`, the LAN on it at a fixed address, each port's hardware address counted
+/// up from the bridge's.
 const BOARD: &str = r#"{
   "model": { "id": "example,switch-4", "name": "Example 4-port switch" },
+  "bridge": { "name": "switch", "macaddr": "02:00:00:00:00:31" },
   "network": {
     "lan": { "ports": ["lan1", "lan2", "lan3", "lan4"], "protocol": "static", "macaddr": "02:00:00:00:00:31" }
+  },
+  "network_device": {
+    "lan1": { "macaddr": "02:00:00:00:00:31" },
+    "lan2": { "macaddr": "02:00:00:00:00:32" },
+    "lan3": { "macaddr": "02:00:00:00:00:33" },
+    "lan4": { "macaddr": "02:00:00:00:00:34" }
   }
 }"#;
 
@@ -40,12 +55,13 @@ pub struct OpenWrtSwitch {
     container: String,
     /// The box's port its cable leads to.
     pub port: u32,
-    /// The host's loopback port its web server, and so its ubus, answers on.
-    pub ubus_port: u16,
+    /// The host's loopback ports its web server, and so its ubus, answers on.
+    pub http_port: u16,
+    pub https_port: u16,
 }
 
 impl OpenWrtSwitch {
-    /// The IPv4 address it holds on its interface `device` now (`br-lan.99`), if any.
+    /// The IPv4 address it holds on its interface `device` now (`switch.99`), if any.
     pub async fn address_on(&self, device: &str) -> Option<String> {
         let out =
             exec(&self.container, &format!("ip -4 -o address show dev {device} 2>/dev/null || true")).await.ok()?;
@@ -78,15 +94,15 @@ impl Testbed {
         let create = [
             "create", "--name", &container, "--label", &label, "--hostname", "OpenWrt",
             "--cap-add", "NET_ADMIN,NET_RAW",
-            "--publish", "127.0.0.1::80",
+            "--publish", "127.0.0.1::80", "--publish", "127.0.0.1::443",
             "--env", &board,
-            OPENWRT_IMAGE,
+            &prepared().openwrt,
             "sh", "-c",
             "while [ ! -e /tmp/ports ]; do sleep 1; done; printf %s \"$BOARD\" > /etc/board.json; \
              /bin/config_generate > /dev/null; exec /sbin/init",
         ];
         podman(&create).unwrap_or_else(|e| panic!("OpenWrt's container: {e}"));
-        let mut switch = OpenWrtSwitch { container: container.clone(), port, ubus_port: 0 };
+        let mut switch = OpenWrtSwitch { container: container.clone(), port, http_port: 0, https_port: 0 };
         podman(&["start", &container]).unwrap_or_else(|e| panic!("OpenWrt's container didn't start: {e}"));
         let pid = |name: &str| {
             podman(&["inspect", "--format", "{{.State.Pid}}", name])
@@ -107,17 +123,10 @@ impl Testbed {
             &format!("set -e\nip link set cable{port} name lan{OPENWRT_UPLINK}\n"),
         );
         exec(&container, "touch /tmp/ports").await.unwrap_or_else(|e| panic!("OpenWrt didn't boot: {e}"));
-        let published =
-            podman(&["port", &container, "80/tcp"]).unwrap_or_else(|e| panic!("its web server's port: {e}"));
-        let ubus_port = published
-            .trim()
-            .rsplit(':')
-            .next()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or_else(|| panic!("its web server's port: {published}"));
-        switch.ubus_port = ubus_port;
+        switch.http_port = published(&container, 80);
+        switch.https_port = published(&container, 443);
         self.run(&until_forwarding(None, &format!("wp{port}"))).await;
-        until_ubus_answers(ubus_port).await;
+        until_ubus_answers(switch.http_port).await;
         switch
     }
 
@@ -184,4 +193,16 @@ async fn until_ubus_answers(port: u16) {
         assert!(Instant::now() < deadline, "OpenWrt's ubus didn't answer within 60 s");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+/// The host's loopback port the container's port `port` is published on.
+fn published(container: &str, port: u16) -> u16 {
+    let published =
+        podman(&["port", container, &format!("{port}/tcp")]).unwrap_or_else(|e| panic!("its port {port}: {e}"));
+    published
+        .trim()
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("its port {port}: {published}"))
 }

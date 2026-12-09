@@ -1,10 +1,12 @@
 //! The OpenWrt adoption driver (#209): one driver for every switch and access point that runs
 //! OpenWrt, through its documented interfaces alone, UCI over ubus ([`super::ubus`]), signed in as
-//! `root` as LuCI is. No page is read.
+//! `root` as LuCI is. No page is read. It adopts OpenWrt's switch build (the `realtek` target), whose
+//! first boot puts the switch's ports in one bridge (`switch`), the LAN on it at a fixed address, and
+//! serves no addresses: no DHCP server and no router advertisements.
 //!
 //! **How it maps onto the steps.** OpenWrt stages every UCI change in the session that made it, and
-//! applies none until asked: the VLANs (DSA `bridge-vlan` sections on its bridge, `br-lan`) and its
-//! ports by role are staged, each read back as staged; its new root password is set at once (it isn't
+//! applies none until asked: the VLANs (a DSA `bridge-vlan` section each on its bridge, beside the
+//! LAN's VLAN 1 its first boot made) and its ports by role are staged, each read back as staged; its new root password is set at once (it isn't
 //! UCI), read back by signing in with it; its management is staged onto the Infrastructure VLAN by
 //! DHCP, and then everything staged is applied together, **with rollback**: unless the router
 //! confirms it within [`OpenWrt::rollback`], OpenWrt puts every change back by itself. The save is
@@ -18,7 +20,7 @@
 //! session may not set one up, so [`Session::community`] sets nothing, and the router can't read or
 //! check an adopted one over SNMP: that needs a ubus reader (#209's findings).
 //!
-//! Tested on OpenWrt 25.12.6 (x86-64, in a container, as a four-port switch).
+//! Tested on OpenWrt 25.12.6: its switch build's first boot, in the lab's container.
 
 use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
@@ -35,8 +37,7 @@ use crate::resources::PortRole;
 pub const ROOT: &str = "root";
 /// The VLAN the LAN is on: every port untagged, as the bridge carries it unfiltered at first boot.
 const LAN: u16 = 1;
-/// The bridge OpenWrt's first boot makes of a switch's ports, and the interface on it.
-const BRIDGE: &str = "br-lan";
+/// The interface OpenWrt's first boot puts on the bridge of the switch's ports.
 const INTERFACE: &str = "lan";
 /// What the root session must be granted, by object, to adopt it: the UCI calls the driver makes,
 /// and LuCI's password change.
@@ -46,7 +47,7 @@ const GRANTS: &[(&str, &[&str])] = &[
     ("system", &["board"]),
 ];
 /// The UCI configs it writes.
-const WRITTEN: &[&str] = &["network", "dhcp"];
+const WRITTEN: &[&str] = &["network"];
 
 /// The OpenWrt driver, its ubus reached on these ports.
 pub struct OpenWrt {
@@ -113,12 +114,14 @@ pub fn firmware_of(board: &Value) -> Option<String> {
     })
 }
 
-/// Its bridge, as its first boot makes it: the `device` section of `br-lan`.
+/// Its bridge, as its first boot makes it: the `device` section of the bridge the LAN is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Bridge {
-    /// Its UCI section: anonymous as the first boot makes it (`cfg030f15`).
-    section: String,
-    /// Its ports, by name: `lan1`, `lan2`, … on a switch.
+    /// Its name: `switch` on the switch build.
+    name: String,
+    /// The `bridge-vlan` section of the LAN's VLAN, as its first boot made it (`lan_vlan`).
+    lan: String,
+    /// Its ports, by name, as the LAN's VLAN has them: `lan1`, `lan2`, … on a switch.
     ports: Vec<String>,
 }
 
@@ -193,28 +196,50 @@ fn list(section: &Value, option: &str) -> Vec<String> {
     }
 }
 
-/// Whether it is at its first-boot settings, read in the signed-in session: its bridge `br-lan` of
-/// its ports, the LAN on it with a fixed address, no bridge VLAN, nothing staged. Its bridge if so,
-/// and if not, why not, in words.
+/// Whether it is at its first-boot settings, read in the signed-in session, as OpenWrt's switch build
+/// makes them (`config_generate`, from a board that names its bridge): its ports in a VLAN-aware
+/// bridge (`switch`), the one bridge VLAN the LAN's, VLAN 1, untagged on every port (`lan_vlan`), the
+/// LAN at a fixed address on that VLAN (`switch.1`), nothing staged. Its bridge if so, and if not,
+/// why not, in words.
 async fn first_boot(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Bridge, Failure> {
-    let devices = sections(ubus, at, "network", "device").await?;
-    let bridge = devices
-        .iter()
-        .find(|(_, d)| text(d, "name") == Some(BRIDGE) && text(d, "type") == Some("bridge"))
-        .map(|(section, d)| Bridge { section: section.clone(), ports: list(d, "ports") })
-        .ok_or_else(|| Failure::new(format!("it has no bridge {BRIDGE}")))?;
-    if bridge.ports.is_empty() {
-        return Err(Failure::new(format!("its bridge {BRIDGE} has no ports")));
-    }
-    if !sections(ubus, at, "network", "bridge-vlan").await?.is_empty() {
-        return Err(Failure::new("it has bridge VLANs"));
-    }
     let lan = section(ubus, at, "network", INTERFACE)
         .await?
         .ok_or_else(|| Failure::new(format!("it has no interface {INTERFACE}")))?;
-    if text(&lan, "device") != Some(BRIDGE) || text(&lan, "proto") != Some("static") {
-        return Err(Failure::new(format!("its interface {INTERFACE} isn't on {BRIDGE} at a fixed address")));
+    if text(&lan, "proto") != Some("static") {
+        return Err(Failure::new(format!("its interface {INTERFACE} isn't at a fixed address")));
     }
+    let device = text(&lan, "device").unwrap_or_default();
+    let not_a_switch = || {
+        Failure::new(format!(
+            "its interface {INTERFACE} isn't on VLAN {LAN} of a VLAN-aware bridge, as OpenWrt's switch build puts it"
+        ))
+    };
+    let (name, vlan) = device.rsplit_once('.').ok_or_else(not_a_switch)?;
+    if vlan != LAN.to_string() {
+        return Err(not_a_switch());
+    }
+    let devices = sections(ubus, at, "network", "device").await?;
+    if !devices.values().any(|d| text(d, "name") == Some(name) && text(d, "type") == Some("bridge")) {
+        return Err(not_a_switch());
+    }
+    let vlans = sections(ubus, at, "network", "bridge-vlan").await?;
+    let [(section, lan_vlan)] = vlans.iter().collect::<Vec<_>>()[..] else {
+        return Err(if vlans.is_empty() {
+            not_a_switch()
+        } else {
+            Failure::new(format!("it has bridge VLANs besides VLAN {LAN}"))
+        });
+    };
+    if text(lan_vlan, "device") != Some(name) || text(lan_vlan, "vlan") != Some(vlan) {
+        return Err(not_a_switch());
+    }
+    // A port listed bare is untagged.
+    let ports: Vec<String> =
+        list(lan_vlan, "ports").iter().map(|p| p.split(':').next().unwrap_or_default().to_string()).collect();
+    if ports.is_empty() {
+        return Err(Failure::new(format!("its bridge {name} has no ports")));
+    }
+    let bridge = Bridge { name: name.to_string(), lan: section.clone(), ports };
     let changes = ubus
         .call(at, "uci", "changes", json!({}))
         .await
@@ -225,9 +250,10 @@ async fn first_boot(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Bridge, Failure> {
     Ok(bridge)
 }
 
-/// The `bridge-vlan` section of VLAN `vlan`.
-fn vlan_section(vlan: u16) -> String {
-    format!("wrenway_vlan{vlan}")
+/// The `bridge-vlan` section of VLAN `vlan` on `bridge`: the LAN's as its first boot made it, each
+/// other one the driver's own.
+fn vlan_section(bridge: &Bridge, vlan: u16) -> String {
+    if vlan == LAN { bridge.lan.clone() } else { format!("wrenway_vlan{vlan}") }
 }
 
 /// The members of VLAN `vlan` on the bridge's `ports`, each as `bridge-vlan` lists it (`lan1:u*`
@@ -329,10 +355,9 @@ impl Session for OpenWrtSession {
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {
         let bridge = self.bridge()?;
         let at = self.at;
-        // The LAN's too: once the bridge filters VLANs, it carries only those it has.
-        let all = std::iter::once(LAN).chain(vlans.iter().map(|(v, _)| *v).filter(|v| *v != LAN));
-        for vlan in all {
-            let name = vlan_section(vlan);
+        // The bridge filters VLANs from its first boot, and has the LAN's already.
+        for vlan in vlans.iter().map(|(v, _)| *v).filter(|v| *v != LAN) {
+            let name = vlan_section(&bridge, vlan);
             if section(&mut self.ubus, at, "network", &name).await?.is_none() {
                 self.ubus
                     .call(at, "uci", "add", json!({ "config": "network", "type": "bridge-vlan", "name": name }))
@@ -342,13 +367,13 @@ impl Session for OpenWrtSession {
             self.stage(
                 "network",
                 &name,
-                json!({ "device": BRIDGE, "vlan": vlan.to_string() }),
+                json!({ "device": bridge.name, "vlan": vlan.to_string() }),
                 &format!("VLAN {vlan}"),
             )
             .await?;
             tracing::info!("adoption: VLAN {vlan} staged on the OpenWrt at {at}");
         }
-        self.stage("network", &bridge.section, json!({ "vlan_filtering": "1" }), "its bridge's VLAN filtering").await
+        Ok(())
     }
 
     async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<(), Failure> {
@@ -358,7 +383,7 @@ impl Session for OpenWrtSession {
         }
         for vlan in std::iter::once(LAN).chain(vlans.iter().copied().filter(|v| *v != LAN)) {
             let (members, name, what) =
-                (members(&bridge.ports, roles, vlan), vlan_section(vlan), format!("VLAN {vlan}'s ports"));
+                (members(&bridge.ports, roles, vlan), vlan_section(&bridge, vlan), format!("VLAN {vlan}'s ports"));
             if members.is_empty() {
                 // UCI takes no empty list: a VLAN no port carries has none.
                 let at = self.at;
@@ -412,7 +437,7 @@ impl Session for OpenWrtSession {
 
     async fn management(&mut self, vlan: u16) -> Result<(), Failure> {
         let at = self.at;
-        let interface = format!("{BRIDGE}.{vlan}");
+        let interface = format!("{}.{vlan}", self.bridge()?.name);
         self.stage("network", INTERFACE, json!({ "device": interface, "proto": "dhcp" }), "its management").await?;
         self.ubus
             .call(
@@ -427,16 +452,6 @@ impl Session for OpenWrtSession {
                 ubus::Error::Status(4) => Ok(Value::Null),
                 e => Err(e.failure("it refused to drop its fixed address")),
             })?;
-        // A switch serves no addresses: its DHCP and router advertisements off on the LAN interface.
-        if section(&mut self.ubus, at, "dhcp", INTERFACE).await?.is_some() {
-            self.stage(
-                "dhcp",
-                INTERFACE,
-                json!({ "ignore": "1", "dhcpv6": "disabled", "ra": "disabled" }),
-                "its DHCP server off",
-            )
-            .await?;
-        }
         let seconds = self.rollback.as_secs().max(1);
         // Everything staged at once, put back by itself unless the save confirms it. It may move before
         // it answers.
@@ -459,6 +474,7 @@ impl Session for OpenWrtSession {
 
     async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure> {
         let Some(vlan) = self.applied else { return Err(Failure::new("nothing was applied to save")) };
+        let bridge = self.bridge()?.name;
         match self.ubus.call(at, "uci", "confirm", json!({})).await {
             Ok(_) => {}
             Err(ubus::Error::Status(5)) => {
@@ -468,7 +484,7 @@ impl Session for OpenWrtSession {
         }
         // Read back: its management as applied, and nothing left staged.
         let lan = section(&mut self.ubus, at, "network", INTERFACE).await?.unwrap_or(Value::Null);
-        if text(&lan, "device") != Some(&*format!("{BRIDGE}.{vlan}")) || text(&lan, "proto") != Some("dhcp") {
+        if text(&lan, "device") != Some(&*format!("{bridge}.{vlan}")) || text(&lan, "proto") != Some("dhcp") {
             return Err(Failure::new("its saved management isn't on the Infrastructure VLAN"));
         }
         self.applied = None;

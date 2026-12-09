@@ -8,9 +8,10 @@
 //!   applies them, and puts them all back unless `confirm` comes within its timeout, as OpenWrt does.
 //! - **The board** (`system board`): OpenWrt 25.12.6.
 //!
-//! Its first boot is a four-port switch's: the bridge `br-lan` of `lan1` to `lan4`, the LAN on it at
-//! 192.168.1.1/24, a DHCP server on it. It records what was done to it ([`OpenWrt::log`]) and can be
-//! told to fail at a step ([`Fault`]).
+//! Its first boot is a four-port switch's, as OpenWrt's switch build (the `realtek` target) makes it:
+//! the VLAN-aware bridge `switch`, `lan1` to `lan4` untagged on its one bridge VLAN, VLAN 1
+//! (`lan_vlan`), the LAN on that VLAN (`switch.1`) at 192.168.1.1/24, and no DHCP server. It records what was done to it ([`OpenWrt::log`]) and
+//! can be told to fail at a step ([`Fault`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -88,33 +89,39 @@ fn section(kind: &str, options: Value) -> Section {
 impl OpenWrt {
     /// One at its first boot.
     pub fn first_boot() -> OpenWrt {
-        let mut bridge =
-            section("device", json!({ "name": "br-lan", "type": "bridge", "ports": ["lan1", "lan2", "lan3", "lan4"] }));
-        bridge.anonymous = true;
+        // As `config_generate` writes it from a board that names its bridge, as the switch build's do.
         let network = vec![
             (
                 "loopback".to_string(),
-                section("interface", json!({ "device": "lo", "proto": "static", "ipaddr": ["127.0.0.1/8"] })),
+                section("interface", json!({ "device": "lo", "proto": "static", "ipaddr": "127.0.0.1/8" })),
             ),
-            ("cfg030f15".to_string(), bridge),
+            ("globals".to_string(), section("globals", json!({ "dhcp_default_duid": "auto", "ula_prefix": "auto" }))),
+            (
+                "switch".to_string(),
+                section("device", json!({ "name": "switch", "type": "bridge", "macaddr": "02:00:00:00:00:31" })),
+            ),
+            (
+                "lan_vlan".to_string(),
+                section("bridge-vlan", json!({ "device": "switch", "vlan": "1", "ports": "lan1 lan2 lan3 lan4" })),
+            ),
+            (
+                "cfg050f15".to_string(),
+                Section {
+                    anonymous: true,
+                    ..section("device", json!({ "name": "switch.1", "macaddr": "02:00:00:00:00:31" }))
+                },
+            ),
             (
                 "lan".to_string(),
                 section(
                     "interface",
-                    json!({ "device": "br-lan", "proto": "static", "ipaddr": ["192.168.1.1/24"], "ip6assign": "60" }),
+                    json!({ "device": "switch.1", "proto": "static", "ipaddr": "192.168.1.1/24", "ip6assign": "60" }),
                 ),
             ),
         ];
-        let dhcp = vec![(
-            "lan".to_string(),
-            section(
-                "dhcp",
-                json!({ "interface": "lan", "start": "100", "limit": "150", "leasetime": "12h", "dhcpv4": "server" }),
-            ),
-        )];
         OpenWrt {
             inner: Arc::new(Mutex::new(Inner {
-                running: Configs::from([("network".into(), network), ("dhcp".into(), dhcp)]),
+                running: Configs::from([("network".into(), network)]),
                 password: None,
                 sessions: BTreeMap::new(),
                 pending: None,
@@ -154,6 +161,21 @@ impl OpenWrt {
     /// Whether it runs a section `name` in `config`.
     pub fn runs(&self, config: &str, name: &str) -> bool {
         self.inner().running.get(config).is_some_and(|s| s.iter().any(|(n, _)| n == name))
+    }
+
+    /// Lays its network out as OpenWrt's router builds' first boot does, not its switch build's: the
+    /// ports in a bridge `br-lan` with no bridge VLAN, the LAN on it. What a switch's adoption refuses.
+    pub fn lay_out_as_a_router(&self) {
+        let bridge = Section {
+            anonymous: true,
+            ..section(
+                "device",
+                json!({ "name": "br-lan", "type": "bridge", "ports": ["lan1", "lan2", "lan3", "lan4"] }),
+            )
+        };
+        let lan = section("interface", json!({ "device": "br-lan", "proto": "static", "ipaddr": "192.168.1.1/24" }));
+        let network = vec![("cfg030f15".to_string(), bridge), ("lan".to_string(), lan)];
+        self.inner().running.insert("network".into(), network);
     }
 
     /// Whether an apply waits for its confirm.
@@ -228,7 +250,7 @@ impl OpenWrt {
             }
             let acls = json!({
                 "ubus": { "uci": uci, "luci": ["setPassword"], "system": ["board", "reboot"], "session": ["access", "login"] },
-                "uci": { "network": ["read", "write"], "dhcp": ["read", "write"] },
+                "uci": { "network": ["read", "write"] },
             });
             let running = inner.running.clone();
             inner.sessions.insert(token.clone(), (running, Vec::new()));
@@ -245,7 +267,7 @@ impl OpenWrt {
                     "model": "Example 4-port switch",
                     "board_name": "example,switch-4",
                     "release": { "distribution": "OpenWrt", "version": VERSION, "revision": REVISION,
-                                 "target": "x86/64", "description": format!("OpenWrt {VERSION} {REVISION}") },
+                                 "target": "realtek/rtl838x", "description": format!("OpenWrt {VERSION} {REVISION}") },
                 })),
             ),
             ("luci", "setPassword") => {

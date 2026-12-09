@@ -1,8 +1,8 @@
-//! Adopting an OpenWrt switch (#209), proven in the lab: OpenWrt 25.12's own root filesystem, booted
-//! as a four-port switch at its first-boot settings ([`Testbed::plug_openwrt`]), its `lan4` cabled to
-//! the box's trunk port. The suite plays the core: it hands the box the Infrastructure network and
-//! the group subnets, and adopts the switch with the core's own OpenWrt driver, step by step in the
-//! core's order, over the switch's ubus out of band. Once adopted, the switch takes its management
+//! Adopting an OpenWrt switch (#209), proven in the lab: OpenWrt 25.12's switch build, booted as a
+//! four-port switch at its first-boot settings ([`Testbed::plug_openwrt`]), its `lan4` cabled to the
+//! box's trunk port. The suite plays the core: it hands the box the Infrastructure network and the
+//! group subnets, and adopts the switch with the core's own OpenWrt driver, step by step in the
+//! core's order, over the switch's ubus out of band, over HTTPS. Once adopted, the switch takes its management
 //! address by DHCP on the Infrastructure VLAN, through the box, and a client behind it is served from
 //! its group's subnet and reaches it there. An adoption that fails once the switch applied its
 //! changes, and is never saved, leaves it at its first-boot settings: OpenWrt puts every change back
@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wrenway_behaviour::{Core, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Probe, Testbed};
+use wrenway_behaviour::{Core, OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Probe, Testbed};
 use wrenway_core::{
     adoption::{Driver, Session, Timing, WebPorts, openwrt::OpenWrt},
     resources::PortRole,
@@ -70,9 +70,10 @@ async fn the_box() -> (Testbed, Core) {
 /// The core's OpenWrt driver for `switch`, which puts its changes back unless they are saved within
 /// `rollback`.
 fn driver(switch: &OpenWrtSwitch, rollback: Duration) -> OpenWrt {
-    // No HTTPS: its web server serves plain HTTP alone on the port published.
+    // Over HTTPS alone, as the switch build serves it (`luci-ssl`): its plain HTTP isn't reached, so
+    // a driver that fell back to it would fail.
     let closed = std::net::TcpListener::bind((AT, 0)).unwrap().local_addr().unwrap().port();
-    OpenWrt { web: WebPorts { http: switch.ubus_port, https: closed }, timing: Timing::REAL, rollback }
+    OpenWrt { web: WebPorts { http: closed, https: switch.https_port }, timing: Timing::REAL, rollback }
 }
 
 /// Every step of the adoption up to its management, in the core's order, each one passing.
@@ -98,7 +99,7 @@ async fn adopt_up_to_management(session: &mut dyn Session) {
 async fn infrastructure_address(switch: &OpenWrtSwitch, within: Duration) -> Option<String> {
     let deadline = Instant::now() + within;
     loop {
-        if let Some(address) = switch.address_on(&format!("br-lan.{INFRASTRUCTURE_VLAN}")).await {
+        if let Some(address) = switch.address_on(&format!("{OPENWRT_BRIDGE}.{INFRASTRUCTURE_VLAN}")).await {
             return Some(address);
         }
         if Instant::now() > deadline {
@@ -135,8 +136,8 @@ async fn an_openwrt_switch_at_its_first_boot_is_adopted_and_a_client_behind_it_i
     assert!(session.answers(AT, "own-community-for-tests").await);
     session.save(AT).await.expect("saved");
     assert_eq!(switch.setting("network.lan.proto").await.as_deref(), Some("dhcp"));
-    assert_eq!(switch.setting("network.lan.device").await.as_deref(), Some("br-lan.99"));
-    assert_eq!(switch.setting("dhcp.lan.ignore").await.as_deref(), Some("1"), "it serves no addresses");
+    assert_eq!(switch.setting("network.lan.device").await.as_deref(), Some("switch.99"));
+    assert_eq!(switch.setting("dhcp.lan").await, None, "a switch has no DHCP server");
     let survey = driver.survey(AT).await.expect("its ubus answers");
     assert!(survey.fresh.is_err(), "adopted: root has a password");
 }
@@ -158,7 +159,8 @@ async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_sett
         assert!(Instant::now() < deadline, "its changes weren't put back");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    assert_eq!(switch.setting("network.lan.device").await.as_deref(), Some("br-lan"));
+    assert_eq!(switch.setting("network.lan.device").await, Some(format!("{OPENWRT_BRIDGE}.1")), "the LAN's VLAN");
+    assert_eq!(switch.setting("network.lan_vlan.ports").await.as_deref(), Some("lan1 lan2 lan3 lan4"));
     assert_eq!(switch.setting("network.wrenway_vlan99").await, None, "no bridge VLAN");
     let survey = driver.survey(AT).await.expect("its ubus answers");
     assert_eq!(survey.fresh, Ok(()), "at its first-boot settings again, root's password none");

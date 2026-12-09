@@ -16,6 +16,8 @@ use crate::{image::Recipe, podman::podman};
 pub struct Prepared {
     /// The container image, by its tag.
     pub image: String,
+    /// The lab's OpenWrt switch's image, by its tag (#209).
+    pub openwrt: String,
     /// The HAL's program, built for this run.
     pub hal: PathBuf,
     /// The HAL's mDNS responder, built with it.
@@ -88,16 +90,12 @@ fn prepare() -> Result<Prepared, String> {
     let image = recipe.tag();
     recipe.build(&image)?;
     log_versions(&image, &recipe.packages);
-    // OpenWrt's root filesystem, for its switch (#209), as OpenWrt publishes it.
-    if podman(&["image", "exists", crate::testbed::OPENWRT_IMAGE]).is_err() {
-        podman(&["pull", "--quiet", crate::testbed::OPENWRT_IMAGE])
-            .map_err(|e| format!("OpenWrt's image {} couldn't be pulled: {e}", crate::testbed::OPENWRT_IMAGE))?;
-    }
+    let openwrt = crate::image::openwrt_switch(&root)?;
 
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
-    Ok(Prepared { image, hal, mdns, results, containers, reserve })
+    Ok(Prepared { image, openwrt, hal, mdns, results, containers, reserve })
 }
 
 /// How many containers may run at once on this host now, and once a reserve is given back,
