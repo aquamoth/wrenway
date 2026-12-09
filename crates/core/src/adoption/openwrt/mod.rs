@@ -595,6 +595,17 @@ impl Session for OpenWrtSession {
     fn pinned(&self) -> Option<String> {
         self.ubus.web.pinned()
     }
+
+    /// It isn't restarted: what was applied it puts back by itself, and the root password was set
+    /// back. One whose password couldn't be set back keeps it through a power cycle: only a factory
+    /// reset brings back its first boot.
+    fn way_back(&self, undone: bool) -> &'static str {
+        if undone {
+            "it goes back to its first-boot settings."
+        } else {
+            "factory reset it to bring back its first-boot settings."
+        }
+    }
 }
 
 #[cfg(test)]

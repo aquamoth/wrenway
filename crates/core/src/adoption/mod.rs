@@ -15,7 +15,8 @@
 //!   there; and only then saves. Every change applies to the switch's running configuration at once,
 //!   and a restart or a power cycle brings back the last saved one, so until the save the way back is
 //!   always there: on a failure the appliance stops, saves nothing, and restarts it where it still can
-//!   ([`Session::undo`]), or says to power-cycle it.
+//!   ([`Session::undo`]), or says what the owner does instead ([`Session::way_back`]): power-cycle
+//!   it, or factory reset an OpenWrt, whose root password holds through a restart.
 //! - **Credentials.** The admin password the appliance picks ([`admin_password`]) is kept in the
 //!   state ([`crate::state::AdoptedSwitch`]), as the RADIUS secret and the SNMP community are, never
 //!   logged, and kept across a rollback, a revert and a restore ([`kept_from`]).
@@ -225,8 +226,20 @@ pub trait Session: Send {
     async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure>;
 
     /// Restarts it, reached at `at` or where it was, so it goes back to its last saved settings;
-    /// `false` when it can't, and the owner must power-cycle it.
+    /// `false` when it can't, and the owner must bring them back by hand ([`Session::way_back`]).
     async fn undo(&mut self, at: Ipv4Addr) -> bool;
+
+    /// What became of it after a failed adoption, for the owner, as the end of a sentence after
+    /// "Nothing was saved on it: ": where [`Session::undo`] did its work (`undone`), and where it
+    /// couldn't, what the owner does instead. A switch whose changes hold only until a restart is
+    /// power-cycled.
+    fn way_back(&self, undone: bool) -> &'static str {
+        if undone {
+            "it was restarted, back at its factory settings."
+        } else {
+            "power-cycle it to bring back its factory settings."
+        }
+    }
 
     /// The fingerprint of the certificate the adoption pinned, where it reached the switch over
     /// HTTPS: kept with the adopted switch (#218).

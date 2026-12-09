@@ -443,8 +443,9 @@ export interface paths {
          *     password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
          *     management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
          *     only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
-         *     saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
-         *     either brings back its factory settings. Once adopted, the router keeps the admin password it gave
+         *     saved on the switch, which the router brings back to its factory settings where it can, and where
+         *     it can't, the error says what the owner does instead (a power cycle, or a factory reset for one
+         *     whose password holds through a restart). Once adopted, the router keeps the admin password it gave
          *     it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
          */
         post: operations["adopt"];

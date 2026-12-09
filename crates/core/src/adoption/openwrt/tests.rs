@@ -398,3 +398,24 @@ async fn no_uplink_is_told_when_the_burst_comes_in_on_none_of_its_ports() {
     bench.device.set_uplink(None);
     assert_eq!(bench.driver.read(&Reach::direct(AT), "").await.expect("read").uplink, None);
 }
+
+#[tokio::test]
+async fn one_whose_password_was_set_back_goes_back_by_itself_and_one_whose_wasnt_needs_a_factory_reset() {
+    let kept = bench().await;
+    kept.device.fail_at(Fault::Password);
+    let mut session = kept.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 3).await.expect_err("it keeps its old password");
+    assert!(session.undo(AT).await);
+    assert_eq!(session.way_back(true), "it goes back to its first-boot settings.");
+
+    // Out of reach, and it never put its changes back meanwhile: its password holds through a power
+    // cycle, so the owner resets it.
+    let mut out = bench().await;
+    out.driver.rollback = Duration::from_secs(1);
+    out.device.fail_at(Fault::Unreached);
+    let mut session = out.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 5).await.unwrap();
+    assert!(!session.undo(AT).await, "out of reach");
+    assert_eq!(out.device.password().as_deref(), Some(PASSWORD));
+    assert_eq!(session.way_back(false), "factory reset it to bring back its first-boot settings.");
+}

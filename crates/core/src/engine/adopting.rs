@@ -246,12 +246,10 @@ impl Engine {
                 tracing::warn!("adopting switch {id} failed at \"{}\": {why}", lowered(step.doing()));
                 // Nothing to undo before its first change.
                 let undone = !step.changes_the_switch() || session.undo(at).await;
-                let back = if !step.changes_the_switch() {
-                    "Nothing was changed on it."
-                } else if undone {
-                    "Nothing was saved on it: it was restarted, back at its factory settings."
+                let back = if step.changes_the_switch() {
+                    format!("Nothing was saved on it: {}", session.way_back(undone))
                 } else {
-                    "Nothing was saved on it: power-cycle it to bring back its factory settings."
+                    "Nothing was changed on it.".to_string()
                 };
                 Some(format!("{} failed: {why}. {back}", step.doing()))
             }
