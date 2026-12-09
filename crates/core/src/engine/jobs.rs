@@ -52,6 +52,8 @@ impl Jobs {
                 started_by: by,
                 started_at: at,
                 phase: None,
+                item: None,
+                step: None,
                 error: None,
             },
         };

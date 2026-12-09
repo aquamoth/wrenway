@@ -93,6 +93,7 @@ export class Testbed {
     private readonly sockets: Sockets,
     private readonly corePorts: Held,
     private readonly snmp: Held,
+    private readonly switchWeb: Held,
     readonly timeZone: string,
   ) {}
 
@@ -108,9 +109,14 @@ export class Testbed {
     return this.snmp.ports[0]
   }
 
+  /** The ports a GS1900 the simulator runs serves its web UI on (`gs1900`), HTTPS and HTTP, and the core reaches it on: held on 127.0.0.1 for the testbed's life, as the SNMP port. */
+  get switchWebPorts() {
+    return ['--switch-https-port', String(this.switchWeb.ports[0]), '--switch-http-port', String(this.switchWeb.ports[1])]
+  }
+
   static async create(out: string, transport: Transport = DEFAULT_TRANSPORT, timeZone = DEFAULT_TIME_ZONE) {
     fs.mkdirSync(out, { recursive: true })
-    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), timeZone)
+    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), await holdPorts(2), timeZone)
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -135,7 +141,7 @@ export class Testbed {
    */
   async startSimulator(options: string[] = []) {
     const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
-    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...options]
+    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...this.switchWebPorts, ...options]
     await this.sockets.held?.release()
     this.simulator = this.spawn('wrenway-sim', ['--socket', this.sockets.hal, '--control', this.sockets.control, ...run], log)
     await until('the simulator', this.sockets.controlAnswers)
@@ -353,6 +359,15 @@ export class Testbed {
   }
 
   /**
+   * A GS1900-10HP as it comes from the factory answers SNMP from `ipAddress` on the computer's loopback,
+   * with the hardware address `hardwareAddress`, and serves its web UI there (`wrenway-sim gs1900`):
+   * the core finds it, named GS1900, and offers to adopt it.
+   */
+  async gs1900(ipAddress: string, hardwareAddress: string) {
+    await this.sim('gs1900', ipAddress, hardwareAddress)
+  }
+
+  /**
    * The switch or access point named `name`, as the REST API lists it, once the core has heard it and
    * asked it what it is. Needs a session once the password is saved.
    */
@@ -361,6 +376,40 @@ export class Testbed {
     const named = async () => ((await this.get('/api/v1/infrastructure')).body as { items?: Item[] }).items?.find((i) => i.spec.name === name)
     await expect.poll(named, { message: `${name} is found` }).toBeTruthy()
     return (await named())!
+  }
+
+  /**
+   * The switch or access point with the id `id`, as the REST API lists it, is set up by hand as its
+   * steps say: it answers the router's SNMP community, read-only, and no longer `public` (#194,
+   * `wrenway-sim community`), and, unless `management` is false, its management is on the
+   * Infrastructure network's VLAN, as its last step says (#199, `wrenway-sim management`), once the
+   * router hears it there. Then its check passes, as long as no port of it differs from its steps.
+   * Until then it answers `public`, read-write, as many come, and its check fails. Needs a session
+   * once the password is saved.
+   */
+  async setUpByHand(id: string, { management = true }: { management?: boolean } = {}) {
+    type Item = {
+      status: { hardware_address?: string | null; hand_setup?: { snmp_community?: string | null; infrastructure_vlan?: number | null } | null }
+    }
+    const item = (await this.get(`/api/v1/infrastructure/${id}`)).body as Item
+    const community = item.status.hand_setup?.snmp_community
+    expect(community, 'the router picked its SNMP community').toBeTruthy()
+    await this.sim('community', item.status.hardware_address!, community!)
+    const vlan = item.status.hand_setup?.infrastructure_vlan
+    if (management && vlan != null) await this.moveManagement(id, vlan)
+  }
+
+  /**
+   * The switch or access point with the id `id` has its management moved onto `vlan` (none: back on the
+   * LAN untagged), as its last step says (#199, `wrenway-sim management`): this resolves once the
+   * router holds it there, by its `management_vlan` anomaly. Needs a session once the password is saved.
+   */
+  async moveManagement(id: string, vlan?: number) {
+    type Item = { status: { hardware_address?: string | null } }
+    const item = (await this.get(`/api/v1/infrastructure/${id}`)).body as Item
+    await this.sim('management', item.status.hardware_address!, ...(vlan == null ? [] : [String(vlan)]))
+    const untagged = async () => ((await this.get('/api/v1/anomalies')).body as { items: { id: string }[] }).items.some((a) => a.id === `management_vlan:${id}`)
+    await expect.poll(untagged, { message: `the router hears ${id}'s management ${vlan == null ? 'untagged' : `on VLAN ${vlan}`}` }).toBe(vlan == null)
   }
 
   /** The web UI's address for a browser on the device with this hardware address, from `wrenway-sim browse`. */
@@ -484,7 +533,7 @@ export class Testbed {
     await this.stopCore()
     this.simulator?.kill('SIGTERM')
     if (this.sockets.dir) fs.rmSync(this.sockets.dir, { recursive: true, force: true })
-    await Promise.all([this.sockets.held?.release(), this.corePorts.release(), this.snmp.release()])
+    await Promise.all([this.sockets.held?.release(), this.corePorts.release(), this.snmp.release(), this.switchWeb.release()])
   }
 
   /**
@@ -495,7 +544,7 @@ export class Testbed {
     const log = `core-${++this.coreStarts}.log`
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
     // The simulator's switches answer SNMP on a port of the testbed's own.
-    const snmp = ['--snmp-port', String(this.snmpPort)]
+    const snmp = ['--snmp-port', String(this.snmpPort), ...this.switchWebPorts]
     const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...snmp], log)
     core.once('exit', (code) => {
       if (code !== 4 || this.core !== core) return
@@ -578,12 +627,14 @@ export function networksArea(wan: number | null, activated = false) {
  * The DHCP area as the core hands it to the simulator: the ports it serves, and from Activate on
  * (`served` given) the devices it serves from each access group's subnet, by hardware address,
  * and how long its leases last: 2 minutes on the LAN subnet, 4 on a group subnet. Before Activate
- * it serves every device from the LAN subnet. The trusted switches and access points (`trusted`,
- * none unless given) it serves from the Infrastructure network's subnet, before Activate too.
+ * it serves every device from the LAN subnet. A device it lists in no group, a newcomer, it serves
+ * from Untrusted's subnet from Activate on (#206), from the LAN subnet before. The trusted switches
+ * and access points (`trusted`, none unless given) it serves from the Infrastructure network's
+ * subnet, before Activate too.
  */
 export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = []) {
   const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
-  return { ports, groups: [...groups, { id: 'infrastructure', devices: trusted }], lan_lease_seconds: 120, group_lease_seconds: 240 }
+  return { ports, groups: [...groups, { id: 'infrastructure', devices: trusted }], lan_lease_seconds: 120, group_lease_seconds: 240, newcomers: served ? 'untrusted' : null }
 }
 
 /**

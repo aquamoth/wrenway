@@ -9,7 +9,8 @@ use crate::{ClockReading, Time};
 /// observation reads `{"lease": {...}}`.) New kinds are new optional fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Observation {
-    // A device asked the appliance's DHCP server for an address and got this lease.
+    // A device asked the appliance's DHCP server for an address and got this lease, or the HAL
+    // reports again a lease the server holds (its `granted` tells which).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<Lease>,
     // What one port of the appliance sees upstream now: a lease from a DHCP server there (a
@@ -40,6 +41,14 @@ pub struct Observation {
     // accepting it. It is about its moment, so a core that starts observing later doesn't hear it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<RadiusRequest>,
+    // Tagged frames the box drops on its served ports, since the port they came in on doesn't carry
+    // their VLAN, as it is now: a new report replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped_vlans: Option<DroppedVlans>,
+    // Every neighbour the HAL hears LLDP from on the box's ports now, as it is now: a new report
+    // replaces the one before (#207).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lldp: Option<LldpNeighbours>,
 }
 
 impl Observation {
@@ -75,6 +84,14 @@ impl Observation {
         Observation { radius: Some(request), ..Observation::default() }
     }
 
+    pub fn dropped_vlans(dropped: DroppedVlans) -> Self {
+        Observation { dropped_vlans: Some(dropped), ..Observation::default() }
+    }
+
+    pub fn lldp(neighbours: LldpNeighbours) -> Self {
+        Observation { lldp: Some(neighbours), ..Observation::default() }
+    }
+
     /// Whether it is about its moment only (a clock reading, a drift, a RADIUS request), so that a
     /// core that starts observing later doesn't hear it. Every other kind tells what is so now, and a
     /// new observer hears it first.
@@ -108,8 +125,10 @@ pub struct Drift {
 /// never asks for one.
 ///
 /// While it is online, the report carries the IPv4 address it answered at, so the core can tell a
-/// device with a fixed address, which never asks for a lease, and read it over SNMP. Heard at
-/// another address while online, it is reported again, with that one.
+/// device with a fixed address, which never asks for a lease, and read it over SNMP; and the VLAN it
+/// answered on, if any, so the core can tell a switch whose management is on the Infrastructure
+/// network's VLAN from one still on the LAN untagged (#199). Heard at another address or on another
+/// VLAN while online, it is reported again, with that one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Presence {
     // The hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
@@ -120,17 +139,27 @@ pub struct Presence {
     // one; none when it is offline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip_address: Option<String>,
+    // The VLAN it answered on, by its ID, while it is online: a VLAN's device on the LAN side
+    // (`lan.99`), as a switch or an access point whose management is on the Infrastructure network's
+    // VLAN answers (#199). None on the LAN untagged (the bridge itself), and while it is offline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlan: Option<u16>,
 }
 
 impl Presence {
     /// `hardware_address` is on the network now, heard at `ip_address`.
     pub fn online(hardware_address: impl Into<String>, ip_address: Option<String>) -> Self {
-        Presence { hardware_address: hardware_address.into(), online: true, ip_address }
+        Presence { hardware_address: hardware_address.into(), online: true, ip_address, vlan: None }
+    }
+
+    /// The same, answering on `vlan` (none: on the LAN untagged).
+    pub fn on_vlan(self, vlan: Option<u16>) -> Self {
+        Presence { vlan, ..self }
     }
 
     /// `hardware_address` is no longer on the network.
     pub fn offline(hardware_address: impl Into<String>) -> Self {
-        Presence { hardware_address: hardware_address.into(), online: false, ip_address: None }
+        Presence { hardware_address: hardware_address.into(), online: false, ip_address: None, vlan: None }
     }
 }
 
@@ -181,7 +210,8 @@ pub struct UpstreamLease {
     pub reached_internet: Option<Time>,
 }
 
-/// A lease the appliance's DHCP server handed a device.
+/// A lease the appliance's DHCP server handed a device: granted to it just now, or one the server
+/// already held, reported again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Lease {
     // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
@@ -191,11 +221,27 @@ pub struct Lease {
     // The name the device gave for itself, if it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
+    // When the DHCP server granted it, by the HAL's clock, when the device just asked and got it: a
+    // new lease, or a renewal (its end moved later). Absent for a lease the server already held,
+    // reported again: to a core that starts observing, from the lease file the HAL reads, or as the
+    // server tells its leases again when it starts or reloads. Such a report says nothing of when
+    // the device last asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted: Option<Time>,
+    // Whether the device asked again for an address, rather than renewed the one it holds (#182),
+    // for a lease granted just now: it asked from scratch (a DHCPDISCOVER), or for the address it
+    // had without holding it (a DHCPREQUEST without `ciaddr`, as a client sends once its link comes
+    // back up). A device does that when it was plugged in again, maybe somewhere else; a renewal, a
+    // DHCPREQUEST with `ciaddr`, unicast or broadcast, comes every minute or two and says nothing of
+    // where the device is. Absent (false) for a renewal, and for a lease reported again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_again: bool,
 }
 
 /// What the HAL has heard on the box's ports since it started: every hardware address a frame came
 /// in from, but the box's own, each with the port a frame from it last came in on. A new report
-/// replaces the one before, and a core that starts observing hears the latest first.
+/// replaces the one before, and a core that starts observing hears the latest first; a core that
+/// connects asks it too ([`crate::Hal::heard_now`]), before it hands any area.
 ///
 /// The HAL listens on every port from its start, whatever the port's role (the WAN, a served port,
 /// one with another router on it), and hears a frame before anything else on the box sees it, so a
@@ -263,6 +309,129 @@ pub struct RadiusRequest {
     pub port_id: Option<String>,
     // When the HAL answered it, by its clock.
     pub seen: Time,
+}
+
+/// The tagged frames the box drops on its served ports, as it is now (#192): frames that came in on
+/// a port that doesn't carry their VLAN, which the box's bridge drops, so whatever sent them (a
+/// switch or an access point set up with VLANs before the box's port to it is a trunk, or tagging a
+/// VLAN that is none of the box's) is cut off and doesn't know it. The HAL hears them before
+/// anything on the box drops them, as it hears every frame ([`Heard`]).
+///
+/// The HAL sends a report whenever it changes: a port and VLAN heard dropping frames anew, one heard
+/// no more for a few minutes, or one whose port carries the VLAN now. A new report replaces the one
+/// before, and a core that starts observing hears the latest first. Nothing is dropped while the
+/// report is empty. The HAL decides nothing from it: what fixes it (trusting the switch, so its port
+/// is a trunk, or setting the switch as its steps say) is the core's to tell.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct DroppedVlans {
+    // Each port and VLAN the box drops tagged frames on now, by port, then VLAN.
+    pub dropped: Vec<DroppedVlan>,
+}
+
+/// One port and VLAN the box drops tagged frames on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct DroppedVlan {
+    // The port the frames came in on, by the number printed on the box: a served port.
+    pub port: u32,
+    // The VLAN they were tagged with, which the port doesn't carry.
+    pub vlan: u16,
+    // The hardware (MAC) address the last of them came from, lowercase and colon-separated:
+    // `02:00:00:00:00:01`.
+    pub hardware_address: String,
+}
+
+/// Every neighbour the HAL hears LLDP from on the box's ports, as it is now (#207). A switch tells
+/// what it is by LLDP every half minute or so, untagged, whatever VLAN its management is on and
+/// whether it has an address or not: one still set up for someone else's network, whose every other
+/// frame the box drops, is heard by it. The HAL hears it on the port before anything on the box
+/// drops it, as it hears every frame ([`Heard`]), and never from the box's own hardware addresses.
+///
+/// The HAL sends a report whenever it changes: a neighbour heard anew, one that tells something else
+/// now, and one that said nothing for as long as its last word said it stands (LLDP's time to live)
+/// or said it leaves. A new report replaces the one before, and a core that starts observing hears
+/// the latest first. The HAL decides nothing from it: what it is is the core's to tell.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct LldpNeighbours {
+    // Each neighbour heard, by port, then hardware address.
+    pub neighbours: Vec<LldpNeighbour>,
+}
+
+/// One neighbour the HAL hears LLDP from: what its latest word said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct LldpNeighbour {
+    // The port it is heard on, by the number printed on the box.
+    pub port: u32,
+    // The hardware (MAC) address its LLDP came from, lowercase and colon-separated:
+    // `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // Its chassis ID: a hardware address as above, when it gives one, an address as text, or its text
+    // as it gave it; as hex digits when that isn't text.
+    pub chassis_id: String,
+    // Its port the box is cabled to, as it names it (`10`, `gi10`, a hardware address), the same way.
+    pub port_id: String,
+    // Its name (System Name), when it gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_name: Option<String>,
+    // What it is (System Description): its make, model and firmware, often, when it gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_description: Option<String>,
+    // The address it is managed at, IPv4 dotted or IPv6, when it gives one: the first it gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management_address: Option<String>,
+    // What it does now (the enabled System Capabilities), when it tells: absent when its LLDP has no
+    // capabilities at all, which is not the same as empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<LldpCapability>>,
+    // Whether it says it is an endpoint by LLDP-MED (a phone, or another device at the network's
+    // edge), not network connectivity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub med_endpoint: bool,
+}
+
+/// One of LLDP's System Capabilities (IEEE 802.1AB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, zlink::introspect::CustomType)]
+#[serde(rename_all = "snake_case")]
+#[zlink(rename_all = "snake_case")]
+pub enum LldpCapability {
+    // Something else.
+    Other,
+    // A repeater (a hub).
+    Repeater,
+    // A MAC bridge: a switch.
+    Bridge,
+    // A WLAN access point.
+    AccessPoint,
+    // A router.
+    Router,
+    // A telephone.
+    Telephone,
+    // A DOCSIS cable device: a cable modem.
+    Docsis,
+    // A station only: a computer, or another end device.
+    Station,
+    // A customer VLAN component: a VLAN-aware switch.
+    CVlan,
+    // A service VLAN component.
+    SVlan,
+    // A two-port MAC relay.
+    TwoPortMacRelay,
+}
+
+impl LldpCapability {
+    /// Each capability by its bit in the TLV, the lowest first.
+    pub const BY_BIT: [LldpCapability; 11] = [
+        LldpCapability::Other,
+        LldpCapability::Repeater,
+        LldpCapability::Bridge,
+        LldpCapability::AccessPoint,
+        LldpCapability::Router,
+        LldpCapability::Telephone,
+        LldpCapability::Docsis,
+        LldpCapability::Station,
+        LldpCapability::CVlan,
+        LldpCapability::SVlan,
+        LldpCapability::TwoPortMacRelay,
+    ];
 }
 
 /// The live part of an observation stream, from a broadcast channel: each observation sent after

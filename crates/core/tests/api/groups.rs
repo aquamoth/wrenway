@@ -85,7 +85,7 @@ async fn visitors_and_untrusted_keep_their_names() {
 }
 
 #[tokio::test]
-async fn each_group_shows_its_own_subnet_a_192_168_x_0_24_apart_from_the_lan_and_every_other_groups() {
+async fn each_group_shows_its_own_subnet_a_192_168_x_0_24_homes_the_lan_and_apart_from_every_other_groups() {
     let core = TestCore::start().await;
 
     let (_, list) = core.get("/api/v1/groups").await;
@@ -99,7 +99,8 @@ async fn each_group_shows_its_own_subnet_a_192_168_x_0_24_apart_from_the_lan_and
         let octets: Vec<&str> = network.split('.').collect();
         assert_eq!((&octets[..2], octets[3], prefix), (&["192", "168"][..], "0", "24"), "{subnet}");
         let appliance = format!("{}.1", octets[..3].join("."));
-        assert_ne!(networks.lan_address, appliance, "{subnet} is the LAN's");
+        let home = list["items"][n]["id"] == "home";
+        assert_eq!(networks.lan_address == appliance, home, "{subnet}: only Home's is the LAN's (#203)");
         assert_eq!(handed[n], appliance, "the HAL has the appliance on its first address");
         assert!(!subnets[n + 1..].contains(subnet), "{subnet} twice");
     }
@@ -128,13 +129,17 @@ async fn a_subnet_that_clashes_and_vlan_1_or_another_groups_vlan_are_refused_wit
     let lan = format!("{}.0/24", lan_address.rsplit_once('.').unwrap().0);
 
     for (spec, code, message) in [
-        (json!({ "subnet": lan }), "subnet_taken", format!("{lan} overlaps the LAN subnet.")),
+        (json!({ "subnet": lan }), "subnet_taken", format!("{lan} overlaps the subnet of access group \"Home\".")),
         (
             json!({ "subnet": visitors }),
             "subnet_taken",
             format!("{visitors} overlaps the subnet of access group \"Visitors\"."),
         ),
-        (json!({ "subnet": "192.168.0.0/16" }), "subnet_taken", "192.168.0.0/16 overlaps the LAN subnet.".into()),
+        (
+            json!({ "subnet": "192.168.0.0/16" }),
+            "subnet_taken",
+            "192.168.0.0/16 overlaps the subnet of access group \"Home\".".into(),
+        ),
         (
             json!({ "subnet": "198.51.100.0/24" }),
             "invalid_subnet",
@@ -149,10 +154,38 @@ async fn a_subnet_that_clashes_and_vlan_1_or_another_groups_vlan_are_refused_wit
         (json!({ "vlan": 4095 }), "invalid_vlan", "A VLAN ID is a number from 2 to 4094.".into()),
         (json!({ "vlan": 20 }), "vlan_taken", "VLAN 20 is in use by access group \"Visitors\".".into()),
     ] {
-        let answer = core.patch("/api/v1/groups/home", json!({ "spec": spec })).await;
+        let answer = core.patch("/api/v1/groups/untrusted", json!({ "spec": spec })).await;
         assert_eq!(answer, (422, json!({ "code": code, "message": message })), "{spec}");
     }
-    assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["vlan"], json!(10), "nothing changed");
+    assert_eq!(core.get("/api/v1/groups/untrusted").await.1["spec"]["vlan"], json!(30), "nothing changed");
+}
+
+#[tokio::test]
+async fn homes_subnet_is_the_lan_subnet_which_follows_it_before_activate_and_stays_after() {
+    let core = TestCore::start().await;
+    let lan = |core: &TestCore| core.mock.networks().unwrap().lan_address;
+    let home = core.get("/api/v1/groups/home").await.1["spec"]["subnet"].as_str().unwrap().to_string();
+    assert_eq!(format!("{}.1", home.rsplit_once('.').unwrap().0), lan(&core), "the box's first network (#203)");
+
+    let (status, moved) = core.patch("/api/v1/groups/home", json!({ "spec": { "subnet": "10.20.30.0/24" } })).await;
+
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(lan(&core), "10.20.30.1", "before Activate the LAN subnet moves with Home's");
+}
+
+#[tokio::test]
+async fn from_activate_on_homes_new_subnet_leaves_the_lan_subnet_where_it_is() {
+    let core = TestCore::activated().await;
+    let lan_address = core.mock.networks().unwrap().lan_address;
+    let narrower = format!("{}.0/25", lan_address.rsplit_once('.').unwrap().0);
+
+    let answer = core.patch("/api/v1/groups/home", json!({ "spec": { "subnet": narrower } })).await;
+    let (status, _) = core.patch("/api/v1/groups/home", json!({ "spec": { "subnet": "10.20.31.0/24" } })).await;
+
+    let message = format!("{narrower} overlaps the LAN subnet.");
+    assert_eq!(answer, (422, json!({ "code": "subnet_taken", "message": message })));
+    assert_eq!(status, 200);
+    assert_eq!(core.mock.networks().unwrap().lan_address, lan_address, "the LAN subnet stays");
 }
 
 #[tokio::test]

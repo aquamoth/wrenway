@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use super::{ItemPort, Separation};
+use super::{ItemPort, Moment, Separation};
 use crate::state::{DeviceId, DeviceSpec};
 
 /// A device: a phone, computer, TV or other thing of the household's that uses the network.
@@ -51,6 +51,36 @@ pub struct DeviceStatus {
     /// few minutes; null on a cable, offline, or where the access point doesn't tell.
     #[schema(example = -62)]
     pub signal_dbm: Option<i32>,
+    /// While it holds an address from one of the appliance's subnets other than the one it is served
+    /// from now, and is online: it moved to another access group, Activate took it into its group's
+    /// subnet, or its group was given another subnet, and it hasn't asked for an address since (#197).
+    /// Its group's rules apply to it already; its address follows when it next asks. Observed, from
+    /// its latest lease (`ip_address`) and the subnet the appliance serves it from now; null once its
+    /// address is in that subnet, while it is offline, and for an address in none of the appliance's
+    /// subnets, which the appliance didn't hand out (one set by hand).
+    pub moving: Option<Moving>,
+}
+
+/// A device on its way to the subnet it is served from: what it waits for, and by when (#197).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Moving {
+    /// The subnet it is served from now, which its next address comes from: its access group's, or the
+    /// LAN subnet before Activate.
+    #[schema(example = "192.168.42.0/24")]
+    pub subnet: String,
+    /// The appliance's address in that subnet: where a page on the device reaches the router once the
+    /// device has its new address.
+    #[schema(example = "192.168.42.1")]
+    pub router_address: String,
+    /// A full lease of the subnet its address is from, with half a minute for asking again, after it
+    /// was handed over to the subnet it is served from, or after a renewal of its old address granted
+    /// since, whichever is later: the lease it holds ends by then at the latest, however long it has
+    /// held it, so it has its new address by then, whatever its DHCP client does with the refusal to
+    /// renew the old one.
+    pub by: Moment,
+    /// Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance
+    /// logs a warning. Its group's rules still apply to it, but its old address no longer answers.
+    pub overdue: bool,
 }
 
 impl Device {

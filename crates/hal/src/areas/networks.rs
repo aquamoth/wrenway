@@ -14,6 +14,13 @@ use serde::{Deserialize, Serialize};
 /// the appliance the same way whichever subnet its address is in, and traffic between two of them
 /// is routed through the appliance, as traffic to the internet is.
 ///
+/// **A group on the LAN subnet** (contract version 31, #203): one group's subnet may be the LAN subnet
+/// itself, its `address` the LAN address and its `prefix` the LAN's, as Home's is on a box set up
+/// since #203, whose first network is Home's. It is the LAN: the appliance holds that address once,
+/// and the DHCP server serves the group's devices from the LAN subnet ([`crate::Dhcp`]). Its group
+/// VLAN, when it has one, carries the LAN subnet too, as a group VLAN carries its group's subnet.
+/// Any other overlap is refused.
+///
 /// **Group VLANs.** Each group subnet also has a group VLAN ([`GroupNetwork::vlan`]). The LAN is
 /// untagged on VLAN 1 on every port the DHCP server serves; only the `trunks` carry the group VLANs
 /// too, every one of them, tagged: the ports the core found a switch or an access point it knows
@@ -36,8 +43,8 @@ pub struct Networks {
     // The LAN subnet's prefix length, such as 24: the subnet is lan_address with every bit past
     // these set to zero.
     pub lan_prefix: u8,
-    // Each access group's own subnet, on the same ports as the LAN subnet. Empty until the core
-    // has picked them.
+    // Each access group's own subnet, on the same ports as the LAN subnet; one may be the LAN
+    // subnet itself. Empty until the core has picked them.
     #[serde(default)]
     pub groups: Vec<GroupNetwork>,
     // The served ports that carry every group VLAN tagged, beside the LAN untagged, by the numbers

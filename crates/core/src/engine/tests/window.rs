@@ -159,9 +159,9 @@ pub(super) async fn a_change_pending_when_the_core_stops_is_reverted_when_it_sta
         let mock = MockHal::new();
         engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
         engine.save_password(PASSWORD, None, None).await.unwrap();
+        engine.activate(root_on_the_web()).await.unwrap();
         engine.observed(lease(TABLET, "tablet")).await.unwrap();
         let tablet = engine.devices().unwrap()[0].id.clone();
-        engine.activate(root_on_the_web()).await.unwrap();
         engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
         mock.set_time(utc("2030-01-07T12:00:00Z"));
         engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
@@ -241,9 +241,9 @@ pub(super) async fn changes_pending_together_when_the_core_stops_are_reverted_to
         let mock = MockHal::new();
         engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
         engine.save_password(PASSWORD, None, None).await.unwrap();
+        engine.activate(root_on_the_web()).await.unwrap();
         engine.observed(lease(TABLET, "tablet")).await.unwrap();
         let tablet = engine.devices().unwrap()[0].id.clone();
-        engine.activate(root_on_the_web()).await.unwrap();
         engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
         engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();

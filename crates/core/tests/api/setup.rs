@@ -140,8 +140,8 @@ async fn after_activate_the_hal_routes_a_device_as_its_access_group_says() {
     assert_eq!(reachability.black_hole, Vec::<String>::new());
     assert_eq!(reachability.default_group, "untrusted");
     assert!(reachability.groups.iter().all(|g| g.id != "setup"), "the setup group is gone, in the same hand-over");
-    let untrusted = reachability.groups.iter().find(|g| g.id == "untrusted").unwrap();
-    assert_eq!(untrusted.devices, ["02:00:00:00:00:01"]);
+    let home = reachability.groups.iter().find(|g| g.id == "home").unwrap();
+    assert_eq!(home.devices, ["02:00:00:00:00:01"], "in Home, where it was found during setup");
 }
 
 #[tokio::test]
@@ -264,7 +264,7 @@ async fn the_device_that_saves_the_password_drives_setup_and_alone_gets_internet
     let tablet = on_the_tablet.get(&format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap())).await.1;
     let laptop = on_the_tablet.get(&format!("/api/v1/devices/{}", laptop["id"].as_str().unwrap())).await.1;
     assert_eq!((&tablet["spec"]["group"], &tablet["spec"]["name"]), (&json!("home"), &json!("tablet")));
-    assert_eq!(laptop["spec"]["group"], "untrusted");
+    assert_eq!(laptop["spec"]["group"], "home", "found during setup, it is in Home too, without its access");
 }
 
 #[tokio::test]
@@ -311,7 +311,7 @@ async fn from_activate_on_nobody_drives_setup_and_the_device_that_did_stays_in_h
     assert_eq!(on_the_tablet.get("/api/v1/setup").await.1["status"]["driven_by"], json!(null));
     assert_eq!(
         routed(&core),
-        json!({ "groups": { "home": [TABLET], "visitors": [], "untrusted": [LAPTOP], "infrastructure": [] }, "black_hole": [] })
+        json!({ "groups": { "home": [TABLET, LAPTOP], "visitors": [], "untrusted": [], "infrastructure": [] }, "black_hole": [] })
     );
 }
 
@@ -360,7 +360,7 @@ async fn before_the_password_a_second_device_takes_over_without_signing_in_and_t
     let heard = live.next().await;
     assert_eq!(heard["items"][0]["status"]["driven_by"], laptop["id"]);
     assert_eq!(heard["items"][0]["status"]["driven_by_this_device"], false, "the tablet no longer drives");
-    assert_eq!(spec_of(&core.client, &tablet).await["group"], "untrusted");
+    assert_eq!(spec_of(&core.client, &tablet).await["group"], "home", "it keeps its group");
     assert_eq!(spec_of(&core.client, &laptop).await["group"], "home");
 }
 
@@ -399,7 +399,11 @@ async fn after_the_password_a_takeover_needs_it_and_the_first_device_loses_its_s
         routed(&core),
         json!({ "groups": { "home": [LAPTOP], "visitors": [], "untrusted": [], "infrastructure": [], "setup": [TABLET] }, "black_hole": [] })
     );
-    assert_eq!(spec_of(&core.client, &tablet).await["group"], "untrusted");
+    assert_eq!(
+        spec_of(&core.client, &tablet).await["group"],
+        "home",
+        "it keeps its group, without Home's access before Activate"
+    );
     let laptop = spec_of(&core.client, &laptop).await;
     assert_eq!((&laptop["group"], &laptop["name"]), (&json!("home"), &json!("Work laptop")), "everything saved stays");
     assert_eq!(core.get("/api/v1/setup").await.0, 200, "a session started on no device stays signed in");

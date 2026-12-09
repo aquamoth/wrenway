@@ -27,8 +27,8 @@ use crate::{
     resources::{AnomalySpecPatch, Difference, RevisionId, Wan, WanId},
     state::{
         AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId,
-        InfrastructureSpecPatch, ItemPort, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State,
-        WanSpecPatch, WifiSpec, WifiSpecPatch,
+        InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, ScheduleId, ScheduleSpec,
+        ScheduleSpecPatch, State, WanSpecPatch, WifiSpec, WifiSpecPatch,
     },
 };
 
@@ -89,12 +89,6 @@ pub enum Operation {
         id: InfrastructureId,
         spec: InfrastructureSpecPatch,
     },
-    /// Forget a switch or an access point, as `DELETE /infrastructure/{id}` does: everything set for it
-    /// goes, its links and anomalies with it; found or heard again, it is a new one, in Untrusted.
-    ForgetInfrastructure {
-        #[schema(value_type = String, example = "1")]
-        id: InfrastructureId,
-    },
     /// Change the household's Wi-Fi, as `PATCH /wifi` does.
     UpdateWifi { spec: WifiSpecPatch },
     /// Accept a limitation, which closes it, or take that back, as `PATCH /anomalies/{id}` does.
@@ -121,6 +115,9 @@ pub struct Context<'a> {
     pub checks: Option<&'a Checks>,
     /// What each switch and access point told of its wiring over SNMP lately.
     pub readings: Option<&'a Readings>,
+    /// When each device was handed over to the subnet it is served from, as the engine keeps it
+    /// ([`derive::HandedOver`]); `None`: none is known.
+    pub handed_over: Option<&'a derive::HandedOver>,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -183,6 +180,10 @@ impl Operation {
                     return Err(refusal);
                 }
                 let summary = spec.summary_since(&current.spec);
+                // Before Activate, Home's subnet is the LAN subnet, and takes it along (#203).
+                if spec.subnet != current.spec.subnet && group_addressing::moves_the_lan(state, id) {
+                    after.lan = spec.subnet;
+                }
                 after.groups.insert(id.clone(), spec);
                 summary
             }
@@ -246,18 +247,6 @@ impl Operation {
                 }
                 format!("Forgot device \"{name}\"")
             }
-            Operation::ForgetInfrastructure { id } => {
-                if let Some(refusal) = not_set_up_by_hand(id) {
-                    return Err(refusal);
-                }
-                let seen = known_infrastructure(state, context, id)?;
-                let spec = derive::infrastructure_spec(state, seen);
-                after.infrastructure.remove(id);
-                after.forgotten_infrastructure.insert(id.clone(), seen.generation);
-                // The anomalies accepted on it, or on its ports, go with it.
-                after.accepted_anomalies.retain(|key| key.on.item != *id);
-                format!("Forgot {} \"{}\"", spec.kind.word(), spec.name)
-            }
             Operation::UpdateInfrastructure { id, spec: patch } => {
                 if let Some(refusal) = not_set_up_by_hand(id) {
                     return Err(refusal);
@@ -280,7 +269,9 @@ impl Operation {
                     }
                 }
                 let summary = spec.summary_since(&current, &group_name(state, &GroupId::black_hole()));
-                after.infrastructure.insert(id.clone(), spec.intent());
+                // Untrusted by the owner, one reached by cable stays so: heard again, or after a restart (#208).
+                let untrusted = !spec.trusted && !seen.over_wifi;
+                after.infrastructure.insert(id.clone(), InfrastructureIntent { untrusted, ..spec.intent() });
                 // The first access point trusted, out of the Black hole, gives the appliance Wi-Fi to
                 // configure: it comes in with a suggestion, saved once, so every client shows the same.
                 if after.wifi.is_none() && !derive::wifi_access_points(&after, context.infrastructure).is_empty() {
@@ -350,14 +341,15 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
 /// Wi-Fi, the links, the anomalies.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
-    let Context { seen, ports, now, infrastructure, checks, readings } = *context;
+    let Context { seen, ports, now, infrastructure, checks, readings, handed_over } = *context;
+    let handed = handed_over.cloned().unwrap_or_default();
     let readings = readings.cloned().unwrap_or_default();
     let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings);
     let (wiring_before, wiring_after) = (wired(before), wired(after));
     // A device goes when it is forgotten, so each id in either is compared.
     let devices = come_and_go(
-        derive::devices(before, seen, online, &wiring_before),
-        derive::devices(after, seen, online, &wiring_after),
+        derive::devices(before, seen, online, &wiring_before, &handed, now),
+        derive::devices(after, seen, online, &wiring_after, &handed, now),
         |d| &d.id,
     );
     let groups = changed(derive::groups(before, now), derive::groups(after, now), |g| &g.id);
@@ -488,9 +480,7 @@ impl Operation {
             Operation::UpdateSchedule { id, .. }
             | Operation::DeleteSchedule { id }
             | Operation::OverrideBlock { id, .. } => Touched::Schedule(id.clone()),
-            Operation::UpdateInfrastructure { id, .. } | Operation::ForgetInfrastructure { id } => {
-                Touched::Infrastructure(id.clone())
-            }
+            Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
             Operation::UpdateWifi { .. } => Touched::Wifi,
             Operation::UpdateAnomaly { .. } => Touched::Anomalies,
         }
@@ -632,6 +622,8 @@ fn anomaly_said(state: &State, context: &Context, key: &AnomalyKey) -> String {
         AnomalyKind::SlowCable => format!("the cable on {on} runs slower than both its ends can"),
         AnomalyKind::VlanSettings => format!("{on} isn't set up as the steps say"),
         AnomalyKind::BlackHoleLink => format!("{on} still carries what is in the Black hole"),
+        AnomalyKind::DroppedVlan => format!("{on} sends tagged what the router drops"),
+        AnomalyKind::ManagementVlan => format!("the management of {on} isn't on the Infrastructure VLAN"),
     }
 }
 

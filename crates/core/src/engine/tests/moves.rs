@@ -4,7 +4,7 @@ use super::*;
 use crate::state::LanSubnet;
 
 /// Every port the HAL was asked to bounce, in order.
-fn bounced(mock: &MockHal) -> Vec<u32> {
+pub(super) fn bounced(mock: &MockHal) -> Vec<u32> {
     mock.calls().into_iter().filter_map(|c| if let Call::BouncePort(port) = c { Some(port) } else { None }).collect()
 }
 
@@ -43,7 +43,7 @@ pub(super) async fn activate_and_a_rename_bounce_nobody() {
     engine.activate(root_on_the_web()).await.unwrap();
     engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
 
-    assert_eq!(mock.dhcp(), Some(served_from(&[], &[], &["02:00:00:00:00:01"])));
+    assert_eq!(mock.dhcp(), Some(served_from(&["02:00:00:00:00:01"], &[], &[])), "in Home, where it was found");
     assert_eq!(bounced(&mock), Vec::<u32>::new());
 }
 
@@ -107,16 +107,16 @@ fn disconnected(mock: &MockHal) -> Vec<(String, String)> {
         .collect()
 }
 
-/// An activated engine with the hall switch (`192.0.2.21`) trusted, and the tablet in Untrusted
-/// behind it, both heard on port 3.
+/// An activated engine with the hall switch (`192.0.2.21`) trusted, and the tablet behind it, found
+/// after Activate, so in Untrusted, both heard on port 3.
 pub(super) async fn a_tablet_behind_a_reported_switch() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
     use super::infrastructure::{infrastructure_patch, with_a_switch};
     let (engine, mock, switch) = with_a_switch().await;
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
-    engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
-    engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.activate(root()).await.unwrap();
+    engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+    engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
     let tablet = engine.devices().unwrap().into_iter().find(|d| d.spec.name == "tablet").unwrap().id;
     (engine, mock, tablet)
 }

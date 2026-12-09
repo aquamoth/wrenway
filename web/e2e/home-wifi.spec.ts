@@ -12,13 +12,13 @@ type Wifi = { spec: { name: string; password: string } }
 const tile = (page: Page) => page.getByRole('main').getByRole('button', { name: 'Wi-Fi', exact: true })
 const sheet = (page: Page) => page.getByRole('dialog', { name: 'Wi-Fi' })
 
-/** An activated appliance with the attic access point trusted, which brings the Wi-Fi in, and a signed-in phone. */
+/** An activated appliance with the attic access point, trusted by cable from the moment it is found (#203), which brings the Wi-Fi in, and a signed-in phone. */
 async function withWifi(testbed: Testbed): Promise<Page> {
   await testbed.start()
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
   await testbed.activate()
   const ap = await testbed.found('attic-ap')
-  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${ap.id}`, { spec: { trusted: true } })).status).toBe(200)
+  await testbed.setUpByHand(ap.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${ap.id}/check`)).status).toBe(200)
   return testbed.phone({ signedIn: true })
 }
@@ -113,15 +113,16 @@ test('the owner renames the Wi-Fi and changes its password in place, confirmed i
   const code = sheet(page).getByRole('img', { name: 'QR code to join Attic Loft' })
   await expect(code.locator('path')).toHaveAttribute('d', qrCode(`WIFI:T:WPA;S:Attic Loft;P:${suggested};;`).path)
 
-  // Each change is a revision; rolling back to the one before them brings back the Wi-Fi as it was.
+  // Each change is a revision; rolling back to the one before them brings back the Wi-Fi as it was:
+  // brought in before Activate, as the access point was found.
   await page.keyboard.press('Escape')
   await page.getByRole('main').getByRole('button', { name: 'History' }).click()
   const history = page.getByRole('dialog', { name: 'History' })
   await expect(history.getByRole('listitem').nth(0)).toContainText('Changed the Wi-Fi password')
   await expect(history.getByRole('listitem').nth(1)).toContainText('Renamed the Wi-Fi to "Attic Loft"')
-  await expect(history.getByRole('listitem').nth(2)).toContainText('Revision 2 Trusted access point "attic-ap"')
+  await expect(history.getByRole('listitem').nth(2)).toContainText('Revision 1 Activated')
   await history.getByRole('listitem').nth(2).getByRole('button').click()
-  await page.getByRole('dialog', { name: 'Revision 2' }).getByRole('button', { name: 'Roll back to revision 2' }).click()
+  await page.getByRole('dialog', { name: 'Revision 1' }).getByRole('button', { name: 'Roll back to revision 1' }).click()
   await expect.poll(async () => ((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual(spec)
   await page.keyboard.press('Escape')
   await tile(page).click()

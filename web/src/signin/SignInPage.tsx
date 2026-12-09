@@ -21,6 +21,9 @@
 //
 // Both are gone again as soon as the recovery closes; a restore page already open stays, and the
 // router refuses it once the recovery is closed.
+//
+// A page that followed its device to the router's address in its new subnet, and whose sign-in
+// handed over was refused there (`moved`, #195, api/handoff.ts), says so in its one line of text.
 import { useState, type FormEvent } from 'react'
 import { signIn } from '../api/account'
 import { write } from '../api/write'
@@ -30,7 +33,7 @@ import { FactoryResetPage } from './FactoryResetPage'
 import { RestorePage } from './RestorePage'
 import { useRecoveryOpen } from './recovery'
 
-export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
+export function SignInPage({ onSignedIn, moved = false }: { onSignedIn: () => void; moved?: boolean }) {
   const [password, setPassword] = useState('')
   const [wrong, setWrong] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -64,7 +67,7 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
         <h1 className="mt-17 text-center text-3xl font-bold">Sign in</h1>
         <div className="mt-8 flex-1 pb-8">
           <AccountName />
-          <p className="mb-6 text-slate-600">Type the router's admin password.</p>
+          <p className="mb-6 text-slate-600">{moved ? "The router's address changed. Type the admin password to sign in again." : "Type the router's admin password."}</p>
           <PasswordField
             label="Admin password"
             value={password}

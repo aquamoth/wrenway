@@ -44,6 +44,31 @@ export interface paths {
         patch: operations["update_account"];
         trace?: never;
     };
+    "/api/v1/accounts/{id}/handoffs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hand a sign-in over: a one-time token for a page on this same device to sign in with
+         *     (`POST /accounts/{id}/sessions` with `handoff`) at another of the router's addresses, where this
+         *     session's cookie doesn't reach (#195). A page opened at the router's address in its device's
+         *     subnet asks for one while its device moves to another subnet, and takes it there in the address's
+         *     fragment, which no request carries. It is bound to this device, as the router tells it by its
+         *     address, works once, and lasts 10 minutes; a new one replaces the last. The router keeps only its
+         *     hash, in memory, so a restart of the core ends it.
+         */
+        post: operations["hand_off"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{id}/sessions": {
         parameters: {
             query?: never;
@@ -55,7 +80,9 @@ export interface paths {
         put?: never;
         /**
          * Sign in: a new session for this browser, whose cookie the answer sets. It is the one request
-         *     that needs no session once the admin password exists.
+         *     that needs no session once the admin password exists. With `handoff` instead of the password, a
+         *     page signs itself in at the router's address in its device's new subnet, which its session's
+         *     cookie doesn't reach, since a cookie belongs to the address it was set at (#195).
          */
         post: operations["sign_in"];
         delete?: never;
@@ -365,14 +392,7 @@ export interface paths {
         get: operations["get_infrastructure"];
         put?: never;
         post?: never;
-        /**
-         * Forget a switch or an access point that is gone for good: everything set for it goes (its name,
-         *     its access group, trust), with its links and the anomalies accepted on it, and it is listed
-         *     nowhere. It is a revision like any change, so a rollback to before it brings it back as it was.
-         *     Should it be heard or found again, it is a new one, in Untrusted: at once, when the appliance sees
-         *     it on the network now.
-         */
-        delete: operations["forget_infrastructure"];
+        delete?: never;
         options?: never;
         head?: never;
         /**
@@ -381,6 +401,57 @@ export interface paths {
          *     makes it Reported. It applies at once, and every live subscriber hears it as it is now.
          */
         patch: operations["update_infrastructure"];
+        trace?: never;
+    };
+    "/api/v1/infrastructure/{id}/admin-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The admin password the router gave a switch it adopted (#205), which it keeps so the owner can
+         *     still sign in to the switch's own settings page. It is in no status, so on no page until the
+         *     owner asks to see or copy it; never cached.
+         */
+        get: operations["admin_password"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/infrastructure/{id}/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only
+         *     for a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory
+         *     settings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and
+         *     `status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`
+         *     topic), step by step (`status.step`), each read back before the next: the router's port toward
+         *     it carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin
+         *     password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
+         *     management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
+         *     only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
+         *     saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
+         *     either brings back its factory settings. Once adopted, the router keeps the admin password it gave
+         *     it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
+         */
+        post: operations["adopt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/infrastructure/{id}/check": {
@@ -393,13 +464,16 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
-         *     community `public`) at its address (where it was last heard, or its latest lease since), and it
-         *     passes when it answers as the same switch or access point. It takes a second or two at most, so
-         *     it answers when it is done, with the item and how the check went in `status.check`; live
-         *     subscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,
-         *     and then the check confirms it. Every switch and access point is read again at once
-         *     too, so the wiring follows what changed on it.
+         * Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c) at its
+         *     address (where it was last heard, or its latest lease since) with the router's own community
+         *     (`status.hand_setup.snmp_community`) and with `public`, and it passes when it answers the
+         *     router's community as the same switch or access point, no longer answers `public`, and the
+         *     router's community can't change its settings (the appliance sets `sysLocation` to the value it
+         *     has, which a read-only community must refuse). It takes a second or two at most, so it answers
+         *     when it is done, with the item and how the check went in `status.check`, and why it failed in
+         *     `status.check_failure`; live subscribers hear it too. Only a trusted one is checked: trust comes
+         *     first, then the hand setup, and then the check confirms it. Every switch and access point is
+         *     read again at once too, so the wiring follows what changed on it.
          */
         post: operations["check"];
         delete?: never;
@@ -1023,6 +1097,43 @@ export interface components {
         AccountUpdate: {
             spec: components["schemas"]["AccountSpecPatch"];
         };
+        /** @description The admin password the router gave a switch it adopted. */
+        AdminPassword: {
+            /** @description Its admin user's password, as `admin`, for its own settings page. */
+            admin_password: string;
+        };
+        /**
+         * @description Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than
+         *     the owner by hand, by the same steps, each read back, and saves only once the switch answers
+         *     through the router on the Infrastructure VLAN.
+         */
+        Adoption: {
+            /**
+             * @description Its firmware, as it tells it over SNMP, where it does.
+             * @example V2.90(AAZI.3)
+             */
+            firmware?: string | null;
+            /** @description The adoption under way, or the last one since the appliance started, by its job's id. */
+            job?: string | null;
+            state: components["schemas"]["AdoptionState"];
+            /**
+             * @description Why it isn't offered, or why the last adoption failed and what to do, for people; null while
+             *     it is offered, under way or adopted.
+             * @example It isn't at its factory settings: it has another SNMP community.
+             */
+            why?: string | null;
+        };
+        /**
+         * @description Where a switch stands with adoption.
+         * @enum {string}
+         */
+        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "untested_firmware";
+        /**
+         * @description How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back
+         *     before the next, and nothing is saved on the switch before the last.
+         * @enum {string}
+         */
+        AdoptionStep: "way_up" | "vlans" | "ports" | "password" | "snmp" | "management" | "reached" | "save";
         /**
          * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
          *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
@@ -1048,7 +1159,7 @@ export interface components {
          *     it keeps ([`AnomalyKind::keep`]), or a fault, which can't be accepted and clears itself once fixed.
          * @enum {string}
          */
-        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link";
+        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link" | "dropped_vlan" | "management_vlan";
         /** @description Every anomaly the appliance worked out. */
         AnomalyList: {
             items: components["schemas"]["Anomaly"][];
@@ -1169,6 +1280,30 @@ export interface components {
          * @enum {string}
          */
         Check: "unchecked" | "passed" | "failed";
+        /** @description Why the latest check of a switch or an access point failed (#194, #199). */
+        CheckFailure: {
+            /** @description For `ports`, the ports whose VLAN settings aren't as its steps say, in order; empty otherwise. */
+            ports: number[];
+            reason: components["schemas"]["CheckReason"];
+            /**
+             * Format: int32
+             * @description For `management_vlan`, the Infrastructure network's VLAN its management is to be on; null
+             *     otherwise.
+             * @example 99
+             */
+            vlan?: number | null;
+            /**
+             * @description Why, and what to do, for people.
+             * @example It still answers the SNMP community public. Turn public off.
+             */
+            why: string;
+        };
+        /**
+         * @description What failed a check of a switch or an access point, the first that did: what SNMP answers first,
+         *     then its ports, then its management.
+         * @enum {string}
+         */
+        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan";
         /** @description What a client sends on the socket. */
         ClientMessage: {
             topic: components["schemas"]["Topic"];
@@ -1610,6 +1745,7 @@ export interface components {
              *     appliance's ports, the speed that port runs at.
              */
             link_speed_mbps?: number | null;
+            moving?: components["schemas"]["Moving"] | null;
             /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
              *     reach its hardware, since then it sees nothing.
@@ -1852,6 +1988,14 @@ export interface components {
              */
             mab: number[];
             /**
+             * @description Whether its model can do MAC authentication (MAB), as far as the appliance knows from its
+             *     model (#193): `unsupported` for a model known to lack it, which needs no MAB, RADIUS or RADIUS
+             *     Disconnect step (`mab` is empty, and its ports but the trunks are `untagged`), so its devices
+             *     keep their group subnets but get no group VLAN of their own there; `unknown` for any other,
+             *     whose MAB steps apply only if it can do it.
+             */
+            mac_authentication: components["schemas"]["MacAuthentication"];
+            /**
              * Format: int32
              * @description The port the RADIUS server answers on (UDP).
              * @example 1812
@@ -1868,6 +2012,12 @@ export interface components {
              * @example 192.168.61.1
              */
             radius_server?: string | null;
+            /**
+             * @description The SNMP community it is to answer, read-only, with SNMP v2c, in place of `public` (#194): the
+             *     router's own, which it reads every switch and access point it trusts with. Null until the
+             *     appliance has picked it.
+             */
+            snmp_community?: string | null;
             /** @description The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged. */
             trunks: number[];
             /** @description The ports left on the LAN untagged, with no MAC authentication: an inferred switch is behind. */
@@ -1877,6 +2027,17 @@ export interface components {
              *     network's (`infrastructure_vlan`).
              */
             vlans: number[];
+        };
+        /** @description A sign-in handed over: the token, which works once, from this device, until it runs out. */
+        Handoff: {
+            /**
+             * Format: int64
+             * @description How many seconds it lasts from now: 600.
+             * @example 600
+             */
+            lasts_seconds: number;
+            /** @example 6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d */
+            token: string;
         };
         /**
          * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
@@ -1932,11 +2093,15 @@ export interface components {
             /**
              * @description Whether a switch or an access point is trusted, and so Reported: the household's, so the
              *     appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
-             *     Infrastructure network, with an address in its subnet. It is trusted first, then set up by
-             *     hand, then checked. The appliance shows it and reports what it can read from it, but never
-             *     configures it. One nobody trusted yet is read too, but only to place it. Trust goes
-             *     outward from the appliance, one hop at a time: one behind a switch or an access point nobody
-             *     trusted yet can't be trusted until that one is. Null for the appliance and an inferred switch.
+             *     Infrastructure network, with an address in its subnet. One reached by cable is trusted from the
+             *     moment it is found (#203), until the owner untrusts it (`false`), which stays until the owner
+             *     trusts it again, heard again or after a restart (#208). One reached over Wi-Fi
+             *     (`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,
+             *     then set up by hand, then checked. The appliance shows it and reports what it can read from
+             *     it, but never configures it. One nobody trusted yet is read too, but only to place it. Trust
+             *     goes outward from the appliance, one hop at a time: one behind a switch or an access point
+             *     nobody trusted yet can't be trusted until that one is. Null for the appliance and an inferred
+             *     switch.
              */
             trusted?: boolean | null;
         };
@@ -1956,19 +2121,21 @@ export interface components {
              * @description `true` trusts it, which makes it Reported: it is the household's, so the appliance reads it
              *     over SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no
              *     check first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand
-             *     setup. `false` stops trusting it.
+             *     setup. `false` untrusts it, a risky change from Activate on, since the port it is on loses its
+             *     trunk: one reached by cable too, which then stays untrusted until it is trusted again (#208).
              */
             trusted?: boolean | null;
         };
         /** @description What the appliance observes about an item of infrastructure. Only the appliance writes it. */
         InfrastructureStatus: {
             /**
-             * @description Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting
-             *     needs an adoption plugin, which comes later, so every switch and access point is set up by
-             *     hand.
+             * @description Whether the appliance can adopt it now, and so set it up itself (`POST
+             *     /infrastructure/{id}/adopt`): `adoption.state` is `offered`.
              */
             adoptable: boolean;
+            adoption?: components["schemas"]["Adoption"] | null;
             check?: components["schemas"]["Check"] | null;
+            check_failure?: components["schemas"]["CheckFailure"] | null;
             /**
              * Format: date-time
              * @description When a switch or an access point was first found.
@@ -2003,6 +2170,15 @@ export interface components {
              *     is connected, since then the appliance sees nothing.
              */
             online: boolean;
+            /**
+             * @description Whether the appliance ever reached a switch or an access point over an access point's Wi-Fi
+             *     (#203): it is an extender, or behind one. Only such a one waits for the owner's trust; one
+             *     reached by cable is trusted from the moment it is found. Whether one is reached by cable isn't
+             *     known as it is found, so this is false until an access point lists it, or one on its way up,
+             *     among its Wi-Fi clients, and stays true from then on. False for the appliance and an inferred
+             *     switch.
+             */
+            over_wifi: boolean;
             /**
              * @description Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
              *     names (none while no HAL is connected); a switch's or an access point's, reported or not
@@ -2108,7 +2284,7 @@ export interface components {
          * @description What a job does.
          * @enum {string}
          */
-        JobKind: "install";
+        JobKind: "install" | "adopt";
         /** @description Jobs, oldest first. */
         JobList: {
             items: components["schemas"]["Job"][];
@@ -2118,6 +2294,8 @@ export interface components {
         JobStatus: {
             /** @description Why it failed, when it did. */
             error?: string | null;
+            /** @description The switch or access point an adoption adopts, by id: null for any other job. */
+            item?: string | null;
             /** @description What it does. */
             kind: components["schemas"]["JobKind"];
             phase?: components["schemas"]["InstallPhase"] | null;
@@ -2131,6 +2309,7 @@ export interface components {
             started_by?: components["schemas"]["Author"] | null;
             /** @description Whether it runs, is done, or failed. */
             state: components["schemas"]["JobState"];
+            step?: components["schemas"]["AdoptionStep"] | null;
         };
         /**
          * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
@@ -2188,6 +2367,13 @@ export interface components {
             speed_mbps?: number | null;
         };
         /**
+         * @description Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
+         *     appliance knows. No standard MIB tells it, so it comes from a short list of known models
+         *     ([`crate::profiles`]).
+         * @enum {string}
+         */
+        MacAuthentication: "unknown" | "unsupported";
+        /**
          * Format: date-time
          * @description A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone
          *     at that moment, such as `2030-01-07T21:00:00-05:00`. Its date and time of day are the ones on
@@ -2195,6 +2381,34 @@ export interface components {
          * @example 2030-01-07T21:00:00-05:00
          */
         Moment: string;
+        /** @description A device on its way to the subnet it is served from: what it waits for, and by when (#197). */
+        Moving: {
+            /**
+             * @description A full lease of the subnet its address is from, with half a minute for asking again, after it
+             *     was handed over to the subnet it is served from, or after a renewal of its old address granted
+             *     since, whichever is later: the lease it holds ends by then at the latest, however long it has
+             *     held it, so it has its new address by then, whatever its DHCP client does with the refusal to
+             *     renew the old one.
+             */
+            by: components["schemas"]["Moment"];
+            /**
+             * @description Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance
+             *     logs a warning. Its group's rules still apply to it, but its old address no longer answers.
+             */
+            overdue: boolean;
+            /**
+             * @description The appliance's address in that subnet: where a page on the device reaches the router once the
+             *     device has its new address.
+             * @example 192.168.42.1
+             */
+            router_address: string;
+            /**
+             * @description The subnet it is served from now, which its next address comes from: its access group's, or the
+             *     LAN subnet before Activate.
+             * @example 192.168.42.0/24
+             */
+            subnet: string;
+        };
         /** @description The root account to create, with its password. */
         NewAccount: {
             spec: components["schemas"]["NewAccountSpec"];
@@ -2292,11 +2506,6 @@ export interface components {
             op: "update_infrastructure";
             spec: components["schemas"]["InfrastructureSpecPatch"];
         } | {
-            /** @example 1 */
-            id: string;
-            /** @enum {string} */
-            op: "forget_infrastructure";
-        } | {
             /** @enum {string} */
             op: "update_wifi";
             spec: components["schemas"]["WifiSpecPatch"];
@@ -2379,8 +2588,9 @@ export interface components {
              * @description Why it is risky, one warning per reason: it may cut the caller's own management access
              *     (`cuts_your_management_access`), it moves the caller's own device to another access group
              *     (`moves_your_device`), it changes the WAN (`wan`), it changes an access group's management
-             *     access (`management_access`) or the VLAN ID of one with it (`group_vlan`), or it moves a switch or
-             *     an access point into the Black hole (`black_hole_infrastructure`). Empty when it is not risky.
+             *     access (`management_access`) or the VLAN ID of one with it (`group_vlan`), it moves a switch or
+             *     an access point into the Black hole (`black_hole_infrastructure`), or it untrusts one
+             *     (`untrust_infrastructure`). Empty when it is not risky.
              */
             warnings: components["schemas"]["Warning"][];
         };
@@ -2719,10 +2929,18 @@ export interface components {
         SetupUpdate: {
             spec: components["schemas"]["SetupSpecPatch"];
         };
-        /** @description The password to sign in with. */
+        /**
+         * @description How to sign in: the admin password, or a sign-in handed over from the router's old address
+         *     (`handoff`, #195): exactly one of them.
+         */
         SignIn: {
+            /**
+             * @description The token `POST /accounts/{id}/handoffs` gave a page on this same device, at the router's
+             *     address in the device's old subnet: it works once, from this device, within 10 minutes.
+             */
+            handoff?: string | null;
             /** @example otter-maple-canyon-ember-417 */
-            password: string;
+            password?: string | null;
         };
         /**
          * @description A step of the first-boot wizard. The variants are in the wizard's order, and the order
@@ -3036,6 +3254,47 @@ export interface operations {
             };
         };
     };
+    hand_off: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The account's id: `root` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The sign-in to hand over */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Handoff"];
+                };
+            };
+            /** @description This session's account isn't that one */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router can't tell which device this is (`unknown_device`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     sign_in: {
         parameters: {
             query?: never;
@@ -3059,7 +3318,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Incorrect admin password (`wrong_password`) */
+            /** @description Incorrect admin password (`wrong_password`), or a sign-in handed over that can't be used (`handoff_refused`): used already, run out, or handed to another device */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3070,6 +3329,15 @@ export interface operations {
             };
             /** @description There is no such account, such as before the admin password is saved */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Neither the password nor a handoff, or both (`password_or_handoff`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3735,44 +4003,6 @@ export interface operations {
             };
         };
     };
-    forget_infrastructure: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description The switch's or access point's id */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Forgotten */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-            /** @description It isn't set up by hand: the appliance itself, or an inferred switch (`not_set_up_by_hand`) */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-        };
-    };
     update_infrastructure: {
         parameters: {
             query?: never;
@@ -3806,7 +4036,88 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time */
+            /** @description The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    admin_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Its admin password */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPassword"];
+                };
+            };
+            /** @description No such switch, or it wasn't adopted (`not_adopted`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    adopt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The adoption, running */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description An adoption runs already (`adopting`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't offered for adoption, with why (`not_adoptable`), or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

@@ -8,7 +8,8 @@
 # (fonts-inter), as the screen's mockup has it.
 #
 # The characters are one PNG each, as wide as the character's advance: the theme puts the address
-# together from them, "or http://" and then a digit or a dot at a time, centred under the pill.
+# together from them, "or router.local or http://" and then a digit or a dot at a time, centred
+# under the pill.
 # White at 75%, 32.64 pixels, for a 1920 by 1080 screen, as the SVGs are.
 set -eu
 
@@ -28,7 +29,7 @@ podman run --rm -v "$repo:/repo" -w /repo docker.io/library/debian:trixie sh -eu
         pango-view -q --font="Inter 32.64px" --margin=0 --hinting=none --antialias=gray \
             --background=transparent --foreground="#ffffffbf" -o "$theme/$1.png" -t "$2"
     }
-    text address-prefix "or http://"
+    text address-prefix "or router.local or http://"
     for c in 0 1 2 3 4 5 6 7 8 9; do
         text "address-$c" "$c"
     done

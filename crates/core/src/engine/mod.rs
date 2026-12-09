@@ -61,6 +61,7 @@
 //! is told in the time zone in the store, saved with the admin password, and UTC until then.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     net::IpAddr,
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -72,6 +73,7 @@ use tokio::sync::broadcast;
 use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observation, RadiusRequest};
 
 mod accounts;
+mod adopting;
 mod changesets;
 mod hal;
 mod heard;
@@ -86,6 +88,7 @@ mod tests;
 mod window;
 mod write;
 
+pub use accounts::HANDOFF_LASTS;
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
 pub(crate) use window::not_pending;
@@ -93,7 +96,9 @@ pub(crate) use window::not_pending;
 use {accounts::*, jobs::*, window::*, write::*};
 
 use crate::{
+    adoption::{self, Adoptions},
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
+    community,
     configuration::{self, Origin},
     credentials,
     derive::{self, Desired},
@@ -112,7 +117,7 @@ use crate::{
     revert_notice,
     rules::{self, Verdict},
     snapshot::{self, Snapshot},
-    snmp::{Found, SnmpReader},
+    snmp::{self, Found, SnmpReader},
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
@@ -187,6 +192,11 @@ pub struct Engine {
     /// connects or goes away, so a device is online, and a switch or an access point reachable, only
     /// while a HAL says so.
     online: Mutex<Online>,
+    /// When each device that holds an address from another subnet than the one it is served from
+    /// was handed over there, or last renewed its old address since (#200, [`derive::HandedOver`]),
+    /// which says by when it is due to have followed. In memory only, as why it moved is: noted at
+    /// each hand-over ([`hand_over`]) and at each lease ([`Engine::note_lease`]).
+    handed_over: Mutex<derive::HandedOver>,
     /// The last reading of the HAL's clock, in the appliance's time zone; `None` until a HAL has
     /// connected since the core started, since then nobody can tell the time. It is read when a HAL
     /// connects, when a schedule changes, and whenever the HAL sends a reading (its alarm, a jump).
@@ -213,6 +223,9 @@ pub struct Engine {
     /// The latest reading over SNMP of each switch and access point found, since the core started:
     /// live state, in memory only (see [`Readings`]).
     readings: Mutex<Readings>,
+    /// Which community each switch and access point last answered its reading with, or that it
+    /// answered none, since the core started, so that a change is logged once ([`Engine::read_infrastructure`], #194).
+    answered: Mutex<std::collections::BTreeMap<InfrastructureId, Option<crate::snmp::Community>>>,
     /// Told when the switches and access points may have changed, so they are read again at
     /// once ([`Engine::keep_reading`]).
     read_soon: tokio::sync::Notify,
@@ -240,6 +253,15 @@ pub struct Engine {
     /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
     /// read from there once the core names its files.
     revert_notice: Mutex<Option<RevertNotice>>,
+    /// The sign-in each device may hand to a page of its own at the router's address in its new
+    /// subnet, in memory only, at most one per device (#195, [`Engine::hand_off`]).
+    handoffs: Mutex<BTreeMap<DeviceId, accounts::Handoff>>,
+    /// What the engine read and did for adoption since it started (#205): live state, in memory only
+    /// (see [`Adoptions`]).
+    adoptions: Mutex<Adoptions>,
+    /// The adoption drivers, once the core named them ([`Engine::adopts_with`]); an engine with none
+    /// adopts nothing.
+    drivers: std::sync::OnceLock<Arc<dyn adoption::Drivers>>,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -261,6 +283,17 @@ struct HalConnection {
     /// left open when the core stopped reverted before it is handed anything (see
     /// [`Engine::connected`]).
     connected_since_start: bool,
+    /// Where each device was served from at the last hand-over, and whether the appliance was
+    /// activated then: the next compares with it to log each device served from another subnet, and
+    /// why (#196), and to note when it was handed over (#200). `None` before the first hand-over
+    /// since the core started.
+    placed: Option<(BTreeMap<DeviceId, log::Placed>, bool)>,
+    /// Why each device is served from another subnet than its address is in, as the hand-over that
+    /// changed it logged: the line of its new address repeats it, once it has one. In memory only.
+    why_moved: BTreeMap<DeviceId, String>,
+    /// Where the HAL that went away last heard each hardware address, which the next one connects
+    /// with ([`Ports::heard_before`]). In memory only.
+    heard_before: Vec<wrenway_hal::HeardAddress>,
 }
 
 impl Engine {
@@ -284,9 +317,13 @@ impl Engine {
                 hal: None,
                 handed: None,
                 connected_since_start: false,
+                placed: None,
+                why_moved: BTreeMap::new(),
+                heard_before: Vec::new(),
             }),
             ports: Mutex::new(None),
             online: Mutex::new(Online::new()),
+            handed_over: Mutex::new(derive::HandedOver::new()),
             clock: Mutex::new(None),
             live: broadcast::channel(256).0,
             hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
@@ -294,6 +331,7 @@ impl Engine {
             jobs: Mutex::new(Jobs::default()),
             checks: Mutex::new(Checks::new()),
             readings: Mutex::new(Readings::new()),
+            answered: Mutex::new(std::collections::BTreeMap::new()),
             read_soon: tokio::sync::Notify::new(),
             read_shortly: tokio::sync::Notify::new(),
             files: std::sync::OnceLock::new(),
@@ -304,6 +342,9 @@ impl Engine {
             runs_live: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),
             revert_notice: Mutex::new(None),
+            handoffs: Mutex::new(BTreeMap::new()),
+            adoptions: Mutex::new(Adoptions::default()),
+            drivers: std::sync::OnceLock::new(),
         })
     }
 
@@ -333,11 +374,16 @@ impl Engine {
 
     /// What the HAL is handed now: every area's desired state, and where each device is, which says
     /// what follows a move. The link to each switch or access point in the Black hole is kept first
-    /// ([`Engine::hold_black_holed`]), so the wiring keeps it from then on.
-    fn handing(&self) -> Result<Handing, Error> {
+    /// ([`Engine::hold_black_holed`]), so the wiring keeps it from then on; and each switch or access
+    /// point the wiring now reaches over Wi-Fi is kept as such before that ([`Engine::note_over_wifi`]),
+    /// so it waits for the owner's trust in what the HAL is handed.
+    fn handing(&self) -> Result<Handing<'_>, Error> {
+        self.note_over_wifi()?;
         self.hold_black_holed()?;
-        // Copied before the store is locked: the readings' lock is never held with another.
+        // Copied before the store is locked: the readings' lock is never held with another, nor is
+        // when each device was handed over.
         let readings = self.readings().clone();
+        let handed = self.handed_over().clone();
         let store = self.store();
         let ports = self.ports().clone();
         let deadline = store.window()?.map(|w| w.deadline);
@@ -351,10 +397,13 @@ impl Engine {
             self.now().as_ref(),
             self.since_boot(),
             deadline,
+            &handed,
         );
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
         let radius = derive::doing_radius(&state, &infrastructure);
-        Ok(Handing { desired, devices, wiring, radius })
+        let placed = (log::placed(&state, &devices), state.activated);
+        let holding = log::holding(&state, &devices);
+        Ok(Handing { desired, devices, wiring, radius, placed, holding, handed_over: &self.handed_over })
     }
 
     /// Asks the HAL's clock for the time, when a HAL is connected, and tells it in the appliance's
@@ -426,6 +475,10 @@ impl Engine {
         self.online.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn handed_over(&self) -> MutexGuard<'_, derive::HandedOver> {
+        lock(&self.handed_over)
+    }
+
     fn ports(&self) -> MutexGuard<'_, Option<Ports>> {
         // Every change to it is one whole call, so a poisoned lock is still safe to use.
         self.ports.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -467,7 +520,21 @@ impl Engine {
         let ports = self.ports().clone();
         let (checks, online) = self.checks_and_online();
         let readings = self.readings().clone();
-        Ok(Shown::of(state, &seen, &infrastructure, ports.as_ref(), &checks, &online, &readings))
+        let handed = self.handed_over().clone();
+        let now = self.now();
+        let adoptions = self.adoptions().clone();
+        Ok(Shown::of(
+            state,
+            &seen,
+            &infrastructure,
+            ports.as_ref(),
+            &checks,
+            &online,
+            &readings,
+            &handed,
+            now.as_ref(),
+            &adoptions,
+        ))
     }
 
     /// Everything clients see of what the appliance observes, as it is now.
@@ -489,6 +556,7 @@ struct Shown {
 }
 
 impl Shown {
+    #[allow(clippy::too_many_arguments)]
     fn of(
         state: &state::State,
         seen: &[SeenDevice],
@@ -497,11 +565,23 @@ impl Shown {
         checks: &Checks,
         online: &Online,
         readings: &Readings,
+        handed: &derive::HandedOver,
+        now: Option<&Zoned>,
+        adoptions: &Adoptions,
     ) -> Shown {
         let wiring = derive::wiring(state, seen, infrastructure, ports, readings);
+        // A switch heard on a box port by its LLDP or its tagged frames is on the network, though it
+        // may answer at no address (#207).
+        let mut reachable = online.clone();
+        reachable.extend(ports.map(Ports::heard_on_ports).unwrap_or_default());
+        let mut items = derive::infrastructure(state, infrastructure, checks, &reachable, &wiring, ports.is_some());
+        let tagged: std::collections::BTreeSet<String> = ports
+            .map(|p| p.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        adoption::annotate(&mut items, state, adoptions, &tagged);
         Shown {
-            devices: derive::devices(state, seen, online, &wiring),
-            infrastructure: derive::infrastructure(state, infrastructure, checks, online, &wiring, ports.is_some()),
+            devices: derive::devices(state, seen, online, &wiring, handed, now),
+            infrastructure: items,
             links: derive::links(&wiring),
             anomalies: derive::anomalies(&derive::plan(state, infrastructure, &wiring)),
         }
@@ -512,6 +592,7 @@ impl Shown {
     /// it; and every link when any isn't as it was, as every anomaly.
     fn changes(&self, now: Shown) -> Vec<Changed> {
         log::wiring(self, &now);
+        log::overdue(self, &now);
         let mut changed = Vec::new();
         if self.devices.iter().any(|d| !now.devices.iter().any(|n| n.id == d.id)) {
             changed.push(Changed::Devices(now.devices));
@@ -549,11 +630,17 @@ fn no_hal(what: &str) -> Refusal {
 
 /// What the HAL is handed: every area's desired state, and the devices, the wiring and the switches
 /// and access points that do RADIUS, which say what follows a device's move ([`moves::bounces`]).
-struct Handing {
+struct Handing<'a> {
     desired: Desired,
     devices: Vec<SeenDevice>,
     wiring: Wiring,
     radius: moves::DoingRadius,
+    /// Where each device is served from, as the log names it, and whether the appliance is activated.
+    placed: (BTreeMap<DeviceId, log::Placed>, bool),
+    /// Each device that holds an address from another subnet than the one it is served from.
+    holding: BTreeMap<DeviceId, log::Holding>,
+    /// When each such device was handed over, which the hand-over notes ([`note_handed_over`]).
+    handed_over: &'a Mutex<derive::HandedOver>,
 }
 
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
@@ -570,8 +657,8 @@ struct Handing {
 /// goes off, and since nothing counts as handed after a failure, every area is handed again then.
 /// (The HAL's reading arrives on the observation stream, which the engine follows one observation
 /// at a time under the connection lock, so an alarm that goes off at once is handled after this.)
-async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), HalError> {
-    let Handing { desired, devices, wiring, radius: doing_radius } = handing;
+async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(), HalError> {
+    let Handing { desired, devices, wiring, radius: doing_radius, placed, holding, handed_over } = handing;
     let Some(hal) = conn.hal.clone() else {
         return Ok(());
     };
@@ -601,6 +688,16 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), Hal
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;
     }
+    // Logged only compared with a hand-over to this HAL: a first one is where everyone is served from.
+    if let (Some(_), Some(before)) = (was, &conn.placed) {
+        let whys = log::served((&before.0, before.1), (&placed.0, placed.1));
+        conn.why_moved.extend(whys);
+    }
+    // Handed over now, though: whatever the HAL had, a device served from another subnet than at the
+    // last hand-over is served from it from now on.
+    let moved = conn.placed.as_ref().map(|(before, _)| log::moved(before, &placed.0));
+    note_handed_over(hal.as_ref(), handed_over, &holding, moved.as_ref()).await;
+    conn.placed = Some(placed);
     fn serving(desired: &Desired) -> moves::Serving<'_> {
         moves::Serving { networks: &desired.networks, dhcp: &desired.dhcp }
     }
@@ -631,10 +728,54 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), Hal
     Ok(())
 }
 
+/// Notes when each device in `holding` (it holds an address from another subnet than the one it is
+/// served from) was handed over there (#200): now, by the HAL's clock, for each this hand-over
+/// serves from another subnet than the last one did, or that is new since (`moved`, `None` before
+/// the first hand-over since the core started), and for each not noted yet. Of one not noted yet the
+/// core can't tell when it was handed over (it started since, or the HAL connected again while it
+/// was moved), so it counts from now, which can only warn late, never falsely, and says so. One that
+/// holds no such address any more is forgotten. A clock that can't be read notes none, with a
+/// warning: until it is noted, a device is never overdue.
+async fn note_handed_over(
+    hal: &dyn Hal,
+    handed_over: &Mutex<derive::HandedOver>,
+    holding: &BTreeMap<DeviceId, log::Holding>,
+    moved: Option<&BTreeSet<DeviceId>>,
+) {
+    let (moved, unknown): (Vec<&DeviceId>, Vec<&DeviceId>) = {
+        let mut handed = lock(handed_over);
+        handed.retain(|id, _| holding.contains_key(id));
+        let moved: Vec<&DeviceId> = holding.keys().filter(|id| moved.is_some_and(|m| m.contains(*id))).collect();
+        let unknown = holding.keys().filter(|id| !moved.contains(id) && !handed.contains_key(*id)).collect();
+        (moved, unknown)
+    };
+    if moved.is_empty() && unknown.is_empty() {
+        return;
+    }
+    let now = match hal.now().await {
+        Ok(reading) => reading.now.0,
+        Err(e) => {
+            tracing::warn!("the HAL's clock couldn't be read, so when devices were handed over isn't noted: {e}");
+            return;
+        }
+    };
+    log::cant_tell(&unknown.iter().filter_map(|id| holding.get(*id)).collect::<Vec<_>>());
+    let mut handed = lock(handed_over);
+    for id in moved.into_iter().chain(unknown) {
+        handed.insert(id.clone(), now);
+    }
+}
+
+/// `mutex`, locked: every change to what it guards is one whole call, so a poisoned lock is still safe
+/// to use.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Hands the HAL the areas a saved change made differ. The change is saved, which is what the
 /// client asked for, so a HAL that can't take it now only gets a warning: it gets every area again
 /// when it reconnects.
-async fn hand_over_saved(conn: &mut HalConnection, handing: Handing) {
+async fn hand_over_saved(conn: &mut HalConnection, handing: Handing<'_>) {
     if let Err(e) = hand_over(conn, handing).await {
         tracing::warn!("the HAL didn't take the change yet: {e}");
     }

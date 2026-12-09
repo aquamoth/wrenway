@@ -86,7 +86,9 @@ impl Engine {
             (seen.ok_or_else(|| no_device(id))?, store.seen_devices()?, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(state, &devices, &infrastructure);
-        Ok(derive::device(state, &seen, &self.online(), &wiring))
+        let now = self.now();
+        let handed = self.handed_over().clone();
+        Ok(derive::device(state, &seen, &self.online(), &wiring, &handed, now.as_ref()))
     }
 
     /// Every access group, in the order they are offered.
@@ -192,6 +194,28 @@ impl Engine {
         Ok(item.ok_or_else(|| no_infrastructure(id))?)
     }
 
+    /// The admin password the appliance gave a switch it adopted (#205), kept in its settings so the
+    /// owner can still sign in to the switch's own settings page. Handed out alone, when asked, and
+    /// never in the switch's status, so it is on no page until the owner asks to see or copy it.
+    pub fn admin_password(&self, id: &InfrastructureId) -> Result<String, Error> {
+        let item = self.infrastructure_item(id)?;
+        let state = self.store().state()?;
+        let kept = item
+            .status
+            .hardware_address
+            .as_deref()
+            .and_then(|address| state.adopted.get(&address.to_ascii_lowercase()))
+            .filter(|_| {
+                item.status.adoption.as_ref().is_some_and(|a| a.state == crate::resources::AdoptionState::Adopted)
+            });
+        Ok(kept.map(|adopted| adopted.admin_password.clone()).ok_or_else(|| {
+            Refusal::not_found(
+                "not_adopted",
+                format!("{} wasn't adopted: the router keeps no password for it.", item.spec.name),
+            )
+        })?)
+    }
+
     /// Every link the appliance worked out, in the order of the box's ports.
     pub fn links(&self) -> Result<Vec<Link>, Error> {
         Ok(self.shown()?.links)
@@ -253,15 +277,6 @@ impl Engine {
         .await
     }
 
-    /// Forgets a switch or an access point (#163), as [`Engine::forget_device`] forgets a device: everything
-    /// set for it goes (its name, its access group, trust, the anomalies accepted on it), and with it its
-    /// links and its place at the HAL (the RADIUS server no longer answers it). Heard or found again,
-    /// it is a new one. Refused for the appliance and an inferred switch, which nobody set up.
-    pub async fn forget_infrastructure(&self, id: &InfrastructureId, by: Option<Author>) -> Result<(), Error> {
-        // It places no device, so it hands the rules no caller.
-        self.write(Operation::ForgetInfrastructure { id: id.clone() }, by, None, |_, _, _| Ok(())).await
-    }
-
     // ---- the household's Wi-Fi ----
 
     /// The household's Wi-Fi, or `None` while the appliance has none to configure.
@@ -281,14 +296,33 @@ impl Engine {
         .await
     }
 
+    /// Whether a device or another switch or access point holds `seen`'s address now, by another
+    /// hardware address.
+    fn held_by_another(&self, seen: &SeenInfrastructure) -> Result<bool, Error> {
+        let Some(ip_address) = seen.ip_address.as_deref() else { return Ok(false) };
+        let store = self.store();
+        let other = |address: &str| !address.eq_ignore_ascii_case(&seen.hardware_address);
+        let device = store.seen_device_at(ip_address)?.is_some_and(|d| d.hardware_addresses.iter().all(|a| other(a)));
+        let item = store
+            .seen_infrastructure()?
+            .iter()
+            .any(|i| i.ip_address.as_deref() == Some(ip_address) && other(&i.hardware_address));
+        Ok(device || item)
+    }
+
     /// Checks a switch or an access point set up by hand: the appliance reads it over SNMP at its
     /// address (where it last answered, or its latest lease since), as it was asked what it is,
     /// waiting as briefly for each answer. It passes when it answers with the hardware address it
-    /// was found by, so that it is that item and not something else that took its address. Refused
-    /// for one nobody trusted (422 `not_trusted`): trust comes first, then the hand setup, then the
-    /// check that confirms it. How it went is kept in memory (see [`Checks`]), and clients hear the
-    /// item with it. It needs no HAL and changes no state, so it is a short request rather than a
-    /// job: one address, read in a second or two at most.
+    /// was found by in its interface table, or, for one whose table leaves that out (#189), when
+    /// nothing else holds its address, so that it is that item and not something else that took its
+    /// address; and only then, when every step the router can read back is done (#199): its wiring
+    /// is read afresh at the same time, and it fails while a port of it has VLAN settings other than
+    /// its steps say (`vlan_settings`), or its management answers on the LAN untagged rather than on
+    /// the Infrastructure VLAN (`management_vlan`), as [`crate::plan::verdict`] tells. Refused for one
+    /// nobody trusted (422 `not_trusted`): trust comes first, then the hand setup, then the check
+    /// that confirms it. How it went is kept in memory (see [`Checks`]), and clients hear the item
+    /// with it, and the log a warning with why when it failed. It needs no HAL and changes no state,
+    /// so it is a short request rather than a job: one address, read in a second or two at most.
     pub async fn check(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
         if let Some(refusal) = changeset::not_set_up_by_hand(id) {
             return Err(refusal.into());
@@ -304,19 +338,52 @@ impl Engine {
             }
             seen
         };
-        let passed = match (&self.snmp, seen.ip_address.parse()) {
-            (Some(snmp), Ok(address)) => snmp
-                .read(address, Some(&seen.hardware_address))
-                .await
-                .is_some_and(|found| found.hardware_address == seen.hardware_address),
-            _ => false,
+        let own = self.store().state()?.snmp_community;
+        if own.is_none() {
+            tracing::warn!(
+                "the router has no SNMP community yet, so {} {id} is checked with public alone",
+                seen.kind.as_str()
+            );
+        }
+        let check = async {
+            match (&self.snmp, seen.address()) {
+                (Some(snmp), Some(address)) => snmp.check(address, &seen.hardware_address, own.as_deref()).await,
+                _ => snmp::Checked::default(),
+            }
         };
-        // Kept and told under the connection lock (not held for the read itself, which may take a
-        // second), so that clients never hear the item as it was before a change made meanwhile.
+        // Its wiring is read afresh at the same time, so that a port just set up counts at once (#199).
+        let (checked, read) = tokio::join!(check, self.read_item(id));
+        if let Err(e) = read {
+            tracing::warn!("{} {id} couldn't be read for its check: {e}", seen.kind.as_str());
+        }
+        // Its interface table may leave out the management address it answers from (#189): then it
+        // is that item while nothing else holds its address.
+        let held_by_another = checked.own == Some(false) && self.held_by_another(&seen)?;
+        // Kept and told under the connection lock (not held for the reads themselves, which may take
+        // a second), so that clients never hear the item as it was before a change made meanwhile.
         let _conn = self.connection.lock().await;
+        // What SNMP answers first, then every step the router can read back: its ports, then its
+        // management (#199), as the plan has them now.
+        let outcome = match snmp::verdict(&checked, seen.ip_address.as_deref(), held_by_another) {
+            Ok(()) => {
+                let (state, devices, infrastructure) = {
+                    let store = self.store();
+                    (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
+                };
+                let wiring = self.wiring_in(&state, &devices, &infrastructure);
+                crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring), id)
+            }
+            failed => failed,
+        };
+        match &outcome {
+            Ok(()) => tracing::info!("{} {id} at {} passed its check", seen.kind.as_str(), at(&seen)),
+            Err(failed) => {
+                tracing::warn!("{} {id} at {} failed its check: {}", seen.kind.as_str(), at(&seen), failed.why)
+            }
+        }
         // Changed and read again in two steps, which is safe under the connection lock: nothing else
         // changes the checks meanwhile.
-        self.checks().insert(id.clone(), passed);
+        self.checks().insert(id.clone(), outcome);
         let item = self.shown()?.infrastructure.into_iter().find(|item| item.id == *id);
         let item = item.ok_or_else(|| no_infrastructure(id))?;
         self.announce(Changed::Infrastructure(item.clone()));
@@ -324,4 +391,9 @@ impl Engine {
         self.read_soon();
         Ok(item)
     }
+}
+
+/// Where `seen` was last found, for the log.
+fn at(seen: &SeenInfrastructure) -> &str {
+    seen.ip_address.as_deref().unwrap_or("no address")
 }

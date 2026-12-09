@@ -1,5 +1,3 @@
-use std::net::Ipv4Addr;
-
 use wrenway_hal::{Dhcp, Radius, RadiusDevice};
 
 use super::infrastructure::spec;
@@ -72,7 +70,7 @@ fn clients<'a>(
             let spec = spec(state, seen);
             spec.trusted && !spec.black_hole
         })
-        .filter_map(|seen| Some((seen, seen.ip_address.parse::<Ipv4Addr>().ok()?.to_string())))
+        .filter_map(|seen| Some((seen, seen.address()?.to_string())))
 }
 
 #[cfg(test)]
@@ -111,19 +109,21 @@ mod tests {
             id: InfrastructureId(id.to_string()),
             kind: InfrastructureKind::Switch,
             hardware_address: address.into(),
-            ip_address: ip_address.into(),
+            ip_address: Some(ip_address.into()),
             name: Some("hall-switch".into()),
             model: None,
             first_seen: at,
             last_seen: at,
             radius_asked: None,
             connected_unasked: None,
+            // Reached over Wi-Fi, so trusted only as the owner says (#203).
+            over_wifi: true,
             generation: 0,
         }
     }
 
     fn set(state: &mut State, id: u64, black_hole: bool, trusted: bool) {
-        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole, trusted };
+        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole, trusted, untrusted: false };
         state.infrastructure.insert(InfrastructureId(id.to_string()), intent);
     }
 

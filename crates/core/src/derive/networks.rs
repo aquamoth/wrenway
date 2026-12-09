@@ -9,7 +9,8 @@ use crate::{
 
 /// The networks area: the WAN port, the one set by hand or else the one the WAN pick chose; the
 /// LAN subnet the appliance picked, with its own address in it, the subnet's first; each access
-/// group's group subnet, with the appliance on its first address too, before Activate as well (no
+/// group's group subnet, with the appliance on its first address too (Home's is the LAN subnet itself
+/// from first boot, #203), before Activate as well (no
 /// device is served from one until then, see [`super::dhcp`]), and its group VLAN from Activate on;
 /// then the Infrastructure network (#179, [`GroupId::infrastructure`]), its subnet with the appliance
 /// on its first address and its VLAN, before Activate too; and the trunks: the box's ports with a

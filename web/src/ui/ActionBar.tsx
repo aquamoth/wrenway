@@ -12,6 +12,10 @@
 // such as Done or Cancel, is `local`, as is any without `onClick`. An action the appliance would
 // refuse is `ruledOut` (docs/design/interaction.md: Ruled out, not refused): grayed out the same
 // way, doing nothing, with the reason as its tooltip and accessible description.
+//
+// An action a sheet offers in some states only, under controls pinned above the bar that must never
+// move (a switch's Trust and Check settings, #170), is `away` in the others: drawn invisible, it
+// holds its place, out of reach of taps and of assistive technology.
 import { Spinner } from './Spinner'
 import { blocked, useSend } from './send'
 import { cx } from './cx'
@@ -34,6 +38,8 @@ export type Action = {
   local?: boolean
   /** `go`: filled green, which only the final Activate is; `danger`: filled red, which only the last step of a factory reset or a restore is, and a confirmation dialog's action. */
   tone?: 'go' | 'danger'
+  /** Not offered in this state: invisible, it holds its place, so the controls pinned above the bar never move. */
+  away?: boolean
 }
 
 export function ActionBar({ actions }: { actions: Action[] }) {
@@ -50,7 +56,9 @@ export function ActionBar({ actions }: { actions: Action[] }) {
             key={a.label}
             type={a.form ? 'submit' : 'button'}
             form={a.form}
-            disabled={a.disabled}
+            disabled={a.disabled || a.away}
+            aria-hidden={a.away || undefined}
+            tabIndex={a.away ? -1 : undefined}
             {...blocked(why)}
             aria-busy={busy || undefined}
             // A button blurs after a tap, so no focus ring lingers on one that stays on screen.
@@ -64,6 +72,7 @@ export function ActionBar({ actions }: { actions: Action[] }) {
             }}
             className={cx(
               'w-full font-semibold',
+              a.away && 'invisible',
               a.primary
                 ? cx(
                     'min-h-14 rounded-2xl text-lg font-bold text-white disabled:bg-slate-300',

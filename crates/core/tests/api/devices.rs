@@ -11,8 +11,8 @@ async fn with_no_devices_the_list_is_empty() {
 }
 
 #[tokio::test]
-async fn a_reported_device_is_listed_in_untrusted() {
-    let core = TestCore::start().await;
+async fn a_device_reported_after_activate_is_listed_in_untrusted() {
+    let core = TestCore::activated().await;
     core.mock.set_time("2030-05-06T07:08:09Z".parse().unwrap());
 
     core.report_lease("02:00:00:00:00:01", "tablet").await;
@@ -37,6 +37,7 @@ async fn a_reported_device_is_listed_in_untrusted() {
                 "separation": null,
                 "link_speed_mbps": null,
                 "signal_dbm": null,
+                "moving": null,
             },
         }]})
     );
@@ -60,7 +61,7 @@ async fn a_rename_answers_with_the_device_as_it_is_now_and_stays() {
     let (status, renamed) = core.patch(&path, json!({ "spec": { "name": "Kitchen tablet" } })).await;
 
     assert_eq!(status, 200);
-    assert_eq!(renamed["spec"], json!({ "name": "Kitchen tablet", "group": "untrusted", "paused": false }));
+    assert_eq!(renamed["spec"], json!({ "name": "Kitchen tablet", "group": "home", "paused": false }));
     assert_eq!(core.get(&path).await, (200, renamed));
 }
 
@@ -122,7 +123,7 @@ async fn a_group_that_does_not_exist_is_refused_with_a_clear_message() {
 
     let expected = json!({ "code": "no_such_group", "message": "There is no access group garage." });
     assert_eq!(answer, (422, expected));
-    assert_eq!(core.get(&path).await.1["spec"]["group"], "untrusted");
+    assert_eq!(core.get(&path).await.1["spec"]["group"], "home");
 }
 
 #[tokio::test]
@@ -293,4 +294,20 @@ async fn on_the_devices_step_the_device_driving_setup_can_not_move_itself() {
 
     assert_eq!((status, &refusal["code"]), (422, &json!("cuts_your_own_access")));
     assert_eq!(on_the_tablet.get(&path).await.1["spec"]["group"], "home");
+}
+
+#[tokio::test]
+async fn a_device_reported_before_activate_is_in_home_and_stays_there_through_activate() {
+    let mut core = TestCore::start().await;
+    let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+    assert_eq!(device["spec"]["group"], "home", "every device found during setup is in Home (#203)");
+    assert_eq!(core.client.save_password(crate::support::PASSWORD).await.0, 201);
+
+    assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
+
+    let (status, after) = core.get(&path).await;
+    assert_eq!(status, 200);
+    assert_eq!(after["spec"]["group"], "home");
+    assert_eq!(after["status"]["moving"], Value::Null, "Home's subnet is the one it was served from");
 }

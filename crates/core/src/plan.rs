@@ -14,6 +14,11 @@
 //!   which puts the device on its group's VLAN; an access point's Wi-Fi gets a VLAN per client from
 //!   RADIUS, the same way.
 //!
+//! On a **model known to lack MAC authentication** ([`crate::profiles`], #193) every port that would
+//! get MAB stays on the LAN untagged instead, and its steps (`HandSetup::mac_authentication`) have no
+//! MAB, RADIUS or RADIUS Disconnect: its devices keep their group subnets, with no group VLAN of their
+//! own there.
+//!
 //! An **extender**, an access point linked over another's Wi-Fi (#174), has no port as its way up: it
 //! joins the network's Wi-Fi in extender mode instead, carrying the LAN untagged and every VLAN a trunk
 //! carries tagged (`HandSetup::extender`), and every port of its own, its Wi-Fi included, gets MAB.
@@ -26,7 +31,8 @@
 //! trusted (#158), gets every step but its ports by role ([`Plan::unwired`]), which it sets by rule.
 //!
 //! **Anomalies**: where the network doesn't carry out the plan, on a reported item or one of its
-//! ports, or on a port of the box a slow cable leaves, one of each kind (`KINDS`) per item or port it
+//! ports, or on a port of the box a slow cable leaves (tagged frames the box drops are also on an item
+//! nobody trusted yet, or an inferred switch, #192), one of each kind (`KINDS`) per item or port it
 //! is on (a cable's is on its port nearer the box). Its identity is its kind and what it is on
 //! ([`AnomalyKey`]). A limitation the owner may live with ([`AnomalyKind::keep`]) can be accepted,
 //! and one accepted stays closed, whenever it comes back; a fault can't be, and clears itself once
@@ -38,12 +44,17 @@
 //! SNMP ([`crate::readings::PortVlans`], in [`Wiring::vlans`]), each port with a role is checked
 //! against it ([`differences`]), and one that differs is an anomaly on the port. A switch that
 //! doesn't tell them isn't checked.
+//!
+//! **The management** (#199): a reported item the box hears answering on the LAN untagged
+//! ([`Wiring::untagged`]), while its last step moves its management onto the Infrastructure network's
+//! VLAN (once that is picked), is an anomaly on the item, a fault. **Its check** ([`verdict`]) fails
+//! while either stands on it, its ports first, so "Settings OK" never claims more than was checked.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     readings::PortVlans,
-    resources::{HandSetup, PortRole},
+    resources::{CheckFailure, CheckReason, HandSetup, MacAuthentication, PortRole},
     state::{AnomalyKey, AnomalyKind, InfrastructureId, InfrastructureKind, InfrastructureNetwork, ItemPort},
     wiring::Wiring,
 };
@@ -70,6 +81,9 @@ pub struct Facts<'a> {
     pub radius_server: Option<&'a str>,
     /// The secret the appliance's RADIUS server shares; `None` until it is picked.
     pub radius_secret: Option<&'a str>,
+    /// The SNMP community the appliance reads the switches and access points it knows with (#194);
+    /// `None` until it is picked.
+    pub snmp_community: Option<&'a str>,
     /// The anomalies the owner accepted.
     pub accepted: &'a [AnomalyKey],
     /// What each switch and access point in the Black hole is, by its id (#180).
@@ -86,6 +100,10 @@ pub struct Reported {
     /// Whether a device connected on it (a new lease, or it came online) while it had never asked the
     /// appliance's RADIUS server: the evidence that it doesn't put devices on their group's VLAN.
     pub connected_unasked: bool,
+    /// Whether its model can do MAC authentication, as far as the appliance knows
+    /// ([`crate::profiles`]): one known to lack it gets no MAB, and its ports but the trunks stay on
+    /// the LAN untagged (#193).
+    pub mac_authentication: MacAuthentication,
 }
 
 /// The plan, and where the network doesn't carry it out.
@@ -136,11 +154,14 @@ const KINDS: &[(AnomalyKind, Finds)] = &[
     (AnomalyKind::SlowCable, slow_cable),
     (AnomalyKind::VlanSettings, vlan_settings),
     (AnomalyKind::BlackHoleLink, black_hole_link),
+    (AnomalyKind::DroppedVlan, dropped_vlan),
+    (AnomalyKind::ManagementVlan, management_vlan),
 ];
 
 /// The plan the facts say.
 pub fn plan(facts: Facts) -> Plan {
     let unwired = HandSetup {
+        snmp_community: facts.snmp_community.map(Into::into),
         trunks: Vec::new(),
         vlans: facts.vlans.to_vec(),
         infrastructure_vlan: facts.infrastructure.map(|i| i.vlan),
@@ -153,6 +174,7 @@ pub fn plan(facts: Facts) -> Plan {
         radius_secret: facts.radius_secret.map(Into::into),
         disconnect_port: DISCONNECT_PORT,
         extender: false,
+        mac_authentication: MacAuthentication::Unknown,
     };
     let mut plan = Plan { unwired, items: BTreeMap::new(), anomalies: Vec::new() };
     for reported in facts.reported {
@@ -164,6 +186,7 @@ pub fn plan(facts: Facts) -> Plan {
             untagged: with(PortRole::Untagged),
             disabled: with(PortRole::Disabled),
             extender: facts.wiring.over_wifi(&reported.id),
+            mac_authentication: reported.mac_authentication,
             ..plan.unwired.clone()
         };
         plan.items.insert(reported.id.clone(), ItemPlan { roles, hand_setup });
@@ -179,9 +202,12 @@ pub fn plan(facts: Facts) -> Plan {
 }
 
 /// Each port's role on the reported item `id`; `None` while the wiring doesn't know its way up, or
-/// has none of its ports. An extender's way up is the Wi-Fi, no port of its.
+/// has none of its ports. An extender's way up is the Wi-Fi, no port of its. On a model known to lack
+/// MAC authentication, a port that would get MAB stays on the LAN untagged (#193).
 fn roles(facts: &Facts, id: &InfrastructureId) -> Option<BTreeMap<u32, PortRole>> {
     let ports = facts.wiring.items.get(id)?;
+    let no_mab = facts.reported.iter().any(|r| r.id == *id && r.mac_authentication == MacAuthentication::Unsupported);
+    let mab = if no_mab { PortRole::Untagged } else { PortRole::Mab };
     let up = match facts.wiring.over_wifi(id) {
         true => None,
         false => Some(facts.wiring.links.iter().find(|link| link.ends[1].item == *id).and_then(|l| l.ends[1].port)?),
@@ -197,7 +223,7 @@ fn roles(facts: &Facts, id: &InfrastructureId) -> Option<BTreeMap<u32, PortRole>
                 Some(_) if to_the_black_hole() => PortRole::Disabled,
                 Some(item) if inferred.contains(item) => PortRole::Untagged,
                 Some(_) => PortRole::Trunk,
-                None => PortRole::Mab,
+                None => mab,
             };
             (p.port, role)
         })
@@ -323,19 +349,30 @@ fn vlans_said(vlans: &[u16], one: &str, several: &str) -> String {
 /// A reported switch or access point on which a device connected while it had never asked the
 /// appliance's RADIUS server: it doesn't put devices on their group's VLAN, so they are on the LAN
 /// untagged. Raised on that evidence, not on trust, so the owner can set a switch up by its steps
-/// first; one that has asked RADIUS never has it.
+/// first; one that has asked RADIUS never has it. On a model known to lack MAC authentication (#193)
+/// no step can fix it, and the fix says so.
 fn no_group_vlan(facts: &Facts) -> Vec<Found> {
     facts
         .reported
         .iter()
         .filter(|r| !r.asked_radius && r.connected_unasked)
         .map(|r| {
-            let (what, fix) = match r.kind {
-                InfrastructureKind::AccessPoint => (
+            let (what, fix) = match (r.kind, r.mac_authentication) {
+                (InfrastructureKind::AccessPoint, MacAuthentication::Unsupported) => (
+                    "access point",
+                    "This model can't do MAC authentication (MAB). Only one that can gives each Wi-Fi client its group's VLAN.",
+                ),
+                (InfrastructureKind::AccessPoint, MacAuthentication::Unknown) => (
                     "access point",
                     "If it can take a VLAN per Wi-Fi client from RADIUS, set it up by its hand-setup steps.",
                 ),
-                _ => ("switch", "If it can do MAC authentication (MAB), set it up by its hand-setup steps."),
+                (_, MacAuthentication::Unsupported) => (
+                    "switch",
+                    "This model can't do MAC authentication (MAB). Only a switch that can puts devices on their group's VLAN.",
+                ),
+                (_, MacAuthentication::Unknown) => {
+                    ("switch", "If it can do MAC authentication (MAB), set it up by its hand-setup steps.")
+                }
             };
             Found {
                 on: ItemPort { item: r.id.clone(), port: None },
@@ -443,6 +480,108 @@ fn black_hole_link(facts: &Facts) -> Vec<Found> {
         .collect()
 }
 
+/// What the box drops on its ports, since a port doesn't carry the VLAN it came in tagged with (#192):
+/// one anomaly per item or box port it is placed on ([`Wiring::dropped`]), naming every such VLAN,
+/// trusted or not, since an item nobody trusted yet is cut off this way when its management was
+/// moved to the Infrastructure network's VLAN first. The fix: trust it, when it is one nobody
+/// trusted yet and every VLAN is one a trunk carries; else set up what sends them as its steps say.
+fn dropped_vlan(facts: &Facts) -> Vec<Found> {
+    let mut on: BTreeMap<&ItemPort, Vec<&crate::wiring::Dropped>> = BTreeMap::new();
+    for dropped in &facts.wiring.dropped {
+        on.entry(&dropped.on).or_default().push(dropped);
+    }
+    on.into_iter()
+        .map(|(on, dropped)| {
+            let vlans: Vec<u16> = dropped.iter().map(|d| d.vlan).collect::<BTreeSet<_>>().into_iter().collect();
+            let ports: BTreeSet<u32> = dropped.iter().map(|d| d.port).collect();
+            let from: BTreeSet<&str> = dropped.iter().map(|d| d.hardware_address.as_str()).collect();
+            let ports: Vec<String> = ports.iter().map(u32::to_string).collect();
+            let ports = match ports.as_slice() {
+                [port] => format!("port {port}"),
+                [rest @ .., last] => format!("ports {} and {last}", rest.join(", ")),
+                [] => String::new(),
+            };
+            let tagged = vlans_said(&vlans, "", "").trim_end().to_string();
+            let it = if vlans.len() == 1 { "it" } else { "them" };
+            let from = from.into_iter().collect::<Vec<_>>().join(", ");
+            let untrusted = dropped.iter().any(|d| d.untrusted);
+            let inferred = facts.wiring.inferred.iter().any(|i| i.id == on.item);
+            let carried = vlans.iter().all(|vlan| facts.vlans.contains(vlan));
+            let (why, fix) = if on.item == crate::wiring::appliance() {
+                (
+                    format!("The router drops what comes in on this port tagged with {tagged} (from {from}): the port doesn't carry {it}."),
+                    "Have what is on this port send the LAN untagged, or find the switch or access point there and trust it.".to_string(),
+                )
+            } else {
+                let why = format!(
+                    "The router drops what comes from it tagged with {tagged} (from {from}): the router's {ports} doesn't carry {it}."
+                );
+                let fix = match (untrusted, inferred, carried) {
+                    (true, _, true) => format!("Trust it: the router's {ports} then carries {tagged} tagged."),
+                    (_, true, _) => "Have the switch send the LAN untagged towards the router.".to_string(),
+                    _ => "Set its port to the router as its steps say: the LAN untagged, and tagged only the VLANs they list.".to_string(),
+                };
+                (why, fix)
+            };
+            Found { on: on.clone(), why, fix: Some(fix) }
+        })
+        .collect()
+}
+
+/// A reported switch or access point the box hears answering on the LAN untagged ([`Wiring::untagged`],
+/// #199), while its last step moves its management onto the Infrastructure network's VLAN: once that
+/// is picked. A fault, which clears once the box hears it on that VLAN.
+fn management_vlan(facts: &Facts) -> Vec<Found> {
+    let Some(network) = facts.infrastructure else { return Vec::new() };
+    let vlan = network.vlan;
+    facts
+        .reported
+        .iter()
+        .filter(|r| facts.wiring.untagged.contains(&r.id))
+        .map(|r| Found {
+            on: ItemPort { item: r.id.clone(), port: None },
+            why: format!("Its management is on the LAN untagged, not on the Infrastructure VLAN ({vlan})."),
+            fix: Some(format!("Set its management VLAN to {vlan}, as its last step says.")),
+        })
+        .collect()
+}
+
+/// How a check of the reported switch or access point `id` goes on what the plan tells of it (#199):
+/// it fails while a step the router can read back isn't done, so "Settings OK" never claims more than
+/// was checked. First its ports, while any has its VLAN settings other than its steps say
+/// (`vlan_settings`), naming the first, with what to do; then its management, while it is on the LAN
+/// untagged rather than the Infrastructure VLAN (`management_vlan`).
+pub fn verdict(plan: &Plan, id: &InfrastructureId) -> Result<(), CheckFailure> {
+    let on_it = |kind: AnomalyKind| plan.anomalies.iter().filter(move |a| a.key.kind == kind && a.key.on.item == *id);
+    let ports: Vec<&Anomaly> = on_it(AnomalyKind::VlanSettings).collect();
+    if let Some(first) = ports.first() {
+        let numbers: Vec<u32> = ports.iter().filter_map(|a| a.key.on.port).collect();
+        let others: Vec<String> = numbers.iter().skip(1).map(u32::to_string).collect();
+        let too = match others.as_slice() {
+            [] => String::new(),
+            [one] => format!(" Port {one} differs too."),
+            [rest @ .., last] => format!(" Ports {} and {last} differ too.", rest.join(", ")),
+        };
+        let fix = first.fix.as_deref().map(|fix| format!(" {fix}")).unwrap_or_default();
+        return Err(CheckFailure {
+            reason: CheckReason::Ports,
+            why: format!("{}{fix}{too}", first.why),
+            ports: numbers,
+            vlan: None,
+        });
+    }
+    if let Some(management) = on_it(AnomalyKind::ManagementVlan).next() {
+        let fix = management.fix.as_deref().map(|fix| format!(" {fix}")).unwrap_or_default();
+        return Err(CheckFailure {
+            reason: CheckReason::ManagementVlan,
+            why: format!("{}{fix}", management.why),
+            ports: Vec::new(),
+            vlan: plan.unwired.infrastructure_vlan,
+        });
+    }
+    Ok(())
+}
+
 fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
@@ -541,11 +680,13 @@ mod tests {
             ]),
             trunks: vec![3],
             cut_off: crate::wiring::CutOff::default(),
+            dropped: Vec::new(),
+            untagged: BTreeSet::new(),
         }
     }
 
     fn reported(id: InfrastructureId, kind: InfrastructureKind, asked_radius: bool) -> Reported {
-        Reported { id, kind, asked_radius, connected_unasked: false }
+        Reported { id, kind, asked_radius, connected_unasked: false, mac_authentication: MacAuthentication::Unknown }
     }
 
     /// `reported`, where a device has connected without it asking RADIUS.
@@ -565,19 +706,7 @@ mod tests {
     }
 
     fn planned(wiring: &Wiring, reported: &[Reported], accepted: &[AnomalyKey]) -> Plan {
-        plan(Facts {
-            wiring,
-            reported,
-            vlans: &[10, 20, 30, 40, 99],
-            infrastructure: Some(InfrastructureNetwork {
-                subnet: crate::state::LanSubnet::slash_24(192, 168, 61),
-                vlan: 99,
-            }),
-            radius_server: Some("192.168.61.1"),
-            radius_secret: Some("abc23def45ghj67kmn89pqrs"),
-            accepted,
-            black_holed: &[],
-        })
+        plan(Facts { accepted, ..facts_of(wiring, reported) })
     }
 
     fn open(plan: &Plan) -> Vec<String> {
@@ -606,6 +735,7 @@ mod tests {
         assert_eq!(
             plan.items[&hall()].hand_setup,
             HandSetup {
+                snmp_community: Some("kx7mq2r9tw4hb8np".into()),
                 trunks: vec![2, 4, 8],
                 vlans: vec![10, 20, 30, 40, 99],
                 infrastructure_vlan: Some(99),
@@ -618,6 +748,7 @@ mod tests {
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
                 extender: false,
+                mac_authentication: MacAuthentication::Unknown,
             }
         );
     }
@@ -632,6 +763,7 @@ mod tests {
         assert_eq!(
             plan.unwired,
             HandSetup {
+                snmp_community: Some("kx7mq2r9tw4hb8np".into()),
                 trunks: vec![],
                 vlans: vec![10, 20, 30, 40, 99],
                 infrastructure_vlan: Some(99),
@@ -644,6 +776,7 @@ mod tests {
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
                 extender: false,
+                mac_authentication: MacAuthentication::Unknown,
             }
         );
         assert_eq!(
@@ -669,6 +802,7 @@ mod tests {
             kind: InfrastructureKind::AccessPoint,
             asked_radius: false,
             connected_unasked: false,
+            mac_authentication: MacAuthentication::Unknown,
         });
 
         let plan = planned(&wiring, &reported, &[]);
@@ -716,6 +850,44 @@ mod tests {
             "This access point can't put devices on their group's VLAN, so its devices are kept apart by address only."
         );
         assert!(on(&desk()).is_none(), "nobody connected on the desk switch, so nothing shows it");
+    }
+
+    #[test]
+    fn a_model_known_to_lack_mab_gets_no_mab_its_ports_but_the_trunks_stay_on_the_lan_untagged() {
+        // The hall switch is a model known to lack MAC authentication (#193), as a GS1900 is.
+        let mut reported = none_asked();
+        reported[0].mac_authentication = MacAuthentication::Unsupported;
+
+        let plan = planned(&household(), &reported, &[]);
+
+        let item = &plan.items[&hall()];
+        assert_eq!(item.roles[&8], PortRole::Trunk, "its uplink still carries the VLANs");
+        assert_eq!(item.roles[&4], PortRole::Trunk, "and so does its port to the attic access point");
+        assert_eq!(item.roles[&5], PortRole::Untagged, "the laptop alone: no MAB, so the LAN untagged");
+        assert_eq!(item.roles[&1], PortRole::Untagged, "an empty port");
+        assert_eq!(
+            item.hand_setup,
+            HandSetup {
+                snmp_community: Some("kx7mq2r9tw4hb8np".into()),
+                trunks: vec![2, 4, 8],
+                mab: vec![],
+                untagged: vec![1, 3, 5, 6, 7],
+                mac_authentication: MacAuthentication::Unsupported,
+                ..plan.unwired.clone()
+            }
+        );
+        assert_eq!(plan.items[&attic()].hand_setup.mac_authentication, MacAuthentication::Unknown);
+        let no_group_vlan = plan
+            .anomalies
+            .iter()
+            .find(|a| a.key == AnomalyKey { kind: AnomalyKind::NoGroupVlan, on: at(&hall(), None) })
+            .expect("a device connected on it, as on any switch that never asked RADIUS");
+        assert_eq!(
+            no_group_vlan.fix.as_deref(),
+            Some(
+                "This model can't do MAC authentication (MAB). Only a switch that can puts devices on their group's VLAN."
+            )
+        );
     }
 
     #[test]
@@ -1072,6 +1244,7 @@ mod tests {
             infrastructure: None,
             radius_server: Some("192.168.77.1"),
             radius_secret: Some("abc23def45ghj67kmn89pqrs"),
+            snmp_community: Some("kx7mq2r9tw4hb8np"),
             accepted: &[],
             black_holed: &[(attic(), InfrastructureKind::AccessPoint)],
         })
@@ -1124,6 +1297,7 @@ mod tests {
             infrastructure: None,
             radius_server: None,
             radius_secret: None,
+            snmp_community: None,
             accepted: &[],
             black_holed: &[(extender, InfrastructureKind::AccessPoint)],
         });
@@ -1132,5 +1306,168 @@ mod tests {
         assert_eq!(found.key.on, at(&attic(), None));
         assert_eq!(found.why, "An access point in the Black hole is still on this access point's Wi-Fi.");
         assert_eq!(found.fix.as_deref(), Some("Block it from this access point's Wi-Fi."));
+    }
+
+    // ---- tagged frames the router drops (#192) ----
+
+    fn dropped(on: ItemPort, untrusted: bool, port: u32, vlan: u16, from: &str) -> crate::wiring::Dropped {
+        crate::wiring::Dropped { on, untrusted, port, vlan, hardware_address: from.into() }
+    }
+
+    fn dropping(dropped: Vec<crate::wiring::Dropped>) -> Vec<Anomaly> {
+        let wiring = Wiring { dropped, ..household() };
+        let plan = planned(&wiring, &none_asked(), &[]);
+        plan.anomalies.into_iter().filter(|a| a.key.kind == AnomalyKind::DroppedVlan).collect()
+    }
+
+    #[test]
+    fn a_switch_nobody_trusted_yet_sending_a_vlan_a_trunk_carries_is_to_be_trusted() {
+        let switch = InfrastructureId("5".into());
+
+        let found = dropping(vec![dropped(at(&switch, None), true, 2, 99, "02:00:00:00:00:31")]);
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].key.id(), "dropped_vlan:5");
+        assert_eq!(
+            found[0].why,
+            "The router drops what comes from it tagged with VLAN 99 (from 02:00:00:00:00:31): the router's port 2 doesn't carry it."
+        );
+        assert_eq!(found[0].fix.as_deref(), Some("Trust it: the router's port 2 then carries VLAN 99 tagged."));
+        assert_eq!(AnomalyKind::DroppedVlan.keep(), None, "a fault");
+    }
+
+    #[test]
+    fn several_vlans_from_one_item_are_one_anomaly_and_one_no_trunk_carries_is_to_be_set_up_as_the_steps_say() {
+        let found = dropping(vec![
+            dropped(at(&hall(), None), false, 3, 123, "02:00:00:00:00:41"),
+            dropped(at(&hall(), None), false, 3, 99, "02:00:00:00:00:41"),
+        ]);
+
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].key.id(), "dropped_vlan:1");
+        assert_eq!(
+            found[0].why,
+            "The router drops what comes from it tagged with VLANs 99 and 123 (from 02:00:00:00:00:41): the router's port 3 doesn't carry them."
+        );
+        assert_eq!(
+            found[0].fix.as_deref(),
+            Some("Set its port to the router as its steps say: the LAN untagged, and tagged only the VLANs they list.")
+        );
+    }
+
+    #[test]
+    fn behind_an_inferred_switch_or_on_a_bare_port_it_is_on_the_switch_or_the_routers_port() {
+        let found = dropping(vec![
+            dropped(at(&inferred_id(&appliance(), 4), None), false, 4, 10, "02:00:00:00:00:51"),
+            dropped(at(&appliance(), Some(2)), false, 2, 10, "02:00:00:00:00:52"),
+        ]);
+
+        let fixes: Vec<(String, Option<String>)> = found.into_iter().map(|a| (a.key.id(), a.fix)).collect();
+        assert_eq!(
+            fixes,
+            [
+                (
+                    "dropped_vlan:appliance:2".into(),
+                    Some("Have what is on this port send the LAN untagged, or find the switch or access point there and trust it.".into())
+                ),
+                (
+                    format!("dropped_vlan:{}", inferred_id(&appliance(), 4)),
+                    Some("Have the switch send the LAN untagged towards the router.".into())
+                ),
+            ]
+        );
+    }
+
+    /// The household, with `untagged` heard answering on the LAN untagged.
+    fn heard_untagged(untagged: &[InfrastructureId]) -> Wiring {
+        Wiring { untagged: untagged.iter().cloned().collect(), ..household() }
+    }
+
+    fn management(plan: &Plan) -> Vec<(String, String, Option<String>)> {
+        plan.anomalies
+            .iter()
+            .filter(|a| a.key.kind == AnomalyKind::ManagementVlan)
+            .map(|a| (a.key.id(), a.why.clone(), a.fix.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_reported_item_whose_management_is_on_the_lan_untagged_is_a_fault_on_it_naming_the_step() {
+        let reported = [reported(hall(), InfrastructureKind::Switch, false)];
+
+        let plan = planned(&heard_untagged(&[hall(), desk()]), &reported, &[]);
+
+        assert_eq!(
+            management(&plan),
+            [(
+                "management_vlan:1".to_string(),
+                "Its management is on the LAN untagged, not on the Infrastructure VLAN (99).".to_string(),
+                Some("Set its management VLAN to 99, as its last step says.".to_string())
+            )],
+            "only on one trusted: the desk switch nobody trusted is set up once it is"
+        );
+        assert_eq!(AnomalyKind::ManagementVlan.keep(), None, "a fault");
+        let accepted = [AnomalyKey { kind: AnomalyKind::ManagementVlan, on: at(&hall(), None) }];
+        assert!(planned(&heard_untagged(&[hall()]), &reported, &accepted).anomalies.iter().all(|a| !a.accepted));
+        assert_eq!(management(&planned(&household(), &reported, &[])), [], "heard on its VLAN, or not at all");
+    }
+
+    #[test]
+    fn with_no_infrastructure_network_its_steps_leave_the_management_on_the_lan_so_untagged_is_no_fault() {
+        let reported = [reported(hall(), InfrastructureKind::Switch, false)];
+        let wiring = heard_untagged(&[hall()]);
+        let facts = Facts { infrastructure: None, ..facts_of(&wiring, &reported) };
+
+        assert_eq!(management(&plan(facts)), []);
+    }
+
+    fn facts_of<'a>(wiring: &'a Wiring, reported: &'a [Reported]) -> Facts<'a> {
+        Facts {
+            wiring,
+            reported,
+            vlans: &[10, 20, 30, 40, 99],
+            infrastructure: Some(InfrastructureNetwork {
+                subnet: crate::state::LanSubnet::slash_24(192, 168, 61),
+                vlan: 99,
+            }),
+            radius_server: Some("192.168.61.1"),
+            radius_secret: Some("abc23def45ghj67kmn89pqrs"),
+            snmp_community: Some("kx7mq2r9tw4hb8np"),
+            accepted: &[],
+            black_holed: &[],
+        }
+    }
+
+    #[test]
+    fn a_check_fails_on_the_ports_first_naming_each_then_on_the_management_and_passes_with_neither() {
+        let reported = [reported(hall(), InfrastructureKind::Switch, false)];
+        let wrong = |wiring: Wiring| Wiring {
+            vlans: BTreeMap::from([(
+                hall(),
+                BTreeMap::from([
+                    (8, vlans(1, &[10, 20], &[1])),
+                    (5, vlans(1, &[10], &[1])),
+                    (7, vlans(1, &[30], &[1])),
+                ]),
+            )]),
+            ..wiring
+        };
+
+        let ports = verdict(&planned(&wrong(heard_untagged(&[hall()])), &reported, &[]), &hall()).unwrap_err();
+        let management = verdict(&planned(&heard_untagged(&[hall()]), &reported, &[]), &hall()).unwrap_err();
+        let passes = verdict(&planned(&household(), &reported, &[]), &hall());
+
+        assert_eq!((ports.reason, ports.ports, ports.vlan), (CheckReason::Ports, vec![5, 7, 8], None));
+        assert_eq!(
+            ports.why,
+            "Port 5 isn't set up as the steps say: VLAN 10 is tagged on it. Leave port 5 on the LAN untagged, with MAC authentication (MAB) picking its VLAN. Ports 7 and 8 differ too."
+        );
+        assert_eq!((management.reason, management.vlan), (CheckReason::ManagementVlan, Some(99)));
+        assert_eq!(
+            management.why,
+            "Its management is on the LAN untagged, not on the Infrastructure VLAN (99). Set its management VLAN to 99, as its last step says."
+        );
+        assert_eq!(passes, Ok(()));
+        assert_eq!(verdict(&planned(&household(), &reported, &[]), &desk()), Ok(()), "nothing stands on one unplanned");
     }
 }

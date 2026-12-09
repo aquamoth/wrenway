@@ -23,10 +23,13 @@ pub use changesets::{
     AppliedChangeset, AppliedStatus, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference, Preview,
     PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
-pub use devices::{Device, DeviceStatus};
+pub use devices::{Device, DeviceStatus, Moving};
 pub use groups::{Access, Group, GroupStatus};
-pub use infrastructure::{Check, HandSetup, Infrastructure, InfrastructureStatus, Port, PortRole, Spec as ItemSpec};
-pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Progress};
+pub use infrastructure::{
+    Adoption, AdoptionState, Check, CheckFailure, CheckReason, HandSetup, Infrastructure, InfrastructureStatus,
+    MacAuthentication, Port, PortRole, Spec as ItemSpec,
+};
+pub use jobs::{AdoptionStep, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};

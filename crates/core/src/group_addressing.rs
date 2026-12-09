@@ -8,6 +8,13 @@
 //!   `10.0.0.0/8`, which work VPNs use; never one an upstream lease is in; and never the LAN
 //!   subnet or another group's. Once a group has one it keeps it, except that before Activate one
 //!   an upstream lease landed in is picked again, as the LAN subnet is. From Activate on it stays.
+//! - **Home's subnet is the LAN subnet** (#203): the network the box serves from its first boot, so
+//!   that every device found before Activate, all of them in Home, keeps its address through
+//!   Activate. Before Activate it follows the LAN subnet wherever the LAN pick moves it, and a
+//!   change of Home's subnet takes the LAN subnet with it ([`moves_the_lan`]). From Activate on it
+//!   stays, as every group subnet does, and a change of it leaves the LAN subnet where it is. A Home
+//!   that has none from Activate on (a store from before group subnets) gets the LAN subnet too. A
+//!   store activated before #203 keeps the subnet Home has, apart from the LAN subnet.
 //! - **The group VLAN** is 10, 20, 30 and on, in the order the groups come ([`State::group_ids`]):
 //!   the lowest multiple of 10 no other group has, never 1, which is the LAN subnet's, untagged.
 //!   Once a group has one it keeps it.
@@ -72,13 +79,15 @@ pub fn pick(state: &State, leases: &PortLeases, mut draw: impl FnMut(usize) -> u
     // later group's own and the Infrastructure network's, so a group never takes one another keeps.
     let infrastructure = state.infrastructure_network;
     let mut subnets: Vec<Option<LanSubnet>> = Vec::new();
-    for (at, (_, own, _)) in groups.iter().enumerate() {
+    for (at, (id, own, _)) in groups.iter().enumerate() {
         let earlier = subnets.iter().flatten().copied();
         let taken: Vec<LanSubnet> = state.lan.into_iter().chain(earlier).collect();
         let keeps = |subnet: &LanSubnet| {
             state.activated || !(lan_pick::clashes(subnet, leases) || taken.iter().any(|t| t.overlaps(subnet)))
         };
+        let lan = state.lan.filter(|_| *id == GroupId::home() && (!state.activated || own.is_none()));
         let subnet = match own {
+            _ if lan.is_some() => lan,
             Some(subnet) if keeps(subnet) => Some(*subnet),
             _ => {
                 let later = groups[at + 1..].iter().filter_map(|(_, subnet, _)| *subnet);
@@ -165,10 +174,13 @@ pub fn infrastructure(
 /// its subnet overlaps the LAN subnet, another group's, the Infrastructure network's, or a network
 /// upstream (one an upstream lease in `leases` is in), or its VLAN is another group's or the
 /// Infrastructure network's. Each is checked only when it differs
-/// from what the group has in `state`, so a change to anything else never fails on them. The rest
-/// of what makes a subnet or a VLAN ID (written right, private, from 2 to 4094) is
+/// from what the group has in `state`, so a change to anything else never fails on them. A group
+/// whose subnet takes the LAN subnet with it ([`moves_the_lan`]) may overlap the LAN subnet it
+/// leaves. Another group's subnet that is the LAN subnet (Home's, #203) is named as that group's.
+/// The rest of what makes a subnet or a VLAN ID (written right, private, from 2 to 4094) is
 /// [`crate::state::GroupSpecPatch::apply_to`]'s.
 pub fn clash(state: &State, id: &GroupId, spec: &GroupSpec, leases: &PortLeases) -> Option<Refusal> {
+    let moves_the_lan = moves_the_lan(state, id);
     let current = state.groups.get(id).cloned().or_else(|| id.default_spec());
     let (was_subnet, was_vlan) = current.map(|c| (c.subnet, c.vlan)).unwrap_or_default();
     let others: Vec<(GroupId, GroupSpec)> = state
@@ -182,11 +194,11 @@ pub fn clash(state: &State, id: &GroupId, spec: &GroupSpec, leases: &PortLeases)
         .collect();
     let taken = |code, message: String| Some(Refusal::invalid(code, message));
     if let Some(subnet) = spec.subnet.filter(|subnet| was_subnet != Some(*subnet)) {
-        if state.lan.is_some_and(|lan| lan.overlaps(&subnet)) {
-            return taken("subnet_taken", format!("{subnet} overlaps the LAN subnet."));
-        }
         if let Some((_, other)) = others.iter().find(|(_, o)| o.subnet.is_some_and(|s| s.overlaps(&subnet))) {
             return taken("subnet_taken", format!("{subnet} overlaps the subnet of access group \"{}\".", other.name));
+        }
+        if !moves_the_lan && state.lan.is_some_and(|lan| lan.overlaps(&subnet)) {
+            return taken("subnet_taken", format!("{subnet} overlaps the LAN subnet."));
         }
         if state.infrastructure_network.is_some_and(|i| i.subnet.overlaps(&subnet)) {
             return taken("subnet_taken", format!("{subnet} overlaps the Infrastructure network's subnet."));
@@ -204,6 +216,16 @@ pub fn clash(state: &State, id: &GroupId, spec: &GroupSpec, leases: &PortLeases)
         }
     }
     None
+}
+
+/// Whether a new subnet for group `id` takes the LAN subnet with it: before Activate, when the
+/// group's subnet is the LAN subnet (Home's, #203). The LAN subnet is the box's first network, which
+/// every device found before Activate is served from, so it stays Home's: the box moves its LAN
+/// there, and every device asks for an address again, as when the LAN pick moves it. From Activate
+/// on, Home leaves the LAN subnet where it is.
+pub fn moves_the_lan(state: &State, id: &GroupId) -> bool {
+    let current = state.groups.get(id).cloned().or_else(|| id.default_spec()).and_then(|spec| spec.subnet);
+    !state.activated && state.lan.is_some() && current == state.lan
 }
 
 /// `state` with every group that has no subnet or VLAN in it given the one it has in `current`, and
@@ -301,7 +323,8 @@ mod tests {
 
             let subnets: Vec<LanSubnet> = picked.values().map(|a| a.subnet).collect();
             for (n, subnet) in subnets.iter().enumerate() {
-                assert!(!subnet.overlaps(&state.lan.unwrap()), "{subnet} is the LAN's");
+                let home = picked[&GroupId::home()].subnet == *subnet;
+                assert!(home || !subnet.overlaps(&state.lan.unwrap()), "{subnet} is the LAN's");
                 assert!(!lan_pick::clashes(subnet, &upstream), "{subnet} is upstream");
                 assert!(!lan_pick::SKIPPED.contains(&subnet.network.octets()[2]), "{subnet} is a common default");
                 assert!(!ten.overlaps(subnet), "{subnet} is in 10.0.0.0/8");
@@ -329,13 +352,13 @@ mod tests {
     #[test]
     fn before_activate_an_upstream_lease_in_a_group_subnet_makes_that_group_pick_again() {
         let mut state = lan(37);
-        given(&mut state, GroupId::home(), Some(LanSubnet::slash_24(192, 168, 42)), Some(10));
+        given(&mut state, GroupId::untrusted(), Some(LanSubnet::slash_24(192, 168, 42)), Some(30));
         given(&mut state, GroupId::visitors(), Some(LanSubnet::slash_24(192, 168, 43)), Some(20));
 
         let picked = pick(&state, &lease_at(2, "192.168.42.20"), drawn(5));
 
-        assert_ne!(picked[&GroupId::home()].subnet, LanSubnet::slash_24(192, 168, 42));
-        assert_eq!(picked[&GroupId::home()].vlan, 10, "its VLAN stays");
+        assert_ne!(picked[&GroupId::untrusted()].subnet, LanSubnet::slash_24(192, 168, 42));
+        assert_eq!(picked[&GroupId::untrusted()].vlan, 30, "its VLAN stays");
         assert_eq!(picked[&GroupId::visitors()].subnet, LanSubnet::slash_24(192, 168, 43));
     }
 
@@ -352,15 +375,77 @@ mod tests {
     #[test]
     fn a_group_on_the_lan_subnet_or_on_an_earlier_groups_picks_again_before_activate() {
         let mut state = lan(37);
-        given(&mut state, GroupId::home(), Some(LanSubnet::slash_24(192, 168, 37)), None);
+        given(&mut state, GroupId::black_hole(), Some(LanSubnet::slash_24(192, 168, 37)), None);
         given(&mut state, GroupId::visitors(), Some(LanSubnet::slash_24(192, 168, 42)), None);
         given(&mut state, GroupId::untrusted(), Some(LanSubnet::slash_24(192, 168, 42)), None);
 
         let picked = pick(&state, &PortLeases::new(), drawn(0));
 
-        assert_ne!(picked[&GroupId::home()].subnet, LanSubnet::slash_24(192, 168, 37));
+        assert_ne!(picked[&GroupId::black_hole()].subnet, LanSubnet::slash_24(192, 168, 37));
         assert_eq!(picked[&GroupId::visitors()].subnet, LanSubnet::slash_24(192, 168, 42));
         assert_ne!(picked[&GroupId::untrusted()].subnet, LanSubnet::slash_24(192, 168, 42));
+    }
+
+    #[test]
+    fn home_has_the_lan_subnet_from_first_start_and_follows_it_before_activate() {
+        let picked = pick(&lan(37), &PortLeases::new(), counting());
+        assert_eq!(picked[&GroupId::home()].subnet, LanSubnet::slash_24(192, 168, 37), "the box's first network");
+
+        let mut moved = with(lan(37), &picked);
+        moved.lan = Some(LanSubnet::slash_24(192, 168, 38));
+        let again = pick(&moved, &PortLeases::new(), drawn(99));
+
+        assert_eq!(again[&GroupId::home()].subnet, LanSubnet::slash_24(192, 168, 38), "the LAN pick moved it");
+        assert_eq!(again[&GroupId::home()].vlan, picked[&GroupId::home()].vlan, "its VLAN stays");
+        for id in [GroupId::black_hole(), GroupId::untrusted(), GroupId::visitors()] {
+            assert_eq!(again[&id], picked[&id], "{id} keeps its own");
+        }
+    }
+
+    #[test]
+    fn from_activate_on_home_keeps_its_subnet_and_one_with_none_gets_the_lan_subnet() {
+        let mut older = State { activated: true, ..lan(37) };
+        given(&mut older, GroupId::home(), Some(LanSubnet::slash_24(192, 168, 42)), Some(10));
+        assert_eq!(
+            pick(&older, &PortLeases::new(), drawn(5))[&GroupId::home()].subnet,
+            LanSubnet::slash_24(192, 168, 42),
+            "a box activated before #203 keeps Home apart from the LAN"
+        );
+
+        let none = State { activated: true, ..lan(37) };
+        assert_eq!(
+            pick(&none, &PortLeases::new(), drawn(5))[&GroupId::home()].subnet,
+            LanSubnet::slash_24(192, 168, 37)
+        );
+    }
+
+    #[test]
+    fn before_activate_a_new_subnet_for_home_takes_the_lan_with_it_from_activate_on_it_doesnt() {
+        let state = with(lan(37), &pick(&lan(37), &PortLeases::new(), counting()));
+        assert!(moves_the_lan(&state, &GroupId::home()));
+        assert!(!moves_the_lan(&state, &GroupId::visitors()));
+        let activated = State { activated: true, ..state.clone() };
+        assert!(!moves_the_lan(&activated, &GroupId::home()));
+
+        let vlan = state.groups[&GroupId::home()].vlan.unwrap();
+        let narrower = LanSubnet { network: Ipv4Addr::new(192, 168, 37, 0), prefix: 25 };
+        assert_eq!(home_clash(&state, narrower, vlan, &PortLeases::new()), None, "the LAN goes with it");
+        assert_eq!(
+            home_clash(&activated, narrower, vlan, &PortLeases::new()),
+            Some(("subnet_taken", "192.168.37.0/25 overlaps the LAN subnet.".to_string())),
+            "the LAN stays"
+        );
+    }
+
+    #[test]
+    fn a_subnet_that_overlaps_homes_on_the_lan_is_named_as_homes() {
+        let state = with(lan(37), &pick(&lan(37), &PortLeases::new(), counting()));
+        let spec =
+            GroupSpec { subnet: Some(LanSubnet::slash_24(192, 168, 37)), ..state.groups[&GroupId::visitors()].clone() };
+
+        let refused = clash(&state, &GroupId::visitors(), &spec, &PortLeases::new()).unwrap();
+
+        assert_eq!(refused.message(), "192.168.37.0/24 overlaps the subnet of access group \"Home\".");
     }
 
     #[test]
@@ -371,7 +456,7 @@ mod tests {
         given(&mut state, GroupId::visitors(), Some(free[0]), None);
 
         for random in 0..300 {
-            assert_ne!(pick(&state, &PortLeases::new(), drawn(random))[&GroupId::home()].subnet, free[0]);
+            assert_ne!(pick(&state, &PortLeases::new(), drawn(random))[&GroupId::black_hole()].subnet, free[0]);
         }
     }
 
@@ -507,7 +592,7 @@ mod tests {
 
         let taken = |message: &str| Some(("subnet_taken", message.to_string()));
         assert_eq!(lan, taken("192.168.37.0/24 overlaps the LAN subnet."));
-        assert_eq!(wide, taken("192.168.0.0/16 overlaps the LAN subnet."));
+        assert_eq!(wide, taken("192.168.0.0/16 overlaps the subnet of access group \"Visitors\"."));
         assert_eq!(visitors, taken("192.168.43.0/24 overlaps the subnet of access group \"Visitors\"."));
         assert_eq!(upstream, taken("192.168.1.0/24 overlaps the network upstream."));
         assert_eq!(home_clash(&state, LanSubnet::slash_24(192, 168, 50), 10, &lease_at(1, "192.168.1.20")), None);

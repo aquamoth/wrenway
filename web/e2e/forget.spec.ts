@@ -1,14 +1,14 @@
-// Forgetting a device, a switch or an access point at phone width (#163): Forget in its sheet asks in
-// a confirmation dialog over the sheet (#178), and then it is gone from every list, the map included,
-// with its links; History lists it, and Roll back brings it back with its name and group. One online
-// when it is forgotten comes back at once as a new one, in Untrusted, and Roll back to before the
-// Forget brings it back as it was all the same (#165). Nobody forgets the device they are using.
+// Forgetting a device at phone width (#163): Forget in its sheet asks in a confirmation dialog over
+// the sheet (#178), and then it is gone from every list, the map included, with its links; History
+// lists it, and Roll back brings it back with its name and group. One online when it is forgotten
+// comes back at once as a new one, in Untrusted, and Roll back to before the Forget brings it back as
+// it was all the same (#165). Nobody forgets the device they are using. A switch or an access point
+// has no Forget: it is untrusted instead (#208, network.spec.ts).
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
 const TABLET = '02:00:00:00:00:01'
 const LAPTOP = '02:00:00:00:00:02'
-const HALL_SWITCH = '02:00:00:00:00:21'
 
 async function onTab(page: Page, tab: string, heading: string) {
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: tab }).click()
@@ -109,46 +109,4 @@ test('a device online when it is forgotten comes back at once as a new one, in U
   await expect(row(page, /laptop/)).toHaveCount(1)
   await expect(row(page, /laptop/)).toContainText('Home')
   await expect.poll(() => groupOf(testbed, LAPTOP)).toBe('home')
-})
-
-test('Forget in a switch’s sheet asks in a dialog over its Trust and Check settings, then takes it off the map with its links', async ({ testbed }) => {
-  await testbed.start()
-  await testbed.sim('upstream', '1', '--internet')
-  await testbed.sim('snmp', 'switch', '127.0.3.10', HALL_SWITCH, '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '3')
-  await testbed.activate()
-  const hall = await testbed.found('hall-switch')
-  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { trusted: true } })).status).toBe(200)
-  expect((await testbed.request('POST', `/api/v1/infrastructure/${hall.id}/check`)).status).toBe(200)
-  // Unplugged for good, so it isn't heard again.
-  await testbed.sim('leave', HALL_SWITCH)
-  const page = await testbed.phone({ signedIn: true })
-  await page.goto('/#network')
-  const map = page.getByRole('list', { name: 'Network' })
-  const hallSwitch = map.getByRole('button', { name: 'hall-switch', exact: true })
-  await expect(hallSwitch).toBeVisible()
-
-  // A tap selects it, and a tap on the selected hub opens its sheet.
-  await hallSwitch.click()
-  await expect(hallSwitch).toHaveAttribute('aria-current', 'true')
-  await hallSwitch.click()
-  const sheet = page.getByRole('dialog', { name: 'hall-switch' })
-  await sheet.getByRole('button', { name: 'Forget this switch' }).click()
-  const ask = page.getByRole('alertdialog', { name: 'Forget hall-switch?' })
-  await expect(ask).toHaveAccessibleDescription(
-    'The router forgets its name, its trust and everything else set for it. If it is still connected, or connects again, it comes back as a new, untrusted switch. You can undo this in History.',
-  )
-  // The dialog is over the sheet, which keeps its buttons: Trust and Check settings stay where they were.
-  await expect(sheet.getByRole('button', { name: /^Trusted/ })).toBeVisible()
-  await ask.getByRole('button', { name: 'Cancel' }).click()
-  await expect(ask).toBeHidden()
-  await expect(hallSwitch).toBeVisible()
-
-  await sheet.getByRole('button', { name: 'Forget this switch' }).click()
-  await ask.getByRole('button', { name: 'Forget', exact: true }).click()
-
-  await expect(ask).toBeHidden()
-  await expect(sheet).toBeHidden()
-  await expect(hallSwitch).toHaveCount(0)
-  const links = (await testbed.get('/api/v1/links')).body as { items: { status: { ends: { item: string }[] } }[] }
-  expect(links.items.filter((link) => link.status.ends.some((end) => end.item === hall.id))).toEqual([])
 })

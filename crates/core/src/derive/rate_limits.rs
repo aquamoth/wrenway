@@ -145,7 +145,7 @@ mod tests {
             id: crate::state::InfrastructureId("1".into()),
             kind: crate::state::InfrastructureKind::AccessPoint,
             hardware_address: "02:00:00:00:00:21".into(),
-            ip_address: "192.0.2.21".into(),
+            ip_address: Some("192.0.2.21".into()),
             name: None,
             model: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
@@ -153,6 +153,8 @@ mod tests {
             generation: 0,
             radius_asked: None,
             connected_unasked: None,
+            // Reached over Wi-Fi, so trusted only as the owner says (#203).
+            over_wifi: true,
         };
         let mut state = State::default();
         let before = rate_limits(&state, &[], std::slice::from_ref(&access_point));
@@ -161,11 +163,21 @@ mod tests {
         state.activated = true;
         assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&access_point)), untrusted(&["02:00:00:00:00:21"]));
 
-        let trusted = crate::state::InfrastructureIntent { name: "attic".into(), black_hole: false, trusted: true };
+        let trusted = crate::state::InfrastructureIntent {
+            name: "attic".into(),
+            black_hole: false,
+            trusted: true,
+            untrusted: false,
+        };
         state.infrastructure.insert(access_point.id.clone(), trusted);
         assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&access_point)), untrusted(&[]), "Infrastructure");
 
-        let intent = crate::state::InfrastructureIntent { name: "attic".into(), black_hole: true, trusted: false };
+        let intent = crate::state::InfrastructureIntent {
+            name: "attic".into(),
+            black_hole: true,
+            trusted: false,
+            untrusted: false,
+        };
         state.infrastructure.insert(access_point.id.clone(), intent);
         assert_eq!(rate_limits(&state, &[], &[access_point]), untrusted(&[]));
     }

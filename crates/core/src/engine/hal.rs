@@ -1,5 +1,7 @@
 //! The link to the HAL: it connects and goes away, and what it observes lands here.
 
+use wrenway_hal::HeardAddress;
+
 use super::*;
 
 impl Engine {
@@ -7,6 +9,12 @@ impl Engine {
     /// every change. Its clock is read, and it is handed every area right away, so a schedule's block
     /// that runs now takes effect at once, after a restart too. The WAN check starts afresh: the
     /// ports have what this HAL reports, and nothing until it does. So does who is on the network.
+    /// Who is heard where is the exception (#204): before anything is handed, the HAL is asked
+    /// where it heard each hardware address so far, and the wiring keeps everyone there, or where
+    /// the HAL before it last heard them, until this one reports its hearing
+    /// ([`Ports::heard_before`]). So neither a restart of the core nor one of the HAL takes a
+    /// switch, and so a trunk, off a port. A HAL that can't say is only logged: the areas go by
+    /// what the core knows, as on a first boot, where nobody is heard yet.
     ///
     /// The HAL is handed the running revision: the current state. A confirm window keeps running
     /// across a reconnect, since its deadline is in the store, by the HAL's clock: it is handed with
@@ -17,13 +25,21 @@ impl Engine {
     /// read then, nothing is handed and the HAL is tried again: the revert needs its time.)
     pub async fn connected(&self, hal: Arc<dyn Hal>, mut ports: Vec<u32>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
+        let told = told_heard(&hal, conn.connected_since_start).await;
         conn.hal = Some(hal);
         conn.handed = None;
         // In order and each once, whatever the HAL sent, so that every list of ports the core
         // derives from them (the WAN's, the DHCP area's) reads the same however a HAL wrote them.
         ports.sort_unstable();
         ports.dedup();
-        let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, ..Ports::default() }))?;
+        // A HAL connecting again without going away first (its hand-over failed) hears on.
+        let kept = match self.ports().as_ref() {
+            Some(known) => known.heard(),
+            None => std::mem::take(&mut conn.heard_before),
+        };
+        let heard_before = crate::observations::heard_over(&kept, &told);
+        let mut changed =
+            self.change_ports(|known| *known = Some(Ports { all: ports, heard_before, ..Ports::default() }))?;
         // At first start the subnets are picked here, before the HAL is handed anything.
         changed.extend(self.pick_for_itself()?);
         changed.extend(self.change_online(Online::clear)?);
@@ -45,6 +61,9 @@ impl Engine {
             }
             (false, None) => {}
         }
+        // A store from before #203 may have an access point trusted now, by cable: it brings the Wi-Fi
+        // in, stamped by the clock just read.
+        changed.extend(self.bring_in_wifi()?);
         conn.connected_since_start = true;
         self.announce_all(changed);
         let handing = self.handing()?;
@@ -55,13 +74,18 @@ impl Engine {
     /// The HAL went away. Before Activate, changes are still saved, and handed over when one connects
     /// again; from Activate on, a change waits for it, since its revision needs the HAL's clock. What
     /// it saw is forgotten: the WAN is being checked, and no device is seen on the network, until a
-    /// HAL reports again.
+    /// HAL reports again. Only where it last heard each hardware address is kept, for the next HAL to
+    /// connect with ([`Ports::heard_before`]).
     pub async fn disconnected(&self) {
         let mut conn = self.connection.lock().await;
         conn.hal = None;
         conn.handed = None;
-        let changed = self.change_ports(|known| *known = None).and_then(|mut changed| {
-            changed.extend(self.change_online(Online::clear)?);
+        if let Some(known) = self.ports().as_ref() {
+            conn.heard_before = known.heard();
+        }
+        // Who is online goes first, so that nothing online is ever shown unplaced meanwhile (#204).
+        let changed = self.change_online(Online::clear).and_then(|mut changed| {
+            changed.extend(self.change_ports(|known| *known = None)?);
             Ok(changed)
         });
         match changed {
@@ -89,7 +113,9 @@ impl Engine {
             // The first request from a switch or an access point says it puts devices on their group's
             // VLAN: clients hear their separation, and its anomaly gone. Later ones change nothing.
             let first = self.store().seen_infrastructure().is_ok_and(|all| {
-                all.iter().any(|seen| seen.ip_address == request.client && seen.radius_asked.is_none())
+                all.iter().any(|seen| {
+                    seen.ip_address.as_deref() == Some(request.client.as_str()) && seen.radius_asked.is_none()
+                })
             });
             let before = if first { self.shown().ok() } else { None };
             self.record_radius(&request);
@@ -129,13 +155,40 @@ impl Engine {
             if had.is_none() && !self.store().seen_infrastructure()?.iter().any(|i| i.hardware_address == address) {
                 tracing::info!("{address} got a lease of {}: it is new, device {}", lease.ip_address, recorded.id);
             }
+            // A device's new address, and why it changed when a hand-over said (#196), which its new
+            // address uses up, or a lease the DHCP server granted where it is served from; a renewal of
+            // an address it is no longer served from, granted after the hand-over, is a warning: it
+            // didn't follow (#200). A lease the server only told again (as it starts or reloads, which
+            // a hand-over does, or to a HAL or a core that starts) says nothing of the device.
+            let state = self.store().state()?;
+            let granted = lease.granted.map(|at| at.0);
+            let holds_old = derive::holds_old(&state, &recorded);
+            let renewed_old = self.note_lease(&recorded.id, holds_old.is_some(), granted);
+            let old = had.as_ref().and_then(|d| d.ip_address.as_deref());
+            let new = old.is_some_and(|old| old != lease.ip_address);
+            let why = match new || (granted.is_some() && holds_old.is_none()) {
+                true => conn.why_moved.remove(&recorded.id),
+                false => None,
+            };
+            match (old, holds_old) {
+                (Some(old), _) if new => {
+                    log::new_address(&state, &recorded, old, why.as_deref());
+                }
+                (Some(_), Some(to)) if renewed_old => log::renewed_old(&state, &recorded, &to),
+                _ => {}
+            }
             // A new lease, not a renewal: a device that connected.
-            if had.and_then(|d| d.ip_address).as_deref() != Some(lease.ip_address.as_str()) {
+            let same = old == Some(lease.ip_address.as_str());
+            if !same {
                 self.device_connected(&address, now)?;
             }
             changed.extend(before.changes(self.shown()?));
-            // It may have just been plugged into another port of a switch (#182).
-            self.read_if_behind_a_switch(&address);
+            // It may have just been plugged into another port of a switch (#182): it then asks again,
+            // and gets the address it had. A renewal of the address it holds, every minute or two,
+            // says nothing of that.
+            if !(same && granted.is_some()) || lease.asked_again {
+                self.read_if_behind_a_switch(&address);
+            }
         }
         if let Some(presence) = observation.presence {
             // Lowercase, as the store keeps hardware addresses, whatever case a HAL wrote.
@@ -148,6 +201,18 @@ impl Engine {
                     online.remove(&address);
                 }
             })?);
+            // The VLAN it answers on tells whether a switch's management is on its VLAN (#199).
+            let answers_on = presence.online.then_some(presence.vlan);
+            let had = self.ports().as_ref().and_then(|p| p.answers_on.get(&address).copied());
+            if had != answers_on {
+                changed.extend(self.change_ports(|known| {
+                    let known = &mut known.get_or_insert_with(Ports::default).answers_on;
+                    match answers_on {
+                        Some(vlan) => known.insert(address.clone(), vlan),
+                        None => known.remove(&address),
+                    };
+                })?);
+            }
             // A forgotten one that comes online is a new one, and one never heard before is a new
             // device; either is asked what it is when it is heard at a new address.
             if presence.online {
@@ -168,6 +233,21 @@ impl Engine {
             changed.extend(self.change_ports(|known| {
                 known.get_or_insert_with(Ports::default).speeds.insert(speed.port, speed);
             })?);
+        }
+        let heard_on_ports = observation.dropped_vlans.is_some() || observation.lldp.is_some();
+        if let Some(dropped) = observation.dropped_vlans {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).dropped = dropped.dropped;
+            })?);
+        }
+        if let Some(lldp) = observation.lldp {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).lldp = lldp.neighbours;
+            })?);
+        }
+        // A switch heard on a box port by its LLDP or its tagged frames alone is found (#207).
+        if heard_on_ports {
+            changed.extend(self.heard_on_ports(&conn, &hal).await?);
         }
         if let Some(heard) = observation.heard {
             // The HAL has listened at least since the core first heard from it: how long ago the box
@@ -221,6 +301,27 @@ impl Engine {
         // What was observed is kept whatever the HAL or the store says, so clients hear of it.
         self.announce_all(changed);
         handed
+    }
+
+    /// Notes a lease of device `id`, which holds an address from another subnet than the one it is
+    /// served from now or not (`holds_old`), and which the DHCP server `granted` at that time, if it
+    /// granted it rather than told it again. One that holds no such address is forgotten: it followed.
+    /// One that does renewed it when the server granted it after the device was handed over: it
+    /// then has a full lease from that renewal to follow, and the renewal is a warning (#200), which
+    /// this tells. Of one not noted as handed over yet nothing can be said: the hand-over notes it.
+    fn note_lease(&self, id: &DeviceId, holds_old: bool, granted: Option<jiff::Timestamp>) -> bool {
+        let mut handed = self.handed_over();
+        if !holds_old {
+            handed.remove(id);
+            return false;
+        }
+        match (handed.get_mut(id), granted) {
+            (Some(since), Some(at)) if at > *since => {
+                *since = at;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Every forgotten device, switch and access point that is heard again (any of its hardware
@@ -338,10 +439,17 @@ impl Engine {
     /// change is made even when the store can't be read.
     pub(super) fn change_clock(&self, reading: Reading) -> Result<Vec<Changed>, Error> {
         let state = self.store().state();
+        // What clients see of the devices before, at the earlier reading: a device due to have taken its
+        // new address may not have, by the new one (#197).
+        let before = state.as_ref().ok().and_then(|state| self.shown_in(state).ok());
         let earlier = self.clock().replace(reading).map(|r| r.now);
         let state = state?;
         log::blocks(&state, earlier.as_ref(), self.now().as_ref());
-        Ok(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())))
+        let mut changed = differences((&state, earlier.as_ref()), (&state, self.now().as_ref()));
+        if let Some(before) = before {
+            changed.extend(before.changes(self.shown_in(&state)?));
+        }
+        Ok(changed)
     }
 
     /// Changes what the HAL says about the ports with `change`, and gives the announcements for
@@ -362,12 +470,27 @@ impl Engine {
         let (state, devices, infrastructure) = seen?;
         let (checks, online) = self.checks_and_online();
         let readings = self.readings().clone();
+        let handed = self.handed_over().clone();
+        let now = self.now();
+        let adoptions = self.adoptions().clone();
         let mut changed: Vec<Changed> = {
             let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, after.as_ref()));
             after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect()
         };
-        let shown =
-            |ports: Option<&Ports>| Shown::of(&state, &devices, &infrastructure, ports, &checks, &online, &readings);
+        let shown = |ports: Option<&Ports>| {
+            Shown::of(
+                &state,
+                &devices,
+                &infrastructure,
+                ports,
+                &checks,
+                &online,
+                &readings,
+                &handed,
+                now.as_ref(),
+                &adoptions,
+            )
+        };
         changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
         Ok(changed)
     }
@@ -383,22 +506,37 @@ impl Engine {
         let ports = self.ports().clone();
         let checks = self.checks().clone();
         let readings = self.readings().clone();
+        let handed = self.handed_over().clone();
+        let adoptions = self.adoptions().clone();
         let (before, after) = {
             let mut online = self.online();
             let before = online.clone();
             change(&mut online);
             (before, online.clone())
         };
+        let now = self.now();
         let (state, devices, infrastructure) = seen?;
-        let shown =
-            |online: &Online| Shown::of(&state, &devices, &infrastructure, ports.as_ref(), &checks, online, &readings);
+        let shown = |online: &Online| {
+            Shown::of(
+                &state,
+                &devices,
+                &infrastructure,
+                ports.as_ref(),
+                &checks,
+                online,
+                &readings,
+                &handed,
+                now.as_ref(),
+                &adoptions,
+            )
+        };
         Ok(shown(&before).changes(shown(&after)))
     }
 
     /// Runs the LAN subnet pick ([`lan_pick::pick`]), then the group addressing
     /// ([`group_addressing::pick`]) and the Infrastructure network's ([`group_addressing::infrastructure`])
-    /// on what the ports see upstream now, picks the RADIUS secret
-    /// ([`radius::secret`]) once, and saves whatever is new: at first start, before Activate when
+    /// on what the ports see upstream now, picks the RADIUS secret ([`radius::secret`]) and the SNMP
+    /// community ([`community::community`]) once, and saves whatever is new: at first start, before Activate when
     /// an upstream lease landed in a subnet, and once for every access group that has no subnet or
     /// VLAN yet (every group of a store from before group subnets). It is saved as the state, not
     /// as a revision: the appliance sets it for itself, and from Activate on it only stays (a
@@ -437,6 +575,10 @@ impl Engine {
             tracing::info!("the RADIUS secret is picked");
             state.radius_secret = Some(radius::secret(random::below));
         }
+        if state.snmp_community.is_none() {
+            tracing::info!("the SNMP community is picked");
+            state.snmp_community = Some(community::community(random::below));
+        }
         if state == before {
             return Ok(vec![]);
         }
@@ -453,6 +595,31 @@ impl Engine {
         let now = self.now();
         Ok(differences((&before, now.as_ref()), (&state, now.as_ref())))
     }
+}
+
+/// Where `hal`, connecting now, heard each hardware address so far, lowercase, and logs how many it
+/// heard: before this core started, for the first HAL to connect since it did (`again` false), and
+/// since it started itself for a HAL that connects again. Nobody when it can't say, which is a
+/// warning.
+async fn told_heard(hal: &Arc<dyn Hal>, again: bool) -> Vec<HeardAddress> {
+    let addresses: Vec<HeardAddress> = match hal.heard_now().await {
+        Ok(heard) => heard
+            .addresses
+            .into_iter()
+            .map(|a| HeardAddress { hardware_address: a.hardware_address.to_ascii_lowercase(), ..a })
+            .collect(),
+        Err(e) => {
+            tracing::warn!("the HAL didn't say whom it heard so far, so the areas go by what this core knows: {e}");
+            return vec![];
+        }
+    };
+    let n = addresses.len();
+    let them = if n == 1 { "hardware address" } else { "hardware addresses" };
+    match again {
+        false => tracing::info!("the HAL heard {n} {them} before this core started"),
+        true => tracing::info!("the HAL heard {n} {them} since it started"),
+    }
+    addresses
 }
 
 /// Logs a RADIUS request the HAL answered: a switch or an access point asked for a hardware address

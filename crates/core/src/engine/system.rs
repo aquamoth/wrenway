@@ -488,9 +488,16 @@ impl Engine {
             return Ok(Restored::StartsAgain);
         }
         let before = self.store().state()?;
-        // A file from before group subnets, or the RADIUS secret, keeps the ones there are now.
-        let state = radius::kept_from(
-            group_addressing::kept_from(activated_as_activate_leaves_it(file, self.ports().as_ref()), &before),
+        // A file from before group subnets, the RADIUS secret or the SNMP community keeps the ones
+        // there are now.
+        let state = adoption::kept_from(
+            community::kept_from(
+                radius::kept_from(
+                    group_addressing::kept_from(activated_as_activate_leaves_it(file, self.ports().as_ref()), &before),
+                    &before,
+                ),
+                &before,
+            ),
             &before,
         );
         let summary = "Restored a configuration".to_owned();

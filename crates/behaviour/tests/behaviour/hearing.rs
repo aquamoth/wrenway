@@ -3,7 +3,7 @@
 //! listens before it has heard anyone; a client alone is heard alone; a second one, or a switch that
 //! only speaks spanning tree, is heard too; a black-holed client is heard though the box answers it
 //! nothing; a client that moves to another port is heard there; the box's own addresses never are;
-//! and a core that connects again hears it all first.
+//! and a core that connects again hears it all first, and is told it all when it asks.
 
 use std::time::Duration;
 
@@ -76,7 +76,7 @@ async fn a_client_alone_is_heard_alone_on_its_port_after_a_first_report_of_nobod
 }
 
 #[tokio::test]
-async fn a_second_client_on_another_port_is_heard_too_and_a_core_that_connects_again_hears_both_first() {
+async fn a_second_client_on_another_port_is_heard_too_and_a_core_that_connects_again_hears_both_first_or_asks() {
     let (bed, core) = the_box().await;
     let laptop = bed.plug_client(2, "laptop", LAPTOP, "192.168.37.10/24", LAN).await;
     bed.ping(&laptop, LAN).await;
@@ -88,8 +88,11 @@ async fn a_second_client_on_another_port_is_heard_too_and_a_core_that_connects_a
     let again = core.heard_so_far();
     core.connect().await.unwrap();
     let first = core.heard(again, Duration::from_secs(10), |o| o.heard.is_some()).await.unwrap();
+    // A core that starts again asks it before it hands any area (#204).
+    let asked = core.heard_now().await.unwrap();
 
     assert_eq!(both.addresses, [at(LAPTOP, 2), at(PHONE, 3)]);
+    assert_eq!(asked, both, "asked, the HAL says whom it heard so far");
     assert_eq!(first, Observation::heard(both), "a core that connects again hears what was heard first");
 }
 

@@ -8,7 +8,13 @@ use crate::{
 };
 
 fn lease(mac: &str, ip: &str, hostname: Option<&str>) -> Lease {
-    Lease { hardware_address: mac.into(), ip_address: ip.into(), hostname: hostname.map(Into::into) }
+    Lease {
+        hardware_address: mac.into(),
+        ip_address: ip.into(),
+        hostname: hostname.map(Into::into),
+        granted: None,
+        asked_again: false,
+    }
 }
 
 fn at(text: &str) -> jiff::Timestamp {
@@ -293,7 +299,7 @@ fn a_switch_found_is_kept_and_found_again_with_what_it_answered_now() {
             id: first.id.clone(),
             kind: InfrastructureKind::Switch,
             hardware_address: "02:00:00:00:00:21".into(),
-            ip_address: "192.0.2.21".into(),
+            ip_address: Some("192.0.2.21".into()),
             name: Some("hall-switch".into()),
             model: Some("Example GS-8".into()),
             first_seen: at("2030-01-01T10:00:00Z"),
@@ -301,6 +307,7 @@ fn a_switch_found_is_kept_and_found_again_with_what_it_answered_now() {
             generation: 0,
             radius_asked: None,
             connected_unasked: None,
+            over_wifi: false,
         }
     );
 
@@ -313,7 +320,7 @@ fn a_switch_found_is_kept_and_found_again_with_what_it_answered_now() {
         )
         .unwrap();
     assert_eq!(again.id, first.id);
-    assert_eq!(again.ip_address, "192.0.2.22");
+    assert_eq!(again.ip_address.as_deref(), Some("192.0.2.22"));
     assert_eq!(again.name.as_deref(), Some("hall-switch"));
     assert_eq!(again.model.as_deref(), Some("Example GS-8 v2"));
     assert_eq!((again.first_seen, again.last_seen), (at("2030-01-01T10:00:00Z"), at("2030-01-02T10:00:00Z")));
@@ -456,6 +463,83 @@ fn a_switch_keeps_no_access_group_only_the_black_hole_in_the_state_and_every_rev
 }
 
 #[test]
+fn a_switch_heard_on_a_port_is_kept_with_no_address_and_is_the_same_item_once_it_answers_over_snmp() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let heard = HeardItem { name: Some("hall-switch"), ..HeardItem::default() };
+
+    let first = store
+        .record_heard_infrastructure(
+            "02:00:00:00:00:41",
+            InfrastructureKind::Switch,
+            &heard,
+            at("2030-01-01T10:00:00Z"),
+        )
+        .unwrap()
+        .expect("a new one");
+    let again = store
+        .record_heard_infrastructure(
+            "02:00:00:00:00:41",
+            InfrastructureKind::AccessPoint,
+            &HeardItem { name: Some("renamed"), model: Some("GS1900-10HP"), ..HeardItem::default() },
+            at("2030-01-01T10:01:00Z"),
+        )
+        .unwrap();
+    let answered = store
+        .record_infrastructure(
+            &found("02:00:00:00:00:41", "192.0.2.41", Some("GS1900"), None),
+            InfrastructureKind::Switch,
+            at("2030-01-01T10:02:00Z"),
+        )
+        .unwrap();
+
+    assert_eq!((first.ip_address, first.name.as_deref(), first.model), (None, Some("hall-switch"), None));
+    assert_eq!(again, None, "known already: it keeps its kind");
+    let kept = store.seen_infrastructure().unwrap();
+    assert_eq!(kept.len(), 1, "one item: {kept:?}");
+    assert_eq!(answered.id, first.id);
+    assert_eq!(answered.ip_address.as_deref(), Some("192.0.2.41"));
+    assert_eq!(answered.name.as_deref(), Some("GS1900"), "what it answers over SNMP wins");
+    assert_eq!(answered.model.as_deref(), Some("GS1900-10HP"), "a model it had none of before");
+}
+
+#[test]
+fn every_switch_found_before_keeps_its_id_and_address_and_the_next_one_gets_a_new_id() {
+    // A store at its twelfth migration, whose items had to have an address, and whose last one was
+    // forgotten for good: the next id is after it all the same.
+    let mut older = Connection::open_in_memory().unwrap();
+    for migration in &MIGRATIONS[..12] {
+        older.execute_batch(migration).unwrap();
+    }
+    older.pragma_update(None, "user_version", 12).unwrap();
+    for (mac, ip) in [("02:00:00:00:00:21", "192.0.2.21"), ("02:00:00:00:00:22", "192.0.2.22")] {
+        older
+            .execute(
+                "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, first_seen, last_seen)
+                 VALUES (?1, 'switch', ?2, '2030-01-01T10:00:00Z', '2030-01-01T10:00:00Z')",
+                [mac, ip],
+            )
+            .unwrap();
+    }
+    older.execute("DELETE FROM seen_infrastructure WHERE id = 2", []).unwrap();
+    let older = older.serialize(rusqlite::MAIN_DB).unwrap().to_vec();
+
+    let mut store = SqliteStore::from_image(&older).unwrap();
+    let heard = store
+        .record_heard_infrastructure(
+            "02:00:00:00:00:41",
+            InfrastructureKind::Switch,
+            &HeardItem::default(),
+            at("2030-01-02T10:00:00Z"),
+        )
+        .unwrap()
+        .unwrap();
+
+    let kept: Vec<_> = store.seen_infrastructure().unwrap().into_iter().map(|s| (s.id.0, s.ip_address)).collect();
+    assert_eq!(kept, [("1".to_string(), Some("192.0.2.21".to_string())), ("3".to_string(), None)]);
+    assert_eq!(heard.id.0, "3");
+}
+
+#[test]
 fn when_a_device_first_connected_on_a_switch_that_never_asked_radius_is_kept() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let found = found("02:00:00:00:00:21", "192.0.2.21", Some("hall-switch"), None);
@@ -469,6 +553,20 @@ fn when_a_device_first_connected_on_a_switch_that_never_asked_radius_is_kept() {
     store.record_infrastructure(&found, InfrastructureKind::Switch, at("2030-01-02T10:00:00Z")).unwrap();
     let found_again = store.seen_infrastructure_item(&switch.id).unwrap().unwrap();
     assert_eq!(found_again.connected_unasked, kept.connected_unasked, "answering again leaves it");
+}
+
+#[test]
+fn that_a_switch_is_reached_over_wifi_is_kept_for_good() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let found = found("02:00:00:00:00:21", "192.0.2.21", Some("landing-ap"), None);
+    let item =
+        store.record_infrastructure(&found, InfrastructureKind::AccessPoint, at("2030-01-01T10:00:00Z")).unwrap();
+    assert!(!item.over_wifi, "reached by cable until the wiring tells otherwise (#203)");
+
+    store.record_over_wifi(&item.id).unwrap();
+    store.record_infrastructure(&found, InfrastructureKind::AccessPoint, at("2030-01-02T10:00:00Z")).unwrap();
+
+    assert!(store.seen_infrastructure_item(&item.id).unwrap().unwrap().over_wifi, "answering again leaves it");
 }
 
 #[test]
@@ -498,7 +596,11 @@ fn an_access_point_that_asked_for_an_address_is_no_device_once_it_answered_as_on
         .unwrap();
     assert_eq!((again.id, again.ip_address.as_deref()), (leased.id, Some("192.0.2.23")));
     assert_eq!(store.seen_devices().unwrap().len(), 1);
-    assert_eq!(store.seen_infrastructure().unwrap()[0].ip_address, "192.0.2.23", "where its lease is now");
+    assert_eq!(
+        store.seen_infrastructure().unwrap()[0].ip_address.as_deref(),
+        Some("192.0.2.23"),
+        "where its lease is now"
+    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 // A confirmation dialog (docs/design/interaction.md): the one "are you sure?" moment before an action
 // that takes away what the owner set up, such as Forget (#178). It opens over the page or the sheet
 // the action is on, without moving or replacing anything there: a card in the middle of the screen,
-// over a dimmed backdrop, with its question as the title ("Forget hall-switch?"), a short text on what
+// over a dimmed backdrop, with its question as the title ("Forget tablet?"), a short text on what
 // happens next, and its own action bar, the action in red and Cancel under it.
 //
 // Cancel, a tap on the backdrop and Esc each leave everything as it was. The action is grayed out

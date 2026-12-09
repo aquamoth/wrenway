@@ -21,11 +21,15 @@
 //!   ([`GROUP_LEASE_SECONDS`]).
 //!
 //! A move is a device the HAL was handed as served from one group subnet and is now handed as
-//! served from another: moved to another group, or its group's subnet changed. Being served from a
-//! group subnet for the first time (Activate, or a device the core just heard of) is no move: the
-//! device holds an address from the LAN subnet, whose short leases ([`LAN_LEASE_SECONDS`]) bring it
-//! into its group's subnet within a minute. Nor is the recovery admitting a device, which it serves
-//! from the LAN subnet.
+//! served from another: moved to another group, or its group's subnet changed. A newcomer, a device
+//! the DHCP area lists in no group, is served from the subnet of the group it names for newcomers:
+//! Untrusted's from Activate on (#206), so a device the core just heard of, placed in Untrusted, is
+//! served from the subnet it has its first address from, and doesn't move. Being served from a group
+//! subnet for the first time (Activate) is no move: the device holds an address from the LAN subnet,
+//! whose short leases ([`LAN_LEASE_SECONDS`]) bring it into its group's subnet within a minute. Nor
+//! is the recovery admitting a device, which it serves from the LAN subnet, or putting it back. A
+//! device in Home, whose subnet is the LAN subnet from first boot (#203), is served from the same
+//! subnet before Activate and after, so Activate doesn't move it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,9 +46,9 @@ use crate::{observations::SeenDevice, state::InfrastructureId, wiring::Wiring};
 pub const GROUP_LEASE_SECONDS: u32 = 240;
 
 /// How long a lease from the LAN subnet lasts: 2 minutes, the shortest dnsmasq hands out. Before
-/// Activate every device is on the LAN subnet, so Activate moves each into its group's subnet within
-/// a minute; after it, a device the core hasn't heard of yet gets its first lease there, and moves
-/// as quickly.
+/// Activate every device is on the LAN subnet, so Activate moves each one outside Home into its
+/// group's subnet within a minute (Home's subnet is the LAN subnet, #203). After it, a device the core
+/// hasn't placed yet gets its first lease from Untrusted's subnet instead (#206).
 pub const LAN_LEASE_SECONDS: u32 = 120;
 
 /// What the box does for a device that moved, so that it asks for an address again at once.
@@ -87,7 +91,7 @@ pub fn bounces(
             .hardware_addresses
             .iter()
             .map(|address| address.to_ascii_lowercase())
-            .filter(|address| matches!((was.get(address), is.get(address)), (Some(from), Some(to)) if from != to))
+            .filter(|address| matches!((was.of(address), is.of(address)), (Some(from), Some(to)) if from != to))
             .collect()
     };
     let alone: BTreeMap<_, u32> =
@@ -111,19 +115,41 @@ pub fn bounces(
     bounces.into_iter().collect()
 }
 
-/// The group subnet each hardware address, lowercase, is served from: the appliance's address in
-/// it, and its prefix. A device listed in a group the networks area doesn't name is served from the
-/// LAN subnet, so it has none.
-fn served(serving: Serving<'_>) -> BTreeMap<String, (&str, u8)> {
-    let subnets: BTreeMap<&str, (&str, u8)> =
+/// A group subnet, by the appliance's address in it and its prefix.
+type Subnet<'a> = (&'a str, u8);
+
+/// The group subnet each hardware address is served from, as one DHCP area hands it ([`served`]).
+struct Served<'a> {
+    /// Each address the DHCP area lists, lowercase, with its group's subnet: none for a group the
+    /// networks area doesn't name, served from the LAN subnet.
+    listed: BTreeMap<String, Option<Subnet<'a>>>,
+    /// The subnet of the group that serves a newcomer, an address listed in no group (#206): none
+    /// for the LAN subnet.
+    newcomers: Option<Subnet<'a>>,
+}
+
+impl Served<'_> {
+    /// The group subnet `address`, lowercase, is served from: none for the LAN subnet.
+    fn of(&self, address: &str) -> Option<Subnet<'_>> {
+        self.listed.get(address).copied().unwrap_or(self.newcomers)
+    }
+}
+
+/// The group subnet each hardware address is served from: the appliance's address in it, and its
+/// prefix. A device listed in a group the networks area doesn't name (the device the recovery admits)
+/// is served from the LAN subnet, so it has none, and so is a newcomer while the DHCP area names no
+/// group for newcomers.
+fn served(serving: Serving<'_>) -> Served<'_> {
+    let subnets: BTreeMap<&str, Subnet> =
         serving.networks.groups.iter().map(|g| (g.id.as_str(), (g.address.as_str(), g.prefix))).collect();
-    serving
+    let subnet = |id: &str| subnets.get(id).copied();
+    let listed = serving
         .dhcp
         .groups
         .iter()
-        .filter_map(|group| Some((group, *subnets.get(group.id.as_str())?)))
-        .flat_map(|(group, subnet)| group.devices.iter().map(move |device| (device.to_ascii_lowercase(), subnet)))
-        .collect()
+        .flat_map(|group| group.devices.iter().map(|device| (device.to_ascii_lowercase(), subnet(&group.id))))
+        .collect();
+    Served { listed, newcomers: serving.dhcp.newcomers.as_deref().and_then(subnet) }
 }
 
 #[cfg(test)]
@@ -336,6 +362,44 @@ mod tests {
         let wiring = wired(&[(TABLET, 2)], &devices);
 
         assert_eq!(moved(&serving(&[TABLET], &[]), &serving(&[], &[]), &devices, &wiring), []);
+    }
+
+    /// `areas` with Untrusted's subnet at `192.168.44.0/24`, serving newcomers from it, as from
+    /// Activate on (#206), and these addresses listed in Untrusted and in the recovery group.
+    fn with_newcomers((mut networks, mut dhcp): Areas, untrusted: &[&str], recovery: &[&str]) -> Areas {
+        let address = "192.168.44.1".into();
+        networks.groups.push(GroupNetwork { id: "untrusted".into(), address, prefix: 24, vlan: None });
+        let group = |id: &str, devices: &[&str]| DhcpGroup {
+            id: id.into(),
+            devices: devices.iter().map(|d| d.to_string()).collect(),
+        };
+        dhcp.groups.extend([group("untrusted", untrusted), group("recovery", recovery)]);
+        dhcp.newcomers = Some("untrusted".into());
+        (networks, dhcp)
+    }
+
+    #[test]
+    fn a_newcomer_placed_in_the_newcomers_group_stays_and_one_placed_elsewhere_moves() {
+        // The tablet and the laptop, new, are served from Untrusted's subnet before the core places them.
+        let devices = household();
+        let wiring = wired(&[(TABLET, 2), (LAPTOP, 3)], &devices);
+        let new = with_newcomers(serving(&[], &[]), &[], &[]);
+
+        let placed = with_newcomers(serving(&[], &[]), &[TABLET], &[]);
+        assert_eq!(moved(&new, &placed, &devices, &wiring), [], "it has its address in Untrusted's subnet already");
+        let in_visitors = with_newcomers(serving(&[], &[LAPTOP]), &[TABLET], &[]);
+        assert_eq!(moved(&new, &in_visitors, &devices, &wiring), [Bounce::Port(3)]);
+    }
+
+    #[test]
+    fn the_device_the_recovery_admits_from_untrusted_onto_the_lan_subnet_and_back_is_not_bounced() {
+        let devices = household();
+        let wiring = wired(&[(TABLET, 2)], &devices);
+        let in_untrusted = with_newcomers(serving(&[], &[]), &[TABLET], &[]);
+        let admitted = with_newcomers(serving(&[], &[]), &[], &[TABLET]);
+
+        assert_eq!(moved(&in_untrusted, &admitted, &devices, &wiring), [], "admitted");
+        assert_eq!(moved(&admitted, &in_untrusted, &devices, &wiring), [], "the recovery closed");
     }
 
     #[test]

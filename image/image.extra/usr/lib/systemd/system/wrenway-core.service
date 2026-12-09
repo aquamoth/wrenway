@@ -15,7 +15,9 @@ ExecStart=/usr/libexec/wrenway/wrenway-core \
     --db %S/wrenway/store.sqlite \
     --hal unix:/run/wrenway/hal.sock \
     --ui /usr/share/wrenway/web \
-    --snmp-port 161
+    --snmp-port 161 \
+    --switch-https-port 443 \
+    --switch-http-port 80
 Sockets=wrenway-https.socket wrenway-http.socket
 Restart=no
 SuccessExitStatus=4

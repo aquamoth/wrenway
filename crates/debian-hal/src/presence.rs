@@ -10,15 +10,22 @@
 //! - **Managed entries.** Each entry that came from a device itself (it carries a hardware
 //!   address) is made managed (`NTF_EXT_MANAGED`), so the kernel probes it again by itself: a
 //!   silent phone that still answers turns `REACHABLE` again and stays online, and one that left
-//!   turns `FAILED`.
+//!   turns `FAILED`. It is asked again whenever the kernel reports the entry unmanaged: an update
+//!   made by hand drops the flag, as dnsmasq's does each time it puts a client in the ARP cache to
+//!   unicast it an offer or an ack (`SIOCSARP`, `STALE`). Left unmanaged, the entry would never be
+//!   probed again, and the device would count as answering there for good: a switch whose
+//!   management moved onto a VLAN stayed reported at its old address, untagged (#199).
 //! - **The last hardware address per interface and IP.** `FAILED` and `INCOMPLETE` carry none, so
 //!   the one the entry had last tells whose it is.
 //! - **A short grace period.** A device whose every entry failed is offline only after [`GRACE`],
 //!   unless one turns `REACHABLE` again before that: one missed probe is no departure.
-//! - **The address it answered at.** A device online is reported with the IPv4 address of an entry
-//!   that answered, so the core can tell a device with a fixed address. It keeps that address while
-//!   the entry still answers; once it no longer does and another answers, the device is reported
-//!   again, at that one. A device that answers only over IPv6 is online with no address.
+//! - **The address it answered at, and on which VLAN.** A device online is reported with the IPv4
+//!   address of an entry that answered, so the core can tell a device with a fixed address, and the
+//!   VLAN of the interface that entry is on (a VLAN's device, `lan.<id>`; none on the bridge), so
+//!   the core can tell a switch whose management is on the Infrastructure network's VLAN from one
+//!   still on the LAN untagged (#199). It keeps that address while the entry still answers; once it
+//!   no longer does and another answers, the device is reported again, at that one. A device that
+//!   answers only over IPv6 is online with no address and no VLAN.
 //! - **A departed device's entries are forgotten**, deleted from the table, so the kernel doesn't
 //!   probe them for ever. So is a failed entry of a device that isn't online.
 
@@ -82,6 +89,8 @@ pub fn hardware_address(bytes: &[u8]) -> Option<String> {
 pub struct Entry {
     /// The interface's index.
     pub interface: u32,
+    /// The VLAN of that interface, when it is a VLAN's device (`lan.<id>`); none on the bridge.
+    pub vlan: Option<u16>,
     pub ip: IpAddr,
     pub state: State,
     /// The device's hardware address, when the entry carries one.
@@ -109,8 +118,9 @@ pub enum Action {
 pub struct Neighbours {
     /// Each entry with a hardware address, by interface and IP.
     entries: BTreeMap<Key, Known>,
-    /// The hardware addresses the core was told are online, each with the address it was told.
-    online: BTreeMap<String, Option<Ipv4Addr>>,
+    /// The hardware addresses the core was told are online, each with the address it was told, and
+    /// the VLAN it answered on there.
+    online: BTreeMap<String, Option<(Ipv4Addr, Option<u16>)>>,
     /// Those of them whose every entry failed, with when they count as offline.
     leaving: BTreeMap<String, Instant>,
 }
@@ -118,10 +128,10 @@ pub struct Neighbours {
 #[derive(Debug)]
 struct Known {
     hardware_address: String,
+    /// The VLAN of the interface the entry is on; none on the bridge.
+    vlan: Option<u16>,
     /// Whether the device answered, as its last state that proved anything said.
     answers: bool,
-    /// Whether it is managed, or was asked to be.
-    managed: bool,
 }
 
 impl Neighbours {
@@ -204,7 +214,7 @@ impl Neighbours {
                     // Else nothing ever came from a device here: an address that was only asked for.
                     return;
                 };
-                new.insert(Known { hardware_address, answers: false, managed: false })
+                new.insert(Known { hardware_address, vlan: entry.vlan, answers: false })
             }
         };
         match entry.state {
@@ -212,31 +222,35 @@ impl Neighbours {
             State::Failed => known.answers = false,
             State::Unproven | State::Fixed => {}
         }
-        known.managed |= entry.managed;
-        if !known.managed {
-            known.managed = true;
+        let hardware_address = known.hardware_address.clone();
+        // A device that isn't online gains nothing from its failed entry being probed again. (Whether
+        // it is online doesn't change by an entry failing, only once its grace period ends.)
+        let forget = entry.state == State::Failed && !self.online.contains_key(&hardware_address);
+        // Asked again each time the kernel reports it unmanaged: an update made by hand drops the
+        // flag, as dnsmasq's is each time it puts a client in the ARP cache to unicast it an offer or
+        // an ack. Unmanaged, the entry is never probed again, so it stays as it was for ever, and a
+        // device that answered there would count there for good (#199). Asking again when it is
+        // managed already changes nothing, and the kernel reports nothing.
+        if !forget && !entry.managed {
             actions.push(Action::Manage(key));
         }
-        let hardware_address = known.hardware_address.clone();
-        let failed = entry.state == State::Failed;
         self.settle(&hardware_address, now, actions);
-        // A device that isn't online gains nothing from its failed entry being probed again.
-        if failed && !self.online.contains_key(&hardware_address) {
+        if forget {
             self.entries.remove(&key);
             actions.push(Action::Forget(key));
         }
     }
 
     /// Works out whether `hardware_address` is online after a change to one of its entries, and at
-    /// which address: the one it was reported at while that still answers, else the first IPv4
-    /// address that does.
+    /// which address and on which VLAN: the one it was reported at while that still answers, else
+    /// the first IPv4 address that does.
     fn settle(&mut self, hardware_address: &str, now: Instant, actions: &mut Vec<Action>) {
-        let answering: Vec<Ipv4Addr> = self
+        let answering: Vec<(Ipv4Addr, Option<u16>)> = self
             .entries
             .iter()
             .filter(|(_, k)| k.hardware_address == hardware_address && k.answers)
-            .filter_map(|((_, ip), _)| match ip {
-                IpAddr::V4(v4) => Some(*v4),
+            .filter_map(|((_, ip), k)| match ip {
+                IpAddr::V4(v4) => Some((*v4, k.vlan)),
                 IpAddr::V6(_) => None,
             })
             .collect();
@@ -250,8 +264,8 @@ impl Neighbours {
             };
             if reported != Some(address) {
                 self.online.insert(hardware_address.to_string(), address);
-                let ip_address = address.map(|a| a.to_string());
-                actions.push(Action::Report(Presence::online(hardware_address, ip_address)));
+                let (ip_address, vlan) = (address.map(|(a, _)| a.to_string()), address.and_then(|(_, vlan)| vlan));
+                actions.push(Action::Report(Presence::online(hardware_address, ip_address).on_vlan(vlan)));
             }
         } else if self.online.contains_key(hardware_address) && !self.leaving.contains_key(hardware_address) {
             self.leaving.insert(hardware_address.to_string(), now + GRACE);
@@ -274,6 +288,7 @@ mod tests {
     fn entry(last: u8, state: State, hardware_address: Option<&str>) -> Entry {
         Entry {
             interface: LAN,
+            vlan: None,
             ip: ip(last),
             state,
             hardware_address: hardware_address.map(String::from),
@@ -326,7 +341,8 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_from_a_device_is_made_managed_once_and_one_only_asked_for_is_left_alone() {
+    fn an_entry_from_a_device_is_made_managed_while_the_kernel_reports_it_unmanaged_and_one_only_asked_for_is_left_alone()
+     {
         let mut table = Neighbours::default();
         let now = Instant::now();
         let unmanaged = |last, state, hardware_address: Option<&str>| Entry {
@@ -335,12 +351,12 @@ mod tests {
         };
 
         let from_the_tablet = table.seen(unmanaged(10, State::Unproven, Some(TABLET)), now);
-        let again = table.seen(unmanaged(10, State::Unproven, Some(TABLET)), now);
+        let managed = table.seen(entry(10, State::Unproven, Some(TABLET)), now);
         let asked_for = table.seen(unmanaged(99, State::Unproven, None), now);
         let nobody_there = table.seen(unmanaged(99, State::Failed, None), now);
 
         assert_eq!(from_the_tablet, [Action::Manage((LAN, ip(10)))]);
-        assert_eq!(again, [], "asked once");
+        assert_eq!(managed, [], "managed now");
         assert_eq!((asked_for, nobody_there), (vec![], vec![]), "a sweep's address is no device");
     }
 
@@ -469,6 +485,157 @@ mod tests {
 
         assert_eq!(over_ipv6, [Action::Report(Presence::online(TABLET, None))]);
         assert_eq!(over_ipv4, [online(TABLET, 10)]);
+    }
+
+    #[test]
+    fn a_device_is_reported_on_the_vlan_it_answers_on_and_again_once_it_answers_only_on_another() {
+        let mut table = Neighbours::default();
+        let now = Instant::now();
+        const LAN_99: u32 = 8;
+        let on_vlan_99 = |state, hardware_address: Option<&str>| Entry {
+            interface: LAN_99,
+            vlan: Some(99),
+            ..entry(10, state, hardware_address)
+        };
+        table.seen(entry(10, State::Confirmed, Some(TABLET)), now);
+
+        let also_on_99 = table.seen(on_vlan_99(State::Confirmed, Some(TABLET)), now);
+        let bridge_fails = table.seen(entry(10, State::Failed, None), now);
+        let back_on_the_bridge = table.seen(entry(10, State::Confirmed, Some(TABLET)), now);
+        let vlan_fails = table.seen(on_vlan_99(State::Failed, None), now);
+
+        let on_99 = Action::Report(Presence::online(TABLET, Some(ip(10).to_string())).on_vlan(Some(99)));
+        assert_eq!(also_on_99, [], "it still answers untagged, where it was reported");
+        assert_eq!(bridge_fails, [on_99], "its management moved onto VLAN 99");
+        assert_eq!(back_on_the_bridge, [], "it still answers on VLAN 99");
+        assert_eq!(vlan_fails, [online(TABLET, 10)], "on the LAN untagged again");
+    }
+
+    /// The switch's management interface, and the bridge's and VLAN 99's devices, for the sequences
+    /// below: the kernel's reports as a real box had them when the owner moved a switch's management
+    /// from the LAN untagged onto the Infrastructure network's VLAN (#199).
+    const SWITCH: &str = "02:00:00:00:00:21";
+    const LAN_99: u32 = 8;
+
+    /// An address in the Infrastructure network's subnet, which the bridge carries untagged too.
+    fn infra(last: u8) -> IpAddr {
+        IpAddr::from([192, 168, 61, last])
+    }
+
+    /// An entry from the switch on `interface` (the bridge, or VLAN 99's device) for `ip`: `FAILED`
+    /// and `INCOMPLETE` carry no hardware address, the other states carry the one it had.
+    fn switch(interface: u32, ip: IpAddr, state: State, managed: bool) -> Entry {
+        let hardware_address = (state != State::Failed).then(|| SWITCH.to_string());
+        let vlan = (interface == LAN_99).then_some(99);
+        Entry { interface, vlan, ip, state, hardware_address, managed }
+    }
+
+    /// dnsmasq unicasts an offer or an ack to a client without an address by putting its hardware
+    /// address in the ARP cache itself (`SIOCSARP`): an update made by hand, so the kernel makes
+    /// the entry `STALE` and drops its managed flag.
+    fn injected(interface: u32, ip: IpAddr) -> Entry {
+        switch(interface, ip, State::Unproven, false)
+    }
+
+    fn reported(ip: IpAddr, vlan: Option<u16>) -> Action {
+        Action::Report(Presence::online(SWITCH, Some(ip.to_string())).on_vlan(vlan))
+    }
+
+    /// The switch untagged at `ip` on the bridge, as dnsmasq leases it and the kernel probes it.
+    fn untagged_at(table: &mut Neighbours, ip: IpAddr, now: Instant) {
+        assert_eq!(table.seen(injected(LAN, ip), now), [Action::Manage((LAN, ip))]);
+        table.seen(switch(LAN, ip, State::Unproven, true), now);
+        table.seen(switch(LAN, ip, State::Confirmed, true), now);
+    }
+
+    #[test]
+    fn an_entry_the_kernel_reports_unmanaged_again_is_made_managed_again() {
+        let mut table = Neighbours::default();
+        let now = Instant::now();
+        untagged_at(&mut table, ip(21), now);
+
+        // The switch asks for its address again from scratch, as when its settings change.
+        let injected_again = table.seen(injected(LAN, ip(21)), now);
+        let managed_again = table.seen(switch(LAN, ip(21), State::Unproven, true), now);
+
+        assert_eq!(injected_again, [Action::Manage((LAN, ip(21)))], "else the kernel never probes it again");
+        assert_eq!(managed_again, []);
+    }
+
+    #[test]
+    fn a_switch_whose_management_moves_from_the_lan_untagged_onto_vlan_99_is_reported_on_it_and_untagged_again_once_back()
+     {
+        let mut table = Neighbours::default();
+        let now = Instant::now();
+        untagged_at(&mut table, ip(21), now);
+
+        // Trusted, it asks again and is served from the Infrastructure subnet, still untagged: dnsmasq
+        // puts it in the ARP cache at its old address (it asked for that one) and then at its new.
+        assert_eq!(table.seen(injected(LAN, ip(21)), now), [Action::Manage((LAN, ip(21)))]);
+        table.seen(switch(LAN, ip(21), State::Unproven, true), now);
+        assert_eq!(table.seen(injected(LAN, infra(21)), now), [Action::Manage((LAN, infra(21)))]);
+        table.seen(switch(LAN, infra(21), State::Unproven, true), now);
+        assert_eq!(table.seen(switch(LAN, infra(21), State::Confirmed, true), now), [], "still at its old address");
+        // The kernel probes the old one, which nobody holds now.
+        assert_eq!(table.seen(switch(LAN, ip(21), State::Unproven, true), now), [], "PROBE");
+        let old_one_fails = table.seen(switch(LAN, ip(21), State::Failed, true), now);
+        assert_eq!(old_one_fails, [reported(infra(21), None)]);
+
+        // Its management moves onto VLAN 99: dnsmasq serves it on lan.99 and the kernel confirms it
+        // there, while the bridge's entry still answers until its next probe.
+        assert_eq!(table.seen(injected(LAN_99, infra(21)), now), [Action::Manage((LAN_99, infra(21)))]);
+        table.seen(switch(LAN_99, infra(21), State::Unproven, true), now);
+        assert_eq!(table.seen(switch(LAN_99, infra(21), State::Confirmed, true), now), [], "it answered untagged");
+        for (state, what) in [(State::Unproven, "STALE"), (State::Unproven, "PROBE")] {
+            assert_eq!(table.seen(switch(LAN, infra(21), state, true), now), [], "{what}");
+        }
+        let bridge_fails = table.seen(switch(LAN, infra(21), State::Failed, true), now);
+        assert_eq!(bridge_fails, [reported(infra(21), Some(99))], "it answers on lan.99 alone");
+        // The kernel probes the bridge's entry again by itself, and it fails again.
+        assert_eq!(table.seen(switch(LAN, infra(21), State::Failed, true), now), []);
+        assert_eq!(table.next_tick(), None, "online all along");
+
+        // Reset, the switch is back on the LAN untagged.
+        assert_eq!(table.seen(switch(LAN, infra(21), State::Confirmed, true), now), [], "it still answers on 99");
+        table.seen(switch(LAN_99, infra(21), State::Unproven, true), now);
+        let vlan_fails = table.seen(switch(LAN_99, infra(21), State::Failed, true), now);
+        assert_eq!(vlan_fails, [reported(infra(21), None)]);
+    }
+
+    #[test]
+    fn a_dump_after_an_overrun_makes_an_entry_the_kernel_reports_unmanaged_managed_again() {
+        let mut table = Neighbours::default();
+        let now = Instant::now();
+        untagged_at(&mut table, ip(21), now);
+
+        // The report of dnsmasq's injection was among those the kernel dropped.
+        let dumped = table.dumped(vec![injected(LAN, ip(21))], now);
+
+        assert_eq!(dumped, [Action::Manage((LAN, ip(21)))]);
+    }
+
+    #[test]
+    fn a_switch_is_reported_on_vlan_99_whichever_comes_first_the_bridge_failing_or_going_or_vlan_99_answering() {
+        let now = Instant::now();
+        let on_the_bridge = || {
+            let mut table = Neighbours::default();
+            untagged_at(&mut table, infra(21), now);
+            table.seen(injected(LAN_99, infra(21)), now);
+            table
+        };
+
+        // The bridge's entry fails before lan.99's is confirmed: in grace meanwhile.
+        let mut table = on_the_bridge();
+        assert_eq!(table.seen(switch(LAN, infra(21), State::Failed, true), now), []);
+        assert!(table.next_tick().is_some(), "leaving");
+        let answers_on_99 = table.seen(switch(LAN_99, infra(21), State::Confirmed, true), now);
+        assert_eq!(answers_on_99, [reported(infra(21), Some(99))]);
+        assert_eq!(table.next_tick(), None);
+
+        // The kernel deletes the bridge's entry instead (DelNeighbour), after lan.99's answered.
+        let mut table = on_the_bridge();
+        table.seen(switch(LAN_99, infra(21), State::Confirmed, true), now);
+        assert_eq!(table.deleted((LAN, infra(21)), now), [reported(infra(21), Some(99))]);
     }
 
     #[test]

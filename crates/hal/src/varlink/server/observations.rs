@@ -1,16 +1,17 @@
 use std::sync::Arc;
 
 use futures_util::{Stream, StreamExt};
+use serde::Serialize;
 use zlink::Reply;
 
 use crate::{
-    ClockReading, Drift, Hal, HalError, Heard, HeardAddress, Lease, Observation, PortSpeed, Presence, RadiusRequest,
-    Upstream, UpstreamLease,
+    ClockReading, Drift, DroppedVlan, DroppedVlans, Hal, HalError, Heard, HeardAddress, Lease, LldpCapability,
+    LldpNeighbour, LldpNeighbours, Observation, PortSpeed, Presence, RadiusRequest, Upstream, UpstreamLease,
 };
 
 pub(super) struct ObservationsInterface(pub(super) Arc<dyn Hal>);
 
-#[zlink::interface("org.wrenway.hal.Observations", types = [Observation, Lease, Upstream, UpstreamLease, Presence, ClockReading, Drift, Heard, HeardAddress, PortSpeed, RadiusRequest])]
+#[zlink::interface("org.wrenway.hal.Observations", types = [Observation, Lease, Upstream, UpstreamLease, Presence, ClockReading, Drift, Heard, HeardAddress, PortSpeed, RadiusRequest, DroppedVlans, DroppedVlan, LldpNeighbours, LldpNeighbour, LldpCapability])]
 impl ObservationsInterface {
     /// The observation stream: first what the HAL knows now, then each new thing as it happens.
     /// Call it with `more`. It ends when the HAL goes away, or with an error when the HAL ends it
@@ -38,6 +39,20 @@ impl ObservationsInterface {
             Err(e) => futures_util::stream::iter([Err(e.into())]).boxed(),
         }
     }
+
+    /// What the HAL has heard on the box's ports so far, as its latest `heard` observation says:
+    /// nobody while it doesn't listen yet. The core asks it as it connects, before it hands any area.
+    async fn heard_now(&self) -> Result<HeardReply, ObservationsError> {
+        Ok(HeardReply { addresses: self.0.heard_now().await?.addresses })
+    }
+}
+
+/// Every hardware address the HAL has heard, as [`Heard`] carries them.
+#[derive(Debug, Serialize, zlink::introspect::Type)]
+pub(super) struct HeardReply {
+    // Each hardware address heard, in the order the HAL first heard them, with the port a frame
+    // from it last came in on.
+    addresses: Vec<HeardAddress>,
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

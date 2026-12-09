@@ -10,15 +10,45 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::error::{ApiError, Json, Path, Rejection};
 use crate::{
     engine::Engine,
-    resources::{Author, Infrastructure},
+    resources::{Author, Infrastructure, Job},
     state::{InfrastructureId, InfrastructureSpecPatch},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
     OpenApiRouter::new()
         .routes(routes!(list_infrastructure))
-        .routes(routes!(get_infrastructure, update_infrastructure, forget_infrastructure))
+        .routes(routes!(get_infrastructure, update_infrastructure))
         .routes(routes!(check))
+        .routes(routes!(adopt))
+        .routes(routes!(admin_password))
+}
+
+/// The admin password the router gave a switch it adopted.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AdminPassword {
+    /// Its admin user's password, as `admin`, for its own settings page.
+    pub admin_password: String,
+}
+
+/// The admin password the router gave a switch it adopted (#205), which it keeps so the owner can
+/// still sign in to the switch's own settings page. It is in no status, so on no page until the
+/// owner asks to see or copy it; never cached.
+#[utoipa::path(
+    get,
+    path = "/infrastructure/{id}/admin-password",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's id")),
+    responses(
+        (status = 200, description = "Its admin password", body = AdminPassword),
+        (status = 404, description = "No such switch, or it wasn't adopted (`not_adopted`)", body = ApiError)
+    )
+)]
+async fn admin_password(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+) -> Result<([(axum::http::HeaderName, &'static str); 1], Json<AdminPassword>), Rejection> {
+    let admin_password = engine.admin_password(&InfrastructureId(id))?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], Json(AdminPassword { admin_password })))
 }
 
 /// Every switch and access point the appliance has found.
@@ -73,7 +103,7 @@ async fn get_infrastructure(
     responses(
         (status = 200, description = "The switch or access point, changed", body = Infrastructure),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time", body = ApiError)
     )
 )]
 async fn update_infrastructure(
@@ -86,38 +116,16 @@ async fn update_infrastructure(
     Ok(Json(engine.update_infrastructure(&InfrastructureId(id), &update.spec, by).await?))
 }
 
-/// Forget a switch or an access point that is gone for good: everything set for it goes (its name,
-/// its access group, trust), with its links and the anomalies accepted on it, and it is listed
-/// nowhere. It is a revision like any change, so a rollback to before it brings it back as it was.
-/// Should it be heard or found again, it is a new one, in Untrusted: at once, when the appliance sees
-/// it on the network now.
-#[utoipa::path(
-    delete,
-    path = "/infrastructure/{id}",
-    tag = "infrastructure",
-    params(("id" = String, Path, description = "The switch's or access point's id")),
-    responses(
-        (status = 204, description = "Forgotten"),
-        (status = 404, body = ApiError),
-        (status = 422, description = "It isn't set up by hand: the appliance itself, or an inferred switch (`not_set_up_by_hand`)", body = ApiError)
-    )
-)]
-async fn forget_infrastructure(
-    State(engine): State<Arc<Engine>>,
-    Path(id): Path<String>,
-    by: Option<Extension<Author>>,
-) -> Result<StatusCode, Rejection> {
-    engine.forget_infrastructure(&InfrastructureId(id), by.map(|Extension(author)| author)).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
-/// community `public`) at its address (where it was last heard, or its latest lease since), and it
-/// passes when it answers as the same switch or access point. It takes a second or two at most, so
-/// it answers when it is done, with the item and how the check went in `status.check`; live
-/// subscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,
-/// and then the check confirms it. Every switch and access point is read again at once
-/// too, so the wiring follows what changed on it.
+/// Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c) at its
+/// address (where it was last heard, or its latest lease since) with the router's own community
+/// (`status.hand_setup.snmp_community`) and with `public`, and it passes when it answers the
+/// router's community as the same switch or access point, no longer answers `public`, and the
+/// router's community can't change its settings (the appliance sets `sysLocation` to the value it
+/// has, which a read-only community must refuse). It takes a second or two at most, so it answers
+/// when it is done, with the item and how the check went in `status.check`, and why it failed in
+/// `status.check_failure`; live subscribers hear it too. Only a trusted one is checked: trust comes
+/// first, then the hand setup, and then the check confirms it. Every switch and access point is
+/// read again at once too, so the wiring follows what changed on it.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/check",
@@ -131,4 +139,37 @@ async fn forget_infrastructure(
 )]
 async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Result<Json<Infrastructure>, Rejection> {
     Ok(Json(engine.check(&InfrastructureId(id)).await?))
+}
+
+/// Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only
+/// for a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory
+/// settings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and
+/// `status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`
+/// topic), step by step (`status.step`), each read back before the next: the router's port toward
+/// it carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin
+/// password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
+/// management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
+/// only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
+/// saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
+/// either brings back its factory settings. Once adopted, the router keeps the admin password it gave
+/// it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
+#[utoipa::path(
+    post,
+    path = "/infrastructure/{id}/adopt",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's id")),
+    responses(
+        (status = 202, description = "The adoption, running", body = Job),
+        (status = 404, body = ApiError),
+        (status = 409, description = "An adoption runs already (`adopting`)", body = ApiError),
+        (status = 422, description = "It isn't offered for adoption, with why (`not_adoptable`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+    )
+)]
+async fn adopt(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Job>), Rejection> {
+    let job = engine.adopt(&InfrastructureId(id), by.map(|Extension(author)| author)).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
 }

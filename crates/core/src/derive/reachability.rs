@@ -558,20 +558,23 @@ mod tests {
             id: crate::state::InfrastructureId(id.into()),
             kind: crate::state::InfrastructureKind::Switch,
             hardware_address: address.into(),
-            ip_address: "192.0.2.21".into(),
+            ip_address: Some("192.0.2.21".into()),
             name: Some(format!("switch {id}")),
             model: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             radius_asked: None,
             connected_unasked: None,
+            // Reached over Wi-Fi, so trusted only as the owner says (#203).
+            over_wifi: true,
             generation: 0,
         }
     }
 
     /// Sets switch `id` as trusted or not, in the Black hole or not.
     fn switch_set(state: &mut State, id: &str, trusted: bool, black_hole: bool) {
-        let intent = crate::state::InfrastructureIntent { name: format!("switch {id}"), black_hole, trusted };
+        let intent =
+            crate::state::InfrastructureIntent { name: format!("switch {id}"), black_hole, trusted, untrusted: false };
         state.infrastructure.insert(crate::state::InfrastructureId(id.into()), intent);
     }
 

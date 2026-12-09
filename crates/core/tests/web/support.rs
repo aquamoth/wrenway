@@ -51,6 +51,8 @@ impl TestWeb {
             hardware_address: "02:00:00:00:00:01".into(),
             ip_address: ip_address.into(),
             hostname: Some("tablet".into()),
+            granted: None,
+            asked_again: false,
         };
         store.record_lease(&lease, "2030-01-01T00:00:00Z".parse().unwrap()).unwrap();
         let store_dir = tempfile::tempdir().unwrap();
@@ -121,9 +123,14 @@ impl TestWeb {
 
     /// A client that reaches `router.local` at this server and trusts only `certificate`.
     pub fn https_client(&self, certificate: &str) -> reqwest::Client {
+        self.https_client_as("router.local", certificate)
+    }
+
+    /// A client that reaches `name` at this server and trusts only `certificate`.
+    pub fn https_client_as(&self, name: &str, certificate: &str) -> reqwest::Client {
         reqwest::Client::builder()
             .use_preconfigured_tls(trusting(certificate))
-            .resolve("router.local", self.https)
+            .resolve(name, self.https)
             .build()
             .unwrap()
     }

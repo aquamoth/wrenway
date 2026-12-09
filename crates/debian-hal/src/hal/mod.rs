@@ -181,6 +181,50 @@ impl DebianHal {
     pub fn clock(&self) -> &Clock {
         &self.clock
     }
+
+    /// Logs what the HAL leaves as it is as it starts, until the core hands the networks area:
+    /// networkd's files and the VLANs on the bridge's ports ([`left_alone`]).
+    #[cfg(target_os = "linux")]
+    pub async fn log_left_alone(&self) {
+        let files = match tools::networkd_files() {
+            Ok(files) => files,
+            Err(e) => return tracing::warn!("can't read networkd's files as the HAL starts: {e}"),
+        };
+        let listing = tools::run("bridge", &["-j", "vlan", "show"]).await;
+        // No bridge yet, at the first start since boot, lists nothing.
+        let vlans = listing.and_then(|json| crate::readback::ip::bridge_vlans(&json)).unwrap_or_default();
+        tracing::info!("{}", left_alone(&files, &vlans));
+    }
+}
+
+/// What the HAL leaves as it is as it starts, until the core hands the networks area, as it logs it:
+/// how many of networkd's `files` there are, and the VLANs besides the LAN's each of the bridge's
+/// ports carries (its trunks), from `vlans` (`bridge -j vlan show`). With no file, nothing is set up
+/// yet: the first start since boot.
+pub fn left_alone(
+    files: &std::collections::BTreeMap<String, String>,
+    vlans: &std::collections::BTreeMap<String, Vec<crate::readback::ip::Membership>>,
+) -> String {
+    if files.is_empty() {
+        return "nothing of networkd's is in place yet: the core's networks area sets it up".into();
+    }
+    let trunks: Vec<String> = vlans
+        .iter()
+        .filter(|(link, _)| link.as_str() != render::BRIDGE)
+        .filter_map(|(link, carried)| {
+            let tagged: Vec<String> = carried.iter().filter(|m| m.vlan != 1).map(|m| m.vlan.to_string()).collect();
+            (!tagged.is_empty()).then(|| format!("{link} carries {}", tagged.join(", ")))
+        })
+        .collect();
+    let trunks = match trunks.is_empty() {
+        true => "no port carries a group VLAN".to_string(),
+        false => trunks.join("; "),
+    };
+    format!(
+        "until the core hands the networks area, networkd's {} files and the VLANs on the bridge's ports stay as \
+         they are: {trunks}",
+        files.len()
+    )
 }
 
 /// A convergence that failed, logged.
@@ -210,6 +254,10 @@ impl Hal for DebianHal {
         // The clock's readings are about their moment, so a new observer hears only those after it.
         // The stream stays open until the HAL goes away, or the core falls behind.
         Ok(self.observations.observe(self.clock.readings()).await)
+    }
+
+    async fn heard_now(&self) -> Result<wrenway_hal::Heard, HalError> {
+        Ok(self.observations.heard_so_far())
     }
 
     /// Converges the networks area, then the DHCP server, the firewall and the shaping as far as

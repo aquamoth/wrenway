@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks, Observation,
+    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation,
     Radius, RateLimits, Reachability,
 };
 
@@ -46,6 +46,10 @@ impl Hal for SimHal {
         // A core that falls behind sees the stream end, and observes again.
         let live = wrenway_hal::live_until_behind(live);
         Ok(futures_util::stream::iter(known).chain(live).boxed())
+    }
+
+    async fn heard_now(&self) -> Result<Heard, HalError> {
+        Ok(self.world.heard())
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {

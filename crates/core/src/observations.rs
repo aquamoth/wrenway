@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::{PortSpeed, UpstreamLease};
+use wrenway_hal::{DroppedVlan, HeardAddress, LldpNeighbour, PortSpeed, UpstreamLease};
 
 use crate::{
     recovery::Hearing,
@@ -41,8 +41,8 @@ pub struct SeenInfrastructure {
     /// Its hardware address, lowercase.
     pub hardware_address: String,
     /// Where it was last found: where it answered over SNMP, or by its latest lease since, for one
-    /// that asks for an address.
-    pub ip_address: String,
+    /// that asks for an address. None for one heard on a box port at no address (#207).
+    pub ip_address: Option<String>,
     /// The latest name it gave for itself (`sysName`).
     pub name: Option<String>,
     /// Its make and model, as it last described itself (`sysDescr`).
@@ -58,9 +58,21 @@ pub struct SeenInfrastructure {
     /// had never asked the appliance's RADIUS server, by the HAL's clock: the evidence that it doesn't
     /// put devices on their group's VLAN (`no_group_vlan`). `None` while none has.
     pub connected_unasked: Option<jiff::Timestamp>,
+    /// Whether the wiring ever had its way up from the box pass over an access point's Wi-Fi (#203):
+    /// it is an extender, or behind one. Only such a one waits for the owner's trust; one reached by
+    /// cable is trusted from the moment it is found ([`crate::derive::infrastructure_spec`]). Kept once
+    /// set, so one recabled later still waits.
+    pub over_wifi: bool,
     /// How many times it was heard or found again once someone forgot it, as
     /// [`SeenDevice::generation`] counts a device's.
     pub generation: u32,
+}
+
+impl SeenInfrastructure {
+    /// Where it was last found, as an IPv4 address: none for one heard at no address (#207).
+    pub fn address(&self) -> Option<std::net::Ipv4Addr> {
+        self.ip_address.as_deref()?.parse().ok()
+    }
 }
 
 impl SeenDevice {
@@ -90,6 +102,8 @@ pub type PortLeases = BTreeMap<u32, UpstreamLease>;
 /// This is live state: the engine keeps it in memory for as long as one HAL is connected, never in
 /// the store, and the next HAL names and reports it afresh. So the WAN check runs again after every
 /// restart of the core or the HAL, and notices a cable that moved in the meantime.
+/// Only where each hardware address was last heard carries over to the next HAL
+/// ([`Ports::heard_before`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Ports {
     /// Every port of the box, by the number printed on it, as the HAL named them at its handshake.
@@ -107,15 +121,56 @@ pub struct Ports {
     /// What each port runs at, and what it and the far end advertise, as the HAL last reported it;
     /// a port it hasn't reported has no entry.
     pub speeds: BTreeMap<u32, PortSpeed>,
+    /// The tagged frames the box drops on its served ports, since the port doesn't carry their VLAN
+    /// (#192), as the HAL last reported them.
+    pub dropped: Vec<DroppedVlan>,
+    /// The neighbours the HAL hears LLDP from on the box's ports (#207), as it last reported them.
+    pub lldp: Vec<LldpNeighbour>,
+    /// Each hardware address online, lowercase, with the VLAN it answers the box on, as the HAL last
+    /// reported it (#199): none on the LAN untagged. One offline has no entry.
+    pub answers_on: BTreeMap<String, Option<u16>>,
+    /// Where each hardware address was last heard before this HAL first reported its hearing,
+    /// lowercase: where this HAL said it heard it as the core connected (`Hal::heard_now`), and for
+    /// those it didn't name, where the HALs connected before it since the core started last heard
+    /// them. The wiring keeps each there until this HAL reports it ([`Ports::heard`]). So a core that
+    /// starts again hands its first networks area with each switch where the HAL heard it, and a HAL
+    /// that starts again, having heard nobody yet, moves nobody: a port keeps the switch behind it,
+    /// and so its trunk, across either's restart (#204).
+    pub heard_before: Vec<HeardAddress>,
 }
 
-/// Whether the appliance's latest check of each switch and access point passed, by its id: one it
-/// hasn't checked since the core started has no entry.
+impl Ports {
+    /// Every hardware address heard, lowercase, each with the port it was last heard on: where the
+    /// HALs before this one last heard those it hasn't heard yet ([`Ports::heard_before`]), then what
+    /// it heard. The wiring goes by it; the recovery counts only what this HAL heard.
+    pub fn heard(&self) -> Vec<HeardAddress> {
+        let now = self.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
+        heard_over(&self.heard_before, now)
+    }
+
+    /// Every hardware address heard on a box port now by its LLDP or by tagged frames the box drops,
+    /// lowercase (#207): on the network, though it may answer at no address.
+    pub fn heard_on_ports(&self) -> BTreeSet<String> {
+        let lldp = self.lldp.iter().map(crate::lldp::identity);
+        let dropped = self.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase());
+        lldp.chain(dropped).collect()
+    }
+}
+
+/// Every hardware address heard, each with the port it was last heard on: where `now` heard it, and
+/// for those it didn't, where `before` did. Those only `before` heard come first.
+pub fn heard_over(before: &[HeardAddress], now: &[HeardAddress]) -> Vec<HeardAddress> {
+    let before = before.iter().filter(|a| !now.iter().any(|n| n.hardware_address == a.hardware_address));
+    before.chain(now).cloned().collect()
+}
+
+/// How the appliance's latest check of each switch and access point went, by its id: passed, or
+/// failed with why (#194). One it hasn't checked since the core started has no entry.
 ///
 /// This is live state, like [`Online`]: what the appliance read just now, kept in memory, never in
 /// the store. A check confirms the hand setup of an item the owner trusted; trust stays (that is in
 /// the state document), and after a restart the item is simply not checked yet.
-pub type Checks = BTreeMap<InfrastructureId, bool>;
+pub type Checks = BTreeMap<InfrastructureId, Result<(), crate::resources::CheckFailure>>;
 
 /// What the appliance keeps in memory of the switches and access points' wiring: the latest reading
 /// over SNMP of each one that answered, reported or not trusted yet, by its id: its ports, LLDP

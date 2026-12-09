@@ -19,6 +19,8 @@
 //!   means for them.
 //! - [`probe`]: another router on a served port, or a port the HAL listens on, from the offers that
 //!   answer the HAL's own DHCPDISCOVER, which it never takes.
+//! - [`renewal`]: a device on a served port renewing a lease from another network with a server the
+//!   box isn't, and the refusal the HAL sends it in that server's name (#188).
 //! - [`listening`]: which ports the HAL has listened on long enough, since their link came up, to
 //!   tell whether another router is there.
 //! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
@@ -27,6 +29,11 @@
 //!   its own, since the bridge holds the subnet they share.
 //! - [`hearing`]: every hardware address a frame comes in from on the ports, and the filter that
 //!   lets the HAL hear only someone new, or someone who moved.
+//! - [`dropped_vlans`]: the tagged frames the bridge drops on a served port that doesn't carry their
+//!   VLAN, what the HAL logs and reports of them, and the filter that lets it hear only those (#192).
+//! - [`lldp`]: what each neighbour on the ports says of itself by LLDP, read from its frames, kept for
+//!   as long as it stands, and reported as `lldp` (#207).
+//! - [`bpf`]: the classic BPF instructions the packet sockets' filters are made of.
 //! - [`link_speed`]: what each port runs at, and what it and the far end advertise.
 //! - [`radius_requests`]: each request FreeRADIUS accepted, from its line in the journal.
 //! - [`radius_disconnect`]: a RADIUS Disconnect, what `radclient` sends a switch to let a device go,
@@ -68,12 +75,14 @@
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
 pub mod box_id;
+pub mod bpf;
 #[cfg(target_os = "linux")]
 pub mod bus;
 pub mod clock;
 pub mod converge;
 pub mod disks;
 pub mod drift;
+pub mod dropped_vlans;
 #[cfg(target_os = "linux")]
 pub mod events;
 pub mod hal;
@@ -87,6 +96,7 @@ pub mod leases;
 pub mod link_speed;
 pub mod listening;
 pub mod live;
+pub mod lldp;
 pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod neighbours;
@@ -101,6 +111,7 @@ pub mod radius_disconnect;
 pub mod radius_requests;
 pub mod readback;
 pub mod render;
+pub mod renewal;
 #[cfg(unix)]
 pub mod staging;
 #[cfg(unix)]

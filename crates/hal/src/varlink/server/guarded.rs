@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks, Observation,
+    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation,
     Radius, RateLimits, Reachability,
 };
 
@@ -45,6 +45,10 @@ impl Hal for Guarded {
             })
             .filter_map(|item| std::future::ready(item.ok()));
         Ok(until_a_panic.boxed())
+    }
+
+    async fn heard_now(&self) -> Result<Heard, HalError> {
+        guarded("the hearing", self.0.heard_now()).await
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {

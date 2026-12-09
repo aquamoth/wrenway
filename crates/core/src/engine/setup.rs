@@ -71,8 +71,8 @@ impl Engine {
     /// Activates the appliance: the end of first boot. It needs only the admin password, and runs
     /// once. `by` is who asks; `None` when nobody is signed in, which is refused.
     ///
-    /// In one step it fixes the WAN where it is now (the port set by hand or picked, or none), marks
-    /// the state activated, and saves that state as revision 1, stamped by the HAL's clock: history
+    /// In one step it fixes the WAN where it is now (the port set by hand or picked, or none), keeps
+    /// every device found during setup that nobody placed in Home (#203), marks the state activated, and saves that state as revision 1, stamped by the HAL's clock: history
     /// starts here, with a working network. Then the HAL is handed what follows: every device routed
     /// as its access group says. The revision is saved even when the HAL can't take it now; a HAL
     /// that connects later gets it.
@@ -84,9 +84,13 @@ impl Engine {
         // While no HAL is connected nobody knows what the ports see either, so the WAN couldn't be
         // fixed.
         let Stamp { made_at, made_by } = stamp_revision(&conn, by, "it can't be activated").await?;
-        let revision = {
+        let (revision, before, state) = {
             let mut store = self.store();
-            let mut state = store.state()?;
+            let before = store.state()?;
+            // The devices found during setup stay in Home, where they were found (#203): Home's subnet is
+            // the LAN subnet they were served from, so none of them moves. Only one the owner placed
+            // in another group does.
+            let mut state = derive::kept_where_found(before.clone(), &store.seen_devices()?);
             let leases = self.ports().as_ref().map(|ports| ports.leases.clone()).unwrap_or_default();
             state.wan_port = derive::wan_port(&state, Some(&leases));
             state.activated = true;
@@ -99,9 +103,13 @@ impl Engine {
             // Announced once saved, as `commit_change` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
             self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?)));
-            revision
+            (revision, before, state)
         };
         hand_over_saved(&mut conn, self.handing()?).await;
+        // Clients hear every device whose address is to follow its group's subnet now (#197), and
+        // whatever else Activate changed for them.
+        let now = self.now();
+        self.announce_all(self.state_changed((&before, now.as_ref()), (&state, now.as_ref()))?);
         Ok(revision)
     }
 

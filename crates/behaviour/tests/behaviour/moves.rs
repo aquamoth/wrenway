@@ -53,6 +53,7 @@ fn dhcp(home: &[&str], visitors: &[&str]) -> Dhcp {
         groups: vec![group("home", home), group("visitors", visitors)],
         lan_lease_seconds: Some(LAN_LEASE),
         group_lease_seconds: Some(GROUP_LEASE),
+        newcomers: None,
     }
 }
 

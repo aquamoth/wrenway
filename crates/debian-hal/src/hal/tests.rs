@@ -169,3 +169,26 @@ async fn the_internet_comes_back_on_by_the_hals_own_timer_at_its_time_or_on_a_ju
     assert_eq!(after_the_jump, Some(None));
     assert_eq!(off(&hal).await, ["iot"], "until the core says");
 }
+
+#[test]
+fn at_its_start_the_hal_says_it_leaves_networkds_files_and_the_trunks_vlans_as_they_are() {
+    let vlans = crate::readback::ip::bridge_vlans(include_str!("../../testdata/bridge-vlan.json")).unwrap();
+    let files: std::collections::BTreeMap<String, String> =
+        ["10-wrenway-lan.netdev", "20-wrenway-port-2.network"].map(|f| (f.to_string(), String::new())).into();
+
+    assert_eq!(
+        left_alone(&files, &vlans),
+        "until the core hands the networks area, networkd's 2 files and the VLANs on the bridge's ports stay as they \
+         are: wp2 carries 10, 20"
+    );
+    assert_eq!(
+        left_alone(&files, &Default::default()),
+        "until the core hands the networks area, networkd's 2 files and the VLANs on the bridge's ports stay as they \
+         are: no port carries a group VLAN"
+    );
+    assert_eq!(
+        left_alone(&Default::default(), &Default::default()),
+        "nothing of networkd's is in place yet: the core's networks area sets it up",
+        "the first start since boot"
+    );
+}

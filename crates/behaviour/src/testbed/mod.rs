@@ -31,7 +31,7 @@ mod upstream;
 
 use lan::FOREIGN_LEASES;
 
-pub use lan::{Client, FOREIGN_ROUTER, Refusal, Switch};
+pub use lan::{Client, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Refusal, Switch};
 pub use traffic::{Direction, Flow, HeardDisconnect, IPERF, Probe, RadiusAnswer};
 pub use upstream::{DEAD_MODEM, EXAMPLE_AT, Https, INTERNET, ISP_DNS, ISP_ROUTER};
 

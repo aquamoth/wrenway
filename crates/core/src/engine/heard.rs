@@ -5,6 +5,11 @@
 use std::net::Ipv4Addr;
 
 use super::*;
+use crate::{
+    lldp::{self, Heard},
+    state::InfrastructureKind,
+    store::HeardItem,
+};
 
 impl Engine {
     /// `address` (lowercase) was heard online by `hal`, at `ip_address` when it said. One that no
@@ -42,6 +47,104 @@ impl Engine {
         Ok(before.changes(self.shown()?))
     }
 
+    /// Finds what the HAL hears on the box's ports by its LLDP or by tagged frames the box drops,
+    /// whatever its VLAN or address (#207), as the HAL last reported both ([`Ports::lldp`],
+    /// [`Ports::dropped`]). One that no device and no switch or access point has is new: a switch or an
+    /// access point as [`lldp::heard`] tells, or as heard tagged (a switch), at no address,
+    /// named and described as its LLDP gives, if it does; else a device, at no address. A device heard
+    /// already, at an address, becomes a switch or an access point only when its LLDP says outright
+    /// that it is one; and a switch or an access point found already takes only a name or a model it
+    /// has none of. Each is placed where it is heard, and one reached by cable is trusted, so its port
+    /// gets the trunk like any trusted switch's. A forgotten one heard again is a new one. Gives what
+    /// clients must hear. Under the connection lock.
+    pub(super) async fn heard_on_ports(&self, conn: &HalConnection, hal: &Arc<dyn Hal>) -> Result<Vec<Changed>, Error> {
+        let (lldp, dropped) = match self.ports().as_ref() {
+            Some(ports) => (ports.lldp.clone(), ports.dropped.clone()),
+            None => return Ok(vec![]),
+        };
+        // Each hardware address heard, with how: its LLDP first, else the VLAN it was heard tagged on.
+        let mut heard: Vec<(String, u32, Option<&wrenway_hal::LldpNeighbour>, Option<u16>)> = Vec::new();
+        for neighbour in &lldp {
+            let address = lldp::identity(neighbour);
+            if !heard.iter().any(|(a, ..)| *a == address) {
+                heard.push((address, neighbour.port, Some(neighbour), None));
+            }
+        }
+        for tagged in &dropped {
+            let address = tagged.hardware_address.to_ascii_lowercase();
+            if !heard.iter().any(|(a, ..)| *a == address) {
+                heard.push((address, tagged.port, None, Some(tagged.vlan)));
+            }
+        }
+        if heard.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut changed = self.come_back_as_new(conn, |address| heard.iter().any(|(a, ..)| a == address)).await?;
+        let before = self.shown()?;
+        let (devices, items) = {
+            let store = self.store();
+            (store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let at = hal.now().await?.now.0;
+        let mut read = false;
+        for (address, port, neighbour, vlan) in heard {
+            let how = match vlan {
+                Some(vlan) => format!("tagged on VLAN {vlan}"),
+                None => "by its LLDP".to_string(),
+            };
+            let what = neighbour.map_or(Heard::Infrastructure(InfrastructureKind::Switch), lldp::heard);
+            let item = HeardItem {
+                name: neighbour.and_then(|n| n.system_name.as_deref()),
+                model: neighbour.and_then(lldp::model),
+                ip_address: None,
+            };
+            let device = devices.iter().find(|d| d.hardware_addresses.contains(&address));
+            if items.iter().any(|i| i.hardware_address == address) {
+                if item.name.is_some() || item.model.is_some() {
+                    self.store().record_heard_infrastructure(&address, InfrastructureKind::Switch, &item, at)?;
+                }
+                continue;
+            }
+            let kind = match (what, device) {
+                (Heard::Infrastructure(kind), Some(_)) if neighbour.is_some_and(lldp::says_it_bridges) => kind,
+                (_, Some(_)) => continue,
+                (Heard::Infrastructure(kind), None) => kind,
+                (Heard::Device, None) => {
+                    if let Some(device) = self.store().record_heard_device(&address, None, at)? {
+                        tracing::info!(
+                            "{address} was heard on port {port} {how}, at no address: it is device {}",
+                            device.id
+                        );
+                    }
+                    continue;
+                }
+            };
+            let ip_address = device.and_then(|d| d.ip_address.as_deref());
+            let item = HeardItem { ip_address, ..item };
+            if let Some(found) = self.store().record_heard_infrastructure(&address, kind, &item, at)? {
+                match device {
+                    Some(device) => tracing::info!(
+                        "device {} says by its LLDP on port {port} that it is a {}: item {}",
+                        device.id,
+                        kind.as_str(),
+                        found.id
+                    ),
+                    None => tracing::info!(
+                        "{address} was heard on port {port} {how}, at no address: it is a {}, item {}",
+                        kind.as_str(),
+                        found.id
+                    ),
+                }
+                read |= found.ip_address.is_some();
+            }
+        }
+        if read {
+            self.read_soon();
+        }
+        changed.extend(before.changes(self.shown()?));
+        Ok(changed)
+    }
+
     /// Whether `address`, heard at `ip_address`, is to be asked what it is there: when it was last
     /// asked at another address, or never since the core started. One that doesn't answer is asked
     /// again only when it is heard at a new address, never on a timer. A core that reads nothing over
@@ -66,10 +169,18 @@ impl Engine {
         });
     }
 
-    /// Reads what answers at `ip_address`, heard by `address`, and keeps it.
+    /// Reads what answers at `ip_address`, heard by `address`, and keeps it: with `public`, or for a
+    /// switch or an access point the owner trusted, the router's community first (#194).
     async fn ask(&self, address: &str, ip_address: Ipv4Addr, at: jiff::Timestamp) {
         let Some(snmp) = &self.snmp else { return };
-        let Some(found) = snmp.read(ip_address, Some(address)).await else { return };
+        let communities = match self.communities_of(address) {
+            Ok(communities) => communities,
+            Err(e) => {
+                tracing::warn!("how to ask {address} at {ip_address} what it is couldn't be told: {e}");
+                crate::snmp::Communities::public()
+            }
+        };
+        let Some((found, _)) = snmp.read(ip_address, Some(address), &communities).await else { return };
         // Anything but a switch or an access point is the device it was heard as.
         let found = match found.kind {
             Some(_) => found,
@@ -81,8 +192,9 @@ impl Engine {
     }
 
     /// Keeps what answered over SNMP, stamped `at`, and tells clients: a switch or an access point
-    /// as infrastructure, untrusted until someone trusts it, anything else as a device, named as it
-    /// named itself when nothing named it yet. Each is placed at the HAL at once, by its hardware
+    /// as infrastructure, trusted while it is reached by cable (#203), anything else as a device, named
+    /// as it named itself when nothing named it yet. An access point found brings the Wi-Fi in when
+    /// there is none yet ([`Engine::bring_in_wifi`]). Each is placed at the HAL at once, by its hardware
     /// address: in the setup group until Activate, and from then on in its access group (Untrusted
     /// until someone moves it). One heard or leased as a device is no device from then on, and
     /// clients hear every device without it.
@@ -102,6 +214,7 @@ impl Engine {
                     kind.as_str(),
                     item.id
                 );
+                self.announce_all(self.bring_in_wifi()?);
             }
             None => {
                 self.store().record_found_device(found, at)?;
@@ -114,6 +227,63 @@ impl Engine {
             self.read_soon();
         }
         Ok(())
+    }
+
+    /// Brings the household's Wi-Fi in, with a suggestion drawn once ([`state::WifiSpec::suggested`]), when a
+    /// trusted access point out of the Black hole serves it and there is none yet. Trust used to be a
+    /// change, which brought it in; one reached by cable is trusted from the moment it is found
+    /// (#203), with no change, so the appliance brings it in for itself. Before Activate it is saved as
+    /// the state; from Activate on it is a revision the appliance makes (`made_by` null), stamped by the
+    /// HAL's clock, so that a changeset previewed since sees it, and it waits while the clock isn't
+    /// read. Once it is in it stays. Gives what clients must hear: the revision, the Wi-Fi, and the
+    /// wizard's step for it.
+    pub(super) fn bring_in_wifi(&self) -> Result<Vec<Changed>, Error> {
+        let (before, infrastructure) = {
+            let store = self.store();
+            (store.state()?, store.seen_infrastructure()?)
+        };
+        let serving = derive::wifi_access_points(&before, &infrastructure);
+        let Some(first) = infrastructure.iter().find(|seen| serving.first() == Some(&seen.id)) else {
+            return Ok(vec![]);
+        };
+        if before.wifi.is_some() {
+            return Ok(vec![]);
+        }
+        let now = self.now();
+        let made_at = match (before.activated, &now) {
+            (false, _) => None,
+            (true, Some(now)) => Some(now.timestamp()),
+            (true, None) => return Ok(vec![]),
+        };
+        let after = state::State { wifi: Some(state::WifiSpec::suggested()), ..before.clone() };
+        let mut changed = Vec::new();
+        {
+            let mut store = self.store();
+            match made_at {
+                None => store.save_state(&after)?,
+                Some(made_at) => {
+                    let name = derive::infrastructure_spec(&before, first).name;
+                    let summary = format!("Brought in the Wi-Fi for access point \"{name}\"");
+                    let made = RevisionStatus { made_at, made_by: None, summary, same_as_now: true };
+                    changed.push(Changed::Revision(store.save_revision(&after, &made, WindowAfter::Unchanged)?));
+                }
+            }
+        }
+        tracing::info!("an access point serves the Wi-Fi: it comes in with a suggestion");
+        changed.extend(self.state_changed((&before, now.as_ref()), (&after, now.as_ref()))?);
+        Ok(changed)
+    }
+
+    /// Keeps the switch or access point `id` as reached over Wi-Fi, as the wiring keeps an extender
+    /// or one behind it (#203), so it is trusted only once the owner trusts it; hands the HAL what
+    /// follows and tells clients.
+    #[cfg(test)]
+    pub(super) async fn reached_over_wifi(&self, id: &InfrastructureId) {
+        let mut conn = self.connection.lock().await;
+        let before = self.shown().unwrap();
+        self.store().record_over_wifi(id).unwrap();
+        hand_over_saved(&mut conn, self.handing().unwrap()).await;
+        self.announce_all(before.changes(self.shown().unwrap()));
     }
 
     /// Waits until every ask started so far has ended.

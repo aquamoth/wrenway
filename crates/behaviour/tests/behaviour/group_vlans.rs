@@ -4,12 +4,13 @@
 //! devices on the untagged LAN in the subnet they share, through the box; its DNS to the box lands
 //! on the box's address on its VLAN; and the black hole, the pause and the rate limits hold on its
 //! tagged traffic as on the LAN. A port without a reported switch carries no group VLAN: a tagged
-//! frame there reaches nothing.
+//! frame there reaches nothing, and the HAL reports it dropped (#192). A restart of the HAL takes no
+//! VLAN off a trunk (#204).
 
 use std::time::Duration;
 
 use wrenway_behaviour::{Client, Core, Direction, INTERNET, Probe, Testbed};
-use wrenway_hal::{GroupRateLimit, Hal, HeardAddress, Networks, RateLimits};
+use wrenway_hal::{DroppedVlan, DroppedVlans, GroupRateLimit, Hal, HeardAddress, Networks, RateLimits};
 
 use crate::{
     group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability, router_local_as_a_desktop},
@@ -139,6 +140,40 @@ async fn a_port_without_a_reported_switch_carries_no_group_vlan_and_a_tagged_fra
     assert_eq!(bed.ask_for_address(&laptop).await, None);
 }
 
+/// The first report of the tagged frames the box drops among the observations after the first
+/// `since` that matches `wanted`, waiting up to 20 seconds for it.
+async fn dropped(core: &Core, since: usize, wanted: impl Fn(&DroppedVlans) -> bool) -> DroppedVlans {
+    core.heard(since, Duration::from_secs(20), |o| o.dropped_vlans.as_ref().is_some_and(&wanted))
+        .await
+        .unwrap_or_else(|e| {
+            let said: Vec<_> = core.heard_after(since).into_iter().filter_map(|o| o.dropped_vlans).collect();
+            panic!("the HAL never reported dropping that: {e}; it said {said:?}")
+        })
+        .dropped_vlans
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_switch_sending_tagged_frames_on_a_port_that_isnt_a_trunk_is_reported_until_the_port_carries_its_vlan() {
+    let (bed, core) = the_box(&[], &[LAPTOP]).await;
+    let switch = bed.plug_vlan_switch(3, &[HOME_VLAN]).await;
+    let laptop = bed.plug_dhcp_client_on_vlan(&switch, "laptop", LAPTOP, HOME_VLAN).await;
+
+    assert_eq!(bed.ask_for_address(&laptop).await, None, "dropped");
+    let reported = dropped(&core, 0, |d| !d.dropped.is_empty()).await;
+    assert_eq!(
+        reported.dropped,
+        [DroppedVlan { port: 3, vlan: HOME_VLAN, hardware_address: LAPTOP.into() }],
+        "the port, the VLAN, and who sent it"
+    );
+
+    let since = core.heard_so_far();
+    core.apply_networks(trunked(&[3])).await.expect("port 3 becomes a trunk");
+    dropped(&core, since, |d| d.dropped.is_empty()).await;
+    address_of(&bed, &laptop).await;
+    let said: Vec<_> = core.heard_after(since).into_iter().filter_map(|o| o.dropped_vlans).collect();
+    assert_eq!(said.last(), Some(&DroppedVlans::default()), "nothing dropped since: {said:?}");
+}
 #[tokio::test]
 async fn a_device_on_a_groups_vlan_finds_the_appliance_at_its_address_on_that_vlan() {
     let (bed, _core) = the_box(&[2], &[LAPTOP]).await;
@@ -221,4 +256,28 @@ async fn a_group_vlan_taken_off_a_trunk_by_hand_is_put_back_and_reported() {
     assert!(drift.repaired, "{drift:?}");
     let laptops = address_of(&bed, &laptop).await;
     assert!(in_subnet_of(&laptops, HOME), "{laptops}: the trunk carries Home's VLAN again");
+}
+
+#[tokio::test]
+async fn a_device_on_a_groups_vlan_behind_a_trunk_reaches_the_box_throughout_a_restart_of_the_hal() {
+    let (bed, core) = the_box(&[2], &[LAPTOP]).await;
+    let switch = bed.plug_vlan_switch(2, &[HOME_VLAN]).await;
+    let laptop = bed.plug_dhcp_client_on_vlan(&switch, "laptop", LAPTOP, HOME_VLAN).await;
+    address_of(&bed, &laptop).await;
+    bed.keep_pinging(&laptop, HOME).await;
+
+    // The HAL starts again on its own, and waits for the core, which hands every area again.
+    bed.restart_hal().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    core.connect().await.unwrap();
+    core.apply_networks(trunked(&[2])).await.unwrap();
+    core.apply_reachability(reachability(&[LAPTOP], &[])).await.unwrap();
+    core.apply_dhcp(dhcp(&[LAPTOP], &[])).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let (sent, unanswered) = bed.pings_unanswered(&laptop).await;
+    assert!(sent >= 20, "{sent} pings");
+    assert_eq!(unanswered, 0, "the trunk carried Home's VLAN throughout: {unanswered} of {sent} pings unanswered");
+    let laptops = address_of(&bed, &laptop).await;
+    assert!(in_subnet_of(&laptops, HOME), "{laptops}");
 }

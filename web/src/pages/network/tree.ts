@@ -51,13 +51,15 @@ export type Node = {
   online: boolean
   /** A device's access group, by id. */
   group?: string
+  /** A device on its way to its group's subnet, which it hasn't taken its new address in yet (#197). */
+  moving?: Schemas['Moving']
   /** Its ports by number, as the appliance lists them, which is the WAN's, which is an access point's radio (`wifi`), and which has an open anomaly. */
   ports: { port: number; wan: boolean; wifi?: boolean; attention?: boolean }[]
   /** A switch or an access point the router doesn't rely on, by its group: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). A tap opens its sheet. */
   apart?: 'untrusted' | 'black_hole'
   /** Greyed: a switch or an access point nobody trusted yet, or an item of infrastructure behind one, which waits for it (#175); one in the Black hole, and everything behind it, devices too, which it cuts off (#180). */
   dim?: boolean
-  /** A switch or an access point the owner trusted. */
+  /** A switch or an access point the owner trusted, which waited for Trust since it was reached over Wi-Fi (#203); not one reached by cable, which is trusted from the moment it is found. */
   trusted?: boolean
   /** Whether an anomaly the owner hasn't accepted is on it. */
   attention?: boolean
@@ -130,7 +132,7 @@ export function itemNode(item: Infrastructure, anomalies: Anomaly[] = []): Node 
     model: item.status.model ?? undefined,
     online: item.status.online,
     apart: apartIn(item),
-    trusted: item.spec.trusted === true || undefined,
+    trusted: (item.spec.trusted === true && item.status.over_wifi) || undefined,
     ports: item.status.ports.map(({ port, wan, wifi }) => ({ port, wan, wifi, attention: open.some(({ status: { on } }) => on.port === port) })),
     attention: open.some(({ status: { on } }) => on.port == null),
     children: [],
@@ -178,7 +180,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
       attention: onPort(parent.id, port),
-      item: { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, online: device.status.online, group: device.spec.group, ports: [], children: [] },
+      item: { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, ports: [], children: [] },
     })
   }
 

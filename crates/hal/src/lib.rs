@@ -32,7 +32,8 @@
 //!   runs over each lease, as [`Upstream`] reports it.
 //! - **A resolver** on the LAN address, and on the appliance's address in each group subnet,
 //!   forwards to the DNS servers the WAN lease names, and answers `router.home.arpa` with the
-//!   address it was asked at: the appliance's address in the asking device's own subnet.
+//!   address it was asked at: the appliance's address in the asking device's own subnet. It
+//!   answers the rest of `home.arpa` itself (no such name), and never asks upstream about it.
 //! - **An mDNS responder** answers `router.local` on the LAN and on each group VLAN, never on the
 //!   WAN: each device from the appliance's address in the device's own subnet, with that address
 //!   alone, since a device takes an mDNS answer only from an address in its own subnet.
@@ -75,8 +76,8 @@ pub use areas::{
 pub use error::HalError;
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
-    Drift, Heard, HeardAddress, Lease, Observation, PortSpeed, Presence, RadiusRequest, Upstream, UpstreamLease,
-    live_until_behind,
+    Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, Lease, LldpCapability, LldpNeighbour, LldpNeighbours,
+    Observation, PortSpeed, Presence, RadiusRequest, Upstream, UpstreamLease, live_until_behind,
 };
 pub use time::{ClockReading, Time};
 
@@ -85,7 +86,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 25;
+pub const CONTRACT_VERSION: u32 = 33;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -138,11 +139,17 @@ pub trait Hal: Send + Sync {
     /// jumps included.
     async fn now(&self) -> Result<ClockReading, HalError>;
 
-    /// The observation stream: first what the HAL knows now (the current leases, and what each port
-    /// sees upstream), then each new thing it sees, as it happens. It ends when the HAL goes away,
-    /// and when the observer fell behind and missed something ([`live_until_behind`]): either way
-    /// the core observes again and hands every area over again.
+    /// The observation stream: first what the HAL knows now (the current leases, held, never
+    /// `granted`, and what each port sees upstream), then each new thing it sees, as it happens. It
+    /// ends when the HAL goes away, and when the observer fell behind and missed something
+    /// ([`live_until_behind`]): either way the core observes again and hands every area over again.
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError>;
+
+    /// What the HAL has heard on the box's ports so far, as its latest `heard` observation says
+    /// ([`Heard`]); nobody while it doesn't listen yet. The core asks it as it connects, before it
+    /// hands any area: a core that starts again finds each switch where the HAL heard it, so the
+    /// first networks area it hands keeps the trunks (#204).
+    async fn heard_now(&self) -> Result<Heard, HalError>;
 
     /// Area: networks. Converge to this whole desired state.
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError>;

@@ -4,7 +4,8 @@
 //! A test drives it: [`MockHal::set_time`] sets its clock quietly, [`MockHal::set_since_boot`] how
 //! long ago its box booted (an hour, until a test says),
 //! [`MockHal::jump_to`] moves its clock and says so, as a HAL does when its clock jumps or reaches
-//! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream,
+//! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream (the latest
+//! `heard` reported is what [`Hal::heard_now`] answers),
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
 //! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_live`] makes it run live, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
@@ -22,8 +23,8 @@ use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::broadcast;
 
 use crate::{
-    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks,
-    Observation, Radius, RateLimits, Reachability,
+    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
+    Networks, Observation, Radius, RateLimits, Reachability,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -38,6 +39,7 @@ pub enum Call {
     Handshake,
     Now,
     Observe,
+    HeardNow,
     ApplyNetworks(Networks),
     ApplyReachability(Reachability),
     ApplyRateLimits(RateLimits),
@@ -182,7 +184,13 @@ impl MockHal {
     pub fn report(&self, observation: Observation) {
         let mut inner = self.lock();
         if !observation.is_momentary() {
-            inner.reported.push(observation.clone());
+            // A later observer hears a lease as one held: it wasn't granted just then, nor asked for.
+            let mut kept = observation.clone();
+            if let Some(lease) = kept.lease.as_mut() {
+                lease.granted = None;
+                lease.asked_again = false;
+            }
+            inner.reported.push(kept);
         }
         // Sent under the lock, so that a new observer sees each observation exactly once.
         let _ = self.live.send(observation);
@@ -315,6 +323,13 @@ impl Hal for MockHal {
             let _ = ended.changed().await;
         };
         Ok(known.chain(live).take_until(ending).boxed())
+    }
+
+    /// What the latest `heard` reported says, nobody before one ([`MockHal::report`]).
+    async fn heard_now(&self) -> Result<Heard, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::HeardNow);
+        Ok(inner.reported.iter().rev().find_map(|o| o.heard.clone()).unwrap_or_default())
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {

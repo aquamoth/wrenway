@@ -43,6 +43,9 @@ use wrenway_hal::{Lease, Observation, Presence, Time, Upstream, UpstreamLease, m
 use wrenway_snmp::Agent;
 pub use wrenway_snmp::{Kind, Neighbour, Port};
 
+/// The Infrastructure network's VLAN, as the appliance picks it while no group has it.
+pub const INFRASTRUCTURE_VLAN: u16 = 99;
+
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
 
@@ -56,6 +59,8 @@ pub struct TestCore {
     tasks: Vec<tokio::task::JoinHandle<()>>,
     /// What answers SNMP for it (`answering`), until it stops or `stop_answering`.
     agents: Vec<tokio::task::JoinHandle<()>>,
+    /// The agent answering at each address, which the owner sets up by hand (`set_up_by_hand`).
+    served: Vec<(String, Agent)>,
     /// What each of them is: its address, kind, hardware address and name.
     answering: Vec<(String, Kind, String, String)>,
     /// The port it reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs, so that
@@ -154,6 +159,7 @@ impl TestCore {
             client,
             tasks: vec![link, reading, server],
             agents: vec![],
+            served: vec![],
             answering: vec![],
             snmp_port,
             engine,
@@ -212,6 +218,8 @@ impl TestCore {
             hardware_address: mac.into(),
             ip_address: ip_address.into(),
             hostname: Some(hostname.into()),
+            granted: None,
+            asked_again: false,
         }));
         for _ in 0..500 {
             let (_, list) = self.get("/api/v1/devices").await;
@@ -252,6 +260,7 @@ impl TestCore {
         let agent = Agent::answering_as(kind, bytes(mac), name, model);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
+        self.served.push((ip_address.into(), agent.clone()));
         self.agents.push(tokio::spawn(agent.serve(socket)));
     }
 
@@ -272,8 +281,45 @@ impl TestCore {
         let agent = Agent::wired(kind, bytes(mac), name, model, ports);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
+        self.served.push((ip_address.into(), agent.clone()));
         self.agents.push(tokio::spawn(agent.clone().serve(socket)));
         agent
+    }
+
+    /// A GS1900-10HP at `ip_address`, as it comes from the factory (`wrenway-fakes`), telling of
+    /// `ports` as its wiring: its SNMP agent on the core's port, its web UI over HTTP and HTTPS on
+    /// ports of its own, which the core's adoption driver is told of. Its management moving to a VLAN
+    /// is heard by the HAL there, at the same address. Gives the switch.
+    pub async fn gs1900(&mut self, ip_address: &str, mac: &str, ports: &[Port]) -> wrenway_fakes::gs1900::Gs1900 {
+        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_fakes::gs1900::{Gs1900, TESTED_FIRMWARE};
+        self.answering.push((ip_address.into(), Kind::Switch, mac.into(), "GS1900".into()));
+        let at: IpAddr = ip_address.parse().unwrap();
+        let switch = Gs1900::factory(bytes(mac), "GS1900-10HP", TESTED_FIRMWARE, 10, Duration::from_millis(20));
+        switch.wire(bytes(mac), "GS1900-10HP", ports);
+        let port = self.snmp_port.local_addr().unwrap().port();
+        let socket = tokio::net::UdpSocket::bind((at, port)).await.unwrap();
+        self.served.push((ip_address.into(), switch.agent()));
+        self.agents.push(tokio::spawn(switch.agent().serve(socket)));
+        let (http, https) = (
+            tokio::net::TcpListener::bind((at, 0)).await.unwrap(),
+            tokio::net::TcpListener::bind((at, 0)).await.unwrap(),
+        );
+        let web = WebPorts { http: http.local_addr().unwrap().port(), https: https.local_addr().unwrap().port() };
+        self.agents.push(tokio::spawn(switch.clone().serve_http(http)));
+        self.agents.push(tokio::spawn(switch.clone().serve_https(https)));
+        let (mock, mac, ip_address) = (self.mock.clone(), mac.to_string(), ip_address.to_string());
+        switch.on_management(move |vlan| {
+            let at = Presence::online(mac.as_str(), Some(ip_address.clone())).on_vlan(Some(vlan));
+            mock.report(Observation::presence(at));
+        });
+        let timing = Timing {
+            read_back: Duration::from_secs(3),
+            poll: Duration::from_millis(25),
+            answer: Duration::from_millis(500),
+        };
+        self.engine.adopts_with(Arc::new(Real { snmp_port: port, web, timing }));
+        switch
     }
 
     /// Everything `answering` put on the network stops answering, as a switch does that was unplugged
@@ -283,6 +329,43 @@ impl TestCore {
             agent.abort();
         }
         self.answering.clear();
+        self.served.clear();
+    }
+
+    /// What answers at `ip_address`, trusted, is set up by hand as its steps say: from now on it
+    /// answers the SNMP community `community` alone, read-only, no longer `public`; and its management
+    /// is on the Infrastructure network's VLAN, 99, as its last step says (#199), which the HAL hears,
+    /// once the core has heard so.
+    pub async fn set_up_by_hand(&self, ip_address: &str, community: &str) {
+        self.set_community(ip_address, community);
+        self.on_the_infrastructure_vlan(ip_address).await;
+    }
+
+    /// What answers at `ip_address` has its SNMP step done alone: from now on it answers the
+    /// community `community` alone, read-only, no longer `public`.
+    pub fn set_community(&self, ip_address: &str, community: &str) {
+        for (_, agent) in self.served.iter().filter(|(at, _)| at == ip_address) {
+            agent.communities([(community, wrenway_snmp::Access::ReadOnly)]);
+        }
+    }
+
+    /// What answers at `ip_address`, trusted, has its management moved onto the Infrastructure
+    /// network's VLAN, 99, as its last step says (#199): the HAL hears it answer there, and this
+    /// answers once the core no longer holds it on the LAN untagged.
+    pub async fn on_the_infrastructure_vlan(&self, ip_address: &str) {
+        for (_, _, mac, _) in self.answering.iter().filter(|(at, ..)| at == ip_address) {
+            let at = Presence::online(mac.as_str(), Some(ip_address.into())).on_vlan(Some(INFRASTRUCTURE_VLAN));
+            self.mock.report(Observation::presence(at));
+        }
+        let (_, items) = self.get("/api/v1/infrastructure").await;
+        let item = items["items"].as_array().unwrap().iter().find(|i| i["status"]["ip_address"] == ip_address);
+        if let Some(id) = item.and_then(|i| i["id"].as_str()) {
+            let untagged = format!("management_vlan:{id}");
+            self.get_until("/api/v1/anomalies", |list| {
+                list["items"].as_array().unwrap().iter().all(|a| a["id"] != untagged.as_str())
+            })
+            .await;
+        }
     }
 
     /// The HAL hears everything `answering` put on the network online, each at its address, and the

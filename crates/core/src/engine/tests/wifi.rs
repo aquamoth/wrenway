@@ -3,8 +3,8 @@
 use super::*;
 
 /// An engine that heard the switch `hall-switch` (`02:00:00:00:00:15`) and the access point
-/// `attic-ap` (`02:00:00:00:00:16`), neither trusted, with the admin password
-/// saved, and the access point as clients see it.
+/// `attic-ap` (`02:00:00:00:00:16`), both reached by cable, so trusted (#203), which brought the
+/// Wi-Fi in, with the admin password saved, and the access point as clients see it.
 pub(super) async fn with_an_access_point() -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
     let (engine, mock, _) =
         hearing(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
@@ -21,10 +21,10 @@ pub(super) fn wifi_patch(name: Option<&str>, password: Option<&str>) -> WifiSpec
 
 #[tokio::test]
 pub(super) async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard_has_no_wifi_step() {
-    let (engine, _mock, _) = with_an_access_point().await;
-    let switch = found_items(&engine).into_iter().find(|i| i.spec.name == "hall-switch").unwrap();
-
-    engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
+    let (engine, _mock, _) = hearing(vec![answering(21, 2, false, "hall-switch")]).await;
+    hear(&engine, 21).await;
+    assert_eq!(found_items(&engine)[0].spec.trusted, Some(true), "trusted by cable");
+    engine.save_password(PASSWORD, None, None).await.unwrap();
 
     assert_eq!(engine.wifi().unwrap(), None, "a switch serves no Wi-Fi");
     assert!(!engine.setup().unwrap().status.steps.contains(&Step::Wifi));
@@ -39,13 +39,17 @@ pub(super) async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard
 }
 
 #[tokio::test]
-pub(super) async fn trusting_the_first_access_point_brings_in_the_wifi_with_a_suggestion_and_the_wizard_its_step() {
-    let (engine, _mock, access_point) = with_an_access_point().await;
+pub(super) async fn the_first_access_point_found_by_cable_brings_in_the_wifi_with_a_suggestion_and_the_wizard_its_step()
+{
+    let (engine, _mock, _) =
+        hearing(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
+    hear(&engine, 21).await;
     let mut live = engine.subscribe();
 
-    let trusted =
-        engine.update_infrastructure(&access_point.id, &infrastructure_patch(None, None, Some(true)), None).await;
+    hear(&engine, 22).await;
 
+    let access_point = found_items(&engine).into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
+    assert_eq!(access_point.spec.trusted, Some(true), "trusted by cable, with no change (#203)");
     let wifi = engine.wifi().unwrap().expect("the Wi-Fi is in");
     assert_eq!(wifi.status.access_points, std::slice::from_ref(&access_point.id));
     let suggested = &wifi.spec;
@@ -56,11 +60,8 @@ pub(super) async fn trusting_the_first_access_point_brings_in_the_wifi_with_a_su
         [Step::Welcome, Step::Check, Step::Password, Step::Scan, Step::Wifi, Step::Devices, Step::Ready]
     );
     let heard: Vec<Changed> = std::iter::from_fn(|| live.try_recv().ok()).collect();
-    assert_eq!(
-        heard,
-        [Changed::Infrastructure(trusted.unwrap()), Changed::Wifi(Some(wifi.clone())), Changed::Setup(setup)],
-        "clients hear the access point, the Wi-Fi and the wizard's new step"
-    );
+    assert!(heard.contains(&Changed::Wifi(Some(wifi.clone()))), "clients hear the Wi-Fi: {heard:?}");
+    assert!(heard.contains(&Changed::Setup(setup)), "and the wizard's new step: {heard:?}");
     // Saved once: every read shows the same suggestion (a restart too: the API tests).
     assert_eq!(engine.wifi().unwrap(), Some(wifi));
 }

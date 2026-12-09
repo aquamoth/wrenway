@@ -1,10 +1,14 @@
 //! DHCP: a device on a served port gets an address in the LAN subnet and the core hears its lease;
-//! nothing is served on the WAN or on a port outside the bridge; and neither a crash of the DHCP
-//! server nor a restart of the HAL loses a lease.
+//! nothing is served on the WAN or on a port outside the bridge; neither a crash of the DHCP server
+//! nor a restart of the HAL loses a lease; and a device renewing a lease from another network with a
+//! server the box isn't is refused, and gets one from the box (#188).
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    net::Ipv4Addr,
+    time::{Duration, Instant},
+};
 
-use wrenway_behaviour::{Core, Testbed};
+use wrenway_behaviour::{Client, Core, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Refusal, Testbed};
 use wrenway_hal::{Dhcp, Hal, Lease, Networks};
 
 /// The LAN the core picked: the appliance's own address on it.
@@ -45,10 +49,59 @@ async fn a_device_on_a_served_port_gets_an_address_in_the_lan_subnet_and_the_cor
     let lease = lease_of(&core, "02:00:00:00:00:01", 0).await;
 
     assert!(in_the_lan(&address, LAN), "{address}");
+    assert!(lease.granted.is_some(), "granted just now, not a lease held already: {lease:?}");
     assert_eq!(
-        lease,
-        Lease { hardware_address: "02:00:00:00:00:01".into(), ip_address: address, hostname: Some("tablet".into()) }
+        Lease { granted: None, asked_again: false, ..lease },
+        Lease {
+            hardware_address: "02:00:00:00:00:01".into(),
+            ip_address: address,
+            hostname: Some("tablet".into()),
+            granted: None,
+            asked_again: false
+        }
     );
+}
+
+/// A device that asks again for an address, as once its link comes back up (at another port of a
+/// switch, maybe), gets the one it had, which dnsmasq signals as it signals a renewal: the HAL hears
+/// the request and tells the core the device asked again, so the core reads the switch it is behind;
+/// a renewal, unicast every minute or two, it tells as one (#182).
+#[tokio::test]
+async fn a_device_asking_again_for_the_address_it_had_is_told_as_asked_again_and_a_renewal_is_not() {
+    const TABLET: &str = "02:00:00:00:00:01";
+    let bed = Testbed::start().await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", TABLET).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks(LAN)).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
+    let address = bed.ask_for_address(&tablet).await.expect("the tablet gets an address");
+    lease_of(&core, TABLET, 0).await;
+    let asked_again = |o: &wrenway_hal::Observation| {
+        o.lease.as_ref().is_some_and(|l| l.hardware_address == TABLET && l.granted.is_some() && l.asked_again)
+    };
+    let renewed = |o: &wrenway_hal::Observation| {
+        o.lease.as_ref().is_some_and(|l| l.hardware_address == TABLET && l.granted.is_some() && !l.asked_again)
+    };
+
+    // A second on, so that its lease ends later, it asks again from scratch and keeps it: udhcpc
+    // asks from scratch as it starts.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let asking = core.heard_so_far();
+    bed.keep_lease(&tablet).await;
+    let kept = lease_where(&bed, &tablet, Duration::from_secs(15), |a| a == address).await;
+    let heard_asking = core.heard(asking, Duration::from_secs(10), asked_again).await;
+    // Then it renews, by unicast to the box.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let renewing = core.heard_so_far();
+    bed.renew(&tablet).await;
+    let heard_renewing = core.heard(renewing, Duration::from_secs(10), renewed).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert_eq!(kept, Some(address), "the tablet keeps its address");
+    assert!(heard_asking.is_ok(), "no lease told as asked again: {:?}", core.heard_after(asking));
+    assert!(heard_renewing.is_ok(), "no renewal: {:?}", core.heard_after(renewing));
+    assert!(!core.heard_after(renewing).iter().any(asked_again), "the renewal told as asking again");
 }
 
 #[tokio::test]
@@ -124,3 +177,121 @@ async fn a_new_lan_subnet_is_served_at_once_and_a_device_asking_again_moves_into
     assert!(in_the_lan(&after, "192.168.38.1"), "{after}");
     assert!(heard.is_ok(), "the core heard no lease of {after}");
 }
+
+/// Until `client` keeps a lease that `holds` its address, waiting up to `within`: that lease.
+async fn lease_where(bed: &Testbed, client: &Client, within: Duration, holds: impl Fn(&str) -> bool) -> Option<String> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some((address, _)) = bed.lease(client).await.filter(|(address, _)| holds(address)) {
+            return Some(address);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Until `client`, keeping its lease with systemd-networkd, holds an address that `holds` says, waiting
+/// up to `within`: that address.
+async fn address_where(
+    bed: &Testbed,
+    client: &Client,
+    within: Duration,
+    holds: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(address) = bed.address(client).await.filter(|address| holds(address)) {
+            return Some(address);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn from_the_old_router(address: &str) -> bool {
+    address.starts_with("192.0.2.")
+}
+
+/// A device behind a plain switch kept the lease the household's old router gave it, and the old
+/// router is gone: the switch is cabled to the box with its link up all along, so the device renews
+/// with the old router, by unicast to its hardware address, which nobody has now (#188). The box
+/// refuses it in the old router's name, and the device asks again and gets the box's.
+#[tokio::test]
+async fn a_device_renewing_a_lease_from_another_network_with_its_server_is_refused_and_gets_one_from_the_box() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(2).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", "02:00:00:00:00:21").await;
+    bed.plug_foreign_router_into(&switch, 600).await;
+    bed.keep_lease(&laptop).await;
+    let old = lease_where(&bed, &laptop, Duration::from_secs(20), from_the_old_router)
+        .await
+        .expect("a lease from the old router");
+    bed.unplug_foreign_router().await;
+    // Its neighbour entry for the old router outlives it: it keeps sending to it.
+    bed.pin_neighbour(&laptop, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks(LAN)).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
+    // The probe looks at which ports are served once a second.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    bed.record_dhcp_answers_from(2).await;
+
+    bed.renew(&laptop).await;
+    let new = lease_where(&bed, &laptop, Duration::from_secs(30), |a| in_the_lan(a, LAN)).await;
+    let refusals = bed.dhcp_refusals_from(2).await;
+
+    let new = new.unwrap_or_else(|| panic!("the laptop kept {old}, its renewal with the old router unanswered"));
+    assert!(in_the_lan(&new, LAN), "{new}");
+    assert!(
+        refusals.contains(&Refusal { source: FOREIGN_ROUTER.into(), server: Some(FOREIGN_ROUTER.into()) }),
+        "the box refused it in the old router's name: {refusals:?}"
+    );
+}
+
+/// The same with systemd-networkd's client, as a Linux computer has, whose lease came from the box's
+/// own former LAN address, so it renews with the box's own hardware address (#188): a live box picks
+/// another LAN subnet at each boot. It renews at half its lease on a socket bound to its own address,
+/// which no broadcast reaches, and heeds a refusal only from its lease's server, so it follows at its
+/// renewal, well before it would rebind (seven eighths) or its lease would end.
+#[tokio::test]
+async fn a_computer_renewing_with_the_boxs_former_address_is_refused_at_its_renewal_and_gets_a_lease_from_the_box() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(2).await;
+    let desktop = bed.plug_dhcp_client_into(&switch, "desktop", "02:00:00:00:00:22").await;
+    bed.plug_foreign_router_into(&switch, LEASE.as_secs() as u32).await;
+    bed.keep_lease_with_networkd(&desktop).await;
+    let old = address_where(&bed, &desktop, Duration::from_secs(20), from_the_old_router)
+        .await
+        .expect("a lease from the former LAN");
+    let leased = Instant::now();
+    bed.unplug_foreign_router().await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks(LAN)).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
+    // The former LAN address was the box's: the desktop reaches it at the box's hardware address.
+    bed.pin_neighbour(&desktop, FOREIGN_ROUTER, &bed.lan_hardware_address().await).await;
+    bed.record_dhcp_answers_from(2).await;
+
+    let rebinds = LEASE * 7 / 8;
+    let new = address_where(&bed, &desktop, rebinds.saturating_sub(leased.elapsed()), |a| in_the_lan(a, LAN)).await;
+    let held = leased.elapsed();
+    let refusals = bed.dhcp_refusals_from(2).await;
+
+    let new = new.unwrap_or_else(|| panic!("the desktop kept {old} for {held:?}, past its renewal"));
+    assert!(in_the_lan(&new, LAN), "{new}");
+    assert!(held < rebinds, "it followed at its renewal, {held:?} into its lease");
+    assert!(
+        refusals.contains(&Refusal { source: FOREIGN_ROUTER.into(), server: Some(FOREIGN_ROUTER.into()) }),
+        "the box refused it in its former address's name: {refusals:?}"
+    );
+}
+
+/// How long the former LAN's leases last in the test of systemd-networkd's client: two minutes, the
+/// shortest dnsmasq hands out, so it renews after one.
+const LEASE: Duration = Duration::from_secs(120);

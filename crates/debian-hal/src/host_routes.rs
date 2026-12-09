@@ -10,8 +10,10 @@
 //! devices on the untagged LAN reach it through the box, in the subnet they share. The VLAN's
 //! device answers ARP for those in turn (`proxy_arp`, a sysctl the renderer sets).
 //!
-//! An address heard on the bridge again, from a device, has left the VLAN: its route goes. So does
-//! one whose entry failed or went. Only an address in the VLAN's own group subnet counts, so a
+//! An address that answers on the bridge again (`REACHABLE`) has left the VLAN: its route goes. Its
+//! bridge entry from before it moved onto the VLAN tells nothing: it still carries the device's
+//! hardware address while the kernel probes it (`STALE`, `DELAY`, `PROBE`), until it fails (#199).
+//! The route goes too once the VLAN's entry failed or went. Only an address in the VLAN's own group subnet counts, so a
 //! device can't draw another's traffic to it by answering for an address elsewhere. The neighbour
 //! table's edge ([`crate::neighbours`]) feeds this each entry, and carries out each change.
 
@@ -25,11 +27,13 @@ use crate::presence::{Entry, Key, State};
 /// The routing protocol the box's host routes carry, by which it tells them from any other route.
 pub const PROTOCOL: u8 = 87;
 
-/// A group VLAN's device, as the box has it now: its interface's index, and the appliance's address
-/// on it with the prefix of the group's subnet.
+/// A group VLAN's device, as the box has it now: its interface's index, its VLAN, and the
+/// appliance's address on it with the prefix of the group's subnet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VlanDevice {
     pub index: u32,
+    /// The VLAN's ID, from the device's name (`lan.<id>`).
+    pub id: u16,
     pub address: Ipv4Addr,
     pub prefix: u8,
 }
@@ -53,6 +57,16 @@ pub enum Link {
     Bridge,
     /// Anywhere else.
     Elsewhere,
+}
+
+impl Link {
+    /// The VLAN an entry here is on: a VLAN's device's; none on the bridge, or anywhere else.
+    pub fn vlan(self) -> Option<u16> {
+        match self {
+            Link::Vlan(device) => Some(device.id),
+            Link::Bridge | Link::Elsewhere => None,
+        }
+    }
 }
 
 /// A host route: a device's address, through a group VLAN's device, by its interface's index.
@@ -95,7 +109,11 @@ impl HostRoutes {
             Link::Vlan(vlan) if entry.state == State::Failed && routed == Some(vlan.index) => {
                 self.remove(ip).into_iter().collect()
             }
-            Link::Bridge if from_the_device => self.remove(ip).into_iter().collect(),
+            // Only an answer: the bridge's entry from before it moved onto the VLAN still carries its
+            // hardware address while the kernel probes it (`STALE`, `DELAY`, `PROBE`), until it fails.
+            Link::Bridge if entry.hardware_address.is_some() && entry.state == State::Confirmed => {
+                self.remove(ip).into_iter().collect()
+            }
             _ => vec![],
         }
     }
@@ -133,12 +151,13 @@ impl HostRoutes {
 mod tests {
     use super::*;
 
-    const HOME: VlanDevice = VlanDevice { index: 20, address: Ipv4Addr::new(192, 168, 42, 1), prefix: 24 };
+    const HOME: VlanDevice = VlanDevice { index: 20, id: 10, address: Ipv4Addr::new(192, 168, 42, 1), prefix: 24 };
     const PHONE: Ipv4Addr = Ipv4Addr::new(192, 168, 42, 55);
 
     fn entry(interface: u32, ip: Ipv4Addr, state: State, from_a_device: bool) -> Entry {
         Entry {
             interface,
+            vlan: None,
             ip: IpAddr::V4(ip),
             state,
             hardware_address: from_a_device.then(|| "02:00:00:00:00:01".to_string()),
@@ -181,16 +200,37 @@ mod tests {
     }
 
     #[test]
-    fn a_device_heard_on_the_bridge_again_or_whose_entry_went_is_routed_there_no_more() {
+    fn a_device_that_answers_on_the_bridge_again_or_whose_entry_went_is_routed_there_no_more() {
         let mut routes = HostRoutes::default();
         let (heard, on) = on_home(PHONE, State::Confirmed, true);
         routes.seen(&heard, on);
 
         assert_eq!(routes.seen(&entry(7, PHONE, State::Unproven, false), Link::Bridge), [], "only asked for");
-        assert_eq!(routes.seen(&entry(7, PHONE, State::Unproven, true), Link::Bridge), [Change::Remove(route(PHONE))]);
+        assert_eq!(routes.seen(&entry(7, PHONE, State::Unproven, true), Link::Bridge), [], "proves nothing");
+        assert_eq!(routes.seen(&entry(7, PHONE, State::Confirmed, true), Link::Bridge), [Change::Remove(route(PHONE))]);
         routes.seen(&heard, on);
         assert_eq!(routes.deleted((7, IpAddr::V4(PHONE))), [], "another link's entry");
         assert_eq!(routes.deleted((HOME.index, IpAddr::V4(PHONE))), [Change::Remove(route(PHONE))]);
+    }
+
+    #[test]
+    fn a_device_that_moved_onto_a_group_vlan_stays_routed_there_while_its_bridge_entry_is_probed_and_fails() {
+        let mut routes = HostRoutes::default();
+        let on_the_bridge = |state, from_a_device| entry(7, PHONE, state, from_a_device);
+        assert_eq!(routes.seen(&on_the_bridge(State::Confirmed, true), Link::Bridge), [], "untagged");
+
+        // Served on the VLAN: dnsmasq puts it in the ARP cache there (STALE), and then the kernel
+        // probes the bridge's entry, which still carries its hardware address until it fails.
+        let (served, on) = on_home(PHONE, State::Unproven, true);
+        assert_eq!(routes.seen(&served, on), [Change::Add(route(PHONE))]);
+        for (state, what) in [(State::Unproven, "STALE"), (State::Unproven, "DELAY"), (State::Unproven, "PROBE")] {
+            assert_eq!(routes.seen(&on_the_bridge(state, true), Link::Bridge), [], "{what} proves nothing");
+        }
+        assert_eq!(routes.seen(&on_the_bridge(State::Failed, false), Link::Bridge), []);
+        assert_eq!(routes.seen(&entry(HOME.index, PHONE, State::Confirmed, true), on), [], "still routed there");
+
+        // Back untagged, it answers the bridge's probe.
+        assert_eq!(routes.seen(&on_the_bridge(State::Confirmed, true), Link::Bridge), [Change::Remove(route(PHONE))]);
     }
 
     #[test]

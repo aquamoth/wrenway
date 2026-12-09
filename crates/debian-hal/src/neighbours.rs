@@ -63,7 +63,7 @@ async fn follow_once(
             let mut entries = Vec::new();
             for entry in dump(&handle).await? {
                 let link = links.of(entry.interface).await;
-                entries.push((entry, link));
+                entries.push((Entry { vlan: link.vlan(), ..entry }, link));
             }
             let on_the_lan: Vec<Entry> =
                 entries.iter().filter(|(_, link)| *link != Link::Elsewhere).map(|(e, _)| e.clone()).collect();
@@ -83,6 +83,7 @@ async fn follow_once(
                         match entry(&message) {
                             Some(entry) => {
                                 let link = links.of(entry.interface).await;
+                                let entry = Entry { vlan: link.vlan(), ..entry };
                                 let changes = routes.seen(&entry, link);
                                 let actions = match link {
                                     Link::Elsewhere => vec![],
@@ -234,15 +235,15 @@ impl Links {
         if name == BRIDGE {
             return Link::Bridge;
         }
-        if !name.strip_prefix(BRIDGE).is_some_and(|rest| rest.starts_with('.')) {
+        let Some(id) = name.strip_prefix(BRIDGE).and_then(|rest| rest.strip_prefix('.')?.parse::<u16>().ok()) else {
             return Link::Elsewhere;
-        }
+        };
         let Ok(json) = tools::run("ip", &["-j", "address", "show", "dev", &name]).await else { return Link::Elsewhere };
         let held: Option<(Ipv4Addr, u8)> =
             ip::links(&json).ok().and_then(|links| links.first().and_then(|l| l.ipv4.first().copied()));
         match held {
             Some((address, prefix)) => {
-                let vlan = VlanDevice { index, address, prefix };
+                let vlan = VlanDevice { index, id, address, prefix };
                 self.vlans.insert(index, vlan);
                 Link::Vlan(vlan)
             }
@@ -286,7 +287,7 @@ fn entry(message: &NeighbourMessage) -> Option<Entry> {
         }
     }
     let state = State::from_nud(message.header.state.into());
-    Some(Entry { interface, ip, state, hardware_address, managed })
+    Some(Entry { interface, vlan: None, ip, state, hardware_address, managed })
 }
 
 /// The interface and IP address `message` is about, when it is an IP address's.

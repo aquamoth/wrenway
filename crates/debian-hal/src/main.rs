@@ -5,7 +5,7 @@
 //! alive, runs the clock and the internet off area's timer, follows what each port sees upstream
 //! (asking on the served ports itself, with the probe) and the leases its DHCP server hands out,
 //! and reads back what it converged, putting back what drifted (the drift loop). It changes
-//! nothing on the box when it starts: it waits for the core.
+//! nothing on the box when it starts: it waits for the core, and logs what it leaves as it is.
 //!
 //! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports, its
 //! timers) or a timer fails, 2 when its command line is wrong.
@@ -30,6 +30,7 @@ mod linux {
     };
 
     use clap::Parser;
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
     use wrenway_debian_hal::{
         box_id, drift,
         hal::DebianHal,
@@ -40,7 +41,7 @@ mod linux {
     };
     use wrenway_hal::{
         restart::restarting,
-        varlink::{Endpoint, HalServer, Listener},
+        varlink::{Endpoint, HalServer, Listener, QuietDisconnects},
     };
 
     /// The Debian HAL. On the box systemd starts it on the core's first connection to its socket.
@@ -68,10 +69,14 @@ mod linux {
     pub fn main() -> ExitCode {
         let cli = Cli::parse();
         // The journal stamps each line, so the log has no time of its own, and colours only a terminal.
+        // The core restarting is ordinary: the socket logs it at info, and zlink's warning of it is
+        // dropped (`QuietDisconnects`).
         tracing_subscriber::fmt()
             .without_time()
             .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
             .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+            .finish()
+            .with(QuietDisconnects)
             .init();
         // One thread: a zlink server stays on the thread that runs it.
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a Tokio runtime");
@@ -99,6 +104,7 @@ mod linux {
             hal.on_box(box_id, model)
         };
         tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&hal.ports()));
+        hal.log_left_alone().await;
 
         let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
         let internet_off_timer =
@@ -137,6 +143,8 @@ mod linux {
             () = restarting("the probe", || hal.probe()) => Ok(()),
             () = restarting("presence", || hal.follow_presence()) => Ok(()),
             () = restarting("hearing", || hal.hear()) => Ok(()),
+            () = restarting("the dropped VLANs", || hal.hear_dropped_vlans()) => Ok(()),
+            () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),
             () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),
             () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
         }

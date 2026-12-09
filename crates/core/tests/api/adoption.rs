@@ -1,0 +1,142 @@
+//! `POST /api/v1/infrastructure/{id}/adopt` (#205): the router sets up a factory-fresh GS1900 itself,
+//! here a fake one on the computer's loopback, over SNMP and its web UI.
+
+use std::time::Duration;
+
+use reqwest::Method;
+use serde_json::{Value, json};
+
+use crate::{
+    links::{THE_APPLIANCE, heard, switch_port},
+    support::{INFRASTRUCTURE_VLAN, TestCore},
+};
+
+const GS1900: &str = "02:00:00:00:00:41";
+
+/// A GS1900 at `127.0.5.41`, as it comes or (`set_up`) with another community too, on the box's port 4, its port 10 the uplink, heard and found: gives the
+/// core, the switch and its id.
+async fn a_gs1900(set_up: bool) -> (TestCore, wrenway_fakes::gs1900::Gs1900, String) {
+    let mut core = TestCore::signed_in().await;
+    let mut ports: Vec<_> = (1..=9).map(|_| switch_port(None, &[], None)).collect();
+    ports.push(switch_port(Some(1000), &[THE_APPLIANCE], None));
+    let switch = core.gs1900("127.0.5.41", GS1900, &ports).await;
+    if set_up {
+        let communities = [("public", wrenway_snmp::Access::ReadWrite), ("another", wrenway_snmp::Access::ReadOnly)];
+        switch.agent().communities(communities);
+    }
+    core.mock.report(heard(&[(GS1900, 4)]));
+    core.heard_answering().await;
+    let (_, list) = core.get("/api/v1/infrastructure").await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == GS1900).unwrap();
+    let id = item["id"].as_str().unwrap().to_string();
+    (core, switch, id)
+}
+
+/// `GET path` again and again, for up to 20 seconds, until its answer passes `check`.
+async fn until(core: &TestCore, path: &str, check: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..400 {
+        let (_, answer) = core.get(path).await;
+        if check(&answer) {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{path} never answered as expected: {}", core.get(path).await.1);
+}
+
+#[tokio::test]
+async fn a_factory_gs1900_is_offered_adopted_by_a_job_and_then_passes_its_check() {
+    let (core, switch, id) = a_gs1900(false).await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
+    assert_eq!(item["status"]["adoptable"], true);
+    assert_eq!(item["status"]["adoption"]["firmware"], wrenway_fakes::gs1900::TESTED_FIRMWARE);
+
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(status, 202, "{job}");
+    assert_eq!((job["status"]["kind"].as_str(), job["status"]["item"].as_str()), (Some("adopt"), Some(id.as_str())));
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    assert_eq!(job["status"]["progress"], json!({ "done": 8, "total": 8 }));
+
+    let saved = switch.saved();
+    assert_eq!((saved.management_vlan, saved.dhcp), (INFRASTRUCTURE_VLAN, true));
+    assert_eq!(saved.communities.len(), 1, "the router's community alone");
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    // Its admin password is in no status, only handed out alone, and never cached.
+    assert_eq!(item["status"]["adoption"].get("admin_password"), None, "{item}");
+    let response = core.client.request(Method::GET, &format!("{path}/admin-password")).send().await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({ "admin_password": saved.password }));
+    assert_eq!(item["status"]["adoptable"], false);
+}
+
+#[tokio::test]
+async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
+    let (core, switch, id) = a_gs1900(true).await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
+    assert!(item["status"]["adoption"]["why"].as_str().unwrap().contains("it has another SNMP community"), "{item}");
+
+    let (status, refused) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
+    let (status, refused) = core.get(&format!("{path}/admin-password")).await;
+    assert_eq!((status, refused["code"].as_str()), (404, Some("not_adopted")), "no password kept for it: {refused}");
+    assert!(switch.log().is_empty(), "nothing tried on it: {:?}", switch.log());
+}
+
+#[tokio::test]
+async fn a_switch_heard_on_a_port_by_its_lldp_is_on_the_map_at_no_address_and_needs_a_factory_reset_once_heard_tagged()
+{
+    let core = TestCore::signed_in().await;
+    core.mock.report(heard(&[(GS1900, 2)]));
+    core.mock.report(wrenway_hal::Observation::lldp(wrenway_hal::LldpNeighbours {
+        neighbours: vec![wrenway_hal::LldpNeighbour {
+            port: 2,
+            hardware_address: GS1900.into(),
+            chassis_id: GS1900.into(),
+            port_id: "10".into(),
+            system_name: None,
+            system_description: None,
+            management_address: None,
+            capabilities: None,
+            med_endpoint: false,
+        }],
+    }));
+
+    let list = core
+        .get_until("/api/v1/infrastructure", |l| {
+            l["items"].as_array().unwrap().iter().any(|i| i["status"]["hardware_address"] == GS1900)
+        })
+        .await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == GS1900).unwrap();
+    assert_eq!(item["spec"]["kind"], "switch");
+    assert_eq!(item["spec"]["trusted"], true);
+    assert_eq!(item["status"]["ip_address"], Value::Null);
+    assert_eq!(item["status"]["online"], true);
+    // By its LLDP alone it may be at its factory settings, with no lease yet: nothing said.
+    assert_eq!(item["status"]["adoption"], Value::Null, "{item}");
+    assert_eq!(item["status"]["adoptable"], false);
+    let (_, links) = core.get("/api/v1/links").await;
+    let ends: Vec<_> = links["items"].as_array().unwrap().iter().map(|l| l["status"]["ends"].clone()).collect();
+    assert_eq!(
+        ends,
+        [json!([{ "item": "appliance", "port": 2 }, { "item": item["id"], "port": null }])],
+        "the router's port 2 leads to it"
+    );
+
+    let (status, refused) =
+        core.post(&format!("/api/v1/infrastructure/{}/adopt", item["id"].as_str().unwrap()), json!({})).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
+
+    // Tagged on a VLAN its port doesn't carry, as no switch at its factory settings sends: reset it.
+    core.mock.report(wrenway_hal::Observation::dropped_vlans(wrenway_hal::DroppedVlans {
+        dropped: vec![wrenway_hal::DroppedVlan { port: 2, vlan: 4000, hardware_address: GS1900.into() }],
+    }));
+    let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
+    until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
+}

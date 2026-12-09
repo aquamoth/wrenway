@@ -5,7 +5,7 @@
 // so the sheet keeps its height and the ports never move under the owner's finger. While the page
 // can't reach the router the ports are grayed out and do nothing; a tapped port shows a spinner under
 // its socket, in place of its number, until the appliance has answered (ui/send.ts).
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { api, isUnreachable, type Wan } from '../../api/client'
 import { IN_PLACE, write } from '../../api/write'
 import { BottomSheet } from '../../ui/BottomSheet'
@@ -13,6 +13,7 @@ import { cx } from '../../ui/cx'
 import { blocked, useSend } from '../../ui/send'
 import { Spinner } from '../../ui/Spinner'
 import { internetState } from './internet'
+import { Address } from '../../ui/CopyButton'
 
 const heading = 'mt-6 mb-2 px-1 text-xs font-bold tracking-wide text-slate-500 uppercase'
 
@@ -43,10 +44,10 @@ export function WanSheet({ wan, open, onClose }: { wan: Wan; open: boolean; onCl
       </div>
       <h3 className={heading}>Details</h3>
       <div className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">
-        {[
-          ['Address', lease?.address ?? '—'],
-          ['Upstream gateway', lease?.gateway ?? '—'],
-        ].map(([k, v]) => (
+        {([
+          ['Address', lease?.address ? <Address address={lease.address} /> : '—'],
+          ['Upstream gateway', lease?.gateway ? <Address address={lease.gateway} label="Copy gateway" /> : '—'],
+        ] as [string, ReactNode][]).map(([k, v]) => (
           <div key={k} className="flex justify-between gap-4 py-2">
             <span className="text-slate-500">{k}</span>
             <span className="truncate font-medium">{v}</span>

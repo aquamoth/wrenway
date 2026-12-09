@@ -7,9 +7,10 @@
 // Black hole: the daily view's list and sheet, as first boot has them (devices/DeviceList.tsx,
 // `firstBoot`).
 //
-// Every device starts in Untrusted, but the one driving setup (the one the admin password was saved
-// from), which the core placed in Home. Each choice is saved at once, so it survives a restart and a
-// return to the step. Nothing is routed until Activate, so the choices take effect then.
+// Every device found during setup starts in Home, served from Home's subnet, and stays there through
+// Activate unless the owner places it elsewhere (docs/adr/0004). Each choice is saved at once, so it
+// survives a restart and a return to the step. Nothing is routed until Activate, so the choices take
+// effect then.
 import { DeviceList } from '../../devices/DeviceList'
 import { useShownDevices } from '../../devices/shown'
 import { StepActions, type StepProps } from '../step'

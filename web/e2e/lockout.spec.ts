@@ -105,7 +105,7 @@ test('a refusal the page couldn’t foresee shows clear of the sheet’s control
   await shown.getByText(message).click()
   await expect(shown).toBeHidden()
   await expect(sheet, 'the tap went to the refusal alone').toBeVisible()
-  await expect(groups.getByRole('radio', { name: 'Untrusted' })).toBeChecked()
+  await expect(groups.getByRole('radio', { name: 'Home' })).toBeChecked()
 
   await done.click()
   await expect(sheet).toBeHidden()

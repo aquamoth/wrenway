@@ -3,14 +3,15 @@
 //! A thin edge: what a signal or the lease file says is [`crate::leases`]'s business.
 //!
 //! The HAL reads the lease file once when it starts, then follows dnsmasq for as long as it runs:
-//! each lease signal is a lease, and each time dnsmasq comes onto the bus (started by the HAL, or
-//! by systemd after a crash) the lease file is read again, since D-Bus replays no leases. Its
-//! signals are matched by their interface, not by dnsmasq's name, so they keep coming after
-//! dnsmasq restarts.
+//! each lease signal is a lease, granted or told again ([`leases`]), and each time dnsmasq comes onto
+//! the bus (started by the HAL, or by systemd after a crash) the lease file is read again, since
+//! D-Bus keeps no signal sent before the HAL listened. Its signals are matched by their interface,
+//! not by dnsmasq's name, so they keep coming after dnsmasq restarts.
 
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use wrenway_hal::{Lease, Time};
 use zbus::{Connection, MatchRule, MessageStream, message::Type};
 
 use crate::{
@@ -68,12 +69,26 @@ async fn follow(observations: &Observations) -> zbus::Result<()> {
             continue;
         };
         match leases::signal(member.as_str(), &ip_address, &hardware_address, &hostname) {
-            Some(Event::Leased(lease)) => observations.leased(lease),
+            Some(Event::Added(lease)) => leased(observations, lease, true),
+            Some(Event::Updated(lease)) => leased(observations, lease, false),
             Some(Event::Ended(hardware_address)) => observations.lease_ended(&hardware_address),
             None => {}
         }
     }
     Ok(())
+}
+
+/// dnsmasq signalled `lease` (`added`, a new one): where it ends in the lease file, which dnsmasq
+/// wrote before it signalled, tells a renewal from a lease told again ([`leases::granted`]).
+fn leased(observations: &Observations, lease: Lease, added: bool) {
+    let ends = match std::fs::read_to_string(LEASE_FILE) {
+        Ok(text) => leases::ends_in_file(&text, &lease.hardware_address),
+        Err(e) => {
+            tracing::warn!("{LEASE_FILE}: {e}");
+            None
+        }
+    };
+    observations.leased(lease, added, ends, Time(jiff::Timestamp::now()));
 }
 
 /// Reads the lease file into `observations`. One that isn't there holds no lease.

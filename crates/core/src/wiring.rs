@@ -10,8 +10,10 @@
 //! yet hangs behind that switch, not off the box. What the router relies on stays with trust: only a
 //! reported one behind a box port has the port carry the group VLANs ([`Wiring::trunks`]); only a
 //! reported one that asked the appliance's RADIUS server keeps devices strongly separated; and only a
-//! reported one has a plan, steps by port and anomalies ([`crate::plan`]). One in the Black hole is
-//! neither: it is off the network, and counts as one more address where it is heard.
+//! reported one has a plan, steps by port and anomalies ([`crate::plan`]), but for the tagged frames
+//! the box drops on its ports, which say what cuts one off ([`Wiring::place_dropped`], #192). One in
+//! the Black hole is neither: it is off the network, and counts as one more address where it is
+//! heard.
 //!
 //! **On each of the box's ports but the WAN's**, from who the HAL last heard there:
 //!
@@ -61,10 +63,12 @@
 //! same.
 //!
 //! A device is where its newest hardware address that the HAL heard was last heard, so a device
-//! that moves port, or comes back with another address, follows. Nothing heard is ever taken out
-//! until the HAL starts again, so a device that left is still counted where it was last heard: its
-//! attachment point stays where it was. The WAN's port is the internet's: nothing heard there is
-//! wired.
+//! that moves port, or comes back with another address, follows. Nothing heard is ever taken out,
+//! so a device that left is still counted where it was last heard: its attachment point stays where
+//! it was. Not even a HAL that starts again, and has heard nobody yet, moves anyone: each stays
+//! where the HAL before it last heard them until the new one hears them
+//! ([`crate::observations::Ports::heard`]), so a switch keeps its port, and the port its trunk,
+//! across the restart (#204). The WAN's port is the internet's: nothing heard there is wired.
 //!
 //! **An extender** reaches the network over its own radio, so that is its uplink by its forwarding
 //! table, and its own Wi-Fi clients are there too: they are placed by the clients it lists. What it
@@ -78,7 +82,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::{HeardAddress, PortSpeed};
+use wrenway_hal::{DroppedVlan, HeardAddress, PortSpeed};
 
 use crate::{
     observations::{Readings, SeenDevice},
@@ -152,6 +156,29 @@ pub struct Wiring {
     pub trunks: Vec<u32>,
     /// What the switches and access points in the Black hole cut off (#180).
     pub cut_off: CutOff,
+    /// Each VLAN the box drops what comes in tagged with on one of its ports, since the port doesn't
+    /// carry it (#192), placed ([`Wiring::place_dropped`]).
+    pub dropped: Vec<Dropped>,
+    /// The reported switches and access points the box hears answering on the LAN untagged now, by
+    /// id (#199): their management isn't on the Infrastructure network's VLAN. One heard on a VLAN,
+    /// or offline, isn't.
+    pub untagged: BTreeSet<InfrastructureId>,
+}
+
+/// A VLAN the box drops what comes in tagged with on one of its ports, since the port doesn't carry
+/// it (#192), and who it is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropped {
+    /// The switch or access point that sends it, or that the device sending it is behind; else the
+    /// box's port.
+    pub on: ItemPort,
+    /// Whether `on` is a switch or access point nobody trusted yet.
+    pub untrusted: bool,
+    /// The box's port.
+    pub port: u32,
+    pub vlan: u16,
+    /// Who the HAL last heard sending it, lowercased.
+    pub hardware_address: String,
 }
 
 /// What the switches and access points in the Black hole cut off, with everything behind them
@@ -203,6 +230,63 @@ impl Wiring {
     /// Whether the link that reaches `id` is over an access point's Wi-Fi: `id` is an extender.
     pub fn over_wifi(&self, id: &InfrastructureId) -> bool {
         self.links.iter().any(|l| l.ends[1].item == *id && l.source == LinkSource::WifiClient)
+    }
+
+    /// Whether the way up from `id` to the box passes over an access point's Wi-Fi: `id` is an
+    /// extender, or behind one (#203). One no link reaches isn't.
+    pub fn reached_over_wifi(&self, id: &InfrastructureId) -> bool {
+        let mut passed = vec![id.clone()];
+        let mut at = id;
+        while let Some(link) = self.links.iter().find(|l| l.ends[1].item == *at) {
+            if link.source == LinkSource::WifiClient {
+                return true;
+            }
+            at = &link.ends[0].item;
+            if passed.contains(at) {
+                return false;
+            }
+            passed.push(at.clone());
+        }
+        false
+    }
+
+    /// Places each VLAN the HAL reports the box drops on one of its ports (`dropped`, #192): on the
+    /// switch or access point found (`known`, reported, or `untrusted`) whose hardware address sent
+    /// it; else on the item the box's port links to (a device behind a switch sent it); else on the
+    /// box's port. One in the Black hole, or cut off by one, is no anomaly: nothing from there is
+    /// meant to get through.
+    pub fn place_dropped(
+        &mut self,
+        dropped: &[DroppedVlan],
+        known: &[(InfrastructureId, String)],
+        untrusted: &[(InfrastructureId, String)],
+        black_holed: &[(InfrastructureId, String)],
+    ) {
+        let found = |address: &str| {
+            let is = |(_, a): &&(InfrastructureId, String)| a.eq_ignore_ascii_case(address);
+            known.iter().find(is).or_else(|| untrusted.iter().find(is)).or_else(|| black_holed.iter().find(is))
+        };
+        let untrusted = |id: &InfrastructureId| untrusted.iter().any(|(u, _)| u == id);
+        self.dropped = dropped
+            .iter()
+            .filter_map(|d| {
+                let address = d.hardware_address.to_ascii_lowercase();
+                let box_port = ItemPort { item: appliance(), port: Some(d.port) };
+                let linked = || self.links.iter().find(|l| l.ends[0] == box_port).map(|l| l.ends[1].item.clone());
+                let on = match found(&address).map(|(id, _)| id.clone()).or_else(linked) {
+                    Some(item) => ItemPort { item, port: None },
+                    None => box_port,
+                };
+                let holed = self.cut_off.items.contains(&on.item) || self.cut_off.addresses.contains(&address);
+                (!holed).then(|| Dropped {
+                    untrusted: untrusted(&on.item),
+                    on,
+                    port: d.port,
+                    vlan: d.vlan,
+                    hardware_address: address,
+                })
+            })
+            .collect();
     }
 }
 

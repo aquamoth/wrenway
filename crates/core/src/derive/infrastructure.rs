@@ -13,9 +13,9 @@ use crate::{
 /// for it (see [`spec`]), how the appliance's latest check of it went (`checks`), whether it is
 /// reachable: the HAL sees its hardware address on the network (`online`), as it sees a device's;
 /// its ports as `wiring` has them, from its latest reading over SNMP (none until it is reported
-/// and read), each with its role in the plan, and what the plan has it set to by hand (every step
-/// but its ports by role while those aren't known, none in the Black hole). Nothing is adoptable
-/// in this build.
+/// and read), each with its role in the plan, and what the plan has it set to by hand (once
+/// trusted: every step but its ports by role while those aren't known; none in the Black hole). Adoption is
+/// added afterwards, from what the engine read ([`crate::adoption::annotate`]).
 pub fn infrastructure_item(
     state: &State,
     seen: &SeenInfrastructure,
@@ -43,14 +43,17 @@ fn item(
         status: InfrastructureStatus {
             model: seen.model.clone(),
             hardware_address: Some(seen.hardware_address.clone()),
-            ip_address: Some(seen.ip_address.clone()),
+            ip_address: seen.ip_address.clone(),
             online: online.contains(&seen.hardware_address),
+            over_wifi: seen.over_wifi,
             adoptable: false,
+            adoption: None,
             check: Some(match checks.get(&seen.id) {
                 None => Check::Unchecked,
-                Some(true) => Check::Passed,
-                Some(false) => Check::Failed,
+                Some(Ok(())) => Check::Passed,
+                Some(Err(_)) => Check::Failed,
             }),
+            check_failure: checks.get(&seen.id).and_then(|c| c.clone().err()),
             first_seen: Some(seen.first_seen),
             last_seen: Some(seen.last_seen),
             ports: wiring
@@ -58,11 +61,16 @@ fn item(
                 .get(&seen.id)
                 .map(|ports| ports.iter().map(|p| Port { role: role(p.port), ..port(p) }).collect())
                 .unwrap_or_default(),
-            // One whose ports by role aren't known gets every other step, but none in the Black hole.
+            // A trusted one whose ports by role aren't known gets every other step; one nobody trusted
+            // yet gets none, since its steps would move its management onto a VLAN its way up carries
+            // only once it is trusted (#191), and one in the Black hole none either.
             hand_setup: match planned {
                 Some(planned) => Some(planned.hand_setup.clone()),
-                None => (!spec(state, seen).black_hole)
-                    .then(|| HandSetup { extender: wiring.over_wifi(&seen.id), ..plan.unwired.clone() }),
+                None => (spec(state, seen).trusted && !spec(state, seen).black_hole).then(|| HandSetup {
+                    extender: wiring.over_wifi(&seen.id),
+                    mac_authentication: crate::profiles::mac_authentication(seen.model.as_deref()),
+                    ..plan.unwired.clone()
+                }),
             },
         },
     }
@@ -125,6 +133,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
             kind: seen.kind,
             asked_radius: asked.contains_key(&seen.id),
             connected_unasked: seen.connected_unasked.is_some(),
+            mac_authentication: crate::profiles::mac_authentication(seen.model.as_deref()),
         })
         .collect();
     let network = state.infrastructure_network;
@@ -146,6 +155,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
         infrastructure: network,
         radius_server: radius_server.as_deref(),
         radius_secret: state.radius_secret.as_deref(),
+        snmp_community: state.snmp_community.as_deref(),
         accepted: &state.accepted_anomalies,
         black_holed: &black_holed,
     })
@@ -181,8 +191,11 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
             hardware_address: None,
             ip_address: state.lan.map(|lan| lan.address().to_string()),
             online: hal,
+            over_wifi: false,
             adoptable: false,
+            adoption: None,
             check: None,
+            check_failure: None,
             first_seen: None,
             last_seen: None,
             ports,
@@ -220,8 +233,11 @@ fn inferred(
             hardware_address: None,
             ip_address: None,
             online: inferred.heard.iter().any(|a| online.contains(a)),
+            over_wifi: false,
             adoptable: false,
+            adoption: None,
             check: None,
+            check_failure: None,
             first_seen: None,
             last_seen: None,
             ports: Vec::new(),
@@ -236,7 +252,7 @@ fn inferred(
 /// for nothing (#175), and those in the Black hole, placed as they were and cutting off what is behind
 /// them (#180); what each told of its wiring over SNMP lately, and the link the wiring last had to each
 /// in the Black hole (`readings`); and which reported ones have asked the appliance's RADIUS server, so
-/// put devices on their group's VLAN.
+/// put devices on their group's VLAN; with the VLANs the box drops on its ports placed (#192).
 pub fn wiring(
     state: &State,
     devices: &[SeenDevice],
@@ -257,12 +273,13 @@ pub fn wiring(
     let known: Vec<(InfrastructureId, String)> = known.iter().map(&item).collect();
     let untrusted: Vec<(InfrastructureId, String)> = untrusted.iter().map(&item).collect();
     let black_holed: Vec<(InfrastructureId, String)> = holed.iter().map(item).collect();
-    let heard = ports.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
+    // Across a HAL's restart too, until it hears them again (#204).
+    let heard = ports.heard();
     let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
-    wiring::wire(Facts {
+    let mut wiring = wiring::wire(Facts {
         ports: &ports.all,
         wan: super::wan_port(state, Some(&ports.leases)),
-        heard,
+        heard: &heard,
         speeds: &ports.speeds,
         devices,
         known: &known,
@@ -270,7 +287,15 @@ pub fn wiring(
         black_holed: &black_holed,
         readings,
         asked_radius: &asked_radius,
-    })
+    });
+    wiring.place_dropped(&ports.dropped, &known, &untrusted, &black_holed);
+    // Heard on the LAN untagged, its management isn't on its VLAN (#199).
+    wiring.untagged = known
+        .iter()
+        .filter(|(_, hardware_address)| ports.answers_on.get(hardware_address) == Some(&None))
+        .map(|(id, _)| id.clone())
+        .collect();
+    wiring
 }
 
 /// The switch or access point nobody trusted yet that the found `id` waits behind (#175): the one
@@ -321,10 +346,23 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
 
 /// A switch's or an access point's spec: its kind, as it answered over SNMP, and what someone set
 /// for it, or else the default: the name it gave for itself (or one after its kind and the end of
-/// its hardware address when it gave none), out of the Black hole, not trusted.
+/// its hardware address when it gave none), out of the Black hole, and trusted when it is reached by
+/// cable (#203).
+///
+/// **One reached by cable is trusted unless the owner untrusted it**: Wrenway is home-first, a switch
+/// or an access point on a cable in the home is unlikely to be a threat. A stored `trusted: false` was
+/// never a choice the owner made (an intent is stored when the owner renames an item or moves it to
+/// the Black hole), so it counts for nothing on one reached by cable; the owner's Untrust is
+/// `untrusted` (#208), which stays until the owner trusts it again. Whether one is reached by cable
+/// isn't known as it is found: an extender's traffic reaches the box's port as a cabled one's does,
+/// and only an access point's reading of its Wi-Fi clients tells it apart. So each counts as reached
+/// by cable until the wiring has its way up pass over an access point's Wi-Fi
+/// ([`SeenInfrastructure::over_wifi`]): such a one, an extender or one behind it, is trusted only once
+/// the owner trusts it, as before.
 pub fn spec(state: &State, seen: &SeenInfrastructure) -> InfrastructureSpec {
     let intent = state.infrastructure.get(&seen.id).cloned().unwrap_or_else(|| default_intent(seen));
-    InfrastructureSpec::of(seen.kind, intent)
+    let trusted = intent.trusted || (!seen.over_wifi && !intent.untrusted);
+    InfrastructureSpec::of(seen.kind, InfrastructureIntent { trusted, ..intent })
 }
 
 /// Whether someone put switch or access point `seen` in the Black hole: it is read no more, the
@@ -338,7 +376,8 @@ pub fn black_holed(state: &State, seen: &SeenInfrastructure) -> bool {
 ///
 /// - one trusted is in the Infrastructure network ([`GroupId::infrastructure`]), before Activate as
 ///   after, so that its hand setup, which moves its management onto the Infrastructure VLAN, keeps
-///   it reachable during first boot;
+///   it reachable during first boot; one reached by cable is trusted from the moment it is found
+///   ([`spec`]), so it takes its address there at once and never changes it at Trust (#201, #203);
 /// - one nobody trusted yet has Untrusted's rules for its own traffic from Activate on;
 /// - one in the Black hole is black-holed from Activate on, trusted or not;
 ///
@@ -364,7 +403,7 @@ fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
         let address = &seen.hardware_address;
         format!("{kind} {}", address.get(address.len().saturating_sub(5)..).unwrap_or(address))
     });
-    InfrastructureIntent { name, black_hole: false, trusted: false }
+    InfrastructureIntent { name, black_hole: false, trusted: false, untrusted: false }
 }
 
 #[cfg(test)]
@@ -385,19 +424,20 @@ mod tests {
             id: InfrastructureId("1".into()),
             kind,
             hardware_address: "02:00:00:00:00:21".into(),
-            ip_address: "192.0.2.21".into(),
+            ip_address: Some("192.0.2.21".into()),
             name: name.map(Into::into),
             model: Some("Example GS-8".into()),
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-02T00:00:00Z".parse().unwrap(),
             radius_asked: None,
             connected_unasked: None,
+            over_wifi: false,
             generation: 0,
         }
     }
 
     #[test]
-    fn a_switch_nobody_touched_is_named_as_it_named_itself_out_of_the_black_hole_not_trusted_nor_adoptable() {
+    fn a_switch_nobody_touched_is_named_as_it_named_itself_out_of_the_black_hole_trusted_by_cable_not_adoptable() {
         let item = infrastructure_item(
             &State::default(),
             &seen(InfrastructureKind::Switch, Some("hall-switch")),
@@ -413,9 +453,10 @@ mod tests {
                 kind: InfrastructureKind::Switch,
                 name: "hall-switch".into(),
                 black_hole: Some(false),
-                trusted: Some(false),
+                trusted: Some(true),
             }
         );
+        assert!(!item.status.over_wifi, "nothing tells it is reached over Wi-Fi");
         assert_eq!(item.status.model.as_deref(), Some("Example GS-8"));
         assert_eq!(item.status.ip_address.as_deref(), Some("192.0.2.21"));
         assert!(!item.status.adoptable);
@@ -433,7 +474,8 @@ mod tests {
     #[test]
     fn one_someone_set_something_for_has_that_with_the_kind_it_tells() {
         let mut state = State::default();
-        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true };
+        let intent =
+            InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent.clone());
 
         let spec = spec(&state, &seen(InfrastructureKind::AccessPoint, Some("hall-switch")));
@@ -442,25 +484,123 @@ mod tests {
     }
 
     #[test]
-    fn one_not_trusted_yet_has_every_hand_setup_step_but_its_ports_by_role_and_one_in_the_black_hole_none() {
+    fn one_not_trusted_yet_has_no_hand_setup_steps_one_trusted_every_one_but_its_ports_by_role_and_one_in_the_black_hole_none()
+     {
         let mut state = State { radius_secret: Some("an-example-secret".into()), ..State::default() };
-        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+        // Reached over Wi-Fi, so it waits for the owner's trust (#203).
+        let switch = SeenInfrastructure { over_wifi: true, ..seen(InfrastructureKind::Switch, Some("hall-switch")) };
         let item =
             |state: &State| infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default());
+        assert_eq!(
+            item(&state).status.hand_setup,
+            None,
+            "its way up carries the Infrastructure VLAN only once trusted"
+        );
 
-        let steps = item(&state).status.hand_setup.expect("the steps to take before it is trusted");
+        let intent =
+            InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), intent);
+        let steps = item(&state).status.hand_setup.expect("the steps to take once it is trusted");
         assert_eq!((steps.trunks, steps.mab, steps.untagged), (vec![], vec![], vec![]), "its ports aren't known");
         assert_eq!(steps.radius_secret.as_deref(), Some("an-example-secret"));
         assert_eq!((steps.radius_port, steps.disconnect_port), (1812, 3799));
 
-        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: true, trusted: false };
+        let intent =
+            InfrastructureIntent { name: "hall-switch".into(), black_hole: true, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         assert_eq!(item(&state).status.hand_setup, None);
     }
 
     #[test]
+    fn a_model_known_to_lack_mac_authentication_says_so_in_its_steps_once_it_is_trusted() {
+        use crate::resources::MacAuthentication;
+        // Reached over Wi-Fi, so each waits for the owner's trust (#203).
+        let other = SeenInfrastructure { over_wifi: true, ..seen(InfrastructureKind::Switch, None) };
+        let gs1900 = SeenInfrastructure { model: Some("GS1900-10HP".into()), ..other.clone() };
+        let hand_setup = |state: &State, seen: &SeenInfrastructure| {
+            infrastructure_item(state, seen, &Checks::new(), &Online::new(), &Wiring::default()).status.hand_setup
+        };
+        let steps = |state: &State, seen: &SeenInfrastructure| hand_setup(state, seen).unwrap().mac_authentication;
+        let mut trusted = State::default();
+        let intent =
+            InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
+        trusted.infrastructure.insert(InfrastructureId("1".into()), intent);
+
+        assert_eq!(hand_setup(&State::default(), &gs1900), None, "no steps before it is trusted (#191)");
+        assert_eq!(steps(&trusted, &gs1900), MacAuthentication::Unsupported, "its ports aren't read yet");
+        assert_eq!(steps(&trusted, &other), MacAuthentication::Unknown);
+        let reported = plan(&trusted, std::slice::from_ref(&gs1900), &Wiring::default()).anomalies;
+        assert_eq!(reported, vec![], "nothing to show before a device connects on it");
+    }
+
+    #[test]
+    fn one_reached_by_cable_is_trusted_with_its_steps_at_once_whatever_is_stored_but_the_black_hole_wins() {
+        let mut state = State { radius_secret: Some("an-example-secret".into()), ..State::default() };
+        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+        let item =
+            |state: &State| infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default());
+        assert_eq!(item(&state).spec.trusted, Some(true), "trusted from the moment it is found");
+        assert!(item(&state).status.hand_setup.is_some(), "its steps at once");
+        assert_eq!(
+            placed_in(&state, &switch),
+            GroupId::infrastructure(),
+            "in the Infrastructure network before Activate"
+        );
+
+        // Renamed before #203, it has `trusted: false` stored, which the owner never chose.
+        let renamed =
+            InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), renamed);
+        assert_eq!(item(&state).spec.trusted, Some(true), "a stored false counts for nothing by cable");
+        assert_eq!(item(&state).spec.name, "Hall switch");
+
+        let holed =
+            InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: false, untrusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), holed);
+        assert_eq!(item(&state).status.hand_setup, None, "the Black hole wins");
+        state.activated = true;
+        assert_eq!(placed_in(&state, &switch), GroupId::black_hole());
+    }
+
+    #[test]
+    fn one_reached_by_cable_the_owner_untrusted_stays_untrusted_until_trusted_again() {
+        let mut state = State { activated: true, ..State::default() };
+        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+        let untrusted =
+            InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: false, untrusted: true };
+        state.infrastructure.insert(InfrastructureId("1".into()), untrusted);
+        assert!(!spec(&state, &switch).trusted, "the owner's Untrust wins over the cable (#208)");
+        assert_eq!(placed_in(&state, &switch), GroupId::untrusted());
+
+        let trusted =
+            InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), trusted);
+        assert!(spec(&state, &switch).trusted);
+        assert_eq!(placed_in(&state, &switch), GroupId::infrastructure());
+    }
+
+    #[test]
+    fn one_reached_over_wifi_waits_for_the_owners_trust() {
+        let mut state = State::default();
+        let extender =
+            SeenInfrastructure { over_wifi: true, ..seen(InfrastructureKind::AccessPoint, Some("landing-ap")) };
+        assert!(!spec(&state, &extender).trusted, "nobody trusted it");
+        assert_eq!(placed_in(&state, &extender), GroupId::setup(), "in the setup group before Activate");
+
+        let trusted =
+            InfrastructureIntent { name: "landing-ap".into(), black_hole: false, trusted: true, untrusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), trusted);
+        assert!(spec(&state, &extender).trusted, "once the owner trusts it");
+        assert_eq!(placed_in(&state, &extender), GroupId::infrastructure());
+    }
+
+    #[test]
     fn its_status_says_how_the_latest_check_went() {
-        let item = |check: Option<bool>| {
+        let failed = crate::resources::CheckFailure::new(
+            crate::resources::CheckReason::Public,
+            "It still answers the SNMP community public. Turn public off.".into(),
+        );
+        let item = |check: Option<Result<(), crate::resources::CheckFailure>>| {
             let checks: Checks = check.map(|c| (InfrastructureId("1".into()), c)).into_iter().collect();
             infrastructure_item(
                 &State::default(),
@@ -470,12 +610,14 @@ mod tests {
                 &Wiring::default(),
             )
             .status
-            .check
         };
+        let (unchecked, passed, failing) = (item(None), item(Some(Ok(()))), item(Some(Err(failed.clone()))));
         assert_eq!(
-            (item(None), item(Some(true)), item(Some(false))),
+            (unchecked.check, passed.check, failing.check),
             (Some(Check::Unchecked), Some(Check::Passed), Some(Check::Failed))
         );
+        assert_eq!((unchecked.check_failure, passed.check_failure), (None, None));
+        assert_eq!(failing.check_failure, Some(failed), "why it failed");
     }
 
     #[test]
@@ -525,7 +667,8 @@ mod tests {
     }
 
     fn trusted(state: &mut State) {
-        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: true };
+        let intent =
+            InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
     }
 
@@ -619,7 +762,8 @@ mod tests {
     #[test]
     fn a_switch_in_the_black_hole_stays_where_it_is_heard_and_cuts_off_its_box_port() {
         let mut state = State::default();
-        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true };
+        let intent =
+            InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
 

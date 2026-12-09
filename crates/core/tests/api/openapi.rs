@@ -54,7 +54,6 @@ fn changesets_and_every_operation_they_carry_are_in_the_openapi_document() {
             "delete_schedule",
             "override_block",
             "update_infrastructure",
-            "forget_infrastructure",
             "update_wifi",
             "update_anomaly"
         ]

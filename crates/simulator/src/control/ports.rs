@@ -3,7 +3,7 @@
 use std::{net::Ipv4Addr, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-use wrenway_hal::{PortSpeed, Upstream, UpstreamLease};
+use wrenway_hal::{DroppedVlan, LldpCapability, LldpNeighbour, PortSpeed, Upstream, UpstreamLease};
 
 use crate::world::{PORTS, World};
 
@@ -21,7 +21,17 @@ pub struct Running {
     pub port_speed: PortSpeed,
 }
 
-#[zlink::interface("org.wrenway.simulator.Ports", types = [Upstream, UpstreamLease, PortSpeed])]
+/// What the box hears of a switch it can't reach, on its port, as the simulator reported it to the core.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct HeardOnPort {
+    pub lldp: Option<LldpNeighbour>,
+    pub dropped_vlan: Option<DroppedVlan>,
+}
+
+#[zlink::interface(
+    "org.wrenway.simulator.Ports",
+    types = [Upstream, UpstreamLease, PortSpeed, LldpNeighbour, LldpCapability, DroppedVlan]
+)]
 impl PortsInterface {
     /// A cable to an upstream (a modem, or another router) is in this port, and its DHCP server
     /// gives the appliance a lease. `internet` (false when left out): whether the internet comes
@@ -80,6 +90,30 @@ impl PortsInterface {
         println!("reported port speed: {}", serde_json::to_string(&port_speed).unwrap_or_default());
         Ok(Running { port_speed })
     }
+
+    /// A switch the box can't reach is plugged into this port (#207), as one still set up for someone
+    /// else's network: its management `hardware_address` has no address on the LAN, and the box hears
+    /// it only by its LLDP (`lldp`, true when left out: chassis ID its hardware address, port ID `10`,
+    /// `name` as its system name when given), and by its frames tagged with `vlan` (when given), which
+    /// the port doesn't carry. The core hears it on the port, its LLDP and the tagged frames it drops.
+    async fn unreachable(
+        &self,
+        port: u32,
+        hardware_address: String,
+        lldp: Option<bool>,
+        name: Option<String>,
+        vlan: Option<u16>,
+    ) -> Result<HeardOnPort, PortsError> {
+        check_port(port)?;
+        let lldp = lldp.unwrap_or(true);
+        if !lldp && vlan.is_none() {
+            return Err(PortsError::SaysNothing);
+        }
+        let (lldp, dropped) = self.0.unreachable_switch(&hardware_address.to_ascii_lowercase(), port, lldp, name, vlan);
+        let heard = HeardOnPort { lldp, dropped_vlan: dropped };
+        println!("heard on port {port}: {}", serde_json::to_string(&heard).unwrap_or_default());
+        Ok(heard)
+    }
 }
 
 impl PortsInterface {
@@ -106,6 +140,14 @@ pub trait PortsProxy {
         can_mbps: Option<u32>,
         on: Option<&str>,
     ) -> zlink::Result<Result<Running, PortsError>>;
+    async fn unreachable(
+        &mut self,
+        port: u32,
+        hardware_address: &str,
+        lldp: Option<bool>,
+        name: Option<&str>,
+        vlan: Option<u16>,
+    ) -> zlink::Result<Result<HeardOnPort, PortsError>>;
 }
 
 fn check_port(port: u32) -> Result<(), PortsError> {
@@ -123,4 +165,6 @@ pub enum PortsError {
     InvalidAddress { address: String },
     /// The simulator runs no switch with the hardware address `on`, or it has no such port.
     NoSuchSwitchPort { on: String, port: u32 },
+    /// A switch the box can't reach says something: LLDP, or frames tagged with a VLAN, or both.
+    SaysNothing,
 }

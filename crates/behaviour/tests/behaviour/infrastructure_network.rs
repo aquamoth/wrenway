@@ -4,11 +4,12 @@
 //! in the Infrastructure subnet by DHCP, reaches the box's DNS and RADIUS and the internet, but no
 //! household device; only a group with management access reaches it. Before Activate the group VLANs
 //! aren't handed, so a trunk carries the Infrastructure VLAN alone, and a device on the LAN and a
-//! switch on the Infrastructure VLAN each find `router.local` at the box's address in their own
-//! subnet.
+//! switch on the Infrastructure VLAN each find `router.local` and `router.home.arpa` at the box's
+//! address in their own subnet. So does every device after Activate, whether its group has
+//! management access or not.
 
 use wrenway_behaviour::{Client, Core, INTERNET, Probe, RadiusAnswer, Testbed};
-use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks, Radius, RadiusDevice};
+use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks, Observation, Presence, Radius, RadiusDevice};
 
 use crate::{
     group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability, router_local_as_a_desktop},
@@ -119,6 +120,15 @@ async fn a_trusted_switch_on_the_infrastructure_vlan_reaches_the_box_and_the_int
         "the switch reaches the internet and the box's DNS, no device and no management; Home reaches it, Visitors don't"
     );
 
+    // The box's name from each, at the box's address in its own subnet: neither the switch nor the
+    // phone has management access, and each finds it all the same, as it finds router.local.
+    let found = [
+        bed.look_up(&management, INFRASTRUCTURE, "router.home.arpa").await,
+        bed.look_up(&phone, VISITORS, "router.home.arpa").await,
+        bed.look_up(&tablet, HOME, "router.home.arpa").await,
+    ];
+    assert_eq!(found, [INFRASTRUCTURE, VISITORS, HOME].map(|at| Ok(vec![at.parse().unwrap()])));
+
     let radius = Radius {
         secret: SECRET.into(),
         clients: vec![managements.clone()],
@@ -147,7 +157,7 @@ async fn before_activate_a_trunk_carries_the_infrastructure_vlan_alone() {
 }
 
 #[tokio::test]
-async fn before_activate_a_device_on_the_lan_and_a_switch_on_the_infrastructure_vlan_each_find_router_local_in_their_own_subnet()
+async fn before_activate_a_device_on_the_lan_and_a_switch_on_the_infrastructure_vlan_each_find_the_box_by_name_in_their_own_subnet()
  {
     let (bed, _core) = the_box(false).await;
     let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
@@ -160,7 +170,74 @@ async fn before_activate_a_device_on_the_lan_and_a_switch_on_the_infrastructure_
     // device takes an answer only from the box's address in its own.
     let laptop_finds = router_local_as_a_desktop(&bed, &laptop, LAN).await;
     let switch_finds = router_local_as_a_desktop(&bed, &management, INFRASTRUCTURE).await;
+    let laptop_looks_up = bed.look_up(&laptop, LAN, "router.home.arpa").await;
+    let switch_looks_up = bed.look_up(&management, INFRASTRUCTURE, "router.home.arpa").await;
 
     assert_eq!(laptop_finds, Ok(vec![LAN.parse().unwrap()]), "the laptop, in the LAN subnet");
     assert_eq!(switch_finds, Ok(vec![INFRASTRUCTURE.parse().unwrap()]), "the switch, on the Infrastructure VLAN");
+    assert_eq!(laptop_looks_up, Ok(vec![LAN.parse().unwrap()]), "router.home.arpa, in the LAN subnet");
+    assert_eq!(switch_looks_up, Ok(vec![INFRASTRUCTURE.parse().unwrap()]), "and on the Infrastructure VLAN");
+}
+
+/// Whether `observation` says `hardware_address` is online at `ip_address`, on `vlan` (none: the LAN
+/// untagged).
+fn online_on(observation: &Observation, hardware_address: &str, ip_address: &str, vlan: Option<u16>) -> bool {
+    observation.presence == Some(Presence::online(hardware_address, Some(ip_address.into())).on_vlan(vlan))
+}
+
+#[tokio::test]
+async fn a_switch_whose_management_is_on_the_infrastructure_vlan_is_online_on_it_and_a_device_on_the_lan_untagged_on_none()
+ {
+    let (bed, core) = the_box(true).await;
+    let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
+    let management = bed.plug_dhcp_client_on_vlan(&switch, "management", SWITCH, INFRASTRUCTURE_VLAN).await;
+    let tablet = bed.plug_dhcp_client(3, "tablet", TABLET).await;
+    let (managements, tablets) = (address_of(&bed, &management).await, address_of(&bed, &tablet).await);
+
+    // Each talks to the box, so the box hears it answer.
+    let answered =
+        bed.answered(&[(&management, Probe::Dns(INFRASTRUCTURE.into())), (&tablet, tcp(format!("{HOME}:443")))]).await;
+    assert_eq!(answered, [true, true]);
+
+    let within = std::time::Duration::from_secs(15);
+    let on_99 = core.heard(0, within, |o| online_on(o, SWITCH, &managements, Some(INFRASTRUCTURE_VLAN))).await;
+    let untagged = core.heard(0, within, |o| online_on(o, TABLET, &tablets, None)).await;
+    assert!(on_99.is_ok(), "the switch, at {managements} on VLAN {INFRASTRUCTURE_VLAN}: {on_99:?}");
+    assert!(untagged.is_ok(), "the tablet, at {tablets} untagged: {untagged:?}");
+}
+
+/// As a real switch goes through its steps (#199): its management answers on the LAN untagged
+/// first, served from the Infrastructure subnet by its hardware address, and asks for its address
+/// again from scratch, as when its settings change; then the owner moves it onto the Infrastructure
+/// VLAN, where it answers alone. Each time dnsmasq serves it, it puts it in the ARP cache itself,
+/// which leaves the entry unprobed unless the HAL makes it managed again.
+#[tokio::test]
+async fn a_switch_whose_management_moves_from_the_lan_untagged_onto_the_infrastructure_vlan_is_online_on_it() {
+    let (bed, core) = the_box(true).await;
+    let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
+    let management = bed.plug_dhcp_client_into(&switch, "management", SWITCH).await;
+    let untagged = address_of(&bed, &management).await;
+    assert!(in_subnet_of(&untagged, INFRASTRUCTURE), "{untagged}: served from the Infrastructure subnet untagged");
+    assert_eq!(bed.answered(&[(&management, Probe::Dns(INFRASTRUCTURE.into()))]).await, [true]);
+    let within = std::time::Duration::from_secs(15);
+    let heard = core.heard(0, within, |o| online_on(o, SWITCH, &untagged, None)).await;
+    assert!(heard.is_ok(), "the switch, at {untagged} untagged: {heard:?}");
+    assert_eq!(address_of(&bed, &management).await, untagged, "asked again, the same one");
+    // It stays a while as it is, so the box's entry for it on the bridge settles: dnsmasq's ack, unicast
+    // right after it put the switch in the ARP cache, had the kernel confirm it (`DELAY`, `PROBE`,
+    // `REACHABLE`), and it is idle by the time the switch no longer answers there, as on a real box.
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+
+    let since = core.heard_so_far();
+    bed.move_to_vlan(&switch, &management, INFRASTRUCTURE_VLAN).await;
+    let tagged = address_of(&bed, &management).await;
+    assert_eq!(tagged, untagged, "the same address, on the VLAN");
+    let answered = bed.answered(&[(&management, Probe::Dns(INFRASTRUCTURE.into()))]).await;
+    assert_eq!(answered, [true], "reached on the VLAN");
+
+    // Once the bridge's entry, probed again, fails: within a minute.
+    let on_99 = core
+        .heard(since, std::time::Duration::from_secs(60), |o| online_on(o, SWITCH, &tagged, Some(INFRASTRUCTURE_VLAN)))
+        .await;
+    assert!(on_99.is_ok(), "the switch, at {tagged} on VLAN {INFRASTRUCTURE_VLAN} alone: {on_99:?}");
 }

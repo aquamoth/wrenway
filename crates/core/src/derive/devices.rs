@@ -1,3 +1,6 @@
+use jiff::Zoned;
+
+use super::HandedOver;
 use crate::{
     observations::{Online, SeenDevice},
     resources::{Device, DeviceStatus},
@@ -7,8 +10,17 @@ use crate::{
 
 /// A device as clients see it: its spec (see [`spec`]), and what was observed: it is online while
 /// the HAL sees any of its hardware addresses on the network (`online`), and it is where `wiring`
-/// has it, with the Wi-Fi signal its access point told while it is online.
-pub fn device(state: &State, seen: &SeenDevice, online: &Online, wiring: &Wiring) -> Device {
+/// has it, with the Wi-Fi signal its access point told while it is online, and whether its address
+/// is on its way to the subnet it is served from, as at `now`, by when it was handed over there
+/// (`handed`; #197, #200).
+pub fn device(
+    state: &State,
+    seen: &SeenDevice,
+    online: &Online,
+    wiring: &Wiring,
+    handed: &HandedOver,
+    now: Option<&Zoned>,
+) -> Device {
     let attachment = wiring.attachments.get(&seen.id);
     Device {
         id: seen.id.clone(),
@@ -26,14 +38,31 @@ pub fn device(state: &State, seen: &SeenDevice, online: &Online, wiring: &Wiring
             separation: attachment.map(|a| a.separation),
             link_speed_mbps: attachment.and_then(|a| a.link_speed_mbps),
             signal_dbm: attachment.and_then(|a| a.signal_dbm).filter(|_| seen.is_online(online)),
+            moving: super::addresses::moving(state, seen, online, handed, now),
         },
     }
 }
 
-/// A device's spec: the one someone set, or else the default one: in Untrusted, named after the name
-/// it gave for itself, or after the end of its hardware address when it gave none.
+/// A device's spec: the one someone set, or else the default one: in Home before Activate, as every
+/// device found during setup is (#203), and in Untrusted from Activate on; named after the name it
+/// gave for itself, or after the end of its hardware address when it gave none.
 pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
-    state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(seen))
+    state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(state, seen))
+}
+
+/// `state`, not activated yet, as Activate leaves its devices: each of `seen` that nobody placed is
+/// placed in Home, where it was found (#203), under the name it shows, since from Activate on a
+/// device nobody placed is in Untrusted. A device someone placed keeps its group, and a forgotten
+/// one stays forgotten. So the devices found during setup stay in Home, served from the subnet they
+/// were served from, and only one the owner placed in another group moves at Activate.
+pub fn kept_where_found(mut state: State, seen: &[SeenDevice]) -> State {
+    for seen in super::known_devices(&state, seen).iter() {
+        if !state.devices.contains_key(&seen.id) {
+            let spec = default_spec(&state, seen);
+            state.devices.insert(seen.id.clone(), spec);
+        }
+    }
+    state
 }
 
 /// The access group the HAL is to treat a device as in. From Activate on it is the device's own: the
@@ -54,7 +83,7 @@ pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> GroupId {
     }
 }
 
-fn default_spec(seen: &SeenDevice) -> DeviceSpec {
+fn default_spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
     let name = match &seen.hostname {
         Some(hostname) if !hostname.trim().is_empty() => hostname.trim().to_string(),
         _ => {
@@ -63,13 +92,21 @@ fn default_spec(seen: &SeenDevice) -> DeviceSpec {
             format!("Device {tail}")
         }
     };
-    DeviceSpec { name, group: GroupId::untrusted(), paused: false }
+    let group = if state.activated { GroupId::untrusted() } else { GroupId::home() };
+    DeviceSpec { name, group, paused: false }
 }
 
 /// Every device, in the order they were first seen.
-pub fn devices(state: &State, seen: &[SeenDevice], online: &Online, wiring: &Wiring) -> Vec<Device> {
+pub fn devices(
+    state: &State,
+    seen: &[SeenDevice],
+    online: &Online,
+    wiring: &Wiring,
+    handed: &HandedOver,
+    now: Option<&Zoned>,
+) -> Vec<Device> {
     let seen = super::known_devices(state, seen);
-    seen.iter().map(|s| device(state, s, online, wiring)).collect()
+    seen.iter().map(|s| device(state, s, online, wiring, handed, now)).collect()
 }
 
 #[cfg(test)]
@@ -91,10 +128,21 @@ mod tests {
 
     #[test]
     fn a_device_nobody_touched_has_the_default_spec_and_what_was_observed() {
-        let d = device(&State::default(), &seen("1", "tablet"), &Online::new(), &Wiring::default());
+        let d = device(
+            &State::default(),
+            &seen("1", "tablet"),
+            &Online::new(),
+            &Wiring::default(),
+            &HandedOver::new(),
+            None,
+        );
 
         assert_eq!(d.id, DeviceId("1".into()));
-        assert_eq!(d.spec, DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false });
+        assert_eq!(
+            d.spec,
+            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false },
+            "found in setup"
+        );
         assert_eq!(d.status.hardware_addresses, vec!["02:00:00:00:4f:21".to_string()]);
         assert_eq!(d.status.ip_address.as_deref(), Some("192.0.2.11"));
         assert_eq!(d.status.first_seen, "2030-01-01T00:00:00Z".parse().unwrap());
@@ -102,13 +150,43 @@ mod tests {
     }
 
     #[test]
+    fn a_device_nobody_placed_is_in_home_before_activate_and_in_untrusted_from_activate_on() {
+        let tablet = seen("1", "tablet");
+        let activated = State { activated: true, ..State::default() };
+
+        assert_eq!(spec(&State::default(), &tablet).group, GroupId::home());
+        assert_eq!(spec(&activated, &tablet).group, GroupId::untrusted());
+    }
+
+    #[test]
+    fn activate_keeps_each_device_found_during_setup_where_it_is_and_one_found_after_lands_in_untrusted() {
+        let mut state = State::default();
+        let visitors = DeviceSpec { name: "Guest phone".into(), group: GroupId::visitors(), paused: false };
+        state.devices.insert(DeviceId("2".into()), visitors.clone());
+        let found = [seen("1", "tablet"), seen("2", "phone")];
+
+        let kept = State { activated: true, ..kept_where_found(state, &found) };
+
+        assert_eq!(
+            kept.devices[&DeviceId("1".into())],
+            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false }
+        );
+        assert_eq!(kept.devices[&DeviceId("2".into())], visitors, "placed on the Devices step");
+        assert_eq!(spec(&kept, &seen("9", "laptop")).group, GroupId::untrusted(), "found after Activate");
+    }
+
+    #[test]
     fn a_device_that_gave_no_hostname_is_named_after_the_end_of_its_hardware_address() {
         assert_eq!(
-            device(&State::default(), &seen("1", ""), &Online::new(), &Wiring::default()).spec.name,
+            device(&State::default(), &seen("1", ""), &Online::new(), &Wiring::default(), &HandedOver::new(), None)
+                .spec
+                .name,
             "Device 4f:21"
         );
         assert_eq!(
-            device(&State::default(), &seen("1", "  "), &Online::new(), &Wiring::default()).spec.name,
+            device(&State::default(), &seen("1", "  "), &Online::new(), &Wiring::default(), &HandedOver::new(), None)
+                .spec
+                .name,
             "Device 4f:21"
         );
     }
@@ -126,8 +204,27 @@ mod tests {
     fn a_device_is_online_while_the_hal_sees_any_of_its_hardware_addresses() {
         let online: Online = ["02:00:00:00:4f:21".to_string()].into();
 
-        assert!(device(&State::default(), &seen("1", "tablet"), &online, &Wiring::default()).status.online);
-        assert!(!device(&State::default(), &seen("2", "laptop"), &online, &Wiring::default()).status.online);
-        assert!(!device(&State::default(), &seen("1", "tablet"), &Online::new(), &Wiring::default()).status.online);
+        assert!(
+            device(&State::default(), &seen("1", "tablet"), &online, &Wiring::default(), &HandedOver::new(), None)
+                .status
+                .online
+        );
+        assert!(
+            !device(&State::default(), &seen("2", "laptop"), &online, &Wiring::default(), &HandedOver::new(), None)
+                .status
+                .online
+        );
+        assert!(
+            !device(
+                &State::default(),
+                &seen("1", "tablet"),
+                &Online::new(),
+                &Wiring::default(),
+                &HandedOver::new(),
+                None
+            )
+            .status
+            .online
+        );
     }
 }

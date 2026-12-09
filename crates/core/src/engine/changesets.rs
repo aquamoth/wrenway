@@ -87,6 +87,7 @@ impl Engine {
     pub(super) fn current(&self) -> Result<Current, Error> {
         let checks = self.checks().clone();
         let readings = self.readings().clone();
+        let handed_over = self.handed_over().clone();
         let store = self.store();
         Ok(Current {
             state: store.state()?,
@@ -96,6 +97,7 @@ impl Engine {
             infrastructure: store.seen_infrastructure()?,
             checks,
             readings,
+            handed_over,
         })
     }
 
@@ -118,6 +120,7 @@ pub(super) struct Current {
     pub(super) infrastructure: Vec<SeenInfrastructure>,
     pub(super) checks: Checks,
     pub(super) readings: Readings,
+    pub(super) handed_over: derive::HandedOver,
 }
 
 impl Current {
@@ -135,6 +138,7 @@ impl Current {
             infrastructure: &self.infrastructure,
             checks: Some(&self.checks),
             readings: Some(&self.readings),
+            handed_over: Some(&self.handed_over),
         }
     }
 }

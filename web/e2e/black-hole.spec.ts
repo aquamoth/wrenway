@@ -27,6 +27,15 @@ type Reachability = { groups: { id: string; devices: string[] }[]; black_hole: s
 const reachability = async (testbed: Testbed) => JSON.parse(await testbed.sim('show')).reachability as Reachability
 const inHome = async (testbed: Testbed) => (await reachability(testbed)).groups.find((g) => g.id === 'home')!.devices
 
+/**
+ * Whether the router has read the switch or access point `id` over SNMP: it lists its ports. A
+ * trusted one not set up yet is asked with the router's community first, which it doesn't answer,
+ * so its first reading takes a second longer.
+ */
+async function read(testbed: Testbed, id: string) {
+  return (((await testbed.get(`/api/v1/infrastructure/${id}`)).body as { status: { ports: unknown[] } }).status.ports.length > 0)
+}
+
 /** Moves the device with this hardware address to `group`, as its sheet does, once the core lists it. */
 async function moveTo(testbed: Testbed, hardwareAddress: string, group: string) {
   type Device = { id: string; status: { hardware_addresses: string[] } }
@@ -44,7 +53,7 @@ async function networkTab(testbed: Testbed): Promise<Page> {
 }
 
 test('a switch in the Black hole alone on a box port has the port carry nothing, stays on the map greyed with its devices, and out of it they are back in their groups', async ({ testbed }) => {
-  // The hall switch, nobody having trusted it, on the box's port 3, the laptop on its port 2, in Home.
+  // The hall switch, trusted by cable (#203), on the box's port 3, the laptop on its port 2, in Home.
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.sim('snmp', 'switch', '127.0.3.10', HALL_SWITCH, '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '3')
@@ -57,7 +66,11 @@ test('a switch in the Black hole alone on a box port has the port carry nothing,
   await expect(laptop).toBeVisible()
   await expect(greyed(laptop)).toHaveCount(0)
 
-  await item(page, 'hall-switch Untrusted').getByRole('button').click()
+  // A tap selects the hall switch, and another opens its sheet.
+  const hallSwitch = item(page, 'hall-switch').getByRole('button')
+  await hallSwitch.click()
+  await expect(hallSwitch).toHaveAttribute('aria-current', 'true')
+  await hallSwitch.click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await sheet.getByRole('button', { name: 'Move to the Black hole' }).click()
   await expect(sheet.getByText(/^In the Black hole\./)).toBeVisible()
@@ -98,8 +111,8 @@ test('a switch in the Black hole alone on a box port has the port carry nothing,
 })
 
 test('an access point in the Black hole behind a trusted switch has what the switch learned on its port dropped, and the switch shows the step to disable that port until it is down', async ({ testbed }) => {
-  // The hall switch, trusted, on the box's port 3; the attic access point on its port 4, the phone on
-  // the access point's Wi-Fi, in Home.
+  // The hall switch, trusted by cable (#203), on the box's port 3; the attic access point on its port
+  // 4, the phone on the access point's Wi-Fi, in Home.
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.sim('snmp', 'switch', '127.0.3.10', HALL_SWITCH, '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '3')
@@ -109,11 +122,13 @@ test('an access point in the Black hole behind a trusted switch has what the swi
   await moveTo(testbed, PHONE, 'home')
   const hall = await testbed.found('hall-switch')
   const attic = await testbed.found('attic-ap')
-  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { trusted: true } })).status).toBe(200)
+  await testbed.setUpByHand(hall.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${hall.id}/check`)).status).toBe(200)
   type Link = { status: { ends: { item: string; port: number | null }[] } }
   const way = async () => ((await testbed.get('/api/v1/links')).body as { items: Link[] }).items.find((l) => l.status.ends[1].item === attic.id)?.status.ends[0]
   await expect.poll(way).toEqual({ item: hall.id, port: 4 })
+  // The router has read the access point, so what it told is held once it is in the Black hole.
+  await expect.poll(() => read(testbed, attic.id)).toBe(true)
   const page = await networkTab(testbed)
 
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${attic.id}`, { spec: { black_hole: true } })).status).toBe(200)
@@ -169,7 +184,7 @@ async function anAccessPointHeldInTheBlackHole(testbed: Testbed) {
   await moveTo(testbed, PHONE, 'home')
   const hall = await testbed.found('hall-switch')
   const attic = await testbed.found('attic-ap')
-  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { trusted: true } })).status).toBe(200)
+  await testbed.setUpByHand(hall.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${hall.id}/check`)).status).toBe(200)
   await expect.poll(() => wayTo(testbed, attic.id)).toEqual([{ item: hall.id, port: 4 }])
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${attic.id}`, { spec: { black_hole: true } })).status).toBe(200)

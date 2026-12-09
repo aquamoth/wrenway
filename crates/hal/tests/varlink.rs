@@ -67,7 +67,16 @@ fn lease(mac: &str, hostname: Option<&str>) -> Observation {
         hardware_address: mac.into(),
         ip_address: "192.0.2.10".into(),
         hostname: hostname.map(Into::into),
+        granted: None,
+        asked_again: false,
     })
+}
+
+/// `lease`, as the DHCP server granted it just now.
+fn granted(mac: &str, hostname: Option<&str>) -> Observation {
+    let mut observation = lease(mac, hostname);
+    observation.lease.as_mut().unwrap().granted = Some(Time("2030-01-01T00:00:00Z".parse().unwrap()));
+    observation
 }
 
 async fn eventually<F: Fn() -> bool>(what: &str, f: F) {
@@ -241,16 +250,16 @@ async fn the_hal_gets_the_whole_reachability_area() {
 #[tokio::test]
 async fn the_observation_stream_starts_with_what_the_hal_knows_then_follows_it() {
     let mock = MockHal::new();
-    mock.report(lease("02:00:00:00:00:01", Some("tablet")));
+    mock.report(granted("02:00:00:00:00:01", Some("tablet")));
     let served = Served::start(mock.clone());
 
     let mut stream = served.client().observe().await.unwrap();
-    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:01", Some("tablet"))));
+    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:01", Some("tablet"))), "held, by now");
 
     // Wait until the mock has a live observer, then report something new.
     eventually("the stream to be observed", || mock.observers() == 1).await;
-    mock.report(lease("02:00:00:00:00:02", None));
-    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:02", None)));
+    mock.report(granted("02:00:00:00:00:02", None));
+    assert_eq!(stream.next().await, Some(granted("02:00:00:00:00:02", None)), "granted just now");
 }
 
 #[tokio::test]
@@ -381,6 +390,22 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
 }
 
 #[tokio::test]
+async fn a_core_that_connects_asks_whom_the_hal_heard_so_far_across_the_socket_nobody_before_it_listens() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    assert_eq!(served.client().heard_now().await.unwrap(), Heard::default(), "nobody before it listens");
+
+    let addresses = vec![
+        HeardAddress { hardware_address: "02:00:00:00:00:01".into(), port: 2 },
+        HeardAddress { hardware_address: "02:00:00:00:00:15".into(), port: 3 },
+    ];
+    mock.report(Observation::heard(Heard { addresses: addresses[..1].to_vec() }));
+    mock.report(Observation::heard(Heard { addresses: addresses.clone() }));
+
+    assert_eq!(served.client().heard_now().await.unwrap(), Heard { addresses }, "the latest report");
+}
+
+#[tokio::test]
 async fn a_ports_speed_crosses_the_socket() {
     let speed =
         PortSpeed { port: 3, speed_mbps: Some(100), advertised_mbps: vec![1000, 100, 10], partner_mbps: vec![100] };
@@ -454,8 +479,13 @@ async fn the_hal_gets_the_whole_dhcp_area_its_ports_and_each_groups_devices() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
     let home = DhcpGroup { id: "home".into(), devices: vec!["02:00:00:00:00:01".into()] };
-    let desired =
-        Dhcp { ports: vec![1, 4], groups: vec![home], lan_lease_seconds: Some(120), group_lease_seconds: Some(600) };
+    let desired = Dhcp {
+        ports: vec![1, 4],
+        groups: vec![home],
+        lan_lease_seconds: Some(120),
+        group_lease_seconds: Some(600),
+        newcomers: Some("untrusted".into()),
+    };
 
     served.client().apply_dhcp(desired.clone()).await.unwrap();
 

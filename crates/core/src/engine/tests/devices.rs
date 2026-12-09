@@ -226,6 +226,6 @@ pub(super) async fn a_group_that_does_not_exist_is_refused_and_nothing_changes()
 
     let Error::Refused(refusal) = err else { panic!("{err:?}") };
     assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_such_group"));
-    assert_eq!(engine.device(&id).unwrap().spec.group, GroupId::untrusted());
+    assert_eq!(engine.device(&id).unwrap().spec.group, GroupId::home(), "where it was found, before Activate");
     assert!(live.try_recv().is_err(), "nothing was announced");
 }

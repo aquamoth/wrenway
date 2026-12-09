@@ -94,7 +94,7 @@ test('a browser still on the wizard when another activates leaves it at its next
   await expect(daily(page)).toBeVisible()
 })
 
-test('before Activate every device is in the setup group; after it each is routed in its access group, new ones in Untrusted', async ({ testbed }) => {
+test('before Activate every device is in the setup group; after it one found during setup is routed in Home, new ones in Untrusted', async ({ testbed }) => {
   await testbed.start()
   await testbed.savePassword()
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
@@ -102,9 +102,9 @@ test('before Activate every device is in the setup group; after it each is route
 
   await testbed.activate()
 
-  await expect.poll(async () => (await areas(testbed)).reachability).toEqual(afterActivate(routed({ untrusted: ['02:00:00:00:00:01'] })))
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual(afterActivate(routed({ home: ['02:00:00:00:00:01'] })))
   await testbed.sim('lease', '02:00:00:00:00:02', '--hostname', 'laptop')
-  await expect.poll(async () => (await areas(testbed)).reachability).toEqual(afterActivate(routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] })))
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual(afterActivate(routed({ home: ['02:00:00:00:00:01'], untrusted: ['02:00:00:00:00:02'] })))
 })
 
 test('devices placed on the Devices step are routed by their groups once Activate is pressed, and the Black hole stays black-holed', async ({ testbed }) => {
@@ -122,9 +122,9 @@ test('devices placed on the Devices step are routed by their groups once Activat
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
-  // One goes to each group, the phone into Untrusted by way of Home, and the laptop stays where it
-  // landed, in Untrusted.
-  const moves: [string, string[]][] = [['tablet', ['Home']], ['tv', ['Visitors']], ['stranger', ['Black hole']], ['phone', ['Home', 'Untrusted']]]
+  // One goes to each group, the phone into Untrusted by way of Visitors, and the laptop stays where it
+  // was found, in Home (#203).
+  const moves: [string, string[]][] = [['tablet', ['Home']], ['tv', ['Visitors']], ['stranger', ['Black hole']], ['phone', ['Visitors', 'Untrusted']]]
   for (const [name, groups] of moves) {
     await page.getByRole('button', { name: new RegExp(name) }).click()
     const sheet = page.getByRole('dialog')
@@ -144,7 +144,7 @@ test('devices placed on the Devices step are routed by their groups once Activat
 
   await expect(daily(page)).toBeVisible()
   await expect.poll(async () => (await areas(testbed)).reachability).toEqual(
-    afterActivate(routed({ home: ['02:00:00:00:00:01'], visitors: ['02:00:00:00:00:02'], untrusted: ['02:00:00:00:00:04', '02:00:00:00:00:05'] }), ['02:00:00:00:00:03']),
+    afterActivate(routed({ home: ['02:00:00:00:00:01', '02:00:00:00:00:04'], visitors: ['02:00:00:00:00:02'], untrusted: ['02:00:00:00:00:05'] }), ['02:00:00:00:00:03']),
   )
 })
 
@@ -164,8 +164,8 @@ test('after Activate a lease on another port does not move the WAN, and that por
 test('after a restart of the core the appliance is still activated, and the simulator is handed the same state', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
-  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await testbed.activate()
+  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   const activated = {
     networks: networksArea(1, true),
     reachability: afterActivate(routed({ untrusted: ['02:00:00:00:00:01'] })),

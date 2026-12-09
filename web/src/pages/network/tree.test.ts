@@ -11,7 +11,7 @@ import { EVERY_DEVICE, filtersOn, itemNode, ONLINE_ONLY, tree, type Attach, type
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
   id,
   spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null, ...extra },
-  status: { adoptable: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
+  status: { adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
 })
 const link = (near: [string, number | null], far: [string, number | null], speed?: number): Link => ({
   id: `${near[0]}:${near[1]}`,
@@ -164,9 +164,11 @@ describe('the map’s tree', () => {
 
 
   it('draws a switch or an access point nobody trusted yet where its links put it, greyed, and what is behind it greyed too, but no device', () => {
-    // The spare switch, untrusted, on the router's port 5; the cellar AP, trusted before trust went
-    // outward, on its port 2, and a printer on its port 3; the hall switch trusted, with its colour.
-    const found = [...infrastructure, infra('9', 'access_point', 'Cellar AP')]
+    // The spare switch, untrusted, on the router's port 5; the cellar AP, an extender the owner trusted
+    // before trust went outward, on its port 2, and a printer on its port 3; the hall switch trusted by
+    // cable, with its colour and no tick (#203).
+    const cellar = infra('9', 'access_point', 'Cellar AP')
+    const found = [...infrastructure, { ...cellar, status: { ...cellar.status, over_wifi: true } }]
     const placed = [...links, link(['appliance', 5], ['4', 8]), link(['4', 2], ['9', 1])]
     const all = index(tree(found, placed, [...devices, device('6', 'scanner', 'home', true, ['4', 3])], EVERY_DEVICE)!)
     expect(all.get('item:4')?.up?.parent.name).toBe('Router')
@@ -177,7 +179,7 @@ describe('the map’s tree', () => {
     expect(all.get('device:6')?.up?.parent.name).toBe('Spare switch')
     expect(all.get('device:6')?.node.dim, 'a device keeps its own look').toBeUndefined()
     for (const id of ['1', '2', '3', 'appliance', 'inferred-appliance-4']) expect(all.get(`item:${id}`)?.node.dim, id).toBeUndefined()
-    expect(all.get('item:1')?.node.trusted).toBe(true)
+    expect(all.get('item:1')?.node.trusted, 'trusted by cable, by nobody: no tick').toBeUndefined()
   })
 
   it('draws a switch or an access point no link reaches, in the Black hole or not, off the router with no port, with its group', () => {

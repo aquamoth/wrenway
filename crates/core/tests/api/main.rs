@@ -4,6 +4,7 @@
 mod support;
 
 mod accounts;
+mod adoption;
 mod anomalies;
 mod anti_forgery;
 mod changesets;

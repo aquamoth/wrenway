@@ -5,11 +5,13 @@
 // There is no scan: whatever the router hears shows up by itself, and the router asks each new one
 // over SNMP what it is, so the switches and access points appear on the map, live, as they are heard,
 // placed by what they and their neighbours tell. The map draws the router, the Internet, and every
-// switch and access point; no device, and so no inferred switch. One nobody trusted yet is greyed,
-// with only its name, and so is everything behind it, which waits for it; once trusted it gets its
-// colour back, and a green tick. A tap on one opens its sheet (InfrastructureSheet): Trust first, then
-// the hand-setup steps, then Check settings, and while it waits behind one nobody trusted yet, Trust
-// says which ("Trust Office switch first"). The step's only button is Next.
+// switch and access point; no device, and so no inferred switch. One reached by cable is trusted from
+// the moment it is found (#203): its colour at once, and a tap opens its sheet (InfrastructureSheet)
+// with the hand-setup steps, Open settings and Check settings. One reached over Wi-Fi, an extender, is
+// greyed with only its name until the owner trusts it, and so is everything behind it, which waits for
+// it; once trusted it gets its colour back, and a green tick. Its sheet offers Trust first, and while
+// it waits behind one nobody trusted yet, Trust says which ("Trust Cellar AP first"). The step's only
+// button is Next.
 import { useMemo } from 'react'
 import { useLive, useReachable } from '../../api/live'
 import { isShown } from '../../devices/shown'

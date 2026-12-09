@@ -4,13 +4,18 @@
 use super::*;
 
 mod activate;
+mod addresses;
+mod adoption;
 mod anomalies;
 mod changesets;
+mod check;
+mod community;
 mod devices;
 mod forget;
 mod group_subnets;
 mod groups;
 mod heard;
+mod heard_on_ports;
 mod infrastructure;
 mod lan;
 mod logging;
@@ -66,6 +71,8 @@ pub(super) fn lease(mac: &str, hostname: &str) -> Observation {
         hardware_address: mac.into(),
         ip_address: "192.0.2.10".into(),
         hostname: Some(hostname.into()),
+        granted: None,
+        asked_again: false,
     })
 }
 
@@ -130,8 +137,8 @@ pub(super) fn leasing() -> Dhcp {
 }
 
 /// The DHCP area from Activate on, on the mock's box (every port served, none the WAN): these
-/// hardware addresses served from Home's, Visitors' and Untrusted's subnets, and nobody from the
-/// Black hole's or the Infrastructure network's.
+/// hardware addresses served from Home's, Visitors' and Untrusted's subnets, nobody from the Black
+/// hole's or the Infrastructure network's, and newcomers from Untrusted's (#206).
 pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Dhcp {
     let group = |id: &str, devices: &[&str]| DhcpGroup {
         id: id.into(),
@@ -146,12 +153,13 @@ pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) 
             group("black_hole", &[]),
             group("infrastructure", &[]),
         ],
+        newcomers: Some("untrusted".into()),
         ..leasing()
     }
 }
 
 #[tokio::test]
-pub(super) async fn a_hal_that_connects_is_handed_every_area() {
+pub(super) async fn a_hal_that_connects_is_asked_whom_it_heard_then_handed_every_area() {
     let (engine, first) = connected_engine().await;
     // Before Activate, no port is served until the HAL has listened on it, and nobody is served from
     // a group subnet: only the trusted switches and access points from the Infrastructure network's.
@@ -160,6 +168,7 @@ pub(super) async fn a_hal_that_connects_is_handed_every_area() {
     assert_eq!(
         first.calls(),
         vec![
+            Call::HeardNow,
             Call::Now,
             Call::ApplyAlarm(Alarm::default()),
             Call::ApplyNetworks(networks.clone()),
@@ -179,6 +188,7 @@ pub(super) async fn a_hal_that_connects_is_handed_every_area() {
     assert_eq!(
         second.calls(),
         vec![
+            Call::HeardNow,
             Call::Now,
             Call::ApplyAlarm(Alarm::default()),
             Call::ApplyNetworks(networks.clone()),
@@ -192,7 +202,7 @@ pub(super) async fn a_hal_that_connects_is_handed_every_area() {
 }
 
 #[tokio::test]
-pub(super) async fn a_new_device_lands_in_untrusted_first_seen_by_the_hals_clock() {
+pub(super) async fn a_new_device_lands_in_home_before_activate_first_seen_by_the_hals_clock() {
     let (engine, mock) = connected_engine().await;
     let hal_time: jiff::Timestamp = "2031-06-07T08:09:10Z".parse().unwrap();
     mock.set_time(hal_time);
@@ -203,7 +213,7 @@ pub(super) async fn a_new_device_lands_in_untrusted_first_seen_by_the_hals_clock
     let devices = engine.devices().unwrap();
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].spec.name, "tablet");
-    assert_eq!(devices[0].spec.group, GroupId::untrusted());
+    assert_eq!(devices[0].spec.group, GroupId::home(), "found during setup");
     assert_eq!(devices[0].status.first_seen, hal_time);
     assert_eq!(devices[0].status.last_seen, hal_time);
     assert_eq!(mock.calls()[0], Call::Now, "the core asked the HAL for the time");

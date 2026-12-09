@@ -85,6 +85,12 @@ test('the WAN row names its port, and shows its address and upstream gateway onl
   await expect(sheet.getByText('198.51.100.102', { exact: true })).toBeVisible()
   await expect(sheet.getByText('198.51.100.1', { exact: true })).toBeVisible()
   await expect(sheet.getByRole('radio', { name: 'Port 2' })).toBeChecked()
+  // Each with the copy icon after it, which copies the bare address.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
+  await sheet.getByRole('button', { name: 'Copy address' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('198.51.100.102')
+  await sheet.getByRole('button', { name: 'Copy gateway' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('198.51.100.1')
 })
 
 test('until the core reaches the HAL, the check says it is checking, never that there is no cable', async ({ testbed }) => {

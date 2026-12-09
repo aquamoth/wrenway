@@ -33,7 +33,7 @@ use dhcproto::{
     v4::{DhcpOption, Flags, Message, MessageType, Opcode, OptionCode},
 };
 
-use crate::{ports::Port, readback::ip, render::BRIDGE};
+use crate::{ports::Port, readback::ip, render::BRIDGE, renewal::Renewal};
 
 /// How often the probe asks on each served port. It asks at once too when the bridge changes.
 pub const ASK_EVERY: Duration = Duration::from_secs(10);
@@ -192,6 +192,10 @@ pub struct Look {
     own_hardware: BTreeSet<HardwareAddress>,
     /// Every IPv4 address of the box.
     own_addresses: BTreeSet<Ipv4Addr>,
+    /// Each served port, in the LAN bridge, by its interface's index: its number.
+    served: BTreeMap<u32, u32>,
+    /// The LAN bridge's hardware address: the box's on the LAN.
+    lan_hardware: Option<HardwareAddress>,
 }
 
 impl Look {
@@ -216,7 +220,24 @@ impl Look {
             asked,
             own_hardware: links.iter().filter_map(hardware).collect(),
             own_addresses: links.iter().flat_map(|l| l.ipv4.iter().map(|(a, _)| *a)).collect(),
+            served: links
+                .iter()
+                .filter(|l| l.master.as_deref() == Some(BRIDGE))
+                .filter_map(|l| Some((l.index, ports.iter().find(|p| p.interface.as_ref() == Some(&l.name))?.number)))
+                .collect(),
+            lan_hardware: links.iter().find(|l| l.name == BRIDGE).and_then(hardware),
         }
+    }
+
+    /// Whether the HAL refuses `renewal`, which came in on the interface `index` ([`crate::renewal`]):
+    /// when it came in on a served port, from someone other than the box, to a server that is none of
+    /// the box's addresses. Gives the port, and the hardware address to refuse it from: the box's on
+    /// the LAN.
+    pub fn refuses(&self, index: u32, renewal: &Renewal) -> Option<(u32, HardwareAddress)> {
+        let port = self.served.get(&index)?;
+        let from = self.lan_hardware?;
+        let foreign = !self.own_addresses.contains(&renewal.server) && !self.own_hardware.contains(&renewal.source);
+        foreign.then_some((*port, from))
     }
 
     /// Where the probe asks, and as whom: each port's interface index and hardware address. Every
@@ -360,6 +381,32 @@ mod tests {
         assert_eq!(look().port_of(index("wp3"), &to_a_device), None);
         assert_eq!(look().port_of(index("wp3"), &sent_by_the_box), None);
         assert_eq!(look().port_of(index("wp3"), &from_the_boxs_address), None);
+    }
+
+    /// A device's renewal of an address in `192.0.2.0/24`, to `server`, as the probe's socket reads it.
+    fn renewal_to(server: &str, from: &str) -> Renewal {
+        let frame = crate::renewal::tests::request(from, "192.0.2.150", server, "02:00:00:00:01:01");
+        crate::renewal::renewal(&frame).unwrap()
+    }
+
+    #[test]
+    fn a_renewal_on_a_served_port_to_a_server_the_box_isnt_is_refused_from_the_boxs_lan_address() {
+        let to_an_old_router = renewal_to("192.0.2.1", "02:00:00:00:00:21");
+        // The box's LAN bridge, `lan`, has 02:00:00:00:00:06 in the recorded listing.
+        let lan = hw("02:00:00:00:00:06");
+
+        assert_eq!(look().refuses(index("wp2"), &to_an_old_router), Some((2, lan)));
+        assert_eq!(look().refuses(index("wp3"), &to_an_old_router), Some((3, lan)));
+        assert_eq!(look().refuses(index("wp1"), &to_an_old_router), None, "port 1 isn't served");
+        assert_eq!(listening_on(&[1]).refuses(index("wp1"), &to_an_old_router), None, "listened on, not served");
+        assert_eq!(look().refuses(index("lan"), &to_an_old_router), None, "the bridge is no port");
+    }
+
+    #[test]
+    fn a_renewal_to_one_of_the_boxs_addresses_is_dnsmasqs_and_the_boxs_own_is_never_refused() {
+        assert_eq!(look().refuses(index("wp2"), &renewal_to("192.168.37.1", "02:00:00:00:00:21")), None, "the LAN's");
+        assert_eq!(look().refuses(index("wp2"), &renewal_to("198.51.100.108", "02:00:00:00:00:21")), None, "the WAN's");
+        assert_eq!(look().refuses(index("wp2"), &renewal_to("192.0.2.1", "02:00:00:00:00:03")), None, "the box's own");
     }
 
     #[test]

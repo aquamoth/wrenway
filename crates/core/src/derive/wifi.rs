@@ -35,19 +35,21 @@ mod tests {
             id: InfrastructureId(id.into()),
             kind,
             hardware_address: format!("02:00:00:00:00:2{id}"),
-            ip_address: format!("192.0.2.2{id}"),
+            ip_address: Some(format!("192.0.2.2{id}")),
             name: Some(format!("ap-{id}")),
             model: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             radius_asked: None,
             connected_unasked: None,
+            // Reached over Wi-Fi, so trusted only as the owner says (#203).
+            over_wifi: true,
             generation: 0,
         }
     }
 
     fn set(state: &mut State, id: &str, black_hole: bool, trusted: bool) {
-        let intent = InfrastructureIntent { name: format!("ap-{id}"), black_hole, trusted };
+        let intent = InfrastructureIntent { name: format!("ap-{id}"), black_hole, trusted, untrusted: false };
         state.infrastructure.insert(InfrastructureId(id.into()), intent);
     }
 
