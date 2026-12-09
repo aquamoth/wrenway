@@ -5,8 +5,8 @@
 //! alone (`Hal::relay`). The core does the TLS through the relay, so it checks the certificate itself.
 //!
 //! - **When**: with every reading of the switches ([`super::READ_EVERY`]) and as the engine starts
-//!   reading, and [`super::SETTLE`] after a hardware address nobody knew is heard: a switch just
-//!   plugged in is found within seconds.
+//!   reading, and [`super::SETTLE`] after a hardware address nobody knew is heard, or one is heard
+//!   on a box port anew: a switch just plugged in is found within seconds.
 //! - **Recognising**: each device that answered is asked, through a relay, without signing in, what
 //!   its model's driver asks ([`crate::adoption::Driver::recognise`]): OpenWrt answers in ubus's
 //!   JSON-RPC. The certificate it showed is pinned from then on, in memory

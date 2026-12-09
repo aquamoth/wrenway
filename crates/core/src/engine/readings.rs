@@ -84,7 +84,7 @@ impl Engine {
     /// `every`, or at once when they may have changed (one was found, trusted, moved, or found again
     /// at another address), or [`SETTLE`] after someone turned up or moved behind one, for as long as
     /// the core runs. The factory addresses are probed first (#213), now and every `every` too, and
-    /// [`SETTLE`] after a hardware address nobody knew is heard.
+    /// [`SETTLE`] after a hardware address nobody knew is heard, or one is heard on a box port anew.
     pub async fn keep_reading(self: Arc<Self>, every: Duration) {
         let mut probed: Option<tokio::time::Instant> = None;
         let mut probe = true;

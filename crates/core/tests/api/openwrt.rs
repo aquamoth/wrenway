@@ -83,6 +83,21 @@ async fn a_fresh_openwrt_is_found_at_its_factory_address_offered_adopted_and_the
 }
 
 #[tokio::test]
+async fn one_heard_by_its_frames_alone_is_found_at_once_not_at_the_next_reading() {
+    // As the Debian HAL hears one just plugged in: by its frames on the port, never online, since
+    // it asks for no address. The engine probed already as it started, and next probes in minutes.
+    let mut core = TestCore::signed_in().await;
+    core.openwrt("127.0.5.42", OPENWRT, 2).await;
+    core.mock.report(heard(&[(OPENWRT, 2)]));
+    let list = until(&core, "/api/v1/infrastructure", |l| {
+        l["items"].as_array().unwrap().iter().any(|i| i["status"]["hardware_address"] == OPENWRT)
+    })
+    .await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == OPENWRT).unwrap();
+    assert_eq!(item["status"]["model"], "OpenWrt");
+}
+
+#[tokio::test]
 async fn one_whose_root_has_a_password_is_found_and_needs_a_factory_reset() {
     let (core, switch, id) = an_openwrt(Some("set-by-someone")).await;
     let path = format!("/api/v1/infrastructure/{id}");
