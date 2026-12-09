@@ -1,24 +1,29 @@
-//! The OpenWrt adoption driver (#209): one driver for every switch and access point that runs
-//! OpenWrt, through its documented interfaces alone, UCI over ubus ([`super::ubus`]), signed in as
-//! `root` as LuCI is. No page is read. It adopts OpenWrt's switch build (the `realtek` target), whose
-//! first boot puts the switch's ports in one bridge (`switch`), the LAN on it at a fixed address, and
-//! serves no addresses: no DHCP server and no router advertisements.
+//! The OpenWrt adoption driver (#209): a switch that runs OpenWrt's switch build (the `realtek`
+//! target), at its first boot, through its documented interfaces alone, UCI over ubus
+//! ([`super::ubus`]), over HTTPS alone, signed in as `root` as LuCI is. No page is read. The switch
+//! build's first boot puts the switch's ports in one VLAN-aware bridge (`switch`), the LAN on VLAN 1
+//! at a fixed address, and serves no addresses: no DHCP server and no router advertisements.
 //!
 //! **How it maps onto the steps.** OpenWrt stages every UCI change in the session that made it, and
 //! applies none until asked: the VLANs (a DSA `bridge-vlan` section each on its bridge, beside the
-//! LAN's VLAN 1 its first boot made) and its ports by role are staged, each read back as staged; its new root password is set at once (it isn't
-//! UCI), read back by signing in with it; its management is staged onto the Infrastructure VLAN by
-//! DHCP, and then everything staged is applied together, **with rollback**: unless the router
-//! confirms it within [`OpenWrt::rollback`], OpenWrt puts every change back by itself. The save is
-//! that confirmation, made once the router reaches it on the Infrastructure VLAN.
+//! LAN's VLAN 1 its first boot made) and its ports by role are staged, each read back as staged; its
+//! new root password is set at once (it isn't UCI), read back by signing in with it; its management
+//! is staged onto the Infrastructure VLAN by DHCP, and then everything staged is applied together,
+//! **with rollback**: unless the router confirms it within [`OpenWrt::rollback`], OpenWrt puts every
+//! change back by itself. The save is that confirmation, made once the router reaches it on the
+//! Infrastructure VLAN and has read back what it applied, so nothing can fail after it.
 //!
 //! **The way back** ([`Session::undo`]). Staged changes never applied go with the session; applied
 //! ones not confirmed OpenWrt rolls back by itself; the root password, the one change that holds at
-//! once, is set back to none, as at its first boot.
+//! once and through a restart, is set back to the empty one. Once its changes were applied, it may
+//! be reached at neither address until OpenWrt has put them back, so the undo waits for that and
+//! sets the password back at its first-boot address. Afterwards only the empty password signs it
+//! in, where at its first boot any did: OpenWrt keeps a hash of the empty one, and no call LuCI's
+//! root may make clears it.
 //!
 //! **What it can't do yet.** OpenWrt comes with no SNMP agent and no LLDP agent, and the LuCI root
 //! session may not set one up, so [`Session::community`] sets nothing, and the router can't read or
-//! check an adopted one over SNMP: that needs a ubus reader (#209's findings).
+//! check an adopted one over SNMP: that needs a ubus reader (#214).
 //!
 //! Tested on OpenWrt 25.12.6: its switch build's first boot, in the lab's container.
 
@@ -35,7 +40,7 @@ use crate::resources::PortRole;
 
 /// The user every OpenWrt has, and LuCI signs in as.
 pub const ROOT: &str = "root";
-/// The VLAN the LAN is on: every port untagged, as the bridge carries it unfiltered at first boot.
+/// The VLAN the LAN is on: every port untagged on it at its first boot.
 const LAN: u16 = 1;
 /// The interface OpenWrt's first boot puts on the bridge of the switch's ports.
 const INTERFACE: &str = "lan";
@@ -67,7 +72,7 @@ impl OpenWrt {
 #[async_trait::async_trait]
 impl Driver for OpenWrt {
     async fn survey(&self, at: Ipv4Addr) -> Option<Survey> {
-        let mut ubus = Ubus::new(Web::new(self.web, self.timing.answer));
+        let mut ubus = Ubus::new(Web::https_only(self.web, self.timing.answer));
         // At its first boot root has no password; one with a password set refuses the empty one.
         let fresh = match ubus.login(at, ROOT, "").await {
             Ok(Some(_)) => Ok(()),
@@ -89,10 +94,9 @@ impl Driver for OpenWrt {
     async fn session(&self, at: Ipv4Addr) -> Box<dyn Session> {
         Box::new(OpenWrtSession {
             at,
-            web: self.web,
             timing: self.timing,
             rollback: self.rollback,
-            ubus: Ubus::new(Web::new(self.web, self.timing.answer)),
+            ubus: Ubus::new(Web::https_only(self.web, self.timing.answer)),
             bridge: None,
             password: None,
             applied: None,
@@ -129,16 +133,17 @@ struct Bridge {
 struct OpenWrtSession {
     /// Where it was when the adoption started.
     at: Ipv4Addr,
-    web: WebPorts,
     timing: Timing,
     rollback: Duration,
     ubus: Ubus,
     /// Its bridge, once [`Session::inspect`] read it.
     bridge: Option<Bridge>,
-    /// Its new root password, once it was set.
+    /// Its new root password, from the moment it was sent: it may have taken it even when no
+    /// answer came back.
     password: Option<String>,
-    /// The Infrastructure VLAN, once its changes were applied, waiting for the save.
-    applied: Option<u16>,
+    /// Once its changes were applied, waiting for the save: the Infrastructure VLAN, and when
+    /// OpenWrt puts them back unless they are saved.
+    applied: Option<(u16, tokio::time::Instant)>,
 }
 
 /// Whether the root session was granted every call the driver makes (`acls` as `session login`
@@ -198,8 +203,8 @@ fn list(section: &Value, option: &str) -> Vec<String> {
 
 /// Whether it is at its first-boot settings, read in the signed-in session, as OpenWrt's switch build
 /// makes them (`config_generate`, from a board that names its bridge): its ports in a VLAN-aware
-/// bridge (`switch`), the one bridge VLAN the LAN's, VLAN 1, untagged on every port (`lan_vlan`), the
-/// LAN at a fixed address on that VLAN (`switch.1`), nothing staged. Its bridge if so, and if not,
+/// bridge (`switch`), the one bridge VLAN the LAN's, VLAN 1, every port on it listed bare, untagged
+/// (`lan_vlan`), the LAN at a fixed address on that VLAN (`switch.1`). Its bridge if so, and if not,
 /// why not, in words.
 async fn first_boot(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Bridge, Failure> {
     let lan = section(ubus, at, "network", INTERFACE)
@@ -233,21 +238,16 @@ async fn first_boot(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Bridge, Failure> {
     if text(lan_vlan, "device") != Some(name) || text(lan_vlan, "vlan") != Some(vlan) {
         return Err(not_a_switch());
     }
-    // A port listed bare is untagged.
-    let ports: Vec<String> =
-        list(lan_vlan, "ports").iter().map(|p| p.split(':').next().unwrap_or_default().to_string()).collect();
+    // Every port listed bare, untagged, as its first boot lists them: one tagged, or another's PVID,
+    // was set since.
+    let ports = list(lan_vlan, "ports");
     if ports.is_empty() {
         return Err(Failure::new(format!("its bridge {name} has no ports")));
     }
-    let bridge = Bridge { name: name.to_string(), lan: section.clone(), ports };
-    let changes = ubus
-        .call(at, "uci", "changes", json!({}))
-        .await
-        .map_err(|e| e.failure("its staged changes couldn't be read"))?;
-    if changes.get("changes").and_then(Value::as_object).is_some_and(|c| !c.is_empty()) {
-        return Err(Failure::new("it has changes staged"));
+    if let Some(set) = ports.iter().find(|p| p.contains(':')) {
+        return Err(Failure::new(format!("its port {set} on VLAN {LAN} was set since its first boot")));
     }
-    Ok(bridge)
+    Ok(Bridge { name: name.to_string(), lan: section.clone(), ports })
 }
 
 /// The `bridge-vlan` section of VLAN `vlan` on `bridge`: the LAN's as its first boot made it, each
@@ -322,12 +322,25 @@ impl OpenWrtSession {
 
     /// Whether `password` signs root in at `at`, in a session of its own.
     async fn takes(&self, at: Ipv4Addr, password: &str) -> Result<bool, Failure> {
-        let mut other = Ubus::new(Web::new(self.web, self.timing.answer));
+        // Over HTTPS to the certificate pinned at the start of the adoption, as every call is.
+        let mut other = Ubus::new(self.ubus.web.alongside());
         other
             .login(at, ROOT, password)
             .await
             .map(|acls| acls.is_some())
             .map_err(|e| e.failure("its ubus couldn't be reached"))
+    }
+
+    /// Sets root's password back to the empty one at `at`, in the adoption's session, and reads it
+    /// back: whether it took.
+    async fn reset_password(&mut self, at: Ipv4Addr) -> bool {
+        let reset = self.ubus.call(at, "luci", "setPassword", json!({ "username": ROOT, "password": "" })).await;
+        if reset.is_ok() && self.takes(at, "").await.unwrap_or(false) {
+            self.password = None;
+            tracing::info!("adoption: the root password of the OpenWrt at {at} was set back to the empty one");
+            return true;
+        }
+        false
     }
 }
 
@@ -409,15 +422,12 @@ impl Session for OpenWrtSession {
 
     async fn admin_password(&mut self, password: &str) -> Result<(), Failure> {
         let at = self.at;
-        if self.ubus.web.over_https() == Some(false) {
-            tracing::warn!("adoption: the OpenWrt at {at} serves no HTTPS: its new root password goes over plain HTTP");
-        }
+        // Possibly set from the moment it is sent, answered or not: the undo sets it back.
+        self.password = Some(password.to_string());
         self.ubus
             .call(at, "luci", "setPassword", json!({ "username": ROOT, "password": password }))
             .await
             .map_err(|e| e.failure("it refused the new root password"))?;
-        // Possibly set: the undo sets it back.
-        self.password = Some(password.to_string());
         // Read back: the new one signs in, and none no more.
         if !self.takes(at, password).await? || self.takes(at, "").await? {
             return Err(Failure::new("it didn't take the new root password"));
@@ -454,12 +464,13 @@ impl Session for OpenWrtSession {
             })?;
         let seconds = self.rollback.as_secs().max(1);
         // Everything staged at once, put back by itself unless the save confirms it. It may move before
-        // it answers.
+        // it answers, so no answer counts as applied; an answer that refuses it doesn't.
+        let sent = tokio::time::Instant::now();
         match self.ubus.call(at, "uci", "apply", json!({ "rollback": true, "timeout": seconds })).await {
             Ok(_) | Err(ubus::Error::NoAnswer(_)) => {}
             Err(e) => return Err(e.failure("it refused to apply its changes")),
         }
-        self.applied = Some(vlan);
+        self.applied = Some((vlan, sent + Duration::from_secs(seconds)));
         tracing::info!(
             "adoption: the OpenWrt at {at} applied its changes, its management onto VLAN {vlan}: it puts them back \
              unless they are saved within {seconds} seconds"
@@ -473,19 +484,22 @@ impl Session for OpenWrtSession {
     }
 
     async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure> {
-        let Some(vlan) = self.applied else { return Err(Failure::new("nothing was applied to save")) };
+        let Some((vlan, _)) = self.applied else { return Err(Failure::new("nothing was applied to save")) };
         let bridge = self.bridge()?.name;
+        // Read back first, what it applied: once confirmed, nothing puts it back, so nothing may fail
+        // after the confirm.
+        let lan = section(&mut self.ubus, at, "network", INTERFACE).await?.unwrap_or(Value::Null);
+        let too_late = || Failure::new("it had put its changes back already: the save came too late");
+        if text(&lan, "device") == Some(&*format!("{bridge}.{LAN}")) {
+            return Err(too_late());
+        }
+        if text(&lan, "device") != Some(&*format!("{bridge}.{vlan}")) || text(&lan, "proto") != Some("dhcp") {
+            return Err(Failure::new("its applied management isn't on the Infrastructure VLAN"));
+        }
         match self.ubus.call(at, "uci", "confirm", json!({})).await {
             Ok(_) => {}
-            Err(ubus::Error::Status(5)) => {
-                return Err(Failure::new("it had put its changes back already: the save came too late"));
-            }
+            Err(ubus::Error::Status(5)) => return Err(too_late()),
             Err(e) => return Err(e.failure("it refused the save")),
-        }
-        // Read back: its management as applied, and nothing left staged.
-        let lan = section(&mut self.ubus, at, "network", INTERFACE).await?.unwrap_or(Value::Null);
-        if text(&lan, "device") != Some(&*format!("{bridge}.{vlan}")) || text(&lan, "proto") != Some("dhcp") {
-            return Err(Failure::new("its saved management isn't on the Infrastructure VLAN"));
         }
         self.applied = None;
         tracing::info!("adoption: the OpenWrt at {at} saved its changes");
@@ -493,7 +507,8 @@ impl Session for OpenWrtSession {
     }
 
     async fn undo(&mut self, at: Ipv4Addr) -> bool {
-        if self.applied.is_some() {
+        let put_back = self.applied.map(|(_, by)| by);
+        if put_back.is_some() {
             tracing::info!(
                 "adoption: the OpenWrt at {} puts its applied changes back by itself within {} seconds",
                 self.at,
@@ -504,11 +519,23 @@ impl Session for OpenWrtSession {
             return true;
         }
         for at in [at, self.at] {
-            let reset = self.ubus.call(at, "luci", "setPassword", json!({ "username": ROOT, "password": "" })).await;
-            if reset.is_ok() && self.takes(at, "").await.unwrap_or(false) {
-                self.password = None;
-                tracing::info!("adoption: the root password of the OpenWrt at {at} was set back to none");
+            if self.reset_password(at).await {
                 return true;
+            }
+        }
+        // Applied, it may answer at neither address until OpenWrt has put its changes back: then at
+        // its first-boot address, once its network is up again there.
+        if let Some(by) = put_back {
+            let until = by + self.timing.read_back * 3;
+            tracing::info!(
+                "adoption: the root password of the OpenWrt is set back at {} once it has put its changes back",
+                self.at
+            );
+            while tokio::time::Instant::now() < until {
+                if tokio::time::Instant::now() >= by && self.reset_password(self.at).await {
+                    return true;
+                }
+                tokio::time::sleep(self.timing.poll).await;
             }
         }
         tracing::warn!("adoption: the root password of the OpenWrt at {} couldn't be set back", self.at);

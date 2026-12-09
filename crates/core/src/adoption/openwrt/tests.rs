@@ -19,14 +19,14 @@ struct Bench {
     driver: OpenWrt,
 }
 
-/// An OpenWrt at its first boot on the loopback, its ubus over plain HTTP, and the driver for it.
+/// An OpenWrt at its first boot on the loopback, its ubus over HTTPS alone, and the driver for it.
 async fn bench() -> Bench {
     let device = Fake::first_boot();
-    let http = TcpListener::bind((AT, 0)).await.unwrap();
+    let https = TcpListener::bind((AT, 0)).await.unwrap();
     let closed = TcpListener::bind((AT, 0)).await.unwrap();
-    let web = WebPorts { http: http.local_addr().unwrap().port(), https: closed.local_addr().unwrap().port() };
+    let web = WebPorts { http: closed.local_addr().unwrap().port(), https: https.local_addr().unwrap().port() };
     drop(closed);
-    tokio::spawn(device.clone().serve_http(http));
+    tokio::spawn(device.clone().serve_https(https));
     let timing = Timing {
         read_back: Duration::from_secs(2),
         poll: Duration::from_millis(20),
@@ -48,7 +48,7 @@ fn changes(device: &Fake) -> Vec<String> {
     device.log().into_iter().filter(|l| !l.starts_with("login")).collect()
 }
 
-/// Runs the adoption's steps in order up to `last` (its index in [`AdoptionStep::ALL`] minus the way
+/// Runs the adoption's steps in order through `through` (its index in [`AdoptionStep::ALL`] minus the way
 /// up), stopping at the first that fails: which one, and why.
 async fn adopt(session: &mut dyn Session, through: usize) -> Result<(), (usize, Failure)> {
     let vlan_numbers: Vec<u16> = vlans().iter().map(|(v, _)| *v).collect();
@@ -131,7 +131,9 @@ async fn adopt_rest(session: &mut dyn Session) {
 
 #[tokio::test]
 async fn a_failure_at_any_step_leaves_it_at_its_first_boot_settings() {
-    for (fault, step) in [(Fault::Vlans, 1), (Fault::Ports, 2), (Fault::Password, 3), (Fault::Save, ALL)] {
+    for (fault, step) in
+        [(Fault::Vlans, 1), (Fault::Ports, 2), (Fault::Password, 3), (Fault::PasswordUnanswered, 3), (Fault::Save, ALL)]
+    {
         let bench = bench().await;
         bench.device.fail_at(fault);
         let mut session = bench.driver.session(AT).await;
@@ -196,8 +198,6 @@ fn each_port_is_in_the_vlans_its_role_says() {
 fn its_firmware_is_its_release_and_revision_and_none_for_another_system() {
     let board = json!({ "release": { "distribution": "OpenWrt", "version": "25.12.6", "revision": "r1-abc" } });
     assert_eq!(firmware_of(&board).as_deref(), Some("25.12.6 (r1-abc)"));
-    let profile = crate::profiles::Adoption { driver: crate::profiles::Driver::Gs1900, tested_firmware: &["25.12.6"] };
-    assert!(profile.tested("25.12.6 (r1-abc)"), "its version is what is tested");
     assert_eq!(firmware_of(&json!({ "release": { "distribution": "Other", "version": "1" } })), None);
 }
 
@@ -231,4 +231,41 @@ async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
     let mut session = bench.driver.session(AT).await;
     assert!(session.inspect().await.is_err());
     assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
+}
+
+#[tokio::test]
+async fn one_with_a_port_on_its_lan_set_since_its_first_boot_is_refused() {
+    let bench = bench().await;
+    bench.device.set_running("network", "lan_vlan", "ports", json!("lan1 lan2:t lan3 lan4"));
+    let survey = bench.driver.survey(AT).await.expect("it answers");
+    assert_eq!(
+        survey.fresh,
+        Err("It isn't at its first-boot settings: its port lan2:t on VLAN 1 was set since its first boot.".to_string())
+    );
+}
+
+#[tokio::test]
+async fn its_password_is_set_back_though_its_answer_to_it_was_lost() {
+    let bench = bench().await;
+    bench.device.fail_at(Fault::PasswordUnanswered);
+    let mut session = bench.driver.session(AT).await;
+    let (failed, _) = adopt(&mut *session, 3).await.expect_err("no answer");
+    assert_eq!(failed, 3);
+    assert_eq!(bench.device.password().as_deref(), Some(PASSWORD), "it took the password all the same");
+    assert!(session.undo(AT).await);
+    assert_eq!(bench.device.password().as_deref(), Some(""), "only the empty one signs in, as on OpenWrt");
+}
+
+#[tokio::test]
+async fn one_its_management_moved_out_of_reach_gets_its_password_back_once_it_put_its_changes_back() {
+    let mut bench = bench().await;
+    bench.driver.rollback = Duration::from_secs(1);
+    bench.device.fail_at(Fault::Unreached);
+    let mut session = bench.driver.session(AT).await;
+    adopt(&mut *session, 5).await.unwrap();
+    bench.device.arm_rollback(Duration::from_millis(500));
+    assert!(!session.answers(AT, OWN).await, "out of reach");
+    assert!(session.undo(AT).await, "set back after its rollback");
+    assert_eq!(bench.device.password().as_deref(), Some(""));
+    assert_eq!(bench.device.running("network", "lan", "device"), Some(json!("switch.1")));
 }

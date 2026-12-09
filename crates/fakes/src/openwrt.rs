@@ -1,17 +1,18 @@
 //! An OpenWrt switch at its first-boot settings, as OpenWrt 25.12 behaves in the virtual lab (#209):
-//! its ubus over HTTP at `/ubus`, as rpcd serves it.
+//! its ubus over HTTP or HTTPS at `/ubus`, as rpcd serves it through uhttpd.
 //!
 //! - **Sign-in** (`session login`): root with no password, which then takes any; once a password is
 //!   set (`luci setPassword`), that one alone. An unknown user is refused with status 6.
-//! - **UCI**: `get` (a section, or a config's sections of a type), `set` (no empty list, as OpenWrt), `add`, `delete`, `changes`,
-//!   `apply` and `confirm`, each change staged in the session that made it. `apply` with rollback
+//! - **UCI**: `get` (a section, or a config's sections of a type), `set` (no empty list, as
+//!   OpenWrt), `add`, `delete`, `changes`, `apply` and `confirm`, each change staged in the session
+//!   that made it. `apply` with rollback
 //!   applies them, and puts them all back unless `confirm` comes within its timeout, as OpenWrt does.
 //! - **The board** (`system board`): OpenWrt 25.12.6.
 //!
 //! Its first boot is a four-port switch's, as OpenWrt's switch build (the `realtek` target) makes it:
 //! the VLAN-aware bridge `switch`, `lan1` to `lan4` untagged on its one bridge VLAN, VLAN 1
-//! (`lan_vlan`), the LAN on that VLAN (`switch.1`) at 192.168.1.1/24, and no DHCP server. It records what was done to it ([`OpenWrt::log`]) and
-//! can be told to fail at a step ([`Fault`]).
+//! (`lan_vlan`), the LAN on that VLAN (`switch.1`) at 192.168.1.1/24, and no DHCP server. It
+//! records what was done to it ([`OpenWrt::log`]) and can be told to fail at a step ([`Fault`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +41,11 @@ pub enum Fault {
     Ports,
     /// It takes the new root password but keeps the old one.
     Password,
+    /// It takes the new root password, but the answer is lost: the connection closes without one.
+    PasswordUnanswered,
+    /// Once it applied its changes it answers nothing until it has put them back, as a switch whose
+    /// management moved where the router doesn't reach it.
+    Unreached,
     /// Its `confirm` finds nothing to confirm (status 5).
     Save,
 }
@@ -163,6 +169,16 @@ impl OpenWrt {
         self.inner().running.get(config).is_some_and(|s| s.iter().any(|(n, _)| n == name))
     }
 
+    /// Sets `option` of `section` in `config` as it runs, as a hand would have since its first boot.
+    pub fn set_running(&self, config: &str, section: &str, option: &str, value: Value) {
+        let mut inner = self.inner();
+        if let Some((_, found)) =
+            inner.running.get_mut(config).and_then(|s| s.iter_mut().find(|(name, _)| name == section))
+        {
+            found.options.insert(option.into(), value);
+        }
+    }
+
     /// Lays its network out as OpenWrt's router builds' first boot does, not its switch build's: the
     /// ports in a bridge `br-lan` with no bridge VLAN, the LAN on it. What a switch's adoption refuses.
     pub fn lay_out_as_a_router(&self) {
@@ -192,12 +208,37 @@ impl OpenWrt {
         }
     }
 
+    /// Serves its ubus over HTTPS on `listener`, with a certificate self-signed at its first start,
+    /// as its switch build's uhttpd does (`luci-ssl`).
+    pub async fn serve_https(self, listener: TcpListener) {
+        let acceptor = tokio_rustls::TlsAcceptor::from(crate::gs1900::web::self_signed("OpenWrt"));
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { continue };
+            let (me, acceptor) = (self.clone(), acceptor.clone());
+            tokio::spawn(async move {
+                if let Ok(stream) = acceptor.accept(stream).await {
+                    me.connection(stream).await;
+                }
+            });
+        }
+    }
+
     async fn connection(&self, mut stream: impl AsyncRead + AsyncWrite + Unpin) {
         let Some(body) = read_body(&mut stream).await else { return };
+        let unreached = {
+            let inner = self.inner();
+            inner.faults.contains(&Fault::Unreached) && inner.pending.is_some()
+        };
+        if unreached {
+            return;
+        }
         let answer = match serde_json::from_str::<Value>(&body) {
             Ok(request) => self.answer(&request),
             Err(_) => json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } }),
         };
+        if answer.get("lost").is_some() {
+            return;
+        }
         let body = answer.to_string();
         let head = format!(
             "HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
@@ -229,6 +270,8 @@ impl OpenWrt {
             Called::Denied => {
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": "Access denied" } })
             }
+            // Not sent: the connection closes without an answer.
+            Called::Lost => json!({ "lost": true }),
         }
     }
 
@@ -249,7 +292,12 @@ impl OpenWrt {
                 uci.push("apply");
             }
             let acls = json!({
-                "ubus": { "uci": uci, "luci": ["setPassword"], "system": ["board", "reboot"], "session": ["access", "login"] },
+                "ubus": {
+                    "uci": uci,
+                    "luci": ["setPassword"],
+                    "system": ["board", "reboot"],
+                    "session": ["access", "login"],
+                },
                 "uci": { "network": ["read", "write"] },
             });
             let running = inner.running.clone();
@@ -266,8 +314,13 @@ impl OpenWrt {
                     "hostname": "OpenWrt",
                     "model": "Example 4-port switch",
                     "board_name": "example,switch-4",
-                    "release": { "distribution": "OpenWrt", "version": VERSION, "revision": REVISION,
-                                 "target": "realtek/rtl838x", "description": format!("OpenWrt {VERSION} {REVISION}") },
+                    "release": {
+                        "distribution": "OpenWrt",
+                        "version": VERSION,
+                        "revision": REVISION,
+                        "target": "realtek/rtl838x",
+                        "description": format!("OpenWrt {VERSION} {REVISION}"),
+                    },
                 })),
             ),
             ("luci", "setPassword") => {
@@ -277,6 +330,9 @@ impl OpenWrt {
                 }
                 if !inner.faults.contains(&Fault::Password) {
                     inner.password = Some(arg("password"));
+                }
+                if inner.faults.contains(&Fault::PasswordUnanswered) && !arg("password").is_empty() {
+                    return Called::Lost;
                 }
                 Called::Result(0, Some(json!({ "result": true })))
             }
@@ -291,6 +347,12 @@ impl OpenWrt {
         if let Some((before, apply)) = inner.pending.take() {
             if apply == which {
                 inner.running = before;
+                // Each session read what was applied; now it reads what runs again.
+                let running = inner.running.clone();
+                for (staged, changes) in inner.sessions.values_mut() {
+                    *staged = running.clone();
+                    changes.clear();
+                }
                 inner.log.push("rolled back".into());
             } else {
                 inner.pending = Some((before, apply));
@@ -302,6 +364,8 @@ impl OpenWrt {
 enum Called {
     Result(u64, Option<Value>),
     Denied,
+    /// It did what was asked, but its answer is lost.
+    Lost,
 }
 
 impl Inner {

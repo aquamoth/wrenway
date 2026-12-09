@@ -22,6 +22,8 @@ pub enum Error {
     NoAnswer(String),
     /// The session may not make the call: JSON-RPC error -32002.
     AccessDenied,
+    /// It answered the call with another JSON-RPC error: its code and message.
+    Refused(i64, String),
     /// The call was made and answered with a status other than 0 ([`status_words`]).
     Status(u64),
 }
@@ -32,6 +34,7 @@ impl Error {
         match self {
             Error::NoAnswer(why) => Failure::new(format!("{what}: {why}")),
             Error::AccessDenied => Failure::new(format!("{what}: its ubus refused it, access denied")),
+            Error::Refused(code, message) => Failure::new(format!("{what}: its ubus answered {message} ({code})")),
             Error::Status(status) => Failure::new(format!("{what}: its ubus answered {}", status_words(*status))),
         }
     }
@@ -85,7 +88,7 @@ impl Ubus {
                 self.session = session.to_string();
                 Ok(Some(data.get("acls").cloned().unwrap_or(Value::Null)))
             }
-            // A wrong password is refused as a call the empty session may not make.
+            // A wrong password, or an unknown user, is permission denied (6).
             Err(Error::AccessDenied | Error::Status(6)) => Ok(None),
             Err(other) => Err(other),
         }
@@ -121,10 +124,10 @@ pub fn answered(answer: &str) -> Result<Value, Error> {
     if let Some(error) = answer.get("error") {
         return match error.get("code").and_then(Value::as_i64) {
             Some(-32002) => Err(Error::AccessDenied),
-            _ => Err(Error::NoAnswer(format!(
-                "its ubus answered an error: {}",
-                error.get("message").and_then(Value::as_str).unwrap_or("without a message")
-            ))),
+            code => Err(Error::Refused(
+                code.unwrap_or_default(),
+                error.get("message").and_then(Value::as_str).unwrap_or("an error without a message").to_string(),
+            )),
         };
     }
     match answer.get("result").and_then(Value::as_array).map(Vec::as_slice) {
@@ -150,6 +153,8 @@ mod tests {
         let denied = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Access denied"}}"#;
         assert_eq!(answered(denied), Err(Error::AccessDenied));
         assert!(matches!(answered("<html>"), Err(Error::NoAnswer(_))));
+        let refused = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Object not found"}}"#;
+        assert_eq!(answered(refused), Err(Error::Refused(-32000, "Object not found".into())), "an answer, not none");
     }
 
     #[test]

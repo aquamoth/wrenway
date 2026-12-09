@@ -18,7 +18,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Client, Testbed, lan::until_forwarding};
+use super::{Client, KEEP, Testbed, lan::until_forwarding};
 use crate::{
     podman::{exec, podman},
     preflight::{RUN_LABEL, prepared},
@@ -78,6 +78,11 @@ impl OpenWrtSwitch {
 
 impl Drop for OpenWrtSwitch {
     fn drop(&mut self) {
+        // Kept for a look beside the box's, as the box keeps its own.
+        if std::thread::panicking() && std::env::var_os(KEEP).is_some_and(|v| v == "1") {
+            eprintln!("behaviour: kept the OpenWrt switch {0} ({KEEP}=1): `podman exec -it {0} sh`", self.container);
+            return;
+        }
         let _ = podman(&["rm", "--force", "--time", "0", &self.container]);
     }
 }
