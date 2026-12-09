@@ -3,16 +3,24 @@
 //! `HTTP_XSSID` over plain HTTP) that its login's check sets, and an `XSSID` token on every page that
 //! its form sends back.
 //!
-//! What the bench proved: the login, the communities' pages and fields, the management form, save
-//! (`cmd=6`) and logout (`cmd=4`). What firmware V2.90 showed: the session cookie, and the forced
-//! password change's form (`cmd=31`: `usrOldPass`, `usrPass`, `usrPass2` and `usrPassEncode`, each
-//! obfuscated as at the login), the communities' rows (each name in its first cell, its index in
-//! its delete link, `cmd=2576&_del=N`, kept after another row is deleted), the restart (`cmd=5888`'s
-//! form, posting `cmd=5889` with `sysSubmit=Reboot`; a GET of `cmd=5889` alone restarts it too), and
-//! the management form's `sysSubmit=Apply`.
+//! **As a browser uses it** (#210): each change is the form on its page, read from the page and sent
+//! back whole ([`Form`]), the fields the driver sets changed and every other as the page gave it; a
+//! deletion is the link on its page. A page whose form lacks a field the driver sets stops the step
+//! before anything is sent. What the driver can't take from a page is the login, which its page's
+//! script sends, the obfuscation that script and the password page's use ([`obfuscated`], checked
+//! against the page's own script, [`ENCODE_SCRIPT`]), and the save, a GET of `cmd=6`.
+//!
+//! What firmware V2.90(AAZI.3) showed is in its real pages (`pages/`), which the tests and the fake
+//! switch use: the session cookie; the forced password change's form (`cmd=31`: `usrOldPass`,
+//! `usrPass`, `usrPass2` and `usrPassEncode`, each obfuscated as at the login, sent by its script, no
+//! button); the communities' page, each name in a row's first cell and its delete link
+//! (`cmd=2576&_del=N`, its index, kept after another row is deleted), and its Add form (`cmd=2573`);
+//! the IP page's form (`cmd=517`, `mode` 1 for DHCP, `management_vlan`, its button `sysSubmit`); the
+//! restart (`cmd=5888`'s form, posting `cmd=5889` with `sysSubmit`).
 
 use std::net::Ipv4Addr;
 
+pub use super::super::form::Form;
 use super::super::{
     Failure,
     http::{Web, encoded, form},
@@ -21,6 +29,20 @@ use super::super::{
 const DISPATCHER: &str = "/cgi-bin/dispatcher.cgi";
 /// Its admin user's name.
 const USER: &str = "admin";
+
+/// The lines of its pages' script that [`obfuscated`] copies, as firmware V2.90 has them: a page
+/// that doesn't have every one encodes passwords some other way, and the driver stops before it
+/// sends one.
+pub const ENCODE_SCRIPT: &[&str] = &[
+    "var possible = \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\";",
+    "for( var i=1; i <= (321-len); i++ )",
+    "if (0 == i % 5 && len > 0)",
+    "text += input.charAt(--len);",
+    "else if (i == 123)",
+    "text += Math.floor(lenn/10);",
+    "else if (i == 289)",
+    "text += lenn%10;",
+];
 
 /// A client of one GS1900's web UI.
 pub struct Ui {
@@ -62,19 +84,46 @@ impl Ui {
         Ok((body, token))
     }
 
-    /// Posts form `cmd` with `fields`, and the token of the page it came from: the answer's body, or
-    /// `None` when it gave none.
-    pub async fn post(
+    /// Sends `form`, from page `cmd`, as a browser does: filled with `set`, and `button` pressed, or
+    /// none, as when its page's script submits it ([`fill`]). Its answer's body, or `None` when it
+    /// gave none. Refused before anything is sent when the form lacks a field of `set`, a choice, or
+    /// the button.
+    pub async fn submit(
         &mut self,
         at: Ipv4Addr,
         cmd: u32,
-        token: &str,
-        fields: &[(&str, &str)],
+        form: &Form,
+        set: &[(&str, &str)],
+        button: Option<&str>,
     ) -> Result<Option<String>, Failure> {
-        let cmd = cmd.to_string();
-        let mut all = vec![("cmd", cmd.as_str()), ("XSSID", token)];
-        all.extend_from_slice(fields);
-        self.web.request(at, "POST", DISPATCHER, Some(&form(&all))).await
+        let fields = fill(form, cmd, set, button)?;
+        self.send(at, form, &fields).await
+    }
+
+    /// Sends `form` with `fields`, as [`fill`] gave them, where its action says.
+    pub async fn send(
+        &mut self,
+        at: Ipv4Addr,
+        form: &Form,
+        fields: &[(String, String)],
+    ) -> Result<Option<String>, Failure> {
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        // Where a browser sends it: its action, or the dispatcher, whose page it is.
+        let action = match form.action.as_str() {
+            "" => DISPATCHER.to_string(),
+            path if path.starts_with('/') => path.to_string(),
+            path => format!("/cgi-bin/{path}"),
+        };
+        match form.method.as_str() {
+            "post" => self.web.request(at, "POST", &action, Some(&self::form(&fields))).await,
+            _ => self.web.request(at, "GET", &format!("{action}?{}", self::form(&fields)), None).await,
+        }
+    }
+
+    /// Follows `link`, from a page whose token is `token`, which goes with it.
+    pub async fn follow(&mut self, at: Ipv4Addr, link: &str, token: &str) -> Result<Option<String>, Failure> {
+        let joined = if link.contains('?') { '&' } else { '?' };
+        self.web.request(at, "GET", &format!("{link}{joined}XSSID={}", encoded(token)), None).await
     }
 
     /// A GET of `cmd` with `query` after it: its answer's body.
@@ -87,6 +136,34 @@ impl Ui {
     pub async fn logout(&mut self, at: Ipv4Addr) {
         let _ = self.get(at, 4, &[]).await;
     }
+}
+
+/// The form on page `cmd` that sends `sends` (its field `cmd`): refused in words when the page has
+/// none, as when a firmware moved it.
+pub fn form_on(page: &str, cmd: u32, sends: u32) -> Result<Form, Failure> {
+    Form::with(page, "cmd", &sends.to_string()).ok_or_else(|| unknown(cmd, &format!("it has no form for cmd={sends}")))
+}
+
+/// `form`'s fields, from page `cmd`, as a browser sends them ([`Form::filled`]): refused in words
+/// when it lacks a field of `set`, a choice, or the button.
+pub fn fill(
+    form: &Form,
+    cmd: u32,
+    set: &[(&str, &str)],
+    button: Option<&str>,
+) -> Result<Vec<(String, String)>, Failure> {
+    form.filled(set, button).map_err(|why| unknown(cmd, &why))
+}
+
+/// The button the owner would press on `form`, its Apply (`sysSubmit`), when it is one that submits
+/// it; none when its page's script submits it, as the password page's does.
+pub fn pressed(form: &Form) -> Option<&'static str> {
+    form.has_button("sysSubmit").then_some("sysSubmit")
+}
+
+/// A page that isn't as the router knows it, in words.
+fn unknown(cmd: u32, why: &str) -> Failure {
+    Failure::new(format!("its web UI's page {cmd} isn't as the router knows it ({why})"))
 }
 
 /// The value of the form field named `name` in a page: `name="X" value="Y"`, in either order of the
@@ -102,18 +179,19 @@ pub fn field_value(page: &str, name: &str) -> Option<String> {
     Some(tag[value..value + length].to_string())
 }
 
-/// The index of `community`'s row in the communities page, from its delete link (`cmd=2576&_del=N`):
-/// its name is the row's first cell's text, on a line of its own.
-pub fn community_row(page: &str, community: &str) -> Option<String> {
+/// The delete link of `community`'s row in the communities page, as its Delete asks to confirm it
+/// (`deleteConfirm('…?cmd=2576&_del=N', …)`): its name is the row's first cell's text, on a line of
+/// its own.
+pub fn delete_link(page: &str, community: &str) -> Option<String> {
     let first_cell = |row: &str| {
         let text = &row[row.find("<div")?..];
         let text = &text[text.find('>')? + 1..];
         Some(text[..text.find('<')?].trim().to_string())
     };
     let row = page.split("<tr").find(|row| first_cell(row).as_deref() == Some(community))?;
-    let at = row.find("_del=")? + "_del=".len();
-    let digits: String = row[at..].chars().take_while(char::is_ascii_digit).collect();
-    (!digits.is_empty()).then_some(digits)
+    let at = row.find("deleteConfirm('")? + "deleteConfirm('".len();
+    let link = &row[at..at + row[at..].find('\'')?];
+    link.starts_with('/').then(|| link.to_string())
 }
 
 /// How its pages' script sends a password, at the login and the password change: 321 less its length
@@ -147,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_s_token_and_a_community_s_row_are_read_from_its_markup() {
+    fn a_page_s_token_and_a_community_s_delete_link_are_read_from_its_markup() {
         // As firmware V2.90 writes it, its images left out.
         let row = |name: &str, access: &str, n: u32| {
             format!(
@@ -165,14 +243,14 @@ mod tests {
             row("other", "Read-Only", 3)
         );
         assert_eq!(field_value(&page, "XSSID").as_deref(), Some("E2F2"));
-        assert_eq!(community_row(&page, "public").as_deref(), Some("0"));
-        assert_eq!(community_row(&page, "other").as_deref(), Some("3"), "its index, not its place");
-        assert_eq!(community_row(&page, "Read-Only"), None, "an access right isn't a community");
-        assert_eq!(community_row(&page, "missing"), None);
+        assert_eq!(delete_link(&page, "public").as_deref(), Some("/cgi-bin/dispatcher.cgi?cmd=2576&_del=0"));
+        assert_eq!(delete_link(&page, "other").as_deref(), Some("/cgi-bin/dispatcher.cgi?cmd=2576&_del=3"));
+        assert_eq!(delete_link(&page, "Read-Only"), None, "an access right isn't a community");
+        assert_eq!(delete_link(&page, "missing"), None);
     }
 
-    /// The real pages of firmware V2.90(AAZI.3) (`pages/`).
-    mod v2_90 {
+    /// The real pages of each firmware version adoption was tested on (`pages/`).
+    mod real_pages {
         use super::*;
 
         macro_rules! page {
@@ -181,30 +259,42 @@ mod tests {
             };
         }
 
-        /// Every input of a page's form, by name, with its value where it has one.
-        fn inputs(page: &str) -> Vec<(String, Option<String>)> {
-            page.split("<input")
-                .skip(1)
-                .filter_map(|tag| {
-                    let tag = &tag[..tag.find('>')?];
-                    let attribute = |name: &str| {
-                        let at = tag.find(&format!(" {name}=\""))? + name.len() + 3;
-                        Some(tag[at..at + tag[at..].find('"')?].to_string())
-                    };
-                    Some((attribute("name")?, attribute("value")))
-                })
-                .collect()
+        /// A form's fields as the driver sends them, by name and value.
+        fn sent(form: &Form, set: &[(&str, &str)], button: Option<&str>) -> Vec<(String, String)> {
+            form.filled(set, button).unwrap()
         }
 
-        fn names(page: &str) -> Vec<String> {
-            inputs(page).into_iter().map(|(name, _)| name).collect()
+        fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+            list.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
+        }
+
+        const TOKEN: &str = "0123456789ABCDEF0123456789ABCDEF";
+
+        #[test]
+        fn every_tested_firmware_has_its_pages() {
+            let adoption = crate::profiles::adoption(Some("GS1900-10HP")).unwrap();
+            for version in adoption.tested_firmware {
+                let folder = version.to_ascii_lowercase().replace('(', "-").replace(')', "");
+                let path =
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adoption/gs1900/pages").join(&folder);
+                for file in [
+                    "30-change-password.html",
+                    "31-password-changed.html",
+                    "2572-communities.html",
+                    "516-ip.html",
+                    "5889-rebooting.html",
+                ] {
+                    assert!(path.join(file).is_file(), "{version}: no {folder}/{file}");
+                }
+            }
         }
 
         #[test]
-        fn its_password_change_takes_the_fields_the_driver_sends_each_obfuscated_as_it_obfuscates() {
+        fn its_password_page_has_the_form_the_driver_fills_and_encodes_as_it_encodes() {
             let page = page!("30-change-password.html");
+            let form = form_on(page, 30, 31).unwrap();
             assert_eq!(
-                names(page),
+                form.names(),
                 [
                     "XSSID",
                     "usrName",
@@ -217,19 +307,25 @@ mod tests {
                     "Cancel"
                 ]
             );
-            assert_eq!(field_value(page, "cmd").as_deref(), Some("31"));
-            assert_eq!(field_value(page, "usrName").as_deref(), Some("admin"));
-            assert_eq!(field_value(page, "XSSID").as_deref(), Some("0123456789ABCDEF0123456789ABCDEF"));
-            // Its script, as `obfuscated` copies it: should a firmware change it, this fails.
+            // Its script submits it: no button goes with it.
+            let set = [("usrOldPass", "a"), ("usrPass", "b"), ("usrPass2", "c"), ("usrPassEncode", "d")];
+            assert_eq!(
+                sent(&form, &set, None),
+                pairs(&[
+                    ("XSSID", TOKEN),
+                    ("usrName", "admin"),
+                    ("usrOldPass", "a"),
+                    ("usrPass", "b"),
+                    ("usrPass2", "c"),
+                    ("usrPassEncode", "d"),
+                    ("cmd", "31"),
+                ])
+            );
+            for line in ENCODE_SCRIPT {
+                assert!(page.contains(line), "its script no longer has: {line}");
+            }
+            // Each field encoded on its own.
             for line in [
-                "var possible = \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\";",
-                "for( var i=1; i <= (321-len); i++ )",
-                "if (0 == i % 5 && len > 0)",
-                "text += input.charAt(--len);",
-                "else if (i == 123)",
-                "text += Math.floor(lenn/10);",
-                "else if (i == 289)",
-                "text += lenn%10;",
                 "oldPwd.value=encode(oldPwd.value);",
                 "pwd.value=encode(pass.value);",
                 "pass.value=encode(pass.value);",
@@ -247,31 +343,37 @@ mod tests {
         }
 
         #[test]
-        fn its_communities_list_public_alone_at_the_factory_row_0() {
+        fn its_communities_list_public_alone_with_its_delete_link_and_an_add_form() {
             let page = page!("2572-communities.html");
-            assert_eq!(field_value(page, "XSSID").as_deref(), Some("0123456789ABCDEF0123456789ABCDEF"));
-            assert_eq!(community_row(page, "public").as_deref(), Some("0"));
-            assert_eq!(community_row(page, "Read-Write"), None);
-            assert_eq!(community_row(page, "Community Name"), None, "the header isn't a row");
+            assert_eq!(delete_link(page, "public").as_deref(), Some("/cgi-bin/dispatcher.cgi?cmd=2576&_del=0"));
+            assert_eq!(delete_link(page, "Read-Write"), None);
+            assert_eq!(delete_link(page, "Community Name"), None, "the header isn't a row");
+            let add = form_on(page, 2572, 2573).unwrap();
+            assert_eq!(
+                sent(&add, &[], Some("sysSubmit")),
+                pairs(&[("XSSID", TOKEN), ("cmd", "2573"), ("sysSubmit", " Add ")])
+            );
         }
 
         #[test]
-        fn its_ip_page_gives_every_field_the_management_form_sends_back() {
-            let page = page!("516-ip.html");
-            for (name, value) in [
-                ("ip", "192.0.2.145"),
-                ("netmask", "255.255.255.0"),
-                ("gateway", "192.0.2.1"),
-                ("dns1", "192.0.2.1"),
-                ("dns2", "0.0.0.0"),
-                ("management_vlan", "1"),
-                ("cmd", "517"),
-                ("sysSubmit", "Apply"),
-            ] {
-                assert_eq!(field_value(page, name).as_deref(), Some(value), "{name}");
-            }
-            let mode: Vec<_> = inputs(page).into_iter().filter(|(name, _)| name == "mode").collect();
-            assert_eq!(mode, [("mode".into(), Some("0".into())), ("mode".into(), Some("1".into()))], "static or DHCP");
+        fn its_ip_page_s_form_sends_back_every_field_with_dhcp_and_the_management_vlan_set() {
+            let form = form_on(page!("516-ip.html"), 516, 517).unwrap();
+            assert_eq!(
+                sent(&form, &[("mode", "1"), ("management_vlan", "99")], Some("sysSubmit")),
+                pairs(&[
+                    ("XSSID", TOKEN),
+                    ("mode", "1"),
+                    ("ip", "192.0.2.145"),
+                    ("netmask", "255.255.255.0"),
+                    ("gateway", "192.0.2.1"),
+                    ("dns1", "192.0.2.1"),
+                    ("dns2", "0.0.0.0"),
+                    ("management_vlan", "99"),
+                    ("cmd", "517"),
+                    ("sysSubmit", "Apply"),
+                ])
+            );
+            assert!(form.filled(&[("mode", "2")], None).is_err(), "static (0) or DHCP (1) alone");
         }
 
         #[test]

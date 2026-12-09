@@ -1,9 +1,19 @@
 //! The GS1900 family's adoption driver (`research/gs1900-adoption`): its VLANs and ports over SNMP
 //! with `public` (Q-BRIDGE-MIB, with the family's quirks: a write shows 0.5 to 4 seconds later, one
 //! table row per request, a port list always whole, its 128 octets); its admin password, SNMP
-//! communities and management VLAN through its web UI ([`web`]), which SNMP can't set; saved by its
-//! web UI once the router reaches it on the Infrastructure VLAN; restarted, to undo, over SNMP while
-//! `public` may still write, through its web UI after.
+//! communities and management VLAN through its web UI ([`web`]), which SNMP can't set, each by the
+//! form on its page as a browser fills it; saved by its web UI once the router reaches it on the
+//! Infrastructure VLAN; restarted, to undo, over SNMP while `public` may still write, through its
+//! web UI after.
+//!
+//! **Built to survive a firmware upgrade** (#210). Standard SNMP wherever it serves; the web UI only
+//! for what SNMP can't set, and there only through its pages' own forms and links, so a field a
+//! firmware adds goes back as the page gave it. Before its first change, [`Session::inspect`] signs
+//! in with the factory admin password and checks the one page it can see then, the forced password
+//! change: its form and the script that encodes passwords, which the driver copies. Every later page
+//! is checked as it is reached, before its form is sent: one that differs stops the adoption, and the
+//! switch is restarted, back at its factory settings. Each firmware it was tested on has its real
+//! pages in `pages/`, which its tests and the fake switch use.
 
 pub mod web;
 
@@ -26,6 +36,10 @@ const OCTETS: usize = 128;
 const LAN: u16 = 1;
 /// At most this many rows of a table are read.
 const MOST: usize = 4096;
+/// The access right `comm_access` takes for a community that may only read.
+const READ_ONLY: &str = "0";
+/// The `mode` that has it take its address by DHCP.
+const DHCP: &str = "1";
 
 /// The GS1900 driver, reached on these ports, waiting this long.
 pub struct Gs1900 {
@@ -138,10 +152,47 @@ impl Gs1900Session {
             false => Err(Failure::new("its web UI refused its admin password")),
         }
     }
+
+    /// Signs in to its web UI where it was, with its factory admin password.
+    async fn factory_login(&mut self) -> Result<(), Failure> {
+        match self.ui.login(self.at, FACTORY_PASSWORD, self.timing.read_back).await? {
+            true => Ok(()),
+            false => {
+                Err(Failure::new("its web UI refused the factory admin password: it isn't at its factory settings"))
+            }
+        }
+    }
+}
+
+/// The forced password change's form on `page` (`cmd=30`), once its page is as the driver knows it:
+/// its form takes the fields the driver sets, and its script encodes them as [`web::obfuscated`] does.
+fn password_form(page: &str) -> Result<web::Form, Failure> {
+    let form = web::form_on(page, 30, 31)?;
+    let set = ["usrOldPass", "usrPass", "usrPass2", "usrPassEncode"].map(|name| (name, ""));
+    web::fill(&form, 30, &set, None)?;
+    if let Some(line) = web::ENCODE_SCRIPT.iter().find(|line| !page.contains(*line)) {
+        tracing::warn!("adoption: its password page's script lacks: {line}");
+        return Err(Failure::new(
+            "its web UI encodes passwords another way than on the firmware adoption was tested on",
+        ));
+    }
+    Ok(form)
 }
 
 #[async_trait::async_trait]
 impl Session for Gs1900Session {
+    async fn inspect(&mut self) -> Result<(), Failure> {
+        let at = self.at;
+        self.factory_login().await?;
+        // Every page is the forced change while the password is the factory one: the one page there
+        // is to check before the first change.
+        let page = self.ui.page(at, 30).await.map(|(page, _)| page);
+        self.ui.logout(at).await;
+        password_form(&page?)?;
+        tracing::info!("adoption: the web UI of the switch at {at} is as on its tested firmware");
+        Ok(())
+    }
+
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {
         let client = self.snmp(self.at, PUBLIC).await?;
         for (vlan, name) in vlans {
@@ -268,34 +319,19 @@ impl Session for Gs1900Session {
 
     async fn admin_password(&mut self, password: &str) -> Result<(), Failure> {
         let at = self.at;
-        if !self.ui.login(at, FACTORY_PASSWORD, self.timing.read_back).await? {
-            return Err(Failure::new(
-                "its web UI refused the factory admin password: it isn't at its factory settings",
-            ));
-        }
+        self.factory_login().await?;
         if self.ui.web.over_https() == Some(false) {
             tracing::warn!("adoption: the switch at {at} serves no HTTPS: its new admin password goes over plain HTTP");
         }
         // Every page is the forced change while the password is the factory one.
-        let (_, token) = self.ui.page(at, 30).await?;
-        // Each obfuscated on its own, as its page's script does.
+        let (page, _) = self.ui.page(at, 30).await?;
+        let form = password_form(&page)?;
+        // Each obfuscated on its own, as its page's script does, which then submits the form.
         let hidden = |text: &str| web::obfuscated(text, crate::random::below);
         let (old, new, again, encoded) =
             (hidden(FACTORY_PASSWORD), hidden(password), hidden(password), hidden(password));
-        self.ui
-            .post(
-                at,
-                31,
-                &token,
-                &[
-                    ("usrName", "admin"),
-                    ("usrOldPass", &old),
-                    ("usrPass", &new),
-                    ("usrPass2", &again),
-                    ("usrPassEncode", &encoded),
-                ],
-            )
-            .await?;
+        let set = [("usrOldPass", &*old), ("usrPass", &new), ("usrPass2", &again), ("usrPassEncode", &encoded)];
+        self.ui.submit(at, 30, &form, &set, None).await?;
         // Possibly set: a restart to undo tries it first.
         self.password = Some(password.to_string());
         // Read back: the new one signs in, and the factory one no more.
@@ -310,8 +346,16 @@ impl Session for Gs1900Session {
     async fn community(&mut self, own: &str) -> Result<(), Failure> {
         let at = self.at;
         self.login(at).await?;
-        let (_, token) = self.ui.page(at, 2572).await?;
-        self.ui.post(at, 2575, &token, &[("comm_name", own), ("comm_access", "0")]).await?;
+        // Its Add, then the page that leads to, as the owner would.
+        let (page, _) = self.ui.page(at, 2572).await?;
+        let add = web::form_on(&page, 2572, 2573)?;
+        let page = self
+            .ui
+            .submit(at, 2572, &add, &[], web::pressed(&add))
+            .await?
+            .ok_or_else(|| Failure::new("its web UI didn't answer its communities' Add"))?;
+        let form = web::form_on(&page, 2573, 2575)?;
+        self.ui.submit(at, 2573, &form, &[("comm_name", own), ("comm_access", READ_ONLY)], web::pressed(&form)).await?;
         // Read back: the router's community reads, and may not write.
         let client = self.snmp(at, own).await?;
         let answers = self.read_back(|| async { client.get(&[Oid::new(mib::SYS_NAME)]).await.is_ok() }).await;
@@ -322,10 +366,11 @@ impl Session for Gs1900Session {
             return Err(Failure::new("the router's SNMP community may change its settings: it should only read them"));
         }
         tracing::info!("adoption: the router's SNMP community was added on the switch at {at}");
+        // `public`'s Delete, as its row links it.
         let (page, token) = self.ui.page(at, 2572).await?;
-        let row = web::community_row(&page, PUBLIC)
+        let link = web::delete_link(&page, PUBLIC)
             .ok_or_else(|| Failure::new("its web UI didn't list the community public"))?;
-        self.ui.get(at, 2576, &[("_del", &row), ("XSSID", &token)]).await?;
+        self.ui.follow(at, &link, &token).await?;
         let public = self.snmp(at, PUBLIC).await?;
         let gone = self.read_back(|| async { public.get(&[Oid::new(mib::SYS_NAME)]).await.is_err() }).await;
         if !gone {
@@ -339,35 +384,13 @@ impl Session for Gs1900Session {
     async fn management(&mut self, vlan: u16) -> Result<(), Failure> {
         let at = self.at;
         self.login(at).await?;
-        let (page, token) = self.ui.page(at, 516).await?;
-        let kept = |name: &str, default: &str| web::field_value(&page, name).unwrap_or_else(|| default.into());
-        let (ip, netmask, gateway, dns1, dns2) = (
-            kept("ip", "0.0.0.0"),
-            kept("netmask", "0.0.0.0"),
-            kept("gateway", "0.0.0.0"),
-            kept("dns1", "0.0.0.0"),
-            kept("dns2", "0.0.0.0"),
-        );
+        let (page, _) = self.ui.page(at, 516).await?;
+        let form = web::form_on(&page, 516, 517)?;
         let vlan = vlan.to_string();
+        // Every other field as the page gives it; refused before it is sent should the form differ.
+        let fields = web::fill(&form, 516, &[("mode", DHCP), ("management_vlan", &vlan)], web::pressed(&form))?;
         // It moves at once: the request gets no answer, and isn't asked again.
-        let _ = self
-            .ui
-            .post(
-                at,
-                517,
-                &token,
-                &[
-                    ("mode", "1"),
-                    ("ip", &ip),
-                    ("netmask", &netmask),
-                    ("gateway", &gateway),
-                    ("dns1", &dns1),
-                    ("dns2", &dns2),
-                    ("management_vlan", &vlan),
-                    ("sysSubmit", "Apply"),
-                ],
-            )
-            .await;
+        let _ = self.ui.send(at, &form, &fields).await;
         tracing::info!("adoption: the management of the switch at {at} was moved onto VLAN {vlan}");
         Ok(())
     }
@@ -408,8 +431,9 @@ impl Session for Gs1900Session {
             if self.login(at).await.is_err() {
                 continue;
             }
-            let Ok((_, token)) = self.ui.page(at, 5888).await else { continue };
-            if self.ui.post(at, 5889, &token, &[("sysSubmit", "Reboot")]).await.is_ok() {
+            let Ok((page, _)) = self.ui.page(at, 5888).await else { continue };
+            let Ok(form) = web::form_on(&page, 5888, 5889) else { continue };
+            if self.ui.submit(at, 5888, &form, &[], web::pressed(&form)).await.is_ok() {
                 tracing::info!("adoption: the switch at {at} was restarted by its web UI");
                 return true;
             }

@@ -8,7 +8,8 @@
 //!   adoption was tested with. Nothing else is tried before the owner presses Adopt: the factory
 //!   admin password above all.
 //! - **The order** ([`crate::resources::AdoptionStep`]), each step read back before the next: the
-//!   router's port toward it carries the Infrastructure VLAN; its VLANs, then its ports by role; a new
+//!   router's port toward it carries the Infrastructure VLAN; it is as its driver knows it, checked
+//!   changing nothing ([`Session::inspect`]); its VLANs, then its ports by role; a new
 //!   admin password; the router's SNMP community, read-only, and `public` removed; its management on
 //!   the Infrastructure VLAN, by DHCP, last; then the router waits until it answers through the router
 //!   there; and only then saves. Every change applies to the switch's running configuration at once,
@@ -25,6 +26,7 @@
 //! What the engine read of each switch for adoption is live state, in memory ([`Adoptions`]); what
 //! clients see of it is [`annotate`]d onto each item.
 
+pub mod form;
 pub mod gs1900;
 pub mod http;
 
@@ -135,6 +137,11 @@ pub trait Driver: Send + Sync {
 /// [`Session::save`].
 #[async_trait::async_trait]
 pub trait Session: Send {
+    /// Checks, changing nothing, that the switch is as the driver knows it (#210): that it takes its
+    /// factory credentials and that what the driver sends it looks as on the firmware it was tested
+    /// on. A failure here stops the adoption before its first change.
+    async fn inspect(&mut self) -> Result<(), Failure>;
+
     /// Makes each of `vlans`, with its name, that it hasn't.
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure>;
 

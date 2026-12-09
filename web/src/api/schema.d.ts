@@ -1133,7 +1133,7 @@ export interface components {
          *     before the next, and nothing is saved on the switch before the last.
          * @enum {string}
          */
-        AdoptionStep: "way_up" | "vlans" | "ports" | "password" | "snmp" | "management" | "reached" | "save";
+        AdoptionStep: "way_up" | "inspect" | "vlans" | "ports" | "password" | "snmp" | "management" | "reached" | "save";
         /**
          * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
          *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a

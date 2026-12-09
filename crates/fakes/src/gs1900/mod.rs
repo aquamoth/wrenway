@@ -45,6 +45,11 @@ pub enum Fault {
     Management,
     /// Its web UI answers a save with an error, and saves nothing.
     Save,
+    /// Its pages are another firmware's: its password page's script encodes passwords another way.
+    OtherEncoding,
+    /// Its pages are another firmware's: its IP page calls the management VLAN's field by another
+    /// name.
+    OtherIpPage,
 }
 
 /// What it is set up as, running or saved.

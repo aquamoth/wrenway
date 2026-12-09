@@ -2598,6 +2598,7 @@
         "description": "How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back\nbefore the next, and nothing is saved on the switch before the last.",
         "enum": [
           "way_up",
+          "inspect",
           "vlans",
           "ports",
           "password",

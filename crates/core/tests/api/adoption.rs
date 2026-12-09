@@ -59,7 +59,7 @@ async fn a_factory_gs1900_is_offered_adopted_by_a_job_and_then_passes_its_check(
         until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
             .await;
     assert_eq!(job["status"]["state"], "done", "{job}");
-    assert_eq!(job["status"]["progress"], json!({ "done": 8, "total": 8 }));
+    assert_eq!(job["status"]["progress"], json!({ "done": 9, "total": 9 }));
 
     let saved = switch.saved();
     assert_eq!((saved.management_vlan, saved.dhcp), (INFRASTRUCTURE_VLAN, true));

@@ -1,8 +1,9 @@
 # A GS1900's real web pages
 
 The pages of a real GS1900's web UI, as it served them, one folder per firmware version the driver
-was tested on. The driver's tests read them (`gs1900/web.rs`), so it is held to the switch's own
-markup and forms, not only to the fake's.
+was tested on. The driver's tests read them (`gs1900/web.rs`), and the fake GS1900
+(`crates/fakes/src/gs1900/web.rs`) serves them, so the driver is held to the switch's own markup
+and forms (#210). A test fails for a version on the tested list (`profiles`) without its folder.
 
 Each page is as the switch sent it, its body alone, but for what would identify a unit or a session:
 every `XSSID` token is `0123456789ABCDEF0123456789ABCDEF`, and its addresses are in `192.0.2.0/24`.
@@ -20,8 +21,9 @@ trial (#156).
 | `516-ip.html` | `cmd=516`, IPv4 and the management VLAN, by DHCP, VLAN 1. |
 | `5889-rebooting.html` | The answer to a restart (`cmd=5889`). |
 
-Still to capture from this version: the login page (`cmd=0`), the restart form (`cmd=5888`), and the
-communities with a second row.
+Still to capture from this version: the login page (`cmd=0`), the communities' add page (the answer
+to their Add, `cmd=2573`), the restart form (`cmd=5888`), and the communities with a second row.
+Until then the fake serves its own add page and restart form.
 
 ## Another firmware version
 

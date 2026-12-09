@@ -47,7 +47,7 @@ test('a factory GS1900 is adopted from its sheet: a ring shows how far it is, it
   // A ring of how far it is, the step under way only on hover or a tap; the hand-setup steps out of the way meanwhile.
   const ring = sheet.getByRole('progressbar', { name: 'Adopting' })
   await expect(ring).toBeVisible()
-  await expect(ring).toHaveAttribute('aria-valuemax', '8')
+  await expect(ring).toHaveAttribute('aria-valuemax', '9')
   await expect(sheet.getByRole('tooltip')).toBeHidden()
   await ring.click()
   await expect(sheet.getByRole('tooltip')).toBeVisible()
