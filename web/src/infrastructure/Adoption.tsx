@@ -1,12 +1,13 @@
 // Adoption on a switch's sheet (#205), the content of its Adoption tab (SetupTabs): the router sets a
 // factory-fresh switch up itself, rather than the owner by hand. Only for a trusted switch reached by
-// cable, of a model the router adopts (a GS1900): `status.adoption` says where it stands. Each state is
-// one thing, never an explanation:
+// cable, of a model the router adopts (a GS1900, or an OpenWrt switch found at its factory address,
+// #213): `status.adoption` says where it stands. Each state is one thing, never an explanation:
 //
 // - **Offered**: Adopt.
 // - **Adopting**: a ring of how far it is, as its job goes (`useLive('jobs')`); the step under way
 //   shows only on hover, or once the ring is tapped.
-// - **Adopted**: "Adopted ✓", and the admin password the router gave it, masked: the eye shows it
+// - **Adopted**: "Adopted ✓", the user its own settings page takes (`admin` on a GS1900, `root` on
+//   OpenWrt: `adoption.user`), and the admin password the router gave it, masked: the eye shows it
 //   and the copy icon copies it without showing it, each fetching it only then, so it is in no page
 //   until asked (`GET …/admin-password`): the way into its own settings page from now on. The check
 //   that follows turns Check settings into "Settings OK ✓" (TrustBar).
@@ -29,7 +30,7 @@ type Step = Schemas['AdoptionStep']
 /** Each step, in order, as the sheet names it. */
 export const STEPS: [Step, string][] = [
   ['way_up', 'Check its way up to the router'],
-  ['inspect', 'Check its web UI'],
+  ['inspect', 'Check its settings'],
   ['vlans', 'Make its VLANs'],
   ['ports', 'Set its ports'],
   ['password', 'Set a new admin password'],
@@ -71,6 +72,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
       return (
         <>
           <p className="font-bold text-emerald-700">Adopted ✓</p>
+          {adoption.user && <User user={adoption.user} />}
           <AdminPassword id={item.id} />
         </>
       )
@@ -135,6 +137,18 @@ function Progress({ job }: { job?: Job }) {
         </span>
       </div>
       <p className="font-bold">Adopting</p>
+    </div>
+  )
+}
+
+/** The user its own settings page takes the admin password as. */
+function User({ user }: { user: string }) {
+  return (
+    <div className="mt-2 flex min-h-10 items-center justify-between gap-2 text-sm text-slate-600">
+      User
+      <code aria-label="User" className="font-mono text-base text-slate-900">
+        {user}
+      </code>
     </div>
   )
 }

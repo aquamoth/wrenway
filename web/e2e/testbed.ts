@@ -368,6 +368,16 @@ export class Testbed {
   }
 
   /**
+   * An OpenWrt switch at its first boot is plugged into the box's port `port`, with the hardware
+   * address `hardwareAddress` (`wrenway-sim openwrt`): at its factory address, 192.168.1.1, where the
+   * core finds it through the simulator's HAL, named for its hardware address, and offers to adopt it
+   * over its ubus, served on the switch HTTPS port at an address of the loopback of its own.
+   */
+  async openwrt(hardwareAddress: string, port: number) {
+    await this.sim('openwrt', hardwareAddress, '--port', String(port))
+  }
+
+  /**
    * The switch or access point named `name`, as the REST API lists it, once the core has heard it and
    * asked it what it is. Needs a session once the password is saved.
    */

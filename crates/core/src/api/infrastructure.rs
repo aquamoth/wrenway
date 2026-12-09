@@ -26,7 +26,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
 /// The admin password the router gave a switch it adopted.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AdminPassword {
-    /// Its admin user's password, as `admin`, for its own settings page.
+    /// Its admin password, as its model's user (`Adoption.user`), for its own settings page.
     pub admin_password: String,
 }
 

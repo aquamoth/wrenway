@@ -1099,7 +1099,7 @@ export interface components {
         };
         /** @description The admin password the router gave a switch it adopted. */
         AdminPassword: {
-            /** @description Its admin user's password, as `admin`, for its own settings page. */
+            /** @description Its admin password, as its model's user (`Adoption.user`), for its own settings page. */
             admin_password: string;
         };
         /**

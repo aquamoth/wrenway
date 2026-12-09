@@ -8,7 +8,7 @@ use std::{net::Ipv4Addr, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use super::devices::normalise;
-use crate::world::{PORTS, PlugError, World};
+use crate::world::{OPENWRT_FACTORY_ADDRESS, PORTS, PlugError, World};
 
 pub struct SnmpInterface(pub Arc<World>);
 
@@ -79,6 +79,24 @@ pub struct SetManagement {
     pub on: String,
     // The VLAN it is on; null: the LAN untagged.
     pub vlan: Option<u16>,
+}
+
+/// What `openwrt` plugged in.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct PluggedOpenWrt {
+    pub hardware_address: String,
+    // Where it sits as it comes: 192.168.1.1.
+    pub factory_address: String,
+    // Where it listens on the computer's loopback, on the switch HTTPS port: the relay to it leads
+    // there, and its lease is there once its management moved onto a VLAN.
+    pub listens_at: String,
+    // The box's port it is heard on.
+    pub port: u32,
+    // The switch or access point it is plugged into, and that one's port; null on the box's port.
+    #[serde(default)]
+    pub on: Option<String>,
+    #[serde(default)]
+    pub on_port: Option<u32>,
 }
 
 /// What `power_cycle` did.
@@ -227,8 +245,50 @@ impl SnmpInterface {
         Ok(Answered { answering })
     }
 
-    /// The GS1900 with the hardware address `on` (one `gs1900` runs) loses power and starts again on
-    /// what it last saved: as it came from the factory, until an adoption saved it.
+    /// An OpenWrt switch at its first boot, with the hardware address `hardware_address`, is plugged in
+    /// as `answer` plugs something in (#213): at its factory address, 192.168.1.1, it asks for no
+    /// address and answers no SNMP, but the core finds it there through the HAL, and reads and adopts
+    /// it over its ubus, which it serves over HTTPS on the simulator's switch HTTPS port at an address
+    /// of the loopback of its own. Adopted, it is at its lease there. Plugged in again, it moves.
+    async fn openwrt(
+        &self,
+        hardware_address: String,
+        box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
+    ) -> Result<PluggedOpenWrt, SnmpError> {
+        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+            return Err(SnmpError::InvalidPort { port });
+        }
+        let hardware_address =
+            normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
+        let on = match on {
+            Some(on) => Some(normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on })?),
+            None => None,
+        };
+        if let Some(on) = &on {
+            self.0.plug_check(&hardware_address, &(on.clone(), on_port)).map_err(SnmpError::from)?;
+        }
+        let behind = on.clone().map(|on| (on, on_port));
+        let (address, port) = self
+            .0
+            .answer_openwrt(&hardware_address, box_port, behind)
+            .await
+            .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
+        let plugged = PluggedOpenWrt {
+            hardware_address,
+            factory_address: OPENWRT_FACTORY_ADDRESS.into(),
+            listens_at: address.to_string(),
+            port,
+            on_port: on.as_ref().and(on_port),
+            on,
+        };
+        println!("an OpenWrt at its first boot: {}", serde_json::to_string(&plugged).unwrap_or_default());
+        Ok(plugged)
+    }
+
+    /// The GS1900 or OpenWrt switch with the hardware address `on` (one `gs1900` or `openwrt` runs)
+    /// loses power and starts again on what it last saved: as it came, until an adoption saved it.
     async fn power_cycle(&self, on: String) -> Result<PowerCycled, SnmpError> {
         let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
         if !self.0.power_cycle(&item) {
@@ -345,6 +405,13 @@ pub trait SnmpProxy {
         on: Option<&str>,
         on_port: Option<u32>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
+    async fn openwrt(
+        &mut self,
+        hardware_address: &str,
+        box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
+    ) -> zlink::Result<Result<PluggedOpenWrt, SnmpError>>;
     async fn power_cycle(&mut self, on: &str) -> zlink::Result<Result<PowerCycled, SnmpError>>;
 }
 
@@ -362,7 +429,7 @@ pub enum SnmpError {
     /// The simulated box has no such port (its ports are 1 to 4), or the switch has no such port.
     InvalidPort { port: u32 },
     /// The simulator runs no switch or access point with the hardware address `on` names (for
-    /// `power_cycle`, no GS1900).
+    /// `power_cycle`, no GS1900 or OpenWrt switch).
     NoSuchSwitch,
     /// The switch `on` names has no such port, or none was given; an access point takes things on its
     /// Wi-Fi, with no port.

@@ -326,7 +326,7 @@ pub(super) async fn a_switch_that_isnt_as_its_driver_knows_it_is_left_as_it_was(
     assert_eq!((job.status.state, job.status.step), (JobState::Failed, Some(AdoptionStep::Inspect)));
     assert_eq!(job.status.progress.done, 1, "its way up alone");
     let error = job.status.error.unwrap();
-    assert_eq!(error, "Checking its web UI failed: the switch said no. Nothing was changed on it.");
+    assert_eq!(error, "Checking its settings failed: the switch said no. Nothing was changed on it.");
     let calls: Vec<String> = bench.calls().into_iter().filter(|c| !c.starts_with("survey")).collect();
     assert_eq!(calls, ["inspect"], "nothing changed, and no restart");
 }

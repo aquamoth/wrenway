@@ -96,16 +96,17 @@ pub enum InstallPhase {
 pub enum AdoptionStep {
     /// The router's port toward it carries the Infrastructure VLAN, and so does every switch between.
     WayUp,
-    /// Nothing changed: it is as its driver knows it, its web UI as on a firmware adoption was tested
-    /// on (#210).
+    /// Nothing changed: it is as its driver knows it, its web UI (or an OpenWrt's ubus) as on a firmware
+    /// adoption was tested on (#210).
     Inspect,
-    /// Its VLANs: every group VLAN and the Infrastructure VLAN, over SNMP.
+    /// Its VLANs: every group VLAN and the Infrastructure VLAN, over SNMP (an OpenWrt's over ubus).
     Vlans,
-    /// Its ports by role, over SNMP: trunks, the LAN untagged, disabled.
+    /// Its ports by role, over SNMP (an OpenWrt's over ubus): trunks, the LAN untagged, disabled.
     Ports,
     /// A new admin password, which the router picked, over its web UI.
     Password,
-    /// The router's SNMP community, read-only, and `public` removed, over its web UI.
+    /// The router's SNMP community, read-only, and `public` removed, over its web UI. Nothing on an
+    /// OpenWrt, which has no SNMP agent.
     Snmp,
     /// Its management on the Infrastructure VLAN, by DHCP, over its web UI.
     Management,
@@ -143,7 +144,7 @@ impl AdoptionStep {
     pub fn doing(self) -> &'static str {
         match self {
             AdoptionStep::WayUp => "Checking its way up",
-            AdoptionStep::Inspect => "Checking its web UI",
+            AdoptionStep::Inspect => "Checking its settings",
             AdoptionStep::Vlans => "Making its VLANs",
             AdoptionStep::Ports => "Setting its ports",
             AdoptionStep::Password => "Setting its admin password",
