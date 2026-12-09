@@ -19,6 +19,7 @@ mod install;
 mod jobs;
 mod links;
 mod openapi;
+mod openwrt;
 mod recovery;
 mod revisions;
 mod schedules;
