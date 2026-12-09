@@ -151,6 +151,13 @@ impl Engine {
             changed.extend(self.come_back_as_new(&conn, |heard| heard == address).await?);
             let before = self.shown()?;
             let had = self.store().seen_devices()?.into_iter().find(|d| d.hardware_addresses.contains(&address));
+            // A switch or an access point found already, at the address it had.
+            let item_at = self
+                .store()
+                .seen_infrastructure()?
+                .into_iter()
+                .find(|i| i.hardware_address == address)
+                .map(|i| i.ip_address);
             let recorded = self.store().record_lease(lease, now)?;
             if had.is_none() && !self.store().seen_infrastructure()?.iter().any(|i| i.hardware_address == address) {
                 tracing::info!("{address} got a lease of {}: it is new, device {}", lease.ip_address, recorded.id);
@@ -188,6 +195,14 @@ impl Engine {
             // says nothing of that.
             if !(same && granted.is_some()) || lease.asked_again {
                 self.read_if_behind_a_switch(&address);
+            }
+            // A switch or an access point that asks again for its address, or gets another, has just
+            // started (#211); one that renews the address it holds hasn't.
+            if let Some(at) = item_at
+                && granted.is_some()
+                && (lease.asked_again || at.as_deref() != Some(lease.ip_address.as_str()))
+            {
+                self.read_if_restarted(&address);
             }
         }
         if let Some(presence) = observation.presence {
@@ -227,6 +242,7 @@ impl Engine {
             }
             if came {
                 self.read_if_behind_a_switch(&address);
+                self.read_if_restarted(&address);
             }
         }
         if let Some(speed) = observation.port_speed {
@@ -241,9 +257,17 @@ impl Engine {
             })?);
         }
         if let Some(lldp) = observation.lldp {
+            // Who is heard by its LLDP and wasn't: it may have just started (#211).
+            let before: Vec<String> =
+                self.ports().as_ref().map(|p| p.lldp.iter().map(crate::lldp::identity).collect()).unwrap_or_default();
+            let anew: Vec<String> =
+                lldp.neighbours.iter().map(crate::lldp::identity).filter(|a| !before.contains(a)).collect();
             changed.extend(self.change_ports(|known| {
                 known.get_or_insert_with(Ports::default).lldp = lldp.neighbours;
             })?);
+            for address in anew {
+                self.read_if_restarted(&address);
+            }
         }
         // A switch heard on a box port by its LLDP or its tagged frames alone is found (#207).
         if heard_on_ports {
