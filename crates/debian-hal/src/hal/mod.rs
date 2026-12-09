@@ -39,7 +39,9 @@
 //!   back on its own, under the same lock, and puts back and reports what drifted;
 //! - [`watch`]: what the HAL follows on its own: each port upstream, the probe, hearing, the
 //!   leases, the neighbour table and the WAN lease's DNS servers;
-//! - [`system`]: turning the box off or restarting it, and following an install.
+//! - [`system`]: turning the box off or restarting it, and following an install;
+//! - `factory`: finding devices at a factory address from the probe namespace, and the core's
+//!   relays to them (Linux).
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -47,8 +49,8 @@ use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
-    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks,
-    Observation, Radius, RateLimits, Reachability,
+    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay,
 };
 
 use crate::{
@@ -65,6 +67,8 @@ use crate::{
 };
 
 mod areas;
+#[cfg(target_os = "linux")]
+mod factory;
 mod read_back;
 mod system;
 #[cfg(test)]
@@ -112,6 +116,11 @@ pub struct DebianHal {
     /// Whether the box runs live, from the install stick ([`crate::live`]): fixed for the run, since
     /// the box decides it once, at boot.
     live: bool,
+    /// The HAL's own Unix socket, beside which its relays' sockets go; none when it listens on TCP.
+    socket: Option<PathBuf>,
+    /// The probe namespace and the relays, from the first probe on.
+    #[cfg(target_os = "linux")]
+    factory: Arc<factory::Factory>,
 }
 
 impl DebianHal {
@@ -136,7 +145,15 @@ impl DebianHal {
             ssh: false,
             internet_off_handed: Notify::new(),
             live: false,
+            socket: None,
+            #[cfg(target_os = "linux")]
+            factory: Arc::default(),
         }
+    }
+
+    /// The same HAL, listening on the Unix socket `socket`, beside which its relays' sockets go.
+    pub fn on_socket(self, socket: PathBuf) -> Self {
+        DebianHal { socket: Some(socket), ..self }
     }
 
     /// The same HAL, naming the box `box_id` and its `model` in its handshake.
@@ -351,6 +368,22 @@ impl Hal for DebianHal {
     /// it is sent.
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
         DebianHal::radius_disconnect(self, &client, &hardware_address).await
+    }
+
+    /// ARPs `address` from the probe namespace, made at the first probe ([`crate::factory`]).
+    async fn probe_factory(&self, address: String) -> Result<Vec<FactoryAnswer>, HalError> {
+        #[cfg(target_os = "linux")]
+        return self.probe_factory_at(&address).await;
+        #[cfg(not(target_os = "linux"))]
+        Err(HalError::Failed(format!("can't probe {address}: the Debian HAL runs on Linux only")))
+    }
+
+    /// A Unix socket beside the HAL's own, relaying into the probe namespace ([`crate::factory`]).
+    async fn relay(&self, hardware_address: String, address: String, port: u16) -> Result<Relay, HalError> {
+        #[cfg(target_os = "linux")]
+        return self.relay_to(&hardware_address, &address, port).await;
+        #[cfg(not(target_os = "linux"))]
+        Err(HalError::Failed(format!("can't relay to {address}:{port} at {hardware_address}: Linux only")))
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {

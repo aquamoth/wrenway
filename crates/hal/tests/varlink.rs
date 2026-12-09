@@ -8,9 +8,10 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, GroupNetwork, GroupRateLimit,
-    Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks, Observation,
-    PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer, GroupNetwork,
+    GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks,
+    Observation, PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Relay, Time,
+    Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -948,4 +949,40 @@ async fn a_radius_request_the_hal_answered_crosses_the_socket_and_only_to_those_
     let mut later = served.client().observe().await.unwrap();
     mock.report(lease("02:00:00:00:00:01", None));
     assert_eq!(later.next().await, Some(lease("02:00:00:00:00:01", None)));
+}
+
+#[tokio::test]
+async fn the_devices_at_a_factory_address_cross_the_socket_and_a_relay_to_one_of_them_too() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let answers = vec![
+        FactoryAnswer { hardware_address: "02:00:00:00:00:31".into(), port: Some(2) },
+        FactoryAnswer { hardware_address: "02:00:00:00:00:41".into(), port: None },
+    ];
+    mock.set_factory("192.168.1.1", answers.clone());
+    let elsewhere = Relay { socket: None, address: Some("127.0.0.1:40001".into()) };
+    mock.set_relay("02:00:00:00:00:41", "192.168.1.1", 443, elsewhere.clone());
+
+    let probed = served.client().probe_factory("192.168.1.1".into()).await.unwrap();
+    let relay = served.client().relay("02:00:00:00:00:31".into(), "192.168.1.1".into(), 443).await.unwrap();
+    let other = served.client().relay("02:00:00:00:00:41".into(), "192.168.1.1".into(), 443).await.unwrap();
+    let refused = served.client().relay("02:00:00:00:00:99".into(), "192.168.1.1".into(), 443).await;
+
+    assert_eq!(probed, answers);
+    assert_eq!(relay, Relay { socket: Some("relay-020000000031-443.sock".into()), address: None });
+    assert_eq!(other, elsewhere);
+    assert!(matches!(refused, Err(HalError::Failed(_))), "{refused:?}");
+    assert_eq!(mock.calls()[0], Call::ProbeFactory("192.168.1.1".into()));
+}
+
+#[tokio::test]
+async fn a_relay_is_refused_before_any_probe_and_nothing_at_an_address_is_no_answers() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+
+    let before = served.client().relay("02:00:00:00:00:31".into(), "192.168.1.1".into(), 443).await;
+    let probed = served.client().probe_factory("192.168.1.1".into()).await.unwrap();
+
+    assert!(matches!(before, Err(HalError::Failed(_))), "{before:?}");
+    assert_eq!(probed, vec![]);
 }

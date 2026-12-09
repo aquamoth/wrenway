@@ -110,6 +110,11 @@ mod linux {
         let internet_off_timer =
             Timerfd::new().map_err(|e| format!("can't make the internet off area's timer: {e}"))?;
         let hal = if cli.ssh { hal.admitting_ssh() } else { hal };
+        // The relays' sockets go beside the HAL's own.
+        let hal = match listener.endpoint() {
+            Endpoint::Unix(path) => hal.on_socket(path.clone()),
+            Endpoint::Tcp(_) => hal,
+        };
         // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick.
         let live = live::of(Path::new(live::VAR));
         if live {

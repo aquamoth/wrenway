@@ -12,9 +12,9 @@ use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, InternetOff, Lease,
-    LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius, RadiusRequest, RateLimits,
-    Reachability, Time, Transport, Upstream, UpstreamLease,
+    Alarm, ClockReading, Dhcp, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, Heard, HeardAddress, InternetOff,
+    Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius, RadiusRequest,
+    RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -34,6 +34,11 @@ pub const HEARD_ON: u32 = 1;
 /// The simulated box's own hardware address on the LAN: its switches learn it on their uplinks. Its
 /// HAL never hears it, as a real box never hears itself.
 pub const THE_BOX: &str = "02:00:00:00:ff:fe";
+
+/// A device at a factory address: what a probe hears of it (its hardware address and port), and
+/// where it listens on this computer's loopback for each of its TCP ports, which a relay to it points
+/// at.
+pub type AtFactory = (FactoryAnswer, BTreeMap<u16, SocketAddr>);
 
 /// Where something is plugged in behind a switch or an access point the simulator runs: that one's
 /// hardware address, and its port (none: on an access point's Wi-Fi).
@@ -143,6 +148,12 @@ struct Inner {
     installing: Option<String>,
     /// The disk the box was installed on, once it restarted from it.
     installed_on: Option<String>,
+    /// The devices at each factory address, by the address. None yet: fake OpenWrt switches at
+    /// `192.168.1.1` go here, each with its web server's listeners (`wrenway-sim openwrt`, #213).
+    factory: BTreeMap<String, Vec<AtFactory>>,
+    /// The hardware addresses that answered the latest probe of each factory address, which a relay
+    /// goes by.
+    probed: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Inner {
@@ -172,6 +183,8 @@ impl Default for Inner {
             disks: Vec::new(),
             installing: None,
             installed_on: None,
+            factory: BTreeMap::new(),
+            probed: BTreeMap::new(),
         }
     }
 }
@@ -820,6 +833,33 @@ impl World {
         }
         inner.disconnected.push(Disconnected { client, hardware_address: hardware_address.to_ascii_lowercase() });
         Ok(())
+    }
+
+    /// The core probed the factory address `address`: every device there ([`AtFactory`]), as the HAL
+    /// heard each, kept as the latest probe of it.
+    pub fn probe_factory(&self, address: String) -> Vec<FactoryAnswer> {
+        let mut inner = self.lock();
+        let answers: Vec<FactoryAnswer> =
+            inner.factory.get(&address).into_iter().flatten().map(|(answer, _)| answer.clone()).collect();
+        inner.probed.insert(address, answers.iter().map(|a| a.hardware_address.clone()).collect());
+        answers
+    }
+
+    /// The core asked for a relay to `address:port` at `hardware_address`: that device's own listener
+    /// for `port`, on the loopback. Refused unless the device answered the latest probe of `address`,
+    /// and when it doesn't listen on `port`.
+    pub fn relay(&self, hardware_address: &str, address: &str, port: u16) -> Result<Relay, String> {
+        let hardware_address = hardware_address.to_ascii_lowercase();
+        let inner = self.lock();
+        if !inner.probed.get(address).is_some_and(|probed| probed.contains(&hardware_address)) {
+            return Err(format!("{hardware_address} didn't answer for {address} in the latest probe of it"));
+        }
+        let device =
+            inner.factory.get(address).into_iter().flatten().find(|(a, _)| a.hardware_address == hardware_address);
+        match device.and_then(|(_, listeners)| listeners.get(&port)) {
+            Some(listener) => Ok(Relay { socket: None, address: Some(listener.to_string()) }),
+            None => Err(format!("{hardware_address} at {address} listens on no port {port}")),
+        }
     }
 
     /// Every RADIUS Disconnect the core had the box send, in order, since the simulator started.
@@ -1742,5 +1782,31 @@ mod tests {
             "moved to another port of the same switch"
         );
         assert_eq!(world.plug_check(TABLET, &(DESK.into(), Some(1))), Ok(()), "moved behind a switch further out");
+    }
+
+    #[test]
+    fn nothing_is_at_a_factory_address_yet_so_a_probe_finds_none_and_a_relay_is_refused() {
+        let world = world();
+
+        assert_eq!(world.probe_factory("192.168.1.1".into()), vec![]);
+        assert!(world.relay("02:00:00:00:00:31", "192.168.1.1", 443).is_err());
+    }
+
+    #[test]
+    fn a_relay_to_a_device_at_a_factory_address_is_its_own_listener_once_a_probe_found_it() {
+        let world = world();
+        let answer = FactoryAnswer { hardware_address: "02:00:00:00:00:31".into(), port: Some(2) };
+        let listener: SocketAddr = ([127, 0, 0, 1], 40001).into();
+        world.lock().factory.insert("192.168.1.1".into(), vec![(answer.clone(), BTreeMap::from([(443, listener)]))]);
+
+        let before = world.relay("02:00:00:00:00:31", "192.168.1.1", 443);
+        let probed = world.probe_factory("192.168.1.1".into());
+
+        assert!(before.is_err(), "not probed yet");
+        assert_eq!(probed, vec![answer]);
+        let relay = world.relay("02:00:00:00:00:31", "192.168.1.1", 443).unwrap();
+        assert_eq!(relay, Relay { socket: None, address: Some("127.0.0.1:40001".into()) });
+        assert!(world.relay("02:00:00:00:00:31", "192.168.1.1", 80).is_err(), "it listens on no port 80");
+        assert!(world.relay("02:00:00:00:00:41", "192.168.1.1", 443).is_err(), "it didn't answer");
     }
 }

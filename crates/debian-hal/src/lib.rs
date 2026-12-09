@@ -33,6 +33,8 @@
 //!   VLAN, what the HAL logs and reports of them, and the filter that lets it hear only those (#192).
 //! - [`lldp`]: what each neighbour on the ports says of itself by LLDP, read from its frames, kept for
 //!   as long as it stands, and reported as `lldp` (#207).
+//! - [`factory`]: finding devices at a factory address by ARP, the address the probe namespace takes
+//!   to ask, and the relays to them, each to a device that answered, closed when idle (#213).
 //! - [`bpf`]: the classic BPF instructions the packet sockets' filters are made of.
 //! - [`link_speed`]: what each port runs at, and what it and the far end advertise.
 //! - [`radius_requests`]: each request FreeRADIUS accepted, from its line in the journal.
@@ -53,6 +55,8 @@
 //! - `bus`: the system bus, where dnsmasq's lease signals come (Linux).
 //! - `packet`: the packet sockets of the probe and of hearing, on `ETH_P_ALL` (Linux).
 //! - `neighbours`: the neighbour table over rtnetlink, which presence follows (Linux).
+//! - `probe_namespace`: the HAL's own network namespace, held by a thread of its own, where it finds
+//!   devices at a factory address and opens the core's relays to them (Linux).
 //! - `events`: the changes to the nftables ruleset and the new links, which the drift loop follows
 //!   (Linux).
 //! - [`interfaces`]: the Ethernet interfaces on the box now, from sysfs, and what each one's link
@@ -85,6 +89,7 @@ pub mod drift;
 pub mod dropped_vlans;
 #[cfg(target_os = "linux")]
 pub mod events;
+pub mod factory;
 pub mod hal;
 pub mod hearing;
 pub mod host_routes;
@@ -107,6 +112,8 @@ pub mod ports;
 pub mod power;
 pub mod presence;
 pub mod probe;
+#[cfg(target_os = "linux")]
+pub mod probe_namespace;
 pub mod radius_disconnect;
 pub mod radius_requests;
 pub mod readback;

@@ -16,15 +16,20 @@ RestartSteps=5
 RestartMaxDelaySec=30s
 WatchdogSec=30s
 
-# Privileges: root, with only these two.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+# Privileges: root, with only these three. SYS_ADMIN only makes the probe namespace, a network
+# namespace of the HAL's own (#213): no other namespace, and the system call filter below keeps
+# mounts and the rest of what it allows out of reach.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN
 NoNewPrivileges=yes
+# The group of its socket, which the core is in: the relays' sockets beside it are the group's too.
+SupplementaryGroups=wrenway-hal
 
-# Writes only here: its own runtime directory, kept across its restarts, networkd's, and the
-# network sysctls it relies on (ProtectKernelTunables= leaves the rest of /proc/sys read-only).
+# Writes only here: its own runtime directory, kept across its restarts, networkd's, the network
+# sysctls it relies on (ProtectKernelTunables= leaves the rest of /proc/sys read-only), and its
+# socket's directory, where the relays' sockets go.
 RuntimeDirectory=wrenway-hal
 RuntimeDirectoryPreserve=yes
-ReadWritePaths=/run/systemd/network /proc/sys/net
+ReadWritePaths=/run/systemd/network /proc/sys/net -/run/wrenway
 
 ProtectSystem=strict
 ProtectHome=yes
@@ -38,7 +43,7 @@ ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=invisible
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6 AF_PACKET
-RestrictNamespaces=yes
+RestrictNamespaces=net
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes

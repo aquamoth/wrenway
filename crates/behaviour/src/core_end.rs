@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation,
-    Radius, RateLimits, Reachability,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
+    Networks, Observation, Radius, RateLimits, Reachability, Relay,
     varlink::{Endpoint, VarlinkHal},
 };
 
@@ -67,12 +67,20 @@ impl Record {
 /// The core, as the suite plays it: every call of the contract, recorded.
 pub struct Core {
     hal: VarlinkHal,
+    /// Where the HAL's socket is, beside which its relays' sockets are.
+    endpoint: Endpoint,
     record: Arc<Record>,
 }
 
 impl Core {
     pub(crate) fn new(socket: Endpoint, record: Arc<Record>) -> Self {
-        Core { hal: VarlinkHal::new(socket), record }
+        Core { hal: VarlinkHal::new(socket.clone()), endpoint: socket, record }
+    }
+
+    /// Where to connect for `relay`, as the core finds it ([`Relay::endpoint`]): its socket beside
+    /// the HAL's own, here the testbed's socket directory on the host.
+    pub fn relay_endpoint(&self, relay: &Relay) -> Result<Endpoint, HalError> {
+        relay.endpoint(&self.endpoint)
     }
 
     /// Connects as the core does: the handshake, then the observation stream, recorded as it
@@ -201,6 +209,18 @@ impl Hal for Core {
         let handed = json!({ "client": client, "hardware_address": hardware_address });
         let result = self.hal.radius_disconnect(client, hardware_address).await;
         self.recorded("radius_disconnect", Some(handed), result)
+    }
+
+    async fn probe_factory(&self, address: String) -> Result<Vec<FactoryAnswer>, HalError> {
+        let handed = json!({ "address": address });
+        let result = self.hal.probe_factory(address).await;
+        self.recorded("probe_factory", Some(handed), result)
+    }
+
+    async fn relay(&self, hardware_address: String, address: String, port: u16) -> Result<Relay, HalError> {
+        let handed = json!({ "hardware_address": hardware_address, "address": address, "port": port });
+        let result = self.hal.relay(hardware_address, address, port).await;
+        self.recorded("relay", Some(handed), result)
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
