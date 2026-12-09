@@ -75,6 +75,7 @@ use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observa
 mod accounts;
 mod adopting;
 mod changesets;
+mod factory;
 mod hal;
 mod heard;
 mod jobs;
@@ -265,6 +266,12 @@ pub struct Engine {
     /// The adoption drivers, once the core named them ([`Engine::adopts_with`]); an engine with none
     /// adopts nothing.
     drivers: std::sync::OnceLock<Arc<dyn adoption::Drivers>>,
+    /// Told when a hardware address nobody knew was heard, so the factory addresses are probed again
+    /// shortly ([`Engine::keep_reading`], #213).
+    probe_soon: tokio::sync::Notify,
+    /// Where the HAL's socket is, once the core named it ([`Engine::reaches_hal_at`]): a relay beside
+    /// it is reached from there (#213).
+    hal_endpoint: std::sync::OnceLock<wrenway_hal::varlink::Endpoint>,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -349,6 +356,8 @@ impl Engine {
             handoffs: Mutex::new(BTreeMap::new()),
             adoptions: Mutex::new(Adoptions::default()),
             drivers: std::sync::OnceLock::new(),
+            probe_soon: tokio::sync::Notify::new(),
+            hal_endpoint: std::sync::OnceLock::new(),
         })
     }
 

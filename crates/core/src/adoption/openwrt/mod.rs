@@ -21,18 +21,22 @@
 //! in, where at its first boot any did: OpenWrt keeps a hash of the empty one, and no call LuCI's
 //! root may make clears it.
 //!
-//! **What it can't do yet.** OpenWrt comes with no SNMP agent and no LLDP agent, and the LuCI root
-//! session may not set one up, so [`Session::community`] sets nothing, and the router can't read or
-//! check an adopted one over SNMP: that needs a ubus reader (#214).
+//! **Found, read and checked over ubus too.** OpenWrt comes with no SNMP agent and no LLDP agent,
+//! and the LuCI root session may not set one up, so [`Session::community`] sets nothing. The router
+//! recognises one at its factory address by its ubus ([`Driver::recognise`], #213), and reads and
+//! checks it over ubus ([`read`], #214), signed in as root: with the empty password of its first
+//! boot before its adoption, with the one the router kept after it.
 //!
 //! Tested on OpenWrt 25.12.6: its switch build's first boot, in the lab's container.
+
+pub mod read;
 
 use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use serde_json::{Value, json};
 
 use super::{
-    Driver, Failure, Session, Survey, Timing, WebPorts,
+    Driver, Failure, Reach, Session, Survey, Timing, Unread, WebPorts,
     http::Web,
     ubus::{self, Ubus},
 };
@@ -67,12 +71,32 @@ impl OpenWrt {
     /// How long OpenWrt waits for the save: the 90 seconds the router waits to reach an adopted
     /// switch, with time to spare for the save.
     pub const ROLLBACK: Duration = Duration::from_secs(180);
+
+    /// A client of the ubus `reach` reaches: over HTTPS alone, through its connector, to the
+    /// certificate pinned for it, if one is.
+    fn ubus(&self, reach: &Reach) -> Ubus {
+        Ubus::new(
+            Web::https_only(self.web, self.timing.answer).through(reach.connector.clone()).pinned_to(reach.pin.clone()),
+        )
+    }
+
+    /// A session signed in as root with `password` at `reach`, or why not.
+    async fn signed_in(&self, reach: &Reach, password: &str) -> Result<Ubus, Unread> {
+        let mut ubus = self.ubus(reach);
+        match ubus.login(reach.at, ROOT, password).await {
+            Ok(Some(_)) => Ok(ubus),
+            Ok(None) => Err(Unread::Password),
+            Err(ubus::Error::OtherCertificate) => Err(Unread::OtherCertificate),
+            Err(e) => Err(Unread::NoAnswer(e.failure("its ubus couldn't be reached").0)),
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl Driver for OpenWrt {
-    async fn survey(&self, at: Ipv4Addr) -> Option<Survey> {
-        let mut ubus = Ubus::new(Web::https_only(self.web, self.timing.answer));
+    async fn survey(&self, reach: &Reach) -> Option<Survey> {
+        let at = reach.at;
+        let mut ubus = self.ubus(reach);
         // At its first boot root has no password; one with a password set refuses the empty one.
         let fresh = match ubus.login(at, ROOT, "").await {
             Ok(Some(_)) => Ok(()),
@@ -91,16 +115,42 @@ impl Driver for OpenWrt {
         Some(Survey { firmware, fresh })
     }
 
-    async fn session(&self, at: Ipv4Addr) -> Box<dyn Session> {
+    async fn session(&self, reach: &Reach) -> Box<dyn Session> {
         Box::new(OpenWrtSession {
-            at,
+            at: reach.at,
             timing: self.timing,
             rollback: self.rollback,
-            ubus: Ubus::new(Web::https_only(self.web, self.timing.answer)),
+            ubus: self.ubus(reach),
             bridge: None,
             password: None,
             applied: None,
         })
+    }
+
+    /// OpenWrt by its ubus: anything that answers a JSON-RPC call at `/ubus` without a session,
+    /// `session access`, which OpenWrt answers to anyone (and denies everything else to), is it. The
+    /// certificate it showed is pinned from then on.
+    async fn recognise(&self, reach: &Reach) -> Option<String> {
+        let mut ubus = self.ubus(reach);
+        match ubus.call(reach.at, "session", "access", json!({})).await {
+            Ok(_) | Err(ubus::Error::AccessDenied | ubus::Error::Refused(..) | ubus::Error::Status(_)) => {
+                ubus.web.pinned()
+            }
+            Err(ubus::Error::NoAnswer(_) | ubus::Error::OtherCertificate) => None,
+        }
+    }
+
+    fn reads(&self) -> bool {
+        true
+    }
+
+    async fn signs_in(&self, reach: &Reach, password: &str) -> Result<(), Unread> {
+        self.signed_in(reach, password).await.map(|_| ())
+    }
+
+    async fn read(&self, reach: &Reach, password: &str) -> Result<crate::readings::ItemReading, Unread> {
+        let mut ubus = self.signed_in(reach, password).await?;
+        read::read(&mut ubus, reach.at).await.map_err(|f| Unread::NoAnswer(f.0))
     }
 }
 
@@ -540,6 +590,10 @@ impl Session for OpenWrtSession {
         }
         tracing::warn!("adoption: the root password of the OpenWrt at {} couldn't be set back", self.at);
         false
+    }
+
+    fn pinned(&self) -> Option<String> {
+        self.ubus.web.pinned()
     }
 }
 

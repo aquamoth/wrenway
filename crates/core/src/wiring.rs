@@ -31,7 +31,9 @@
 //! SNMP ([`crate::readings`]), where there is one:
 //!
 //! - a switch's **uplink**, the port towards the box, is the one where it learned addresses the box
-//!   didn't hear on this port: the box's own, and those on its other ports;
+//!   didn't hear on this port: the box's own, and those on its other ports; or the one it tells as its
+//!   uplink outright, as an OpenWrt switch read over ubus does, which has no forwarding table to read
+//!   (#214);
 //! - two items whose LLDP names one the other are linked port to port (source `lldp`); the far end's
 //!   port is the one its own reading names the near one on, or else the one its LLDP port id names;
 //! - else an item is linked to the switch that learned it on a port other than its uplink, the
@@ -547,11 +549,15 @@ impl Tree {
         };
         let member_at = |address: &str| members.iter().find(|(_, a)| a.eq_ignore_ascii_case(address)).map(|(id, _)| id);
 
-        // Each one's uplink: the port that learned the most addresses the box didn't hear here.
+        // Each one's uplink: the port it tells as its uplink (#214), else the port that learned the
+        // most addresses the box didn't hear here.
         let uplinks: BTreeMap<InfrastructureId, u32> = members
             .iter()
             .filter_map(|(id, _)| {
                 let reading = reading(id)?;
+                if let Some(uplink) = reading.uplink {
+                    return Some((id.clone(), uplink));
+                }
                 let mut away: BTreeMap<u32, usize> = BTreeMap::new();
                 for learned in reading.learned.iter().filter(|l| !heard_here.contains(&l.hardware_address)) {
                     *away.entry(learned.port).or_default() += 1;
@@ -1355,6 +1361,7 @@ mod tests {
                 .collect(),
             stations: vec![],
             vlans: None,
+            uplink: None,
         }
     }
 
@@ -1565,6 +1572,30 @@ mod tests {
         assert_eq!(wiring.links.len(), 3, "the box to the hall switch, to the desk switch, to the access point");
     }
 
+    #[test]
+    fn a_switch_that_tells_its_uplink_hangs_by_it_though_it_learned_nothing() {
+        // An OpenWrt switch on the box's port 3 by its port 4, which it tells by a burst (#214): it
+        // tells no forwarding table, so nothing else would say which port its uplink is.
+        let mut hall_reading = reading(4, &[], &[]);
+        hall_reading.uplink = Some(4);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, TABLET],
+            &[device("1", &[TABLET])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading.clone())],
+        );
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(4))]);
+        assert_eq!(item_port(&wiring, &hall(), 4).link, Some(appliance()), "its uplink");
+
+        hall_reading.uplink = None;
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, TABLET],
+            &[device("1", &[TABLET])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), None)], "a port it can't tell");
+    }
     #[test]
     fn an_access_point_on_a_switch_port_is_linked_there_and_its_wifi_clients_are_on_it() {
         // The attic access point, which reads nothing over SNMP, on the hall switch's port 4; the

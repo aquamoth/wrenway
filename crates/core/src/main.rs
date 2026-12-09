@@ -213,6 +213,8 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
         web: wrenway_core::adoption::WebPorts { https: cli.switch_https_port, http: cli.switch_http_port },
         timing: wrenway_core::adoption::Timing::REAL,
     }));
+    // The HAL's relays to a switch at its factory address are beside its socket (#213).
+    engine.reaches_hal_at(cli.hal.clone());
 
     let store_dir = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let certificate = Certificate::load_or_create(store_dir)?;

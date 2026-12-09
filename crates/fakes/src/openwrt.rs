@@ -30,6 +30,14 @@ use tokio::{
 pub const VERSION: &str = "25.12.6";
 pub const REVISION: &str = "r33311-981c978eff";
 
+/// Its front ports: `lan1` to `lan4`.
+pub const PORTS: u32 = 4;
+/// The port it is cabled to the box by, until told another ([`OpenWrt::set_uplink`]), as the lab's.
+pub const UPLINK: u32 = 4;
+/// The packets each request the router makes brings in on its uplink: a connection of its own, its
+/// TLS handshake and its request.
+pub const PACKETS_PER_REQUEST: u64 = 8;
+
 /// A step it can be told to fail at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fault {
@@ -74,6 +82,28 @@ struct Inner {
     faults: BTreeSet<Fault>,
     log: Vec<String>,
     tokens: u64,
+    /// Its first boot's configs, which a power cycle brings back while nothing was saved.
+    first: Configs,
+    /// What it confirmed last: what a power cycle brings back.
+    saved: Option<Configs>,
+    /// Its certificate, made at its first boot: what it serves TLS with, and the certificate as DER.
+    certificate: (Arc<rustls::ServerConfig>, Vec<u8>),
+    /// Each port's received-packet count, as `network.device status` tells it.
+    received: BTreeMap<u32, u64>,
+    /// The ports with a link.
+    carrier: BTreeSet<u32>,
+    /// The port the router reaches it through: every request it serves comes in there.
+    uplink: Option<u32>,
+    /// What a busy device on a port sends it, in packets, for every request it serves.
+    chatter: BTreeMap<u32, u64>,
+    /// Told the VLAN its management is on, off the LAN, whenever that changes ([`OpenWrt::on_management`]).
+    on_management: Option<Arc<dyn Fn(Option<u16>) + Send + Sync>>,
+    /// A change to tell `on_management` of, once the lock is let go.
+    moved: Option<Option<u16>>,
+    /// Whether its rollback runs out by itself ([`OpenWrt::keeping_time`]), and one to arm once the
+    /// lock is let go.
+    keeps_time: bool,
+    to_arm: Option<Duration>,
 }
 
 /// A fake OpenWrt. A clone is the same device.
@@ -127,7 +157,7 @@ impl OpenWrt {
         ];
         OpenWrt {
             inner: Arc::new(Mutex::new(Inner {
-                running: Configs::from([("network".into(), network)]),
+                running: Configs::from([("network".into(), network.clone())]),
                 password: None,
                 sessions: BTreeMap::new(),
                 pending: None,
@@ -135,6 +165,17 @@ impl OpenWrt {
                 faults: BTreeSet::new(),
                 log: Vec::new(),
                 tokens: 0,
+                first: Configs::from([("network".into(), network)]),
+                saved: None,
+                certificate: crate::gs1900::web::self_signed_with_der("OpenWrt"),
+                received: (1..=PORTS).map(|p| (p, 0)).collect(),
+                carrier: BTreeSet::from([UPLINK]),
+                uplink: Some(UPLINK),
+                chatter: BTreeMap::new(),
+                on_management: None,
+                moved: None,
+                keeps_time: false,
+                to_arm: None,
             })),
         }
     }
@@ -145,6 +186,80 @@ impl OpenWrt {
 
     pub fn fail_at(&self, fault: Fault) {
         self.inner().faults.insert(fault);
+    }
+
+    /// Its rollback runs out by itself, after the time its apply gave, as a real one's does: for the
+    /// hardware simulator. A test's runs out when the test says ([`OpenWrt::time_out`]).
+    pub fn keeping_time(self) -> OpenWrt {
+        self.inner().keeps_time = true;
+        self
+    }
+
+    /// Root's password is `password`, as one set since its first boot.
+    pub fn set_root_password(&self, password: &str) {
+        self.inner().password = Some(password.into());
+    }
+
+    /// The certificate it shows, as DER.
+    pub fn certificate(&self) -> Vec<u8> {
+        self.inner().certificate.1.clone()
+    }
+
+    /// It makes a new certificate, as one reset to its first boot, or another switch, shows.
+    pub fn new_certificate(&self) {
+        self.inner().certificate = crate::gs1900::web::self_signed_with_der("OpenWrt");
+    }
+
+    /// The router reaches it through port `port`, cabled: each request it serves comes in there.
+    /// `None`: through none of its ports, as no real one is reached.
+    pub fn set_uplink(&self, port: Option<u32>) {
+        let mut inner = self.inner();
+        inner.uplink = port;
+        inner.carrier.extend(port);
+    }
+
+    /// A busy device on port `port`, cabled, sends it `packets` for every request it serves.
+    pub fn chatter(&self, port: u32, packets: u64) {
+        let mut inner = self.inner();
+        inner.carrier.insert(port);
+        inner.chatter.insert(port, packets);
+    }
+
+    /// `f` is told the VLAN its management is on whenever an apply moves it off the LAN (`Some`), or
+    /// it is put back onto it (`None`), by a rollback or a power cycle.
+    pub fn on_management(&self, f: impl Fn(Option<u16>) + Send + Sync + 'static) {
+        self.inner().on_management = Some(Arc::new(f));
+    }
+
+    /// It loses power and starts again on what it last saved (confirmed): at its first boot, its
+    /// root password none again, while nothing was saved.
+    pub fn power_cycle(&self) {
+        {
+            let mut inner = self.inner();
+            inner.pending = None;
+            inner.sessions.clear();
+            match inner.saved.clone() {
+                Some(saved) => inner.running = saved,
+                None => {
+                    inner.running = inner.first.clone();
+                    inner.password = None;
+                }
+            }
+            inner.moved = Some(management_of(&inner.running));
+            inner.log.push("power cycled".into());
+        }
+        self.tell_moved();
+    }
+
+    /// Tells `on_management` of a move made under the lock, if any.
+    fn tell_moved(&self) {
+        let (moved, to) = {
+            let mut inner = self.inner();
+            (inner.moved.take(), inner.on_management.clone())
+        };
+        if let (Some(vlan), Some(to)) = (moved, to) {
+            to(vlan);
+        }
     }
 
     /// What was done to it, in order: each call that changes something, and each sign-in.
@@ -211,10 +326,11 @@ impl OpenWrt {
     /// Serves its ubus over HTTPS on `listener`, with a certificate self-signed at its first start,
     /// as its switch build's uhttpd does (`luci-ssl`).
     pub async fn serve_https(self, listener: TcpListener) {
-        let acceptor = tokio_rustls::TlsAcceptor::from(crate::gs1900::web::self_signed("OpenWrt"));
         loop {
             let Ok((stream, _)) = listener.accept().await else { continue };
-            let (me, acceptor) = (self.clone(), acceptor.clone());
+            // The certificate it shows now: a new one once it made one.
+            let acceptor = tokio_rustls::TlsAcceptor::from(self.inner().certificate.0.clone());
+            let me = self.clone();
             tokio::spawn(async move {
                 if let Ok(stream) = acceptor.accept(stream).await {
                     me.connection(stream).await;
@@ -226,7 +342,16 @@ impl OpenWrt {
     async fn connection(&self, mut stream: impl AsyncRead + AsyncWrite + Unpin) {
         let Some(body) = read_body(&mut stream).await else { return };
         let unreached = {
-            let inner = self.inner();
+            let mut inner = self.inner();
+            // The request came in on its uplink; a busy port's device sent meanwhile too.
+            let uplink = inner.uplink;
+            if let Some(count) = uplink.and_then(|port| inner.received.get_mut(&port)) {
+                *count += PACKETS_PER_REQUEST;
+            }
+            let chatter = inner.chatter.clone();
+            for (port, packets) in chatter {
+                *inner.received.entry(port).or_default() += packets;
+            }
             inner.faults.contains(&Fault::Unreached) && inner.pending.is_some()
         };
         if unreached {
@@ -236,6 +361,11 @@ impl OpenWrt {
             Ok(request) => self.answer(&request),
             Err(_) => json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } }),
         };
+        self.tell_moved();
+        let to_arm = self.inner().to_arm.take();
+        if let Some(after) = to_arm {
+            self.arm_rollback(after);
+        }
         if answer.get("lost").is_some() {
             return;
         }
@@ -304,10 +434,15 @@ impl OpenWrt {
             inner.sessions.insert(token.clone(), (running, Vec::new()));
             return Called::Result(0, Some(json!({ "ubus_rpc_session": token, "timeout": 300, "acls": acls })));
         }
+        // As rpcd: anyone may ask whether their session has access, and is told.
+        if (object, method) == ("session", "access") {
+            return Called::Result(0, Some(json!({ "access": inner.sessions.contains_key(session) })));
+        }
         if !inner.sessions.contains_key(session) {
             return Called::Denied;
         }
         match (object, method) {
+            ("network.device", "status") => Called::Result(0, Some(inner.devices())),
             ("system", "board") => Called::Result(
                 0,
                 Some(json!({
@@ -343,10 +478,19 @@ impl OpenWrt {
 
     /// Done with its changes: puts back what apply `which` changed, unless it was confirmed.
     fn roll_back(&self, which: u64) {
+        self.roll_back_locked(which);
+        self.tell_moved();
+    }
+
+    fn roll_back_locked(&self, which: u64) {
         let mut inner = self.inner();
         if let Some((before, apply)) = inner.pending.take() {
             if apply == which {
+                let was = management_of(&inner.running);
                 inner.running = before;
+                if management_of(&inner.running) != was {
+                    inner.moved = Some(management_of(&inner.running));
+                }
                 // Each session read what was applied; now it reads what runs again.
                 let running = inner.running.clone();
                 for (staged, changes) in inner.sessions.values_mut() {
@@ -369,6 +513,41 @@ enum Called {
 }
 
 impl Inner {
+    /// `network.device status`, as netifd answers it: each front port, its link and speed (`1000F`)
+    /// and its received-packet count, and the bridge with its VLAN device.
+    fn devices(&self) -> Value {
+        let mut all = Map::new();
+        for port in 1..=PORTS {
+            let up = self.carrier.contains(&port);
+            all.insert(
+                format!("lan{port}"),
+                json!({
+                    "external": false,
+                    "present": true,
+                    "type": "Network device",
+                    "up": true,
+                    "carrier": up,
+                    "speed": if up { "1000F" } else { "-1F" },
+                    "statistics": { "rx_packets": self.received.get(&port).copied().unwrap_or(0), "tx_packets": 0 },
+                }),
+            );
+        }
+        let members: Vec<String> = (1..=PORTS).map(|p| format!("lan{p}")).collect();
+        let total: u64 = self.received.values().sum();
+        all.insert(
+            "switch".into(),
+            json!({
+                "type": "bridge",
+                "up": true,
+                "carrier": true,
+                "bridge-members": members,
+                "statistics": { "rx_packets": total, "tx_packets": 0 },
+            }),
+        );
+        all.insert("switch.1".into(), json!({ "type": "VLAN", "up": true, "carrier": true }));
+        Value::Object(all)
+    }
+
     fn uci(&mut self, session: &str, method: &str, args: &Value) -> Called {
         let arg = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
         let (config, name) = (arg("config"), arg("section"));
@@ -506,8 +685,15 @@ impl Inner {
                 let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(30);
                 let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
                 self.log.push(format!("uci apply rollback {rollback}"));
+                let (was, now) = (management_of(&before), management_of(&self.running));
+                if was != now {
+                    self.moved = Some(now);
+                }
                 if rollback {
                     self.pending = Some((before, self.applies));
+                    if self.keeps_time {
+                        self.to_arm = Some(Duration::from_secs(timeout));
+                    }
                     return Called::Result(0, Some(json!({ "rollback_in": timeout, "apply": self.applies })));
                 }
                 Called::Result(0, None)
@@ -517,6 +703,7 @@ impl Inner {
                 if faults.contains(&Fault::Save) || self.pending.take().is_none() {
                     return Called::Result(5, None);
                 }
+                self.saved = Some(self.running.clone());
                 Called::Result(0, None)
             }
             _ => Called::Denied,
@@ -574,4 +761,13 @@ async fn read_body(stream: &mut (impl AsyncRead + Unpin)) -> Option<String> {
         bytes.extend_from_slice(&buffer[..n]);
     }
     Some(String::from_utf8_lossy(&bytes[head_end..]).into_owned())
+}
+
+/// The VLAN its management is on by `configs`, off the LAN: its interface `lan` on its bridge's VLAN
+/// N by DHCP, as an adoption moves it. `None` on the LAN.
+fn management_of(configs: &Configs) -> Option<u16> {
+    let lan = configs.get("network")?.iter().find(|(name, _)| name == "lan").map(|(_, s)| s)?;
+    let text = |option: &str| lan.options.get(option).and_then(Value::as_str);
+    let vlan: u16 = text("device")?.rsplit_once('.')?.1.parse().ok()?;
+    (vlan != 1 && text("proto") == Some("dhcp")).then_some(vlan)
 }

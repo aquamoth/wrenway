@@ -104,7 +104,8 @@ struct FakeDriver(Arc<Bench>);
 
 #[async_trait::async_trait]
 impl Driver for FakeDriver {
-    async fn survey(&self, at: std::net::Ipv4Addr) -> Option<Survey> {
+    async fn survey(&self, reach: &adoption::Reach) -> Option<Survey> {
+        let at = reach.at;
         let fresh = *self.0.fresh.lock().unwrap();
         self.0.calls.lock().unwrap().push(format!("survey {at}"));
         Some(Survey {
@@ -113,7 +114,7 @@ impl Driver for FakeDriver {
         })
     }
 
-    async fn session(&self, _at: std::net::Ipv4Addr) -> Box<dyn Session> {
+    async fn session(&self, _reach: &adoption::Reach) -> Box<dyn Session> {
         Box::new(FakeSession(self.0.clone()))
     }
 }

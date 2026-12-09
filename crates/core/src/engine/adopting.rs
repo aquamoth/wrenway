@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::{
-    adoption::{Adoptions, Driver, Drivers, Failure},
+    adoption::{Adoptions, Driver, Drivers, Failure, Reach, http::Connector},
     profiles,
     resources::{AdoptionState, AdoptionStep},
 };
@@ -25,9 +25,14 @@ const REACHED_POLL: Duration = Duration::from_millis(500);
 
 /// What an adoption sets a switch up as, from the plan as it is when the adoption starts.
 struct Target {
+    /// Lowercase.
     hardware_address: String,
-    /// The switch's address when it started, on the LAN.
+    /// The switch's address when it started: on the LAN, or the factory address it sits at (#213).
     address: std::net::Ipv4Addr,
+    /// Whether it sits at a factory address, reached there through the HAL's relay to it alone.
+    at_factory: bool,
+    /// The certificate it showed when it was found there, pinned for the adoption (#218).
+    pin: Option<String>,
     own: String,
     infrastructure_vlan: u16,
     vlans: Vec<u16>,
@@ -125,22 +130,53 @@ impl Engine {
         if roles.is_empty() {
             return Err(not("Its ports' roles aren't known yet: its way up to the router isn't known.").into());
         }
-        let address = item
+        let hardware_address = item
             .status
-            .ip_address
+            .hardware_address
             .as_deref()
-            .and_then(|a| a.parse().ok())
-            .ok_or_else(|| not("Its address isn't known."))?;
-        let hardware_address =
-            item.status.hardware_address.clone().ok_or_else(|| not("Its hardware address isn't known."))?;
-        Ok(Target { hardware_address, address, own, infrastructure_vlan, vlans: setup.vlans.clone(), roles })
+            .map(str::to_ascii_lowercase)
+            .ok_or_else(|| not("Its hardware address isn't known."))?;
+        // One found at a factory address (#213) is reached there, through the HAL's relay to it.
+        let (factory, pin) = {
+            let adoptions = self.adoptions();
+            (adoptions.at_factory.get(&hardware_address).copied(), adoptions.pins.get(&hardware_address).cloned())
+        };
+        let address = match factory {
+            Some(at) => at,
+            None => item
+                .status
+                .ip_address
+                .as_deref()
+                .and_then(|a| a.parse().ok())
+                .ok_or_else(|| not("Its address isn't known."))?,
+        };
+        Ok(Target {
+            hardware_address,
+            address,
+            at_factory: factory.is_some(),
+            pin,
+            own,
+            infrastructure_vlan,
+            vlans: setup.vlans.clone(),
+            roles,
+        })
     }
 
     /// Runs adoption job `job` of switch `id` to its end: every step in order, then saved; or stopped
     /// at the first that fails, nothing saved on the switch, and the switch restarted where it can be,
     /// so it goes back to its factory settings.
     async fn run_adoption(self: Arc<Self>, job: JobId, id: InfrastructureId, driver: Arc<dyn Driver>, target: Target) {
-        let mut session = driver.session(target.address).await;
+        // At a factory address, through the HAL's relay to it alone; at its lease, once it moved,
+        // directly; the certificate it showed when it was found pinned throughout.
+        let (connector, mut unrelayed) = match target.at_factory {
+            true => match self.relay_to(&target.hardware_address, target.address).await {
+                Ok(connector) => (connector, None),
+                Err(why) => (Connector::direct(), Some(Failure::new(format!("it can't be reached: {why}")))),
+            },
+            false => (Connector::direct(), None),
+        };
+        let reach = Reach { at: target.address, connector, pin: target.pin.clone() };
+        let mut session = driver.session(&reach).await;
         let mut password = None;
         let mut at = target.address;
         let mut failed = None;
@@ -151,7 +187,10 @@ impl Engine {
             });
             tracing::info!("adopting switch {id}: {}", lowered(step.doing()));
             let done = match step {
-                AdoptionStep::WayUp => self.way_up(&id),
+                AdoptionStep::WayUp => match unrelayed.take() {
+                    Some(failure) => Err(failure),
+                    None => self.way_up(&id),
+                },
                 AdoptionStep::Inspect => session.inspect().await,
                 AdoptionStep::Vlans => {
                     let named: Vec<(u16, String)> = target
@@ -178,7 +217,11 @@ impl Engine {
                     Err(e) => Err(e),
                 },
                 AdoptionStep::Save => match session.save(at).await {
-                    Ok(()) => self.keep_password(&target.hardware_address, password.as_deref().unwrap_or_default()),
+                    Ok(()) => self.keep_password(
+                        &target.hardware_address,
+                        password.as_deref().unwrap_or_default(),
+                        session.pinned(),
+                    ),
                     Err(e) => Err(e),
                 },
             };
@@ -218,6 +261,11 @@ impl Engine {
             let mut adoptions = self.adoptions();
             adoptions.running = None;
             adoptions.ended.insert(id.clone(), (job.clone(), error.clone()));
+            if error.is_none() {
+                // It left its factory address, and its certificate is kept with it now.
+                adoptions.at_factory.remove(&target.hardware_address);
+                adoptions.pins.remove(&target.hardware_address);
+            }
         }
         self.change_job(&job, |status| {
             status.state = if error.is_some() { JobState::Failed } else { JobState::Done };
@@ -310,11 +358,17 @@ impl Engine {
         }
     }
 
-    /// Keeps the admin password the router gave the switch at `hardware_address` (never logged).
-    fn keep_password(&self, hardware_address: &str, password: &str) -> Result<(), Failure> {
+    /// Keeps the admin password the router gave the switch at `hardware_address` (never logged), and
+    /// the certificate the adoption pinned, if any (#218).
+    fn keep_password(
+        &self,
+        hardware_address: &str,
+        password: &str,
+        certificate: Option<String>,
+    ) -> Result<(), Failure> {
         let mut store = self.store();
         let mut state = store.state().map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
-        crate::adoption::adopt(&mut state, hardware_address, password);
+        crate::adoption::adopt(&mut state, hardware_address, password, certificate);
         store.save_state(&state).map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
         Ok(())
     }

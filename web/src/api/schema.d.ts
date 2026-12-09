@@ -1117,6 +1117,12 @@ export interface components {
             job?: string | null;
             state: components["schemas"]["AdoptionState"];
             /**
+             * @description The user the admin password the router gives it signs in as, on its own settings page:
+             *     `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
+             * @example admin
+             */
+            user?: string | null;
+            /**
              * @description Why it isn't offered, or why the last adoption failed and what to do, for people; null while
              *     it is offered, under way or adopted.
              * @example It isn't at its factory settings: it has another SNMP community.
@@ -1303,7 +1309,7 @@ export interface components {
          *     then its ports, then its management.
          * @enum {string}
          */
-        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan";
+        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan" | "certificate" | "password";
         /** @description What a client sends on the socket. */
         ClientMessage: {
             topic: components["schemas"]["Topic"];

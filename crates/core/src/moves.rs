@@ -226,6 +226,7 @@ mod tests {
                     .collect(),
                 stations: vec![],
                 vlans: None,
+                uplink: None,
             };
             (hall(), reading)
         });

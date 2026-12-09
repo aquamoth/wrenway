@@ -460,6 +460,11 @@ fn decoded(text: &str) -> String {
 /// A certificate self-signed at its first start, for `common_name`: the GS1900 bench unit's is "My
 /// Name", OpenWrt's "OpenWrt".
 pub(crate) fn self_signed(common_name: &str) -> Arc<rustls::ServerConfig> {
+    self_signed_with_der(common_name).0
+}
+
+/// [`self_signed`], with the certificate it shows, as DER.
+pub(crate) fn self_signed_with_der(common_name: &str) -> (Arc<rustls::ServerConfig>, Vec<u8>) {
     let key = rcgen::KeyPair::generate().expect("a key");
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("parameters");
     params.distinguished_name.push(rcgen::DnType::CommonName, common_name);
@@ -474,5 +479,5 @@ pub(crate) fn self_signed(common_name: &str) -> Arc<rustls::ServerConfig> {
             rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
         )
         .expect("a TLS configuration");
-    Arc::new(config)
+    (Arc::new(config), certificate.der().to_vec())
 }

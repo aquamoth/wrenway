@@ -2571,6 +2571,14 @@
           "state": {
             "$ref": "#/components/schemas/AdoptionState"
           },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user the admin password the router gives it signs in as, on its own settings page:\n`admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.",
+            "example": "admin"
+          },
           "why": {
             "type": [
               "string",
@@ -2957,7 +2965,9 @@
           "public",
           "writes",
           "ports",
-          "management_vlan"
+          "management_vlan",
+          "certificate",
+          "password"
         ]
       },
       "ClientMessage": {
