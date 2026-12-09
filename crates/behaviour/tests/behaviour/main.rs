@@ -21,6 +21,7 @@ mod lldp;
 mod moves;
 mod networks;
 mod observations;
+mod openwrt;
 mod port_speed;
 mod presence;
 mod radius;

@@ -7,10 +7,11 @@
 //! never `ip netns exec` or `ip -n`, which can't remount `/sys` in a rootless container.
 //!
 //! Its parts: this module starts the box and leaves the evidence of a failing test; [`lan`] plugs
-//! clients, switches and another router into the ports; [`upstream`] plugs in the ISP, the fake
-//! internet beyond it, and a dead modem; [`traffic`] has the clients ping, look names up, connect
-//! and measure throughput; and [`debian_hal`] alone knows the Debian HAL's OS: its units, how its
-//! box boots, what a test does behind its back, and what its OS leaves as evidence.
+//! clients, switches and another router into the ports; [`openwrt`] an OpenWrt switch (#209);
+//! [`upstream`] plugs in the ISP, the fake internet beyond it, and a dead modem; [`traffic`] has the
+//! clients ping, look names up, connect and measure throughput; and [`debian_hal`] alone knows the
+//! Debian HAL's OS: its units, how its box boots, what a test does behind its back, and what its OS
+//! leaves as evidence.
 
 use std::{
     path::PathBuf,
@@ -26,12 +27,14 @@ use wrenway_hal::varlink::Endpoint;
 
 mod debian_hal;
 mod lan;
+mod openwrt;
 mod traffic;
 mod upstream;
 
 use lan::FOREIGN_LEASES;
 
 pub use lan::{Client, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Refusal, Switch};
+pub use openwrt::{OPENWRT_HARDWARE, OPENWRT_IMAGE, OPENWRT_UPLINK, OpenWrtSwitch};
 pub use traffic::{Direction, Flow, HeardDisconnect, IPERF, Probe, RadiusAnswer};
 pub use upstream::{DEAD_MODEM, EXAMPLE_AT, Https, INTERNET, ISP_DNS, ISP_ROUTER};
 

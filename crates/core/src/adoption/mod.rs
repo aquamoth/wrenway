@@ -21,7 +21,8 @@
 //!   logged, and kept across a rollback, a revert and a restore ([`kept_from`]).
 //! - **Drivers.** A model's channels, its SNMP agent and its web UI, are behind [`Driver`] and
 //!   [`Session`], so another model is one more driver; the engine runs the order
-//!   (`engine/adoption.rs`) and knows nothing of either. [`gs1900`] is the first.
+//!   (`engine/adoption.rs`) and knows nothing of either. [`gs1900`] is the first; [`openwrt`] (#209) adopts any
+//!   OpenWrt switch over ubus ([`ubus`]), proven in the lab, not yet offered by the engine.
 //!
 //! What the engine read of each switch for adoption is live state, in memory ([`Adoptions`]); what
 //! clients see of it is [`annotate`]d onto each item.
@@ -29,6 +30,8 @@
 pub mod form;
 pub mod gs1900;
 pub mod http;
+pub mod openwrt;
+pub mod ubus;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

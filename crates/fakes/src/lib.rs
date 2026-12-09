@@ -4,5 +4,7 @@
 //!
 //! - [`gs1900`]: a GS1900-class switch as it comes from the factory, with its SNMP agent's quirks and
 //!   its web UI (`research/gs1900-adoption`), which the core can adopt.
+//! - [`openwrt`]: an OpenWrt switch at its first-boot settings, its ubus over HTTP (#209).
 
 pub mod gs1900;
+pub mod openwrt;

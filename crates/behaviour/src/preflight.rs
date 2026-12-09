@@ -88,6 +88,11 @@ fn prepare() -> Result<Prepared, String> {
     let image = recipe.tag();
     recipe.build(&image)?;
     log_versions(&image, &recipe.packages);
+    // OpenWrt's root filesystem, for its switch (#209), as OpenWrt publishes it.
+    if podman(&["image", "exists", crate::testbed::OPENWRT_IMAGE]).is_err() {
+        podman(&["pull", "--quiet", crate::testbed::OPENWRT_IMAGE])
+            .map_err(|e| format!("OpenWrt's image {} couldn't be pulled: {e}", crate::testbed::OPENWRT_IMAGE))?;
+    }
 
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);

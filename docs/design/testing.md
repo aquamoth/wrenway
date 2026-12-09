@@ -107,7 +107,7 @@ Each scenario says what it needs. Traffic checks need the VM or the hardware, an
 ## Not in lab v1
 
 - **Wi-Fi.** On-board Wi-Fi needs `mac80211_hwsim` and `vwifi-client` in a lab image profile, and Wi-Fi clients in small client VMs. The first-release box has its Wi-Fi off.
-- **Adoption.** OpenWrt VMs as access points, and a stand-in for a managed switch (MikroTik's CHR is a candidate), come with the adoption work.
+- **Adoption.** An OpenWrt switch (#209): OpenWrt's root filesystem in a container of its own, booted as a four-port switch, its `lan4` the box's cable, its ubus reached out of band (`Testbed::plug_openwrt`), adopted with the core's own driver. Still to come: an OpenWrt access point, and a stand-in for another managed switch (MikroTik's CHR is a candidate).
 - **CI.**
 
 ## Checked by hand on the image
