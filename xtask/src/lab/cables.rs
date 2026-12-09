@@ -11,15 +11,18 @@
 //! The box has two ports and no switch, so moving the ISP's cable to the other port moves the
 //! client's cable to the one it left. Both cables leave and come back, so the box sees carrier
 //! drop on both ports and the client on its own, as when a person moves them.
+//!
+//! While the switch is in (`lab switch`), the cable in the box's LAN port is the switch's uplink, not
+//! the client's: pulling it drops the switch's carrier on that port, and `lab isp` moves it.
 
 use std::{process::Command, thread, time::Duration};
 
 use serde_json::json;
 
-use super::{Lab, PORTS, namespace, qmp, say};
+use super::{Lab, PORTS, namespace, qmp, say, switch};
 
-/// How long the cables are out while `lab isp` moves them.
-const OUT: Duration = Duration::from_secs(1);
+/// How long the cables are out while `lab isp` or `lab switch` moves them.
+pub const OUT: Duration = Duration::from_secs(1);
 
 /// `lab cable <port> up|down`.
 pub fn cable(lab: &Lab, port: u8, up: bool) -> Result<(), String> {
@@ -27,8 +30,9 @@ pub fn cable(lab: &Lab, port: u8, up: bool) -> Result<(), String> {
         return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
     };
     box_link(lab, port, up)?;
-    if bridge_of(inside, namespace::CLIENT_CABLE)? == port {
-        client_link(lab, up)?;
+    let lan = lan_cable(inside);
+    if bridge_of(inside, lan)? == port {
+        far_link(lab, lan, up)?;
     }
     let pulled = lab.socket(&format!("cable{port}.pulled"));
     if up {
@@ -53,84 +57,102 @@ pub fn isp(lab: &Lab, port: u8) -> Result<(), String> {
     let other = PORTS.into_iter().find(|&p| p != port).expect("two ports");
     let pulled = pulled(lab);
     let plugged: Vec<u8> = PORTS.into_iter().filter(|p| !pulled.contains(p)).collect();
+    let lan = lan_cable(inside);
     for &p in &plugged {
         box_link(lab, p, false)?;
     }
-    client_link(lab, false)?;
+    far_link(lab, lan, false)?;
     in_namespace(inside, &["link", "set", namespace::ISP_CABLE, "master", &format!("port{port}")])?;
-    in_namespace(inside, &["link", "set", namespace::CLIENT_CABLE, "master", &format!("port{other}")])?;
+    in_namespace(inside, &["link", "set", lan, "master", &format!("port{other}")])?;
     thread::sleep(OUT);
     for &p in &plugged {
         box_link(lab, p, true)?;
     }
-    client_link(lab, Cables { pulled, client: other }.client_plugged())?;
-    say(&format!("the ISP is on port {port} and the client on port {other}"));
+    far_link(lab, lan, Cables { pulled, lan: other, far: lan }.lan_plugged())?;
+    let what = if lan == switch::UPLINK { "the switch" } else { "the client" };
+    say(&format!("the ISP is on port {port} and {what} on port {other}"));
     for p in PORTS.into_iter().filter(|p| !plugged.contains(p)) {
         say(&format!("port {p}'s cable is still pulled; `cargo xtask lab cable {p} up` plugs it in"));
     }
     Ok(())
 }
 
-/// The cables of a running lab: which of the box's ports have theirs pulled, and the port the
-/// client's cable is in.
+/// The cables of a running lab: which of the box's ports have theirs pulled, the cable in its LAN
+/// port (the client's, or the switch's uplink), and the port it is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cables {
     pulled: Vec<u8>,
-    client: u8,
+    lan: u8,
+    far: &'static str,
 }
 
 impl Cables {
-    /// Whether the client's cable is in: its carrier is up, and it can ask the box for an address.
-    fn client_plugged(&self) -> bool {
-        !self.pulled.contains(&self.client)
+    /// Whether the LAN port's cable is in: the far end's carrier is up, and the client (itself or
+    /// through the switch) can ask the box for an address.
+    fn lan_plugged(&self) -> bool {
+        !self.pulled.contains(&self.lan)
     }
 }
 
-/// `lab reset`, before it stops the box: notes the cables, and drops the client's carrier, as a
-/// device cabled into a box that powers off sees it drop.
+/// `lab reset`, before it stops the box: notes the cables, and drops the carrier of the device in
+/// its LAN port (the client, or the switch), as a device cabled into a box that powers off sees it
+/// drop.
 pub fn box_stopping(lab: &Lab) -> Result<Cables, String> {
     let Some(inside) = lab.inside() else {
         return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
     };
-    let cables = Cables { pulled: pulled(lab), client: bridge_of(inside, namespace::CLIENT_CABLE)? };
-    client_link(lab, false)?;
+    let far = lan_cable(inside);
+    let cables = Cables { pulled: pulled(lab), lan: bridge_of(inside, far)?, far };
+    far_link(lab, far, false)?;
     Ok(cables)
 }
 
 /// `lab reset`, once the box's QEMU runs again: pulls again the cables that were pulled, since a
 /// new QEMU starts with every one in, and gives the client its carrier back if its cable is in, so
-/// it asks the new box for an address rather than keep the old box's lease.
+/// it asks the new box for an address rather than keep the old box's lease. Behind the switch it
+/// keeps it, as a computer behind a switch does, until it renews.
 pub fn box_started(lab: &Lab, cables: &Cables) -> Result<(), String> {
     for &port in &cables.pulled {
         box_link(lab, port, false)?;
         say(&format!("port {port}'s cable is still pulled; `cargo xtask lab cable {port} up` plugs it in"));
     }
-    if cables.client_plugged() {
-        client_link(lab, true)?;
+    if cables.lan_plugged() {
+        far_link(lab, cables.far, true)?;
     }
     Ok(())
 }
 
+/// The cable in the box's LAN port, the one that isn't the ISP's: the switch's uplink while the
+/// switch is in, otherwise the client's.
+fn lan_cable(inside: u32) -> &'static str {
+    if bridge_of(inside, switch::UPLINK).is_ok() { switch::UPLINK } else { namespace::CLIENT_CABLE }
+}
+
+/// Plugs or pulls the far end of the LAN port's cable: the client's NIC, or the switch's uplink.
+fn far_link(lab: &Lab, cable: &str, up: bool) -> Result<(), String> {
+    if cable == switch::UPLINK { switch::port_link(lab, switch::UPLINK_PORT, up) } else { client_link(lab, up) }
+}
+
 /// The box's ports whose cables are pulled.
-fn pulled(lab: &Lab) -> Vec<u8> {
+pub fn pulled(lab: &Lab) -> Vec<u8> {
     PORTS.into_iter().filter(|p| lab.socket(&format!("cable{p}.pulled")).exists()).collect()
 }
 
 /// Plugs or pulls the cable of the box's NIC on `port` (`nic<port>`).
-fn box_link(lab: &Lab, port: u8, up: bool) -> Result<(), String> {
+pub fn box_link(lab: &Lab, port: u8, up: bool) -> Result<(), String> {
     qmp::execute_with(&lab.socket("box.qmp"), "set_link", json!({ "name": format!("nic{port}"), "up": up }))
         .map(|_| ())
         .map_err(|e| format!("the box isn't answering ({e})"))
 }
 
-fn client_link(lab: &Lab, up: bool) -> Result<(), String> {
+pub fn client_link(lab: &Lab, up: bool) -> Result<(), String> {
     qmp::execute_with(&lab.socket("client.qmp"), "set_link", json!({ "name": "nic", "up": up }))
         .map(|_| ())
         .map_err(|e| format!("the client isn't answering ({e})"))
 }
 
 /// The box port whose bridge `link` is plugged into.
-fn bridge_of(inside: u32, link: &str) -> Result<u8, String> {
+pub fn bridge_of(inside: u32, link: &str) -> Result<u8, String> {
     let out = in_namespace(inside, &["-o", "link", "show", "dev", link])?;
     port_of(&out).ok_or_else(|| format!("{link} is on no port: {}", out.trim()))
 }
@@ -147,7 +169,7 @@ fn port_of(ip_link: &str) -> Option<u8> {
 
 /// Runs `ip` with `args` in the lab's network namespace, as its root, and gives what it printed.
 /// `inside` is a process in there: the namespace belongs to this user, so entering it needs no root.
-fn in_namespace(inside: u32, args: &[&str]) -> Result<String, String> {
+pub fn in_namespace(inside: u32, args: &[&str]) -> Result<String, String> {
     let line = format!("ip {}", args.join(" "));
     let out = Command::new("nsenter")
         .arg(format!("--target={inside}"))
@@ -166,11 +188,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_client_is_plugged_in_unless_its_port_is_pulled() {
-        assert!(Cables { pulled: vec![], client: 2 }.client_plugged());
-        assert!(Cables { pulled: vec![1], client: 2 }.client_plugged());
-        assert!(!Cables { pulled: vec![2], client: 2 }.client_plugged());
-        assert!(!Cables { pulled: vec![1, 2], client: 1 }.client_plugged());
+    fn the_lan_cable_is_plugged_in_unless_its_port_is_pulled() {
+        let cables = |pulled: Vec<u8>, lan| Cables { pulled, lan, far: namespace::CLIENT_CABLE };
+        assert!(cables(vec![], 2).lan_plugged());
+        assert!(cables(vec![1], 2).lan_plugged());
+        assert!(!cables(vec![2], 2).lan_plugged());
+        assert!(!cables(vec![1, 2], 1).lan_plugged());
     }
 
     #[test]
