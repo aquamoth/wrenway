@@ -4078,6 +4078,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "wrenway-core",
  "wrenway-hal",
 ]
 
@@ -4154,6 +4155,7 @@ version = "0.1.0"
 dependencies = [
  "rcgen",
  "rustls",
+ "serde_json",
  "tokio",
  "tokio-rustls",
  "wrenway-snmp",

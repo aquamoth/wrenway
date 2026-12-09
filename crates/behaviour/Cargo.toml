@@ -17,4 +17,5 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
+wrenway-core.workspace = true
 jiff.workspace = true

@@ -53,6 +53,24 @@ impl Web {
         Web { ports, answer, scheme: None, pinned: Arc::default(), cookies: Vec::new() }
     }
 
+    /// A client that reaches the web UI over HTTPS alone, and never over plain HTTP: for a model
+    /// that always serves HTTPS, so that a failed handshake fails rather than sends in the clear.
+    pub fn https_only(ports: WebPorts, answer: Duration) -> Web {
+        Web { scheme: Some(Scheme::Https), ..Web::new(ports, answer) }
+    }
+
+    /// Another client of the same web UI, for a session of its own: the same certificate pinned,
+    /// reached the same way, none of the cookies.
+    pub fn alongside(&self) -> Web {
+        Web {
+            ports: self.ports,
+            answer: self.answer,
+            scheme: self.scheme,
+            pinned: self.pinned.clone(),
+            cookies: Vec::new(),
+        }
+    }
+
     /// Whether it reaches the web UI over HTTPS, once it has reached it.
     pub fn over_https(&self) -> Option<bool> {
         self.scheme.map(|s| s == Scheme::Https)

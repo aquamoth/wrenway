@@ -1,0 +1,9 @@
+# The lab's OpenWrt switch (#209): OpenWrt's x86-64 root filesystem made into its switch build.
+# OpenWrt publishes no container of its switch build (the realtek target, MIPS), so the PC image's
+# router packages the switch build's image doesn't have go: no DHCP server (dnsmasq), no router
+# advertisements or DHCPv6 server (odhcpd), no PPP. What else differs is disks and booting. The
+# bridge's name, `switch`, and its ports come from the board.json the testbed writes at its start.
+# The base is pinned by its digest, so a rebuild of the tag upstream changes nothing here.
+FROM docker.io/openwrt/rootfs:x86-64-25.12.6@sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af
+RUN apk del --no-network dnsmasq odhcpd-ipv6only ppp-mod-pppoe ppp kmod-pppoe kmod-pppox kmod-ppp kmod-slhc \
+ && rm -f /etc/config/dhcp

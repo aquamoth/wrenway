@@ -51,7 +51,7 @@ impl Gs1900 {
 
     /// Serves its web UI over HTTPS on `listener`, with its own self-signed certificate.
     pub async fn serve_https(self, listener: TcpListener) {
-        let acceptor = tokio_rustls::TlsAcceptor::from(self_signed());
+        let acceptor = tokio_rustls::TlsAcceptor::from(self_signed("My Name"));
         loop {
             let Ok((stream, peer)) = listener.accept().await else { continue };
             let (me, acceptor) = (self.clone(), acceptor.clone());
@@ -457,11 +457,12 @@ fn decoded(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Its certificate, self-signed at its first start, as the bench unit's: "CN = My Name".
-fn self_signed() -> Arc<rustls::ServerConfig> {
+/// A certificate self-signed at its first start, for `common_name`: the GS1900 bench unit's is "My
+/// Name", OpenWrt's "OpenWrt".
+pub(crate) fn self_signed(common_name: &str) -> Arc<rustls::ServerConfig> {
     let key = rcgen::KeyPair::generate().expect("a key");
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("parameters");
-    params.distinguished_name.push(rcgen::DnType::CommonName, "My Name");
+    params.distinguished_name.push(rcgen::DnType::CommonName, common_name);
     let certificate = params.self_signed(&key).expect("a certificate");
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
