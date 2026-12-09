@@ -1,0 +1,322 @@
+//! `cargo xtask`: the project's own task runner, in Rust so that it runs wherever cargo does.
+//!
+//! `cargo xtask test [--full] [SUITE ...]` runs the test suites: the quick ones (lint, rust, web)
+//! when none is named, every one with `--full`, which a branch passes before it is merged into
+//! `development`, or the ones named. The quick ones run first, one after another, in that order;
+//! then, only when they all passed, the heavy ones (behaviour, on Linux only, and e2e) at the same
+//! time. Each suite's output goes to the terminal (each line under the suite's name while two run at
+//! once) and to `test-results/<suite>.log`, and `test-results/summary.json` says which passed. It
+//! exits 0 only when every suite passed.
+//!
+//! `cargo xtask image [--debug]` builds the alpha's image (see `image.rs`).
+//!
+//! `cargo xtask lab up [--debug]`, `lab desktop`, `lab screen`, `lab down`, `lab cable <port>
+//! up|down`, `lab isp <port>` and `lab reset [--debug]` run the hands-on lab (see `lab.rs`).
+
+mod image;
+#[cfg(unix)]
+mod lab;
+mod layout;
+
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::{Command, ExitCode, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Suite {
+    name: &'static str,
+    about: &'static str,
+    commands: &'static [&'static [&'static str]],
+    /// Whether it runs on this platform. One that doesn't is neither run nor named here.
+    here: bool,
+    /// Whether the quick run (`cargo xtask test` with no suite named) leaves it out: it takes
+    /// minutes, so it runs with `--full`, before a branch is merged, or when named. The heavy ones
+    /// run after the quick ones, at the same time.
+    heavy: bool,
+}
+
+const PNPM: &str = if cfg!(windows) { "pnpm.cmd" } else { "pnpm" };
+
+/// The inotify instances the e2e tests hold at most while they run, which the behaviour suite leaves
+/// them when the two run at once: two for each browser of theirs, 15 to 17 measured on 8 workers
+/// (`workers` in `web/playwright.config.ts`; see `docs/design/testing.md`).
+const E2E_INOTIFY: &str = "18";
+
+const SUITES: &[Suite] = &[
+    Suite {
+        name: "lint",
+        about: "rustfmt and clippy, warnings as errors (the core may not read the OS clock)",
+        commands: &[
+            &["cargo", "fmt", "--all", "--", "--check"],
+            &["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+        ],
+        here: true,
+        heavy: false,
+    },
+    Suite {
+        name: "rust",
+        about: "every Rust test but the behaviour suite: unit tests with the mock HAL, store tests, API tests",
+        commands: &[&["cargo", "test", "--workspace", "--exclude", "wrenway-behaviour"]],
+        here: true,
+        heavy: false,
+    },
+    Suite {
+        name: "web",
+        about: "the web UI: generated types up to date, type check, lint, unit tests, production build",
+        commands: &[
+            &[PNPM, "--dir", "web", "install", "--frozen-lockfile", "--prefer-offline"],
+            &[PNPM, "--dir", "web", "check:api"],
+            &[PNPM, "--dir", "web", "typecheck"],
+            &[PNPM, "--dir", "web", "lint"],
+            &[PNPM, "--dir", "web", "test"],
+            &[PNPM, "--dir", "web", "build"],
+        ],
+        here: true,
+        heavy: false,
+    },
+    Suite {
+        name: "behaviour",
+        about: "the Debian HAL in rootless podman containers, played by the core over its socket",
+        commands: &[&["cargo", "test", "-p", "wrenway-behaviour"]],
+        here: cfg!(target_os = "linux"),
+        heavy: true,
+    },
+    Suite {
+        name: "e2e",
+        about: "Playwright at phone width against the real core on the hardware simulator",
+        commands: &[&[PNPM, "--dir", "web", "test:e2e"]],
+        here: true,
+        heavy: true,
+    },
+];
+
+/// The suites that run on this platform, in their order.
+fn here() -> impl Iterator<Item = &'static Suite> {
+    SUITES.iter().filter(|s| s.here)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("test") => test(&args[1..]),
+        Some("image") => image::run(&args[1..]),
+        #[cfg(unix)]
+        Some("lab") => lab::run(&args[1..]),
+        _ => {
+            eprintln!(
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop | screen | down | cable 1|2 up|down | isp 1|2 | reset [--debug]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+            );
+            for s in here() {
+                let heavy = if s.heavy { " (--full)" } else { "" };
+                eprintln!("  {:<9} {}{heavy}", s.name, s.about);
+            }
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn test(args: &[String]) -> ExitCode {
+    let full = args.iter().any(|a| a == "--full");
+    let names: Vec<&String> = args.iter().filter(|a| *a != "--full").collect();
+    if full && !names.is_empty() {
+        eprintln!("xtask: --full runs every suite; name suites, or give --full, not both");
+        return ExitCode::from(2);
+    }
+    let unknown: Vec<&&String> = names.iter().filter(|n| !here().any(|s| s.name == n.as_str())).collect();
+    if !unknown.is_empty() {
+        let suites: Vec<&str> = here().map(|s| s.name).collect();
+        eprintln!("xtask: no such suite: {unknown:?}; the suites are {}", suites.join(", "));
+        return ExitCode::from(2);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
+    let results = root.join("test-results");
+    std::fs::create_dir_all(&results).expect("test-results/ can be made");
+
+    let (quick, heavy): (Vec<&Suite>, Vec<&Suite>) = here()
+        .filter(|s| match names.is_empty() {
+            true => full || !s.heavy,
+            false => names.iter().any(|n| *n == s.name),
+        })
+        .partition(|s| !s.heavy);
+    let mut outcomes: Vec<Outcome> = quick.iter().map(|suite| run_suite(&root, suite, &[], false)).collect();
+    if outcomes.iter().all(|o| o.passed) {
+        outcomes.extend(run_heavy(&root, &heavy));
+    } else {
+        for suite in heavy {
+            println!("xtask: {} not run: a quick suite failed", suite.name);
+            // Not last time's log, which would tell another run's story.
+            let _ = std::fs::remove_file(results.join(format!("{}.log", suite.name)));
+            outcomes.push(Outcome { suite: suite.name, passed: false, failed_command: None, seconds: None });
+        }
+    }
+    let all_passed = outcomes.iter().all(|o| o.passed);
+    let suites: Vec<_> = outcomes
+        .iter()
+        .map(|o| match o.seconds {
+            Some(seconds) => serde_json::json!({
+                "suite": o.suite,
+                "passed": o.passed,
+                "failed_command": o.failed_command,
+                "seconds": seconds,
+                "log": format!("test-results/{}.log", o.suite),
+            }),
+            None => serde_json::json!({ "suite": o.suite, "passed": false, "skipped": true }),
+        })
+        .collect();
+    let summary = serde_json::json!({ "passed": all_passed, "suites": suites });
+    let text = serde_json::to_string_pretty(&summary).expect("JSON") + "\n";
+    std::fs::write(results.join("summary.json"), &text).expect("test-results/summary.json can be written");
+    println!("xtask: results in test-results/ (summary.json, <suite>.log, behaviour/, e2e/)");
+    if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Runs the heavy suites at once, each with its own log, their lines on the terminal under their
+/// names. The e2e tests' browsers take inotify instances from the user's limit, which the behaviour
+/// suite shares out among its containers: with both, the behaviour suite leaves them
+/// `E2E_INOTIFY` while the marker `e2e.running` is there, which goes once the e2e tests are done;
+/// and the e2e tests start once it has counted the instances in use (it makes `behaviour.counted`),
+/// so it doesn't count theirs as well as leave them.
+fn run_heavy(root: &Path, heavy: &[&Suite]) -> Vec<Outcome> {
+    let results = root.join("test-results");
+    let running = results.join("e2e.running");
+    let counted = results.join("behaviour.counted");
+    let _ = std::fs::remove_file(&counted);
+    let together = heavy.len() > 1;
+    let both = heavy.iter().any(|s| s.name == "e2e") && heavy.iter().any(|s| s.name == "behaviour");
+    if both {
+        File::create(&running).expect("test-results/e2e.running can be made");
+    }
+    let (running_path, counted_path) = (running.to_string_lossy(), counted.to_string_lossy());
+    let behaviour_env = [
+        ("WRENWAY_BEHAVIOUR_INOTIFY_RESERVE", E2E_INOTIFY),
+        ("WRENWAY_BEHAVIOUR_RESERVE_WHILE", &running_path),
+        ("WRENWAY_BEHAVIOUR_COUNTED", &counted_path),
+    ];
+    let behaviour_done = AtomicBool::new(false);
+    let outcomes = thread::scope(|scope| {
+        let runs: Vec<_> = heavy
+            .iter()
+            .map(|suite| {
+                let (running, counted, behaviour_done, behaviour_env) =
+                    (&running, &counted, &behaviour_done, &behaviour_env);
+                scope.spawn(move || match (suite.name, both) {
+                    ("behaviour", true) => {
+                        let outcome = run_suite(root, suite, behaviour_env, together);
+                        behaviour_done.store(true, Ordering::Relaxed);
+                        outcome
+                    }
+                    ("e2e", true) => {
+                        // Until the behaviour suite has counted, or ended without.
+                        while !counted.exists() && !behaviour_done.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        let outcome = run_suite(root, suite, &[], together);
+                        let _ = std::fs::remove_file(running);
+                        outcome
+                    }
+                    _ => run_suite(root, suite, &[], together),
+                })
+            })
+            .collect();
+        runs.into_iter().map(|run| run.join().expect("a suite's thread ran")).collect()
+    });
+    let _ = std::fs::remove_file(&running);
+    let _ = std::fs::remove_file(&counted);
+    outcomes
+}
+
+/// How a suite went.
+struct Outcome {
+    suite: &'static str,
+    passed: bool,
+    /// The first command that failed.
+    failed_command: Option<String>,
+    /// How long it took, to a tenth; none when it wasn't run.
+    seconds: Option<f64>,
+}
+
+/// Runs a suite's commands, every one even after a failure, with `env` added to theirs. With
+/// `named`, its lines on the terminal start with its name, as when other suites run at once.
+fn run_suite(root: &Path, suite: &Suite, env: &[(&str, &str)], named: bool) -> Outcome {
+    let started = Instant::now();
+    let log_path = root.join("test-results").join(format!("{}.log", suite.name));
+    let log = Arc::new(Mutex::new(File::create(&log_path).expect("the log can be created")));
+    let prefix = if named { format!("{} | ", suite.name) } else { String::new() };
+    let mut failed_command = None;
+    for command in suite.commands {
+        let line = command.join(" ");
+        println!("xtask: {}: {line}", suite.name);
+        writeln!(log.lock().unwrap(), "$ {line}").unwrap();
+        let ok = tee(root, command, env, &log, &prefix);
+        if !ok && failed_command.is_none() {
+            failed_command = Some(line);
+        }
+    }
+    let passed = failed_command.is_none();
+    let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    println!("xtask: {} {} ({seconds} s)", suite.name, if passed { "passed" } else { "FAILED" });
+    Outcome { suite: suite.name, passed, failed_command, seconds: Some(seconds) }
+}
+
+/// Runs one command in `root`, with `env` added to its environment, copying its output to the terminal
+/// (each line after `prefix`) and to the log as it comes.
+fn tee(root: &Path, command: &[&str], env: &[(&str, &str)], log: &Arc<Mutex<File>>, prefix: &str) -> bool {
+    let child = Command::new(command[0])
+        .args(&command[1..])
+        .current_dir(root)
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => {
+            let message = format!("xtask: can't run {}: {e}", command[0]);
+            eprintln!("{message}");
+            writeln!(log.lock().unwrap(), "{message}").unwrap();
+            return false;
+        }
+    };
+    let out = copy(child.stdout.take().unwrap(), log.clone(), prefix.to_string(), false);
+    let err = copy(child.stderr.take().unwrap(), log.clone(), prefix.to_string(), true);
+    let status = child.wait().expect("the command ran");
+    out.join().unwrap();
+    err.join().unwrap();
+    writeln!(log.lock().unwrap(), "# exit code {}", status.code().map_or("none".into(), |c| c.to_string())).unwrap();
+    status.success()
+}
+
+/// Copies `from` to the terminal and the log, line by line, until it ends. A line that isn't UTF-8, such
+/// as a Windows tool's message in the console's code page, is copied as best it reads: the pipe is read
+/// to its end whatever comes, or the command would block on a full pipe.
+fn copy(
+    from: impl Read + Send + 'static,
+    log: Arc<Mutex<File>>,
+    prefix: String,
+    to_stderr: bool,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut from = BufReader::new(from);
+        let mut bytes = Vec::new();
+        while from.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+            let text = String::from_utf8_lossy(&bytes);
+            let line = text.trim_end_matches(['\n', '\r']);
+            if to_stderr {
+                eprintln!("{prefix}{line}");
+            } else {
+                println!("{prefix}{line}");
+            }
+            let _ = writeln!(log.lock().unwrap(), "{line}");
+            bytes.clear();
+        }
+    })
+}

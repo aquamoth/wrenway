@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270">
+  <!-- The boot screen's background: a purple radial gradient, lightest 30% from the top. Small,
+       since the theme stretches it over the whole screen and a gradient loses nothing by that. The
+       ellipse is 120% of the width by 90% of the height, as CSS's
+       radial-gradient(120% 90% at 50% 30%, ...) has it. render-boot-screen renders it. -->
+  <defs>
+    <radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+                    gradientTransform="translate(240 81) scale(576 243)">
+      <stop offset="0" stop-color="#7e22ce"/>
+      <stop offset="0.45" stop-color="#581c87"/>
+      <stop offset="1" stop-color="#2e1065"/>
+    </radialGradient>
+  </defs>
+  <rect width="480" height="270" fill="url(#g)"/>
+</svg>

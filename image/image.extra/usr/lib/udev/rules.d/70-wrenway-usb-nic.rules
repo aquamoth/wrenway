@@ -1,0 +1,3 @@
+# The USB NIC (port 2, an RTL8153 or RTL8156 adapter on r8152) never autosuspends. The kernel
+# starts it at "on" already; this keeps it there should a later package change that.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="8153|8156", ATTR{power/control}="on"

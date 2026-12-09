@@ -1,0 +1,711 @@
+//! A running core for API tests.
+//!
+//! A [`TestCore`] is a core with the mock HAL, and a [`Client`] that calls it as one browser
+//! would. On a fresh appliance (`TestCore::start`) there is no admin password yet, so the API needs
+//! no session. `TestCore::signed_in` saves the password first, so its client holds the session
+//! that saving it gave, as the browser that saved it does. `core.anonymous()` is another browser,
+//! with no session.
+//!
+//! Every browser calls from `127.0.0.1`, which no device has, so the core can't tell which device it
+//! is using. `core.device_browser(…)` is a device that got a lease at another address of the
+//! computer's loopback, and a browser on it: its requests come from that address, so the core tells
+//! that it is that device, by the source address, as on a real appliance.
+//!
+//! It reads over SNMP on a port of its own; `core.answering(…)` puts something at an address of the
+//! computer's loopback (`127.0.5.x`) that answers as a switch, an access point or a printer does,
+//! and `core.heard_answering()` has the HAL hear each online there, so the core asks it what it is.
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+
+use futures_util::{SinkExt, StreamExt};
+use reqwest::{Method, header::COOKIE};
+use serde_json::{Value, json};
+use tokio::net::{TcpSocket, TcpStream};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+use wrenway_core::{
+    api,
+    engine::{Engine, READ_EVERY},
+    factory_reset::Files,
+    hal_link, snapshot,
+    snmp::SnmpReader,
+    store::SqliteStore,
+    web::certificate::Certificate,
+};
+use wrenway_hal::{Lease, Observation, Presence, Time, Upstream, UpstreamLease, mock::MockHal};
+use wrenway_snmp::Agent;
+pub use wrenway_snmp::{Kind, Neighbour, Port};
+
+/// The Infrastructure network's VLAN, as the appliance picks it while no group has it.
+pub const INFRASTRUCTURE_VLAN: u16 = 99;
+
+/// The password the signed-in helpers save.
+pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
+
+/// The session cookie's name, as the core sets it.
+pub const SESSION_COOKIE: &str = "__Host-wrenway-session";
+
+pub struct TestCore {
+    pub mock: Arc<MockHal>,
+    /// This core's own browser. `core.get(…)` and the like call the API through it.
+    pub client: Client,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// What answers SNMP for it (`answering`), until it stops or `stop_answering`.
+    agents: Vec<tokio::task::JoinHandle<()>>,
+    /// The agent answering at each address, which the owner sets up by hand (`set_up_by_hand`).
+    served: Vec<(String, Agent)>,
+    /// What each of them is: its address, kind, hardware address and name.
+    answering: Vec<(String, Kind, String, String)>,
+    /// The port it reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs, so that
+    /// tests running at once, each answering on `127.0.5.x`, never meet.
+    snmp_port: std::net::UdpSocket,
+    engine: Arc<Engine>,
+}
+
+impl TestCore {
+    /// A fresh appliance: a core connected to a fresh mock HAL, with an in-memory store, serving
+    /// on a free port.
+    pub async fn start() -> Self {
+        Self::with_store(SqliteStore::open_in_memory().unwrap(), None, wrenway_hal::mock::MOCK_BOX, false).await
+    }
+
+    /// A fresh appliance that runs live, from the install stick: its mock HAL says so.
+    pub async fn running_live() -> Self {
+        Self::with_store(SqliteStore::open_in_memory().unwrap(), None, wrenway_hal::mock::MOCK_BOX, true).await
+    }
+
+    /// A core whose store is the file at `db`, with its certificate next to it, as the program keeps
+    /// them, and whose factory reset and restore begin there. Start another on the same file to restart
+    /// it: it puts a restored configuration in place first, as the program does.
+    pub async fn start_on(db: &Path) -> Self {
+        Self::start_on_box(db, wrenway_hal::mock::MOCK_BOX).await
+    }
+
+    /// [`TestCore::start_on`], on the box whose HAL names it `box_id`: another box than every other
+    /// test core's.
+    pub async fn start_on_box(db: &Path, box_id: &str) -> Self {
+        Self::on_file(db, box_id, false).await
+    }
+
+    /// [`TestCore::start_on`], on a box that runs live, from the install stick, so it may be installed:
+    /// the snapshot it carries is written next to `db`.
+    pub async fn running_live_on(db: &Path) -> Self {
+        Self::on_file(db, wrenway_hal::mock::MOCK_BOX, true).await
+    }
+
+    async fn on_file(db: &Path, box_id: &str, live: bool) -> Self {
+        let files = Files::beside(db);
+        snapshot::put_in_place(&files).unwrap();
+        Certificate::load_or_create(db.parent().unwrap()).unwrap();
+        Self::with_store(SqliteStore::open(db).unwrap(), Some(files), box_id, live).await
+    }
+
+    /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
+    /// by the session that saving it gave.
+    pub async fn signed_in() -> Self {
+        let mut core = Self::start().await;
+        let (status, _) = core.client.save_password(PASSWORD).await;
+        assert_eq!(status, 201, "saving the password");
+        core
+    }
+
+    /// A fresh appliance that is activated: its admin password is saved, its client signed in by
+    /// that, and Activate has run, so first boot is over and history has revision 1. This is how a
+    /// test starts from an appliance in daily use.
+    pub async fn activated() -> Self {
+        let core = Self::signed_in().await;
+        let (status, revision) = core.post("/api/v1/setup/activate", json!({})).await;
+        assert_eq!(status, 201, "activating: {revision}");
+        core
+    }
+
+    async fn with_store(store: SqliteStore, files: Option<Files>, box_id: &str, live: bool) -> Self {
+        let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let snmp = SnmpReader::snmp(snmp_port.local_addr().unwrap().port());
+        let engine = Engine::with_snmp(store, snmp);
+        if let Some(files) = files {
+            engine.erases(files);
+        }
+        let mock = MockHal::new();
+        mock.set_box_id(box_id);
+        mock.set_live(live);
+        let link = tokio::spawn({
+            let (engine, mock) = (engine.clone(), mock.clone());
+            async move {
+                let refused = hal_link::run(engine, mock, Duration::from_millis(10)).await;
+                panic!("the mock HAL was refused: {refused}");
+            }
+        });
+        // It reads its switches and access points as the program does.
+        let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = api::router(engine.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+        });
+        // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = Client { base, http: reqwest::Client::new(), session: None, from: None };
+        let core = TestCore {
+            mock,
+            client,
+            tasks: vec![link, reading, server],
+            agents: vec![],
+            served: vec![],
+            answering: vec![],
+            snmp_port,
+            engine,
+        };
+        eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
+        core
+    }
+
+    /// Whether the core stops to start again within a few seconds, as after a restore: the program then
+    /// exits with 4, and its unit starts it again. A test core goes on serving.
+    pub async fn starts_again(&self) -> bool {
+        tokio::time::timeout(Duration::from_secs(5), self.engine.restore_asked()).await.is_ok()
+    }
+
+    /// Another browser, with no session.
+    pub fn anonymous(&self) -> Client {
+        Client { session: None, ..self.client.clone() }
+    }
+
+    /// A device that got a lease at `ip_address`, an address of the computer's loopback other than
+    /// `127.0.0.1` (such as `127.0.2.1`), and a browser on it, with this core's client's session:
+    /// its requests come from that address. Gives the device as the API lists it, and the browser.
+    pub async fn device_browser(&self, mac: &str, hostname: &str, ip_address: &str) -> (Value, Client) {
+        let device = self.report_lease_at(mac, hostname, ip_address).await;
+        (device, self.client.from(ip_address.parse().unwrap()))
+    }
+
+    pub async fn get(&self, path: &str) -> (u16, Value) {
+        self.client.get(path).await
+    }
+
+    pub async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
+        self.client.patch(path, body).await
+    }
+
+    pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.client.post(path, body).await
+    }
+
+    pub async fn delete(&self, path: &str) -> (u16, Value) {
+        self.client.delete(path).await
+    }
+
+    pub async fn live(&self) -> Live {
+        self.client.live().await
+    }
+
+    /// The HAL reports a lease for `mac`, and the core has handled it once the device is listed.
+    pub async fn report_lease(&self, mac: &str, hostname: &str) -> Value {
+        self.report_lease_at(mac, hostname, "192.0.2.10").await
+    }
+
+    /// The HAL reports a lease for `mac` at `ip_address`, as `report_lease` does.
+    pub async fn report_lease_at(&self, mac: &str, hostname: &str, ip_address: &str) -> Value {
+        self.mock.report(Observation::lease(Lease {
+            hardware_address: mac.into(),
+            ip_address: ip_address.into(),
+            hostname: Some(hostname.into()),
+            granted: None,
+            asked_again: false,
+        }));
+        for _ in 0..500 {
+            let (_, list) = self.get("/api/v1/devices").await;
+            let found = list["items"].as_array().unwrap().iter().find(|d| d["status"]["hardware_addresses"][0] == mac);
+            if let Some(device) = found {
+                return device.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the core never listed {mac}");
+    }
+
+    /// The HAL reports that `port` sees an upstream that gave the appliance a lease, with the
+    /// internet coming through it or not. Both date from one moment by the HAL's clock.
+    pub fn report_upstream(&self, port: u32, internet: bool) {
+        let now = Time("2030-01-01T00:00:00Z".parse().unwrap());
+        let lease = UpstreamLease {
+            address: format!("198.51.100.{}", 100 + port),
+            gateway: Some("198.51.100.1".into()),
+            obtained: now,
+            internet,
+            reached_internet: internet.then_some(now),
+        };
+        self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease), listened: true }));
+    }
+
+    /// The HAL has listened on every port of the box long enough, and nothing hands out addresses there.
+    pub fn report_quiet_ports(&self) {
+        for port in 1..=4 {
+            self.mock.report(Observation::upstream(Upstream { port, lease: None, listened: true }));
+        }
+    }
+
+    /// Something at `ip_address` (`127.0.5.x`) that answers SNMP as a `kind` of `model`, named
+    /// `name`, with the hardware address `mac`, does, until the core stops.
+    pub async fn answering(&mut self, ip_address: &str, kind: Kind, mac: &str, name: &str, model: &str) {
+        self.answering.push((ip_address.into(), kind, mac.into(), name.into()));
+        let agent = Agent::answering_as(kind, bytes(mac), name, model);
+        let port = self.snmp_port.local_addr().unwrap().port();
+        let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
+        self.served.push((ip_address.into(), agent.clone()));
+        self.agents.push(tokio::spawn(agent.serve(socket)));
+    }
+
+    /// Something at `ip_address` that answers as `answering` does, and tells of its `ports` too: what
+    /// each runs at, the hardware addresses it learned there and its LLDP neighbour, as the hardware
+    /// simulator's switches and access points do.
+    /// Gives the agent: [`Agent::replace`] changes what it tells from then on, as a switch's tables
+    /// change while it runs.
+    pub async fn answering_wired(
+        &mut self,
+        ip_address: &str,
+        kind: Kind,
+        mac: &str,
+        (name, model): (&str, &str),
+        ports: &[Port],
+    ) -> Agent {
+        self.answering.push((ip_address.into(), kind, mac.into(), name.into()));
+        let agent = Agent::wired(kind, bytes(mac), name, model, ports);
+        let port = self.snmp_port.local_addr().unwrap().port();
+        let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
+        self.served.push((ip_address.into(), agent.clone()));
+        self.agents.push(tokio::spawn(agent.clone().serve(socket)));
+        agent
+    }
+
+    /// A GS1900-10HP at `ip_address`, as it comes from the factory (`wrenway-fakes`), telling of
+    /// `ports` as its wiring: its SNMP agent on the core's port, its web UI over HTTP and HTTPS on
+    /// ports of its own, which the core's adoption driver is told of. Its management moving to a VLAN
+    /// is heard by the HAL there, at the same address. Gives the switch.
+    pub async fn gs1900(&mut self, ip_address: &str, mac: &str, ports: &[Port]) -> wrenway_fakes::gs1900::Gs1900 {
+        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_fakes::gs1900::{Gs1900, TESTED_FIRMWARE};
+        self.answering.push((ip_address.into(), Kind::Switch, mac.into(), "GS1900".into()));
+        let at: IpAddr = ip_address.parse().unwrap();
+        let switch = Gs1900::factory(bytes(mac), "GS1900-10HP", TESTED_FIRMWARE, 10, Duration::from_millis(20));
+        switch.wire(bytes(mac), "GS1900-10HP", ports);
+        let port = self.snmp_port.local_addr().unwrap().port();
+        let socket = tokio::net::UdpSocket::bind((at, port)).await.unwrap();
+        self.served.push((ip_address.into(), switch.agent()));
+        self.agents.push(tokio::spawn(switch.agent().serve(socket)));
+        let (http, https) = (
+            tokio::net::TcpListener::bind((at, 0)).await.unwrap(),
+            tokio::net::TcpListener::bind((at, 0)).await.unwrap(),
+        );
+        let web = WebPorts { http: http.local_addr().unwrap().port(), https: https.local_addr().unwrap().port() };
+        self.agents.push(tokio::spawn(switch.clone().serve_http(http)));
+        self.agents.push(tokio::spawn(switch.clone().serve_https(https)));
+        let (mock, mac, ip_address) = (self.mock.clone(), mac.to_string(), ip_address.to_string());
+        switch.on_management(move |vlan| {
+            let at = Presence::online(mac.as_str(), Some(ip_address.clone())).on_vlan(Some(vlan));
+            mock.report(Observation::presence(at));
+        });
+        let timing = Timing {
+            read_back: Duration::from_secs(3),
+            poll: Duration::from_millis(25),
+            answer: Duration::from_millis(500),
+        };
+        self.engine.adopts_with(Arc::new(Real { snmp_port: port, web, timing }));
+        switch
+    }
+
+    /// Everything `answering` put on the network stops answering, as a switch does that was unplugged
+    /// or had SNMP turned off.
+    pub fn stop_answering(&mut self) {
+        for agent in self.agents.drain(..) {
+            agent.abort();
+        }
+        self.answering.clear();
+        self.served.clear();
+    }
+
+    /// What answers at `ip_address`, trusted, is set up by hand as its steps say: from now on it
+    /// answers the SNMP community `community` alone, read-only, no longer `public`; and its management
+    /// is on the Infrastructure network's VLAN, 99, as its last step says (#199), which the HAL hears,
+    /// once the core has heard so.
+    pub async fn set_up_by_hand(&self, ip_address: &str, community: &str) {
+        self.set_community(ip_address, community);
+        self.on_the_infrastructure_vlan(ip_address).await;
+    }
+
+    /// What answers at `ip_address` has its SNMP step done alone: from now on it answers the
+    /// community `community` alone, read-only, no longer `public`.
+    pub fn set_community(&self, ip_address: &str, community: &str) {
+        for (_, agent) in self.served.iter().filter(|(at, _)| at == ip_address) {
+            agent.communities([(community, wrenway_snmp::Access::ReadOnly)]);
+        }
+    }
+
+    /// What answers at `ip_address`, trusted, has its management moved onto the Infrastructure
+    /// network's VLAN, 99, as its last step says (#199): the HAL hears it answer there, and this
+    /// answers once the core no longer holds it on the LAN untagged.
+    pub async fn on_the_infrastructure_vlan(&self, ip_address: &str) {
+        for (_, _, mac, _) in self.answering.iter().filter(|(at, ..)| at == ip_address) {
+            let at = Presence::online(mac.as_str(), Some(ip_address.into())).on_vlan(Some(INFRASTRUCTURE_VLAN));
+            self.mock.report(Observation::presence(at));
+        }
+        let (_, items) = self.get("/api/v1/infrastructure").await;
+        let item = items["items"].as_array().unwrap().iter().find(|i| i["status"]["ip_address"] == ip_address);
+        if let Some(id) = item.and_then(|i| i["id"].as_str()) {
+            let untagged = format!("management_vlan:{id}");
+            self.get_until("/api/v1/anomalies", |list| {
+                list["items"].as_array().unwrap().iter().all(|a| a["id"] != untagged.as_str())
+            })
+            .await;
+        }
+    }
+
+    /// The HAL hears everything `answering` put on the network online, each at its address, and the
+    /// core asks each what it is: this answers once each switch and access point is listed among the
+    /// infrastructure, and each printer among the devices, named as it names itself.
+    pub async fn heard_answering(&self) {
+        for (ip_address, _, mac, _) in &self.answering {
+            self.mock.report(Observation::presence(Presence::online(mac.as_str(), Some(ip_address.clone()))));
+        }
+        for (_, kind, mac, name) in &self.answering {
+            match kind {
+                Kind::Printer => {
+                    self.get_until("/api/v1/devices", |list| {
+                        list["items"].as_array().unwrap().iter().any(|d| {
+                            d["spec"]["name"] == name.as_str() && d["status"]["hardware_addresses"][0] == mac.as_str()
+                        })
+                    })
+                    .await;
+                }
+                _ => {
+                    self.get_until("/api/v1/infrastructure", |list| {
+                        list["items"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|i| i["status"]["hardware_address"] == mac.as_str())
+                    })
+                    .await;
+                }
+            }
+        }
+    }
+
+    /// `GET path`, again and again until its answer passes `check`, and that answer.
+    pub async fn get_until(&self, path: &str, check: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..500 {
+            let (_, answer) = self.get(path).await;
+            if check(&answer) {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("{path} never answered as expected");
+    }
+}
+
+impl Drop for TestCore {
+    fn drop(&mut self) {
+        for task in self.tasks.iter().chain(&self.agents) {
+            task.abort();
+        }
+    }
+}
+
+/// One browser: it keeps the session cookie the core gives it, and sends the anti-forgery header
+/// with every write, as the web UI does.
+#[derive(Clone)]
+pub struct Client {
+    base: String,
+    http: reqwest::Client,
+    /// The session cookie's value, once the core has given one.
+    pub session: Option<String>,
+    /// The address its requests come from, when it isn't `127.0.0.1`.
+    from: Option<IpAddr>,
+}
+
+impl Client {
+    /// The same browser, with its session, calling from `address`: a loopback address of this
+    /// computer, which a socket can be bound to.
+    pub fn from(&self, address: IpAddr) -> Client {
+        let http = reqwest::Client::builder().local_address(address).build().unwrap();
+        Client { http, from: Some(address), ..self.clone() }
+    }
+
+    pub async fn get(&self, path: &str) -> (u16, Value) {
+        answer(self.request(Method::GET, path).send().await.unwrap()).await
+    }
+
+    pub async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
+        answer(self.write(Method::PATCH, path).json(&body).send().await.unwrap()).await
+    }
+
+    pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        answer(self.write(Method::POST, path).json(&body).send().await.unwrap()).await
+    }
+
+    pub async fn delete(&self, path: &str) -> (u16, Value) {
+        answer(self.write(Method::DELETE, path).send().await.unwrap()).await
+    }
+
+    /// A request with this browser's session cookie, if it has one, and nothing else.
+    pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let request = self.http.request(method, format!("{}{path}", self.base));
+        match &self.session {
+            Some(session) => request.header(COOKIE, format!("{SESSION_COOKIE}={session}")),
+            None => request,
+        }
+    }
+
+    /// A write, as the web UI sends it: with the anti-forgery header.
+    pub fn write(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        self.request(method, path).header("Wrenway-Anti-Forgery", "1")
+    }
+
+    /// Saves the admin password, as the password step does, and keeps the session it gives.
+    pub async fn save_password(&mut self, password: &str) -> (u16, Value) {
+        let response = self
+            .write(Method::POST, "/api/v1/accounts")
+            .json(&json!({ "spec": { "password": password } }))
+            .send()
+            .await;
+        let response = response.unwrap();
+        self.keep_session(&response);
+        answer(response).await
+    }
+
+    /// Downloads the configuration file with `password`, as the Settings tab does: the status, the
+    /// file, and the name the answer gives it (from `Content-Disposition`).
+    pub async fn download(&self, password: &str) -> (u16, Vec<u8>, Option<String>) {
+        let response = self
+            .write(Method::POST, "/api/v1/system/configuration")
+            .json(&json!({ "password": password }))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let disposition = response.headers().get("content-disposition").map(|value| value.to_str().unwrap().to_owned());
+        (status, response.bytes().await.unwrap().to_vec(), disposition)
+    }
+
+    /// Restores `file` at `path` (`/api/v1/system/restore` or `/api/v1/system/recovery/restore`), as
+    /// a form with its passwords.
+    pub async fn restore(&self, path: &str, file: &[u8], password: &str, file_password: Option<&str>) -> (u16, Value) {
+        self.restore_from_another_box(path, file, password, file_password, false).await
+    }
+
+    /// [`Client::restore`], saying whether to restore a file made on another box all the same.
+    pub async fn restore_from_another_box(
+        &self,
+        path: &str,
+        file: &[u8],
+        password: &str,
+        file_password: Option<&str>,
+        another_box: bool,
+    ) -> (u16, Value) {
+        let file = reqwest::multipart::Part::bytes(file.to_vec()).file_name("wrenway-configuration.age");
+        let mut form = reqwest::multipart::Form::new().part("file", file).text("password", password.to_owned());
+        if let Some(file_password) = file_password {
+            form = form.text("file_password", file_password.to_owned());
+        }
+        if another_box {
+            form = form.text("another_box", "true");
+        }
+        answer(self.write(Method::POST, path).multipart(form).send().await.unwrap()).await
+    }
+
+    /// Installs onto `disk`, as the Settings tab does: a form with the disk and the admin password.
+    pub async fn install(&self, disk: &str, password: &str) -> (u16, Value) {
+        let form = reqwest::multipart::Form::new().text("disk", disk.to_owned()).text("password", password.to_owned());
+        answer(self.write(Method::POST, "/api/v1/system/install").multipart(form).send().await.unwrap()).await
+    }
+
+    /// Installs onto `disk` bringing the configuration file `file`, as the stick's first page does: a form
+    /// with the disk, the file and its passwords (as a restore takes them).
+    pub async fn install_bringing(
+        &self,
+        disk: &str,
+        file: &[u8],
+        password: &str,
+        file_password: Option<&str>,
+    ) -> (u16, Value) {
+        let file = reqwest::multipart::Part::bytes(file.to_vec()).file_name("wrenway-configuration.age");
+        let mut form = reqwest::multipart::Form::new()
+            .text("disk", disk.to_owned())
+            .part("file", file)
+            .text("password", password.to_owned());
+        if let Some(file_password) = file_password {
+            form = form.text("file_password", file_password.to_owned());
+        }
+        answer(self.write(Method::POST, "/api/v1/system/install").multipart(form).send().await.unwrap()).await
+    }
+
+    /// Signs in to the root account, as the sign-in page does, and keeps the session it gives.
+    pub async fn sign_in(&mut self, password: &str) -> (u16, Value) {
+        let response = self
+            .write(Method::POST, "/api/v1/accounts/root/sessions")
+            .json(&json!({ "password": password }))
+            .send()
+            .await
+            .unwrap();
+        self.keep_session(&response);
+        answer(response).await
+    }
+
+    fn keep_session(&mut self, response: &reqwest::Response) {
+        if let Some(session) = session_cookie(response) {
+            self.session = Some(session);
+        }
+    }
+
+    /// A live-updates socket.
+    pub async fn live(&self) -> Live {
+        match self.try_live().await {
+            Ok(live) => live,
+            Err(status) => panic!("the socket was refused with {status}"),
+        }
+    }
+
+    /// A live-updates socket, or the HTTP status it was refused with.
+    pub async fn try_live(&self) -> Result<Live, u16> {
+        let url = format!("{}/api/v1/events", self.base.replacen("http", "ws", 1));
+        let mut request = url.into_client_request().unwrap();
+        if let Some(session) = &self.session {
+            request.headers_mut().insert(COOKIE, format!("{SESSION_COOKIE}={session}").parse().unwrap());
+        }
+        let socket = TcpSocket::new_v4().unwrap();
+        if let Some(from) = self.from {
+            socket.bind(SocketAddr::new(from, 0)).unwrap();
+        }
+        let tcp = socket.connect(self.base.trim_start_matches("http://").parse().unwrap()).await.unwrap();
+        match tokio_tungstenite::client_async(request, MaybeTlsStream::Plain(tcp)).await {
+            Ok((socket, _)) => Ok(Live(socket)),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+            Err(e) => panic!("the socket failed: {e}"),
+        }
+    }
+}
+
+/// The value of the session cookie a response sets, if it sets one.
+pub fn session_cookie(response: &reqwest::Response) -> Option<String> {
+    set_cookie(response)?.split(';').next()?.strip_prefix(&format!("{SESSION_COOKIE}=")).map(str::to_owned)
+}
+
+/// The `Set-Cookie` header of a response, if it has one.
+pub fn set_cookie(response: &reqwest::Response) -> Option<String> {
+    Some(response.headers().get(reqwest::header::SET_COOKIE)?.to_str().unwrap().to_owned())
+}
+
+async fn answer(response: reqwest::Response) -> (u16, Value) {
+    (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
+}
+
+pub struct Live(WebSocketStream<MaybeTlsStream<TcpStream>>);
+
+/// Whether `text` is the heartbeat the server sends every two seconds on every socket.
+fn is_heartbeat(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|m| m["topic"] == "heartbeat")
+}
+
+impl Live {
+    pub async fn subscribe(&mut self, topic: &str) {
+        let message = json!({ "type": "subscribe", "topic": topic }).to_string();
+        self.0.send(Message::text(message)).await.unwrap();
+    }
+
+    /// The next message from the server but a heartbeat, within a second.
+    pub async fn next(&mut self) -> Value {
+        let within = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            let message = tokio::time::timeout_at(within, self.0.next())
+                .await
+                .expect("a message within a second")
+                .expect("the socket stays open")
+                .unwrap();
+            if let Message::Text(text) = message
+                && !is_heartbeat(text.as_str())
+            {
+                return serde_json::from_str(&text).unwrap();
+            }
+        }
+    }
+
+    /// What the core's clock reads, as the next heartbeat says, within the time between two.
+    pub async fn clock(&mut self) -> u64 {
+        let within = tokio::time::Instant::now() + Duration::from_millis(2_500);
+        loop {
+            let message = tokio::time::timeout_at(within, self.0.next())
+                .await
+                .expect("a heartbeat within two seconds")
+                .expect("the socket stays open")
+                .unwrap();
+            if let Message::Text(text) = message
+                && is_heartbeat(text.as_str())
+            {
+                return serde_json::from_str::<Value>(&text).unwrap()["now"].as_u64().expect("the core's clock");
+            }
+        }
+    }
+
+    /// The next message from the server, a heartbeat too, or `None` when none comes `within`.
+    pub async fn next_message(&mut self, within: Duration) -> Option<Value> {
+        let within = tokio::time::Instant::now() + within;
+        loop {
+            let message =
+                tokio::time::timeout_at(within, self.0.next()).await.ok()?.expect("the socket stays open").unwrap();
+            if let Message::Text(text) = message {
+                return Some(serde_json::from_str(&text).unwrap());
+            }
+        }
+    }
+
+    /// The close code the server ends the socket with, within a second; `None` when a message
+    /// other than a heartbeat comes instead.
+    pub async fn closed(&mut self) -> Option<u16> {
+        let within = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            let message = tokio::time::timeout_at(within, self.0.next()).await.expect("an answer within a second");
+            match message {
+                Some(Ok(Message::Close(Some(frame)))) => return Some(frame.code.into()),
+                Some(Ok(Message::Text(text))) if is_heartbeat(text.as_str()) => continue,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Nothing more arrives for a while, but heartbeats.
+    pub async fn is_quiet(&mut self) -> bool {
+        let within = tokio::time::Instant::now() + Duration::from_millis(200);
+        loop {
+            match tokio::time::timeout_at(within, self.0.next()).await {
+                Err(_) => return true,
+                Ok(Some(Ok(Message::Text(text)))) if is_heartbeat(text.as_str()) => continue,
+                Ok(_) => return false,
+            }
+        }
+    }
+}
+
+pub async fn eventually(what: &str, f: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// A hardware address written `02:00:00:00:00:21`, as its six bytes.
+pub fn bytes(mac: &str) -> [u8; 6] {
+    let bytes: Vec<u8> = mac.split(':').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+    bytes.try_into().unwrap()
+}

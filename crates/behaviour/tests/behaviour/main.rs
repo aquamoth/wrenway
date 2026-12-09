@@ -1,0 +1,31 @@
+//! The behaviour suite: one module per area of the contract, each written when the HAL gets that
+//! area. Every test has a box of its own ([`Testbed`](wrenway_behaviour::Testbed)), so they run in
+//! parallel. Run it with `cargo xtask test behaviour`, or one module with
+//! `cargo test -p wrenway-behaviour contract`.
+#![cfg(target_os = "linux")]
+
+mod black_hole;
+mod captive;
+mod clock;
+mod contract;
+mod dhcp;
+mod drift;
+mod first_boot;
+mod group_subnets;
+mod group_vlans;
+mod hearing;
+mod infrastructure_network;
+mod internet_off;
+mod live;
+mod lldp;
+mod moves;
+mod networks;
+mod observations;
+mod port_speed;
+mod presence;
+mod radius;
+mod rate_limits;
+mod reachability;
+mod replug;
+mod resolver;
+mod system;

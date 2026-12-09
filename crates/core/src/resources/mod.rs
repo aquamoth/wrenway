@@ -1,0 +1,39 @@
+//! The REST resources as clients see them: an `id`, the `spec` people set and the `status` the
+//! appliance observes and derives. [`crate::derive`] builds them; the API and the live updates
+//! send them. One file per resource.
+
+mod accounts;
+mod anomalies;
+mod changesets;
+mod devices;
+mod groups;
+mod infrastructure;
+mod jobs;
+mod links;
+mod revisions;
+mod schedules;
+mod setup;
+mod system;
+mod wans;
+mod wifi;
+
+pub use accounts::{Account, AccountSpec, AccountStatus};
+pub use anomalies::{Anomaly, AnomalyKind, AnomalySpec, AnomalySpecPatch, AnomalyStatus};
+pub use changesets::{
+    AppliedChangeset, AppliedStatus, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference, Preview,
+    PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
+};
+pub use devices::{Device, DeviceStatus, Moving};
+pub use groups::{Access, Group, GroupStatus};
+pub use infrastructure::{
+    Adoption, AdoptionState, Check, CheckFailure, CheckReason, HandSetup, Infrastructure, InfrastructureStatus,
+    MacAuthentication, Port, PortRole, Spec as ItemSpec,
+};
+pub use jobs::{AdoptionStep, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Progress};
+pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
+pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
+pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
+pub use setup::{Setup, SetupSpec, SetupStatus};
+pub use system::{InstallDisk, Recovery, RecoveryStatus, System, SystemStatus};
+pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};
+pub use wifi::{Wifi, WifiStatus};

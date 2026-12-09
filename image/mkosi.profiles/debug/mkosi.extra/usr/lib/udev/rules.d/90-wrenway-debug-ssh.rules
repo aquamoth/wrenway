@@ -1,0 +1,3 @@
+# sshd listens on the LAN bridge only (ssh.socket.d/wrenway.conf), so its socket starts when the
+# bridge appears, which the HAL makes, and stops with it.
+SUBSYSTEM=="net", KERNEL=="lan", ENV{SYSTEMD_WANTS}+="ssh.socket"

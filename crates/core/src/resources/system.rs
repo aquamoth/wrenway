@@ -1,0 +1,69 @@
+use serde::Serialize;
+
+/// The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
+/// `spec`: only its `status`, at its own path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct System {
+    pub status: SystemStatus,
+}
+
+/// What the appliance knows about itself. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SystemStatus {
+    /// The installed firmware's version, such as `0.1.0`. Until there are firmware images, the
+    /// core's own. Nothing says yet whether an update exists: that needs signed release metadata,
+    /// which comes later.
+    #[schema(example = "0.1.0")]
+    pub version: String,
+    /// Whether the box runs live: from the install stick, its state in memory, so nothing is kept
+    /// after power off. As the box decided at boot; `false` until the appliance has reached its
+    /// hardware since it started.
+    pub live: bool,
+    /// The disks "Install on this box" may erase and install onto, while the box runs live: each
+    /// named as people tell them apart. Never the install stick, a USB disk, or one too small. Empty
+    /// when the box isn't live, or no disk can take an install.
+    pub disks: Vec<InstallDisk>,
+}
+
+/// A disk an install may use, named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct InstallDisk {
+    /// Which disk it is, as `POST /system/install` takes it, while the box runs.
+    #[schema(example = "nvme0n1")]
+    pub id: String,
+    /// Its model and its size as printed on it, and "first slot", "second slot" for two that are
+    /// alike, by their places on the board.
+    #[schema(example = "Example NVMe 500 GB")]
+    pub name: String,
+    /// The device's path, its bus position and its serial, for a tooltip or a long press.
+    #[schema(example = "/dev/nvme0n1 · pci-0000:01:00.0-nvme-1 · serial EX123")]
+    pub technical: String,
+}
+
+impl System {
+    /// The appliance as it runs now: live from the install stick, or not, and the disks it may be
+    /// installed onto.
+    pub fn now(live: bool, disks: Vec<InstallDisk>) -> Self {
+        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned(), live, disks } }
+    }
+}
+
+/// The recovery, as the device asking sees it: whether it may regain access with proof that someone
+/// is at the box. There is one, nobody sets anything on it, and it answers before sign-in, so it has
+/// only its `status`, at its own path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Recovery {
+    pub status: RecoveryStatus,
+}
+
+/// Whether the recovery is open to the device asking. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct RecoveryStatus {
+    /// Whether the device asking is alone with the router, soon after it started: the router booted
+    /// less than 10 minutes ago, and for a minute at least it has heard this device on one of its
+    /// ports and nothing else (no other device, no switch talking, no router upstream). While it is,
+    /// signing in on it moves it into Home whatever its access group, and it may factory reset the
+    /// router without the admin password. Always `false` before the admin password exists, and for a
+    /// request from no device the appliance can tell.
+    pub open: bool,
+}

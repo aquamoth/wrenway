@@ -1,0 +1,47 @@
+[package]
+name = "wrenway-debian-hal"
+description = "The Debian HAL: the HAL of the first platform, a Debian 13 image on an x86 box. Linux only."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wrenway-debian-hal"
+path = "src/main.rs"
+
+[dependencies]
+wrenway-hal.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+dhcproto.workspace = true
+# HMAC-SHA256, for the box's id (box_id.rs).
+ring.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# The socket systemd hands the HAL, and READY=1 and WATCHDOG=1 back to it.
+[target.'cfg(unix)'.dependencies]
+sd-notify.workspace = true
+
+# The clock's timer: a timerfd with cancel-on-set; the system bus, for dnsmasq's lease signals;
+# the internet check's HTTPS, verified against the OS trust store; the probe's packet socket;
+# rtnetlink, for the neighbour table; statfs, for whether the box runs live; and mlockall and
+# reboot, for the install program.
+[target.'cfg(target_os = "linux")'.dependencies]
+rtnetlink.workspace = true
+rustix = { workspace = true, features = ["fs", "mm", "system", "time"] }
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio-rustls.workspace = true
+zbus.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# Paused time, so a test can wait out a time limit without taking it.
+tokio = { workspace = true, features = ["test-util"] }

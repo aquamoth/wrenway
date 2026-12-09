@@ -1,0 +1,54 @@
+# Installs the system onto the box's disk from the install stick it runs live from, carrying the
+# core's snapshot (wrenway-install, crates/debian-hal/src/bin/). The HAL starts it through PID 1, with
+# its request in /run/wrenway-hal/install.json, and follows its status: it says each phase with
+# sd_notify STATUS=. It is the HAL's own unit (ADR 0002), bounded to what the install needs, as the
+# factory reset's unit is.
+#
+# It ends by restarting the box itself, with reboot(2), once the stick is pulled: the stick holds
+# /usr, so neither the program nor PID 1's shutdown may load anything from it then. The program locks
+# itself in memory first. Started again, as after a failed install, it runs again.
+[Unit]
+Description=Wrenway install onto the box's disk
+# The stick must stay as it is: nothing may stop this unit on the way.
+RefuseManualStop=yes
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/libexec/wrenway/wrenway-install
+
+# Privileges: root, with only these, each checked in the lab by running the install without it.
+# CAP_SYS_ADMIN partitions the disk, makes its file systems and mounts the ESPs; CAP_DAC_OVERRIDE,
+# CAP_CHOWN and CAP_FOWNER copy the core's snapshot out of its private state directory into the
+# staging tree, with its owners and modes; CAP_IPC_LOCK locks the program in memory past the 8 MiB
+# RLIMIT_MEMLOCK, which its later mappings would otherwise hit, and CAP_SYS_BOOT restarts the box.
+# Not CAP_SYS_RAWIO, nor CAP_LINUX_IMMUTABLE: efivarfs keeps the boot entries and the boot order
+# bootctl writes mutable.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_IPC_LOCK CAP_SYS_BOOT
+NoNewPrivileges=yes
+
+# Writes only: the disks (so the box's devices stay, not PrivateDevices=), its own working directory
+# (the staging tree, and where the new ESP is mounted), private /tmp and /var/tmp, and the firmware's
+# boot variables. Its mounts stay in its own mount namespace.
+RuntimeDirectory=wrenway-install
+ReadWritePaths=/sys/firmware/efi/efivars
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# No network: only local sockets (systemd's, udev's, Plymouth's) and netlink (udev's events). Not
+# PrivateNetwork=: Plymouth listens on an abstract socket, which a network namespace of its own
+# would hide, and the box's screen says "Remove the USB stick to finish" through it.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @mount @reboot
+SystemCallErrorNumber=EPERM

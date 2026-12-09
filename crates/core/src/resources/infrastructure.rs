@@ -1,0 +1,324 @@
+use serde::Serialize;
+
+use crate::state::{self, DeviceId, InfrastructureId, InfrastructureKind};
+
+/// An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
+/// switch or an access point found, or an inferred switch the appliance works out from what it
+/// hears on its ports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Infrastructure {
+    pub id: InfrastructureId,
+    pub spec: Spec,
+    pub status: InfrastructureStatus,
+}
+
+/// What is set for an item of infrastructure: what it is, its name, and for a switch or an access
+/// point found, what people set for it (see [`state::InfrastructureSpec`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[schema(as = InfrastructureSpec)]
+pub struct Spec {
+    /// What it is: the appliance, an inferred switch, or what it answered over SNMP.
+    /// Nobody sets it.
+    pub kind: InfrastructureKind,
+    /// The name people know it by. A switch or an access point found gives its own until people
+    /// name it; the appliance is the Router, and an inferred switch is named after the port it is
+    /// behind.
+    #[schema(example = "Hall switch")]
+    pub name: String,
+    /// Whether a switch or an access point is in the Black hole: everything it sends is logged and
+    /// dropped, whatever its trust, which it keeps for when it is taken out again. A switch or an
+    /// access point is in no access group: one trusted is in the Infrastructure network, one nobody
+    /// trusted yet has Untrusted's rules for its own traffic. Null for the appliance and an inferred
+    /// switch.
+    pub black_hole: Option<bool>,
+    /// Whether a switch or an access point is trusted, and so Reported: the household's, so the
+    /// appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
+    /// Infrastructure network, with an address in its subnet. One reached by cable is trusted from the
+    /// moment it is found (#203), until the owner untrusts it (`false`), which stays until the owner
+    /// trusts it again, heard again or after a restart (#208). One reached over Wi-Fi
+    /// (`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,
+    /// then set up by hand, then checked. The appliance shows it and reports what it can read from
+    /// it, but never configures it. One nobody trusted yet is read too, but only to place it. Trust
+    /// goes outward from the appliance, one hop at a time: one behind a switch or an access point
+    /// nobody trusted yet can't be trusted until that one is. Null for the appliance and an inferred
+    /// switch.
+    pub trusted: Option<bool>,
+}
+
+impl From<state::InfrastructureSpec> for Spec {
+    fn from(spec: state::InfrastructureSpec) -> Self {
+        Spec { kind: spec.kind, name: spec.name, black_hole: Some(spec.black_hole), trusted: Some(spec.trusted) }
+    }
+}
+
+/// What the appliance observes about an item of infrastructure. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct InfrastructureStatus {
+    /// Its make and model, as it describes itself.
+    #[schema(example = "Example GS-8 8-port switch")]
+    pub model: Option<String>,
+    /// A switch's or an access point's hardware (MAC) address.
+    #[schema(example = "02:00:00:00:00:21")]
+    pub hardware_address: Option<String>,
+    /// Its IPv4 address: a switch's or an access point's where it last answered, or its latest
+    /// lease when it asks for one since; the appliance's on the LAN. Null for an inferred switch.
+    #[schema(example = "192.0.2.21")]
+    pub ip_address: Option<String>,
+    /// Whether it is reachable now: the appliance sees a switch's or an access point's hardware
+    /// address on the network, as it sees a device's (`online` of a device); an inferred switch while
+    /// any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
+    /// is connected, since then the appliance sees nothing.
+    pub online: bool,
+    /// Whether the appliance ever reached a switch or an access point over an access point's Wi-Fi
+    /// (#203): it is an extender, or behind one. Only such a one waits for the owner's trust; one
+    /// reached by cable is trusted from the moment it is found. Whether one is reached by cable isn't
+    /// known as it is found, so this is false until an access point lists it, or one on its way up,
+    /// among its Wi-Fi clients, and stays true from then on. False for the appliance and an inferred
+    /// switch.
+    pub over_wifi: bool,
+    /// Whether the appliance can adopt it now, and so set it up itself (`POST
+    /// /infrastructure/{id}/adopt`): `adoption.state` is `offered`.
+    pub adoptable: bool,
+    /// Adoption (#205), for a trusted switch reached by cable whose model the appliance can adopt (a
+    /// GS1900, by its device profile), once it has read it: whether it is offered, why not, how one
+    /// under way or past went, and the admin password the appliance gave it. Null for any other, and
+    /// for one not read yet.
+    pub adoption: Option<Box<Adoption>>,
+    /// The appliance's latest check of a switch or an access point since the appliance started
+    /// (`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at
+    /// its address with the router's community, read-only, while it no longer answers `public` (#194),
+    /// and whether every step it can read back is done: no port of it has VLAN settings other than its
+    /// steps say, and its management answers on the Infrastructure VLAN, not on the LAN untagged
+    /// (#199). That confirms its hand setup. Null for the appliance and an inferred switch.
+    pub check: Option<Check>,
+    /// Why the latest check failed, while it did (#194); null otherwise.
+    pub check_failure: Option<CheckFailure>,
+    /// When a switch or an access point was first found.
+    pub first_seen: Option<jiff::Timestamp>,
+    /// When a switch or an access point last answered.
+    pub last_seen: Option<jiff::Timestamp>,
+    /// Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
+    /// names (none while no HAL is connected); a switch's or an access point's, reported or not
+    /// trusted yet, as it last told over SNMP (its bridge ports; none until it has answered). An
+    /// inferred switch's can't be told.
+    pub ports: Vec<Port>,
+    /// What a switch or an access point must be set to, by hand from its own settings page, for
+    /// the appliance's plan: worked out from its links ([`crate::plan`]). Only for one the owner trusted
+    /// (#191): set up before, its last step would move its management onto the Infrastructure VLAN,
+    /// which its way up carries only once it is trusted. A trusted one whose ports by role aren't known
+    /// (not read yet, or its way up not known) has every step but those: `trunks`, `mab` and
+    /// `untagged` empty, and no port with a `role`, so it is set up by rule. Null for one nobody
+    /// trusted yet, for one in the Black hole, and for anything else.
+    pub hand_setup: Option<HandSetup>,
+}
+
+/// One port of an item of infrastructure: what it runs at, and what is on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Port {
+    /// Its number, as printed on the item.
+    pub port: u32,
+    /// Whether it is the WAN's port (the appliance's only).
+    pub wan: bool,
+    /// Whether it is an access point's Wi-Fi rather than a cable's port.
+    pub wifi: bool,
+    /// The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC (or the
+    /// switch) doesn't tell.
+    pub speed_mbps: Option<u32>,
+    /// The fastest speed both it and the far end advertise, in Mbit/s: what the cable could run at.
+    /// Absent where its NIC doesn't tell, and on a switch's port, which doesn't over SNMP.
+    pub both_can_mbps: Option<u32>,
+    /// The item its link is to, by id: a switch, an access point or an inferred switch; on a switch's
+    /// uplink, the item nearer the appliance (`appliance` for the appliance itself; see `links`).
+    #[schema(value_type = Option<String>)]
+    pub link: Option<InfrastructureId>,
+    /// The one device alone on it, by id.
+    #[schema(value_type = Option<String>)]
+    pub device: Option<DeviceId>,
+    /// What the appliance's plan has it set to, on a reported switch or access point (see `hand_setup`).
+    /// Null on the appliance's own ports, which it sets up itself, and on anything else.
+    pub role: Option<PortRole>,
+}
+
+/// What the appliance's plan has a port of a reported switch or access point set to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PortRole {
+    /// A trunk: the LAN untagged, every group VLAN and the Infrastructure VLAN tagged, no MAC
+    /// authentication. On a port with a link
+    /// to the appliance, another switch or an access point.
+    Trunk,
+    /// MAC authentication (MAB) against the appliance's RADIUS server, which puts the device on its
+    /// group's VLAN; on an access point's Wi-Fi, a VLAN per client from RADIUS. On every other port.
+    Mab,
+    /// The LAN untagged, with no MAC authentication: on a port with an inferred switch behind it,
+    /// and on every port but the trunks of a model known to lack MAC authentication
+    /// (`mac_authentication` `unsupported`), whose devices are kept apart by their group subnets
+    /// only.
+    Untagged,
+    /// Disabled by hand: on a port with a link to a switch or an access point in the Black hole, so
+    /// that nothing comes through it (#180).
+    Disabled,
+}
+
+/// What a switch or an access point must be set to, by hand from its own settings page: its
+/// ports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends
+/// it a RADIUS Disconnect when a device on it moves to another access group. Its ports by role are
+/// empty while they aren't known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct HandSetup {
+    /// The SNMP community it is to answer, read-only, with SNMP v2c, in place of `public` (#194): the
+    /// router's own, which it reads every switch and access point it trusts with. Null until the
+    /// appliance has picked it.
+    pub snmp_community: Option<String>,
+    /// The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged.
+    pub trunks: Vec<u32>,
+    /// The VLANs a trunk carries tagged: every access group's group VLAN and the Infrastructure
+    /// network's (`infrastructure_vlan`).
+    pub vlans: Vec<u16>,
+    /// The Infrastructure network's VLAN, which its management address goes on: the network of the
+    /// switches and access points the owner trusted. Null until the appliance has picked it.
+    #[schema(example = 99)]
+    pub infrastructure_vlan: Option<u16>,
+    /// The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
+    /// from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+    #[schema(example = "192.168.61.0/24")]
+    pub infrastructure_subnet: Option<String>,
+    /// The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among
+    /// them takes a VLAN per client from RADIUS.
+    pub mab: Vec<u32>,
+    /// The ports left on the LAN untagged, with no MAC authentication: an inferred switch is behind.
+    pub untagged: Vec<u32>,
+    /// The ports to disable: a switch or an access point in the Black hole is behind (#180).
+    pub disabled: Vec<u32>,
+    /// The appliance's RADIUS server: its address in the Infrastructure network, or on the LAN while
+    /// that isn't picked yet. Null until the appliance has picked its LAN subnet.
+    #[schema(example = "192.168.61.1")]
+    pub radius_server: Option<String>,
+    /// The port the RADIUS server answers on (UDP).
+    #[schema(example = 1812)]
+    pub radius_port: u16,
+    /// The secret it shares with the appliance's RADIUS server. Null until the appliance has picked
+    /// it.
+    pub radius_secret: Option<String>,
+    /// The port it takes a RADIUS Disconnect (dynamic authorization) on from the appliance (UDP), to be
+    /// turned on.
+    #[schema(example = 3799)]
+    pub disconnect_port: u16,
+    /// Whether it is an extender (#174): an access point that joins the network's Wi-Fi in extender
+    /// mode as its way up, carrying the LAN untagged and every VLAN of `vlans` tagged over it, in
+    /// place of a trunk port.
+    pub extender: bool,
+    /// Whether its model can do MAC authentication (MAB), as far as the appliance knows from its
+    /// model (#193): `unsupported` for a model known to lack it, which needs no MAB, RADIUS or RADIUS
+    /// Disconnect step (`mab` is empty, and its ports but the trunks are `untagged`), so its devices
+    /// keep their group subnets but get no group VLAN of their own there; `unknown` for any other,
+    /// whose MAB steps apply only if it can do it.
+    pub mac_authentication: MacAuthentication,
+}
+
+/// Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
+/// appliance knows. No standard MIB tells it, so it comes from a short list of known models
+/// ([`crate::profiles`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MacAuthentication {
+    /// Its model isn't known: the steps ask for MAB, RADIUS and RADIUS Disconnect if it can do MAB.
+    Unknown,
+    /// Its model is known to lack MAC authentication.
+    Unsupported,
+}
+
+/// How the appliance's latest check of a switch or an access point went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    /// Not checked since the appliance started.
+    Unchecked,
+    /// The appliance read it over SNMP (v2c) at its address with the router's community, which may
+    /// only read, and it no longer answers `public`; and every step the router can read back is done:
+    /// its ports' VLAN settings are as its steps say, and its management is on the Infrastructure VLAN
+    /// (#199).
+    Passed,
+    /// It didn't pass: `check_failure` says why.
+    Failed,
+}
+
+/// Why the latest check of a switch or an access point failed (#194, #199).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct CheckFailure {
+    pub reason: CheckReason,
+    /// Why, and what to do, for people.
+    #[schema(example = "It still answers the SNMP community public. Turn public off.")]
+    pub why: String,
+    /// For `ports`, the ports whose VLAN settings aren't as its steps say, in order; empty otherwise.
+    pub ports: Vec<u32>,
+    /// For `management_vlan`, the Infrastructure network's VLAN its management is to be on; null
+    /// otherwise.
+    #[schema(example = 99)]
+    pub vlan: Option<u16>,
+}
+
+impl CheckFailure {
+    /// A failure for `reason` that names no port or VLAN.
+    pub fn new(reason: CheckReason, why: String) -> Self {
+        CheckFailure { reason, why, ports: Vec::new(), vlan: None }
+    }
+}
+
+/// What failed a check of a switch or an access point, the first that did: what SNMP answers first,
+/// then its ports, then its management.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckReason {
+    /// Nothing answered SNMP at its address, with the router's community or `public`.
+    NoAnswer,
+    /// Something else answered at its address: another device took it.
+    SomethingElse,
+    /// It still answers the community `public`, as it came, which anyone who reaches it may read
+    /// with, often write.
+    Public,
+    /// The router's community may write: a write of `sysLocation`, as it is, was accepted.
+    Writes,
+    /// A port's VLAN settings, read back over SNMP, aren't what its steps say (#199): the anomaly
+    /// `vlan_settings` is on it. `ports` names them.
+    Ports,
+    /// Its management answers the box on the LAN untagged, not on the Infrastructure network's VLAN
+    /// (#199): the anomaly `management_vlan` is on it. `vlan` names that VLAN.
+    ManagementVlan,
+}
+
+/// Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than
+/// the owner by hand, by the same steps, each read back, and saves only once the switch answers
+/// through the router on the Infrastructure VLAN.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Adoption {
+    pub state: AdoptionState,
+    /// Why it isn't offered, or why the last adoption failed and what to do, for people; null while
+    /// it is offered, under way or adopted.
+    #[schema(example = "It isn't at its factory settings: it has another SNMP community.")]
+    pub why: Option<String>,
+    /// Its firmware, as it tells it over SNMP, where it does.
+    #[schema(example = "V2.90(AAZI.3)")]
+    pub firmware: Option<String>,
+    /// The adoption under way, or the last one since the appliance started, by its job's id.
+    #[schema(value_type = Option<String>)]
+    pub job: Option<crate::resources::JobId>,
+}
+
+/// Where a switch stands with adoption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptionState {
+    /// It is at its factory settings, on firmware tested for adoption: the owner may adopt it.
+    Offered,
+    /// An adoption runs (`job`).
+    Adopting,
+    /// The appliance adopted it, and saved its settings on it.
+    Adopted,
+    /// The last adoption failed, and nothing was saved on it: `why` says what failed and what to do.
+    Failed,
+    /// It isn't at its factory settings, so it isn't offered: set it up by hand, or reset it first.
+    NeedsFactoryReset,
+    /// Its firmware isn't one adoption was tested with, so it isn't offered: set it up by hand.
+    UntestedFirmware,
+}

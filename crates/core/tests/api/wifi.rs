@@ -1,0 +1,196 @@
+//! `/api/v1/wifi`: the household's Wi-Fi, which the first trusted access point brings in, and the
+//! wizard's Wi-Fi step that comes with it.
+
+use serde_json::{Value, json};
+
+use crate::support::{Kind, TestCore};
+
+/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, reached by cable, so trusted at
+/// once (#203; trusting it again changes nothing), sets it up by hand with the SNMP community its steps
+/// show and checks it, and gives its path.
+async fn trusted_access_point(core: &mut TestCore) -> String {
+    core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
+    core.heard_answering().await;
+    let item = core.get("/api/v1/infrastructure").await.1["items"][0].clone();
+    let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
+    let (status, trusted) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    assert_eq!(status, 200, "{trusted}");
+    core.set_up_by_hand("127.0.5.3", trusted["status"]["hand_setup"]["snmp_community"].as_str().unwrap()).await;
+    assert_eq!(core.post(&format!("{path}/check"), json!({})).await.1["status"]["check"], "passed");
+    path
+}
+
+/// Whether a name and a password are ones the appliance takes, as a suggestion must be.
+fn taken(spec: &Value) -> bool {
+    let name = spec["name"].as_str().unwrap();
+    let password = spec["password"].as_str().unwrap();
+    (1..=32).contains(&name.len())
+        && (8..=63).contains(&password.len())
+        && password.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+}
+
+#[tokio::test]
+async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard_has_no_wifi_step() {
+    let mut core = TestCore::signed_in().await;
+    core.answering("127.0.5.2", Kind::Switch, "02:00:00:00:00:21", "hall-switch", "Example GS-8").await;
+    core.heard_answering().await;
+
+    let expected = json!({
+        "code": "no_wifi",
+        "message": "There is no Wi-Fi to set up yet: it comes once an access point is trusted."
+    });
+    assert_eq!(core.get("/api/v1/wifi").await, (404, expected.clone()));
+    assert_eq!(core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await, (404, expected));
+    let (_, setup) = core.get("/api/v1/setup").await;
+    assert_eq!(setup["status"]["steps"], json!(["welcome", "check", "password", "scan", "devices", "ready"]));
+    let (status, refusal) = core.patch("/api/v1/setup", json!({ "spec": { "step": "wifi" } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("no_wifi")));
+}
+
+#[tokio::test]
+async fn a_trusted_access_point_brings_in_the_wifi_with_a_suggestion_and_the_wizard_its_step_after_the_network() {
+    let mut core = TestCore::signed_in().await;
+
+    let path = trusted_access_point(&mut core).await;
+
+    let (status, wifi) = core.get("/api/v1/wifi").await;
+    assert_eq!(status, 200);
+    let id = core.get(&path).await.1["id"].clone();
+    assert_eq!(wifi["status"], json!({ "access_points": [id] }));
+    assert!(taken(&wifi["spec"]), "{wifi}");
+    assert_eq!(wifi["spec"].as_object().unwrap().len(), 2, "a name and a password, no radio details");
+    assert_eq!(core.get("/api/v1/wifi").await.1, wifi, "the suggestion is saved once, the same for every read");
+    let (_, setup) = core.get("/api/v1/setup").await;
+    assert_eq!(setup["status"]["steps"], json!(["welcome", "check", "password", "scan", "wifi", "devices", "ready"]));
+    let (status, moved) = core.patch("/api/v1/setup", json!({ "spec": { "step": "wifi" } })).await;
+    assert_eq!((status, &moved["spec"]["step"]), (200, &json!("wifi")));
+}
+
+#[tokio::test]
+async fn the_wifi_is_changed_in_place_refused_when_it_cannot_be_and_survives_a_restart_with_its_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let session = {
+        let mut core = TestCore::start_on(&db).await;
+        core.client.save_password(crate::support::PASSWORD).await;
+        trusted_access_point(&mut core).await;
+
+        let (status, wifi) = core
+            .patch("/api/v1/wifi", json!({ "spec": { "name": " Attic Loft ", "password": "our own words" } }))
+            .await;
+        assert_eq!(status, 200, "{wifi}");
+        assert_eq!(wifi["spec"], json!({ "name": "Attic Loft", "password": "our own words" }));
+        let (status, refusal) = core.patch("/api/v1/wifi", json!({ "spec": { "password": "short" } })).await;
+        assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_wifi_password")));
+        let (status, refusal) = core.patch("/api/v1/wifi", json!({ "spec": { "name": "x".repeat(33) } })).await;
+        assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_wifi_name")));
+        let (status, refusal) = core.patch("/api/v1/wifi", json!({ "spec": { "channel": 6 } })).await;
+        assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_request")), "no radio details");
+        core.patch("/api/v1/setup", json!({ "spec": { "step": "wifi" } })).await;
+        core.client.session.clone()
+    };
+
+    let mut core = TestCore::start_on(&db).await;
+    core.client.session = session;
+
+    let (_, wifi) = core.get("/api/v1/wifi").await;
+    assert_eq!(wifi["spec"], json!({ "name": "Attic Loft", "password": "our own words" }));
+    let (_, setup) = core.get("/api/v1/setup").await;
+    assert_eq!((&setup["spec"]["step"], setup["status"]["steps"][4].as_str()), (&json!("wifi"), Some("wifi")));
+}
+
+#[tokio::test]
+async fn the_wifi_and_its_step_stay_once_its_access_point_goes_to_the_black_hole() {
+    let mut core = TestCore::signed_in().await;
+    let path = trusted_access_point(&mut core).await;
+    let before = core.get("/api/v1/wifi").await.1;
+
+    core.patch(&path, json!({ "spec": { "black_hole": true } })).await;
+
+    let (_, wifi) = core.get("/api/v1/wifi").await;
+    assert_eq!((&wifi["spec"], &wifi["status"]["access_points"]), (&before["spec"], &json!([])));
+    assert_eq!(core.get("/api/v1/setup").await.1["status"]["steps"][4], "wifi");
+}
+
+#[tokio::test]
+async fn once_the_password_exists_reading_the_wifi_needs_a_session() {
+    let mut core = TestCore::signed_in().await;
+    trusted_access_point(&mut core).await;
+
+    let (status, refusal) = core.anonymous().get("/api/v1/wifi").await;
+
+    assert_eq!((status, refusal["code"].as_str()), (401, Some("not_signed_in")));
+    assert!(refusal.get("spec").is_none());
+}
+
+#[tokio::test]
+async fn the_wifi_and_the_wizards_new_step_arrive_on_the_live_updates() {
+    let mut core = TestCore::signed_in().await;
+    core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
+    let mut live = core.live().await;
+    live.subscribe("wifi").await;
+    assert_eq!(live.next().await, json!({ "topic": "wifi", "kind": "snapshot", "items": [] }));
+    live.subscribe("setup").await;
+    live.next().await;
+
+    // Found by cable, it is trusted at once (#203), and brings the Wi-Fi in.
+    core.heard_answering().await;
+
+    let wifi = core.get("/api/v1/wifi").await.1;
+    assert_eq!(live.next().await, json!({ "topic": "wifi", "kind": "snapshot", "items": [wifi] }));
+    let setup = live.next().await;
+    assert_eq!((&setup["topic"], &setup["items"][0]["status"]["steps"][4]), (&json!("setup"), &json!("wifi")));
+
+    let (_, renamed) = core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await;
+    assert_eq!(live.next().await, json!({ "topic": "wifi", "kind": "snapshot", "items": [renamed] }));
+}
+
+#[tokio::test]
+async fn a_fresh_suggestion_is_drawn_for_each_request_and_saved_only_when_sent_back() {
+    let mut core = TestCore::signed_in().await;
+    trusted_access_point(&mut core).await;
+    let saved = core.get("/api/v1/wifi").await.1;
+
+    let (status, first) = core.get("/api/v1/wifi/suggestion").await;
+    let (_, second) = core.get("/api/v1/wifi/suggestion").await;
+
+    assert_eq!(status, 200);
+    assert!(taken(&first) && taken(&second), "{first} {second}");
+    assert_ne!(first["password"], second["password"]);
+    assert_eq!(core.get("/api/v1/wifi").await.1, saved, "nothing saved");
+}
+
+#[tokio::test]
+async fn after_activate_a_change_to_the_wifi_is_a_revision_and_goes_in_a_changeset_like_any_other() {
+    let mut core = TestCore::activated().await;
+    trusted_access_point(&mut core).await;
+    let operations = json!([{ "op": "update_wifi", "spec": { "password": "a new secret here" } }]);
+
+    let (status, preview) =
+        core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": operations } })).await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["status"]["summary"], "Changed the Wi-Fi password");
+    let diff = &preview["status"]["diff"];
+    assert_eq!((diff.as_array().unwrap().len(), &diff[0]["resource"]), (1, &json!("wifi")));
+    assert_eq!(diff[0]["after"]["spec"]["password"], "a new secret here");
+    let (status, applied) = core.post("/api/v1/changesets", json!({ "spec": preview["spec"] })).await;
+    assert_eq!(status, 201, "{applied}");
+    core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await;
+
+    assert_eq!(
+        core.get("/api/v1/wifi").await.1["spec"],
+        json!({ "name": "Attic Loft", "password": "a new secret here" })
+    );
+    let (_, revisions) = core.get("/api/v1/revisions").await;
+    let summaries: Vec<&str> =
+        revisions["items"].as_array().unwrap().iter().map(|r| r["status"]["summary"].as_str().unwrap()).collect();
+    assert_eq!(
+        summaries,
+        [
+            "Renamed the Wi-Fi to \"Attic Loft\"",
+            "Changed the Wi-Fi password",
+            "Brought in the Wi-Fi for access point \"attic-ap\"",
+            "Activated"
+        ]
+    );
+}

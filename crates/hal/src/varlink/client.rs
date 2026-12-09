@@ -1,0 +1,321 @@
+//! The core's end of the socket.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::{StreamExt, stream::BoxStream};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use tokio::{
+    sync::Mutex,
+    time::{Instant, timeout_at},
+};
+use zlink::Call;
+
+use super::{Connection, Endpoint, names};
+use crate::{
+    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InstallProgress, InternetOff,
+    Networks, Observation, Radius, RateLimits, Reachability, Time,
+};
+
+/// How long the HAL has to answer each call, connecting included. The first call after the core
+/// starts, or after the HAL went away, waits while systemd starts the HAL, so this covers its start.
+pub const CALL_TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// A HAL on the far end of a socket, seen through the same [`Hal`] trait as the mock.
+///
+/// Plain calls share one connection, opened on first use and opened again after the HAL went away.
+/// The observation stream gets a connection of its own, since a Varlink connection carries one
+/// streaming call at a time. Each call has [`CALL_TIME_LIMIT`]: one the HAL doesn't answer in time
+/// fails as [`HalError::Unreachable`], so the core takes the HAL for gone and connects again.
+pub struct VarlinkHal {
+    endpoint: Endpoint,
+    time_limit: Duration,
+    /// The connection plain calls share. A call takes it out while it waits for its answer and puts
+    /// it back once answered. So a call that runs out of time, or is dropped, takes it along: its
+    /// answer could still come, and the next call would read it as its own.
+    conn: Mutex<Option<Connection>>,
+}
+
+impl VarlinkHal {
+    pub fn new(endpoint: Endpoint) -> Self {
+        VarlinkHal { endpoint, time_limit: CALL_TIME_LIMIT, conn: Mutex::new(None) }
+    }
+
+    /// The same HAL, with another time limit on each call than [`CALL_TIME_LIMIT`]: for tests.
+    pub fn with_time_limit(self, time_limit: Duration) -> Self {
+        VarlinkHal { time_limit, ..self }
+    }
+
+    /// Calls `method` with `parameters` and reads its one reply as `R`.
+    async fn call<R: DeserializeOwned>(&self, method: &str, parameters: Value) -> Result<R, HalError> {
+        self.call_on(Reuse::Shared, method, parameters).await
+    }
+
+    /// Calls `method` within the time limit, on the shared connection or a fresh one.
+    async fn call_on<R: DeserializeOwned>(&self, reuse: Reuse, method: &str, parameters: Value) -> Result<R, HalError> {
+        let deadline = Instant::now() + self.time_limit;
+        let late =
+            || HalError::Unreachable(format!("{}: {method} got no answer within {:?}", self.endpoint, self.time_limit));
+        let mut shared = timeout_at(deadline, self.conn.lock()).await.map_err(|_| late())?;
+        let conn = match reuse {
+            Reuse::Shared => shared.take(),
+            Reuse::Fresh => None,
+        };
+        let (reply, conn) =
+            timeout_at(deadline, exchange(&self.endpoint, conn, method, parameters)).await.map_err(|_| late())?;
+        *shared = conn;
+        reply
+    }
+}
+
+/// Which connection a call goes over.
+enum Reuse {
+    /// The one plain calls share, or a new one when there is none.
+    Shared,
+    /// A new one: the shared one is dropped.
+    Fresh,
+}
+
+/// One call and its reply, on `conn`, or on a new connection when there is none. The connection
+/// comes back with the reply, unless it broke.
+async fn exchange<R: DeserializeOwned>(
+    endpoint: &Endpoint,
+    conn: Option<Connection>,
+    method: &str,
+    parameters: Value,
+) -> (Result<R, HalError>, Option<Connection>) {
+    let mut conn = match conn {
+        Some(conn) => conn,
+        None => match connect(endpoint).await {
+            Ok(conn) => conn,
+            Err(e) => return (Err(e), None),
+        },
+    };
+    let call = Call::new(MethodCall { method, parameters });
+    let reply = match conn.send_call(&call).await {
+        Ok(()) => conn.receive_reply::<Value, WireError>().await,
+        Err(e) => Err(e),
+    };
+    match reply {
+        Ok(Ok(reply)) => (parse(method, reply.into_parameters().unwrap_or(json!({}))), Some(conn)),
+        Ok(Err(error)) => (Err(error.into()), Some(conn)),
+        // The connection is broken: forget it, so the next call connects again.
+        Err(e) => (Err(HalError::Unreachable(format!("{endpoint}: {e}"))), None),
+    }
+}
+
+#[async_trait]
+impl Hal for VarlinkHal {
+    async fn handshake(&self) -> Result<Handshake, HalError> {
+        // A handshake starts a fresh connection, so the core never reuses one to a HAL that left.
+        self.call_on(Reuse::Fresh, &format!("{}.Handshake", names::CONTRACT), json!({})).await
+    }
+
+    async fn now(&self) -> Result<ClockReading, HalError> {
+        #[derive(Deserialize)]
+        struct Reading {
+            now: String,
+            #[serde(default)]
+            since_boot_ms: u64,
+        }
+        let reading: Reading = self.call(&format!("{}.Now", names::CLOCK), json!({})).await?;
+        let now = reading
+            .now
+            .parse()
+            .map_err(|e| HalError::Failed(format!("the HAL's clock said {:?}: {e}", reading.now)))?;
+        Ok(ClockReading { now: Time(now), since_boot_ms: reading.since_boot_ms })
+    }
+
+    async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
+        let method = format!("{}.Observe", names::OBSERVATIONS);
+        // Opening the stream has the time limit too; the stream itself runs for as long as the HAL.
+        let open = async {
+            let mut conn = connect(&self.endpoint).await?;
+            let call = Call::new(MethodCall { method: &method, parameters: json!({}) }).set_more(true);
+            conn.send_call(&call).await.map_err(|e| HalError::Unreachable(format!("{}: {e}", self.endpoint)))?;
+            Ok::<_, HalError>(conn)
+        };
+        let conn = tokio::time::timeout(self.time_limit, open).await.map_err(|_| {
+            HalError::Unreachable(format!("{}: {method} got no answer within {:?}", self.endpoint, self.time_limit))
+        })??;
+        // The stream owns its connection and reads one reply per observation. It ends when the
+        // HAL goes away, or answers something that isn't an observation.
+        let stream = futures_util::stream::unfold(Some(conn), |conn| async move {
+            let mut conn = conn?;
+            let reply = conn.receive_reply::<Observation, WireError>().await;
+            match reply {
+                Ok(Ok(reply)) => {
+                    let more = reply.continues() == Some(true);
+                    let observation = reply.into_parameters()?;
+                    Some((observation, more.then_some(conn)))
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!("the observation stream ended with an error: {error}");
+                    None
+                }
+                Err(e) => {
+                    tracing::debug!("the observation stream ended: {e}");
+                    None
+                }
+            }
+        });
+        Ok(stream.boxed())
+    }
+
+    async fn heard_now(&self) -> Result<Heard, HalError> {
+        self.call(&format!("{}.HeardNow", names::OBSERVATIONS), json!({})).await
+    }
+
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::NETWORKS), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::REACHABILITY), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_rate_limits(&self, desired: RateLimits) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::RATE_LIMITS), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::DHCP), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.BouncePort", names::NETWORKS), json!({ "port": port })).await?;
+        Ok(())
+    }
+
+    async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::INTERNET_OFF), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::RADIUS), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
+        let parameters = json!({ "client": client, "hardware_address": hardware_address });
+        let _: Value = self.call(&format!("{}.Disconnect", names::RADIUS), parameters).await?;
+        Ok(())
+    }
+
+    async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.ApplyAlarm", names::CLOCK), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn factory_reset(&self) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.FactoryReset", names::SYSTEM), json!({})).await?;
+        Ok(())
+    }
+
+    async fn power_off(&self) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.PowerOff", names::SYSTEM), json!({})).await?;
+        Ok(())
+    }
+
+    async fn reboot(&self) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Reboot", names::SYSTEM), json!({})).await?;
+        Ok(())
+    }
+
+    async fn disks(&self) -> Result<Vec<Disk>, HalError> {
+        #[derive(Deserialize)]
+        struct Disks {
+            disks: Vec<Disk>,
+        }
+        let listed: Disks = self.call(&format!("{}.Disks", names::INSTALL), json!({})).await?;
+        Ok(listed.disks)
+    }
+
+    async fn install(
+        &self,
+        disk: &str,
+        carry: &str,
+    ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
+        let method = format!("{}.Install", names::INSTALL);
+        // Starting it has the time limit; the install itself runs for as long as it takes.
+        let open = async {
+            let mut conn = connect(&self.endpoint).await?;
+            let call = Call::new(MethodCall { method: &method, parameters: json!({ "disk": disk, "carry": carry }) })
+                .set_more(true);
+            conn.send_call(&call).await.map_err(|e| HalError::Unreachable(format!("{}: {e}", self.endpoint)))?;
+            Ok::<_, HalError>(conn)
+        };
+        let conn = tokio::time::timeout(self.time_limit, open).await.map_err(|_| {
+            HalError::Unreachable(format!("{}: {method} got no answer within {:?}", self.endpoint, self.time_limit))
+        })??;
+        let endpoint = self.endpoint.to_string();
+        // One reply per phase. It ends after an error, after the last reply, or when the HAL goes
+        // away, as it does when the box restarts.
+        let stream = futures_util::stream::unfold(Some(conn), move |conn| {
+            let endpoint = endpoint.clone();
+            async move {
+                let mut conn = conn?;
+                match conn.receive_reply::<InstallProgress, WireError>().await {
+                    Ok(Ok(reply)) => {
+                        let more = reply.continues() == Some(true);
+                        let progress = reply.into_parameters()?;
+                        Some((Ok(progress.phase), more.then_some(conn)))
+                    }
+                    Ok(Err(error)) => Some((Err(error.into()), None)),
+                    Err(e) => {
+                        tracing::debug!("the install's stream ended: {endpoint}: {e}");
+                        None
+                    }
+                }
+            }
+        });
+        Ok(stream.boxed())
+    }
+}
+
+async fn connect(endpoint: &Endpoint) -> Result<Connection, HalError> {
+    let socket = endpoint.connect().await.map_err(|e| HalError::Unreachable(format!("{endpoint}: {e}")))?;
+    Ok(Connection::new(socket))
+}
+
+fn parse<R: DeserializeOwned>(method: &str, value: Value) -> Result<R, HalError> {
+    serde_json::from_value(value.clone())
+        .map_err(|e| HalError::Failed(format!("{method} answered {value}, which isn't the contract: {e}")))
+}
+
+/// A method call on the wire: `{"method": "org.wrenway.hal.Clock.Now", "parameters": {}}`.
+#[derive(Debug, Serialize)]
+struct MethodCall<'a> {
+    method: &'a str,
+    parameters: Value,
+}
+
+/// A Varlink error reply: `{"error": "org.wrenway.hal.Reachability.Failed", "parameters": {...}}`.
+#[derive(Debug, Deserialize)]
+struct WireError {
+    error: String,
+    #[serde(default)]
+    parameters: Option<Value>,
+}
+
+impl std::fmt::Display for WireError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = self.parameters.as_ref().and_then(|p| p["message"].as_str());
+        match message {
+            Some(m) => write!(f, "{}: {m}", self.error),
+            None => write!(f, "{}", self.error),
+        }
+    }
+}
+
+impl From<WireError> for HalError {
+    fn from(e: WireError) -> Self {
+        HalError::Failed(e.to_string())
+    }
+}

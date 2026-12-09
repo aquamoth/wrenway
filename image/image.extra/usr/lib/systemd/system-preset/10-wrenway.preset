@@ -1,0 +1,15 @@
+# What starts at boot: these, and nothing else the packages would enable. In particular no getty,
+# so the shipped image has no login of any kind. The HAL, dnsmasq, Unbound and the mDNS responder
+# aren't here: the core's first connection starts the HAL, and the HAL starts the other three.
+enable nftables.service
+enable systemd-networkd.service
+enable systemd-networkd.socket
+enable systemd-timesyncd.service
+enable fstrim.timer
+enable wrenway-hal.socket
+enable wrenway-https.socket
+enable wrenway-http.socket
+enable wrenway-core.service
+enable wrenway-screen.service
+enable wrenway-screen-log.service
+disable *

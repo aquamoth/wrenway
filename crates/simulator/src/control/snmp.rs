@@ -1,0 +1,382 @@
+//! `org.wrenway.simulator.Snmp`: switches, access points and printers on the simulated network,
+//! which the core reads over SNMP at the address it hears them at.
+// `Answer` takes each of its parameters by name, as Varlink calls do, and its proxy hands them on.
+#![allow(clippy::too_many_arguments)]
+
+use std::{net::Ipv4Addr, sync::Arc};
+
+use serde::{Deserialize, Serialize};
+
+use super::devices::normalise;
+use crate::world::{PORTS, PlugError, World};
+
+pub struct SnmpInterface(pub Arc<World>);
+
+/// Something on the network that answers SNMP from its own address, as the simulator runs it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Answering {
+    // `switch`, `access_point` or `printer`: what it says of itself.
+    pub kind: String,
+    // Its address on the computer's loopback: a fixed one, which it never asked the appliance for.
+    pub ip_address: String,
+    // The port it answers on, the simulator's `--snmp-port`.
+    pub port: u16,
+    pub hardware_address: String,
+    // The name it gives for itself (`sysName`).
+    pub name: String,
+    // Its make and model (`sysDescr`).
+    pub model: String,
+    // The switch or access point it is plugged into, by its hardware address; null when it is on a
+    // port of the box (or where it was before).
+    #[serde(default)]
+    pub on: Option<String>,
+    // The port of that switch it is plugged into; null on an access point's Wi-Fi.
+    #[serde(default)]
+    pub on_port: Option<u32>,
+    // How many Ethernet ports a switch has (an access point has one, before its radio); null for a
+    // printer.
+    #[serde(default)]
+    pub ports: Option<u32>,
+    // Its port towards the box: a switch's last unless told, an access point's one; null for a
+    // printer.
+    #[serde(default)]
+    pub uplink: Option<u32>,
+    // Whether it speaks LLDP: its neighbours hear it, and it hears them.
+    #[serde(default)]
+    pub lldp: bool,
+}
+
+/// What `answer` started.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Answered {
+    pub answering: Answering,
+}
+
+/// What `vlan` set a switch's port to carry.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct SetVlans {
+    pub on: String,
+    pub port: u32,
+    pub pvid: u16,
+    pub tagged: Vec<u16>,
+    pub untagged: Vec<u16>,
+}
+
+/// What `community` set a switch or access point up with.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct SetCommunity {
+    pub on: String,
+    pub community: String,
+    // Whether the community can change its settings.
+    pub write: bool,
+    // Whether it still answers `public`.
+    pub public: bool,
+}
+
+/// What `management` moved a switch's or an access point's management onto.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct SetManagement {
+    pub on: String,
+    // The VLAN it is on; null: the LAN untagged.
+    pub vlan: Option<u16>,
+}
+
+/// What `power_cycle` did.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct PowerCycled {
+    pub on: String,
+}
+
+/// How many ports a switch has unless told: eight, as many small switches.
+const SWITCH_PORTS: u32 = 8;
+
+#[zlink::interface("org.wrenway.simulator.Snmp", types = [Answering])]
+impl SnmpInterface {
+    /// Something with a fixed address on the network, at `ip_address` on the computer's loopback,
+    /// starts answering SNMP there, as a `kind` (`switch`, `access_point` or `printer`) of `model`
+    /// named `name`, with the hardware address `hardware_address`, does. It never asks the
+    /// appliance for an address, but it is on the network, so the simulator reports it online at
+    /// `ip_address`. It answers until it leaves (`org.wrenway.simulator.Devices.Leave`) or the
+    /// simulator stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard
+    /// there; with `on`, into port `on_port` of the switch with that hardware address (none: onto
+    /// an access point's Wi-Fi), and heard on the box's port that one is on; otherwise where it was
+    /// heard before, or on port 1. An access point on another's Wi-Fi is an extender (#174): it is
+    /// heard at `signal_dbm` there (-50 dBm until given), which the other lists with its Wi-Fi
+    /// clients, and it reaches the network over its radio.
+    ///
+    /// A switch has `ports` Ethernet ports (8 when left out) and its `uplink` towards the box (its
+    /// last port when left out); an access point has one, its uplink, and its radio. Both speak LLDP
+    /// unless `lldp` is false, and answer for their wiring: each port's speed, what it learned there
+    /// and its LLDP neighbour there, as things are plugged in, moved and leave.
+    async fn answer(
+        &self,
+        kind: String,
+        ip_address: String,
+        hardware_address: String,
+        name: String,
+        model: String,
+        box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
+        ports: Option<u32>,
+        uplink: Option<u32>,
+        lldp: Option<bool>,
+        signal_dbm: Option<i32>,
+    ) -> Result<Answered, SnmpError> {
+        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+            return Err(SnmpError::InvalidPort { port });
+        }
+        let as_kind = wrenway_snmp::Kind::named(&kind).ok_or(SnmpError::UnknownKind { kind })?;
+        let address = ip_address
+            .parse::<Ipv4Addr>()
+            .ok()
+            .filter(Ipv4Addr::is_loopback)
+            .ok_or(SnmpError::NotOnTheLoopback { ip_address: ip_address.clone() })?;
+        let hardware_address =
+            normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
+        let on = match on {
+            Some(on) => Some(normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on })?),
+            None => None,
+        };
+        if let Some(on) = &on {
+            self.0.plug_check(&hardware_address, &(on.clone(), on_port)).map_err(SnmpError::from)?;
+        }
+        let (ports, uplink) = match as_kind {
+            wrenway_snmp::Kind::Switch => {
+                let ports = ports.unwrap_or(SWITCH_PORTS).max(1);
+                let uplink = uplink.unwrap_or(ports);
+                if !(1..=ports).contains(&uplink) {
+                    return Err(SnmpError::InvalidPort { port: uplink });
+                }
+                (Some(ports), Some(uplink))
+            }
+            wrenway_snmp::Kind::AccessPoint => (Some(1), Some(1)),
+            wrenway_snmp::Kind::Printer => (None, None),
+        };
+        let answering = Answering {
+            hardware_address,
+            name,
+            model,
+            on_port: on.as_ref().and(on_port),
+            on,
+            ports,
+            uplink,
+            lldp: as_kind != wrenway_snmp::Kind::Printer && lldp.unwrap_or(true),
+            ..Answering::default()
+        };
+        if let Some(signal) = signal_dbm {
+            self.0.set_signal(&answering.hardware_address, signal);
+        }
+        let answering = self
+            .0
+            .answer_snmp(as_kind, address, answering, box_port)
+            .await
+            .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
+        println!("answering SNMP: {}", serde_json::to_string(&answering).unwrap_or_default());
+        Ok(Answered { answering })
+    }
+
+    /// A GS1900-10HP as it comes from the factory answers at `ip_address` (on the computer's
+    /// loopback), with the hardware address `hardware_address`, as `answer` has a switch answer with
+    /// 10 ports, its uplink port 10, plugged in as `answer` says: its system group, firmware, VLANs
+    /// and `public` read-write as the factory leaves them, so the core offers to adopt it (#205); and
+    /// its web UI on the simulator's switch web ports, which the core adopts it through. Its
+    /// management moving onto a VLAN by its web UI is heard there.
+    async fn gs1900(
+        &self,
+        ip_address: String,
+        hardware_address: String,
+        box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
+    ) -> Result<Answered, SnmpError> {
+        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+            return Err(SnmpError::InvalidPort { port });
+        }
+        let address = ip_address
+            .parse::<Ipv4Addr>()
+            .ok()
+            .filter(Ipv4Addr::is_loopback)
+            .ok_or(SnmpError::NotOnTheLoopback { ip_address: ip_address.clone() })?;
+        let hardware_address =
+            normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
+        let on = match on {
+            Some(on) => Some(normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on })?),
+            None => None,
+        };
+        if let Some(on) = &on {
+            self.0.plug_check(&hardware_address, &(on.clone(), on_port)).map_err(SnmpError::from)?;
+        }
+        let answering = Answering {
+            hardware_address,
+            name: "GS1900".into(),
+            model: "GS1900-10HP".into(),
+            on_port: on.as_ref().and(on_port),
+            on,
+            ports: Some(10),
+            uplink: Some(10),
+            lldp: true,
+            ..Answering::default()
+        };
+        let answering = self
+            .0
+            .answer_gs1900(address, answering, box_port)
+            .await
+            .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
+        println!("answering as a factory GS1900: {}", serde_json::to_string(&answering).unwrap_or_default());
+        Ok(Answered { answering })
+    }
+
+    /// The GS1900 with the hardware address `on` (one `gs1900` runs) loses power and starts again on
+    /// what it last saved: as it came from the factory, until an adoption saved it.
+    async fn power_cycle(&self, on: String) -> Result<PowerCycled, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        if !self.0.power_cycle(&item) {
+            return Err(SnmpError::NoSuchSwitch);
+        }
+        println!("power cycled: {item}");
+        Ok(PowerCycled { on: item })
+    }
+
+    /// Port `port` of the switch with the hardware address `on` (one `answer` runs) is set to carry
+    /// the LAN untagged as `pvid` says (1 when left out), the VLANs in `tagged` tagged (none when left
+    /// out), and those in `untagged` untagged (`pvid` when left out), replacing what it was set to.
+    /// From then on the switch tells its VLAN settings over Q-BRIDGE-MIB, every port not set as
+    /// switches come; until then it doesn't tell them.
+    async fn vlan(
+        &self,
+        on: String,
+        port: u32,
+        pvid: Option<u16>,
+        tagged: Option<Vec<u16>>,
+        untagged: Option<Vec<u16>>,
+    ) -> Result<SetVlans, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        let pvid = pvid.unwrap_or(1);
+        let vlans = wrenway_snmp::Vlans {
+            pvid,
+            tagged: tagged.unwrap_or_default(),
+            untagged: untagged.unwrap_or_else(|| vec![pvid]),
+        };
+        let vlans = self.0.set_item_vlans(&item, port, vlans).ok_or(SnmpError::NoSuchSwitchPort)?;
+        let set = SetVlans { on: item, port, pvid: vlans.pvid, tagged: vlans.tagged, untagged: vlans.untagged };
+        println!("switch port VLANs: {}", serde_json::to_string(&set).unwrap_or_default());
+        Ok(set)
+    }
+
+    /// The switch or access point with the hardware address `on` (one `answer` runs) is set up with
+    /// the SNMP community `community`, as its owner sets one up by hand (#194): read-only, unless
+    /// `write`; and it no longer answers `public`, unless `public`, which then stays as it came,
+    /// read-write. Until then it answers `public`, read-write, as many switches come.
+    async fn community(
+        &self,
+        on: String,
+        community: String,
+        write: Option<bool>,
+        public: Option<bool>,
+    ) -> Result<SetCommunity, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        let access = |write: bool| if write { wrenway_snmp::Access::ReadWrite } else { wrenway_snmp::Access::ReadOnly };
+        let mut communities = vec![(community.clone(), access(write.unwrap_or(false)))];
+        if public.unwrap_or(false) {
+            communities.push((wrenway_snmp::PUBLIC.to_string(), wrenway_snmp::Access::ReadWrite));
+        }
+        if !self.0.set_communities(&item, &communities) {
+            return Err(SnmpError::NoSuchSwitch);
+        }
+        let set = SetCommunity { on: item, community, write: write.unwrap_or(false), public: public.unwrap_or(false) };
+        println!("SNMP community: {}", serde_json::to_string(&set).unwrap_or_default());
+        Ok(set)
+    }
+
+    /// The switch or access point with the hardware address `on` (one `answer` runs) has its
+    /// management moved onto `vlan`, as its owner does by its last step (#199), or back onto the LAN
+    /// untagged when it is left out: the HAL hears it answer there from then on. Until then it
+    /// answers on the LAN untagged, as switches come.
+    async fn management(&self, on: String, vlan: Option<u16>) -> Result<SetManagement, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        if !self.0.set_management(&item, vlan) {
+            return Err(SnmpError::NoSuchSwitch);
+        }
+        let set = SetManagement { on: item, vlan };
+        println!("management: {}", serde_json::to_string(&set).unwrap_or_default());
+        Ok(set)
+    }
+}
+
+#[zlink::proxy("org.wrenway.simulator.Snmp")]
+pub trait SnmpProxy {
+    async fn answer(
+        &mut self,
+        kind: &str,
+        ip_address: &str,
+        hardware_address: &str,
+        name: &str,
+        model: &str,
+        box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
+        ports: Option<u32>,
+        uplink: Option<u32>,
+        lldp: Option<bool>,
+        signal_dbm: Option<i32>,
+    ) -> zlink::Result<Result<Answered, SnmpError>>;
+    async fn vlan(
+        &mut self,
+        on: &str,
+        port: u32,
+        pvid: Option<u16>,
+        tagged: Option<Vec<u16>>,
+        untagged: Option<Vec<u16>>,
+    ) -> zlink::Result<Result<SetVlans, SnmpError>>;
+    async fn community(
+        &mut self,
+        on: &str,
+        community: &str,
+        write: Option<bool>,
+        public: Option<bool>,
+    ) -> zlink::Result<Result<SetCommunity, SnmpError>>;
+    async fn management(&mut self, on: &str, vlan: Option<u16>) -> zlink::Result<Result<SetManagement, SnmpError>>;
+    async fn gs1900(
+        &mut self,
+        ip_address: &str,
+        hardware_address: &str,
+        box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
+    ) -> zlink::Result<Result<Answered, SnmpError>>;
+    async fn power_cycle(&mut self, on: &str) -> zlink::Result<Result<PowerCycled, SnmpError>>;
+}
+
+#[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]
+#[zlink(interface = "org.wrenway.simulator.Snmp")]
+pub enum SnmpError {
+    /// The kind isn't `switch`, `access_point` or `printer`.
+    UnknownKind { kind: String },
+    /// The address isn't an IPv4 address on the computer's loopback (127.0.0.0/8).
+    NotOnTheLoopback { ip_address: String },
+    /// The hardware address isn't six pairs of hex digits.
+    InvalidHardwareAddress { hardware_address: String },
+    /// Its port couldn't be opened, such as when something answers there already.
+    CantAnswer { reason: String },
+    /// The simulated box has no such port (its ports are 1 to 4), or the switch has no such port.
+    InvalidPort { port: u32 },
+    /// The simulator runs no switch or access point with the hardware address `on` names (for
+    /// `power_cycle`, no GS1900).
+    NoSuchSwitch,
+    /// The switch `on` names has no such port, or none was given; an access point takes things on its
+    /// Wi-Fi, with no port.
+    NoSuchSwitchPort,
+    /// It would be plugged in behind itself.
+    BehindItself,
+}
+
+impl From<PlugError> for SnmpError {
+    fn from(e: PlugError) -> Self {
+        match e {
+            PlugError::NoSuchItem => SnmpError::NoSuchSwitch,
+            PlugError::NoSuchPort => SnmpError::NoSuchSwitchPort,
+            PlugError::BehindItself => SnmpError::BehindItself,
+        }
+    }
+}

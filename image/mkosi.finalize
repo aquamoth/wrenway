@@ -1,0 +1,17 @@
+#!/bin/sh
+# The image ships /usr and /var only: root is an empty tmpfs at boot. So /etc, as the packages, the
+# users and the presets left it, moves into /usr, where verity checks it, and the kernel command
+# line binds it back over /etc, read-only (mkosi.conf).
+set -e
+mkdir -p "$BUILDROOT/usr/share/factory"
+rm -rf "$BUILDROOT/usr/share/factory/etc"
+cp -a "$BUILDROOT/etc" "$BUILDROOT/usr/share/factory/etc"
+
+# The boot screen's theme and configuration go into the initrd too, which has Plymouth
+# (InitrdPackages=, mkosi.conf), so the picture shows from the start: as an initrd of their own,
+# which mkosi appends to its default one.
+mkdir -p "$ARTIFACTDIR/io.mkosi.initrd"
+cd "$BUILDROOT"
+find etc/plymouth/plymouthd.conf usr/share/plymouth/themes/wrenway | sort |
+    cpio --create --format=newc --reproducible --quiet --owner=0:0 \
+        > "$ARTIFACTDIR/io.mkosi.initrd/wrenway-boot-screen.cpio"

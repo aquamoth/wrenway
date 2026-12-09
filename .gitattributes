@@ -1,0 +1,4 @@
+# Every text file is checked out with LF line endings, on Windows too, whatever core.autocrlf
+# says: the generated files (web/src/api/) are compared byte for byte with what the code makes,
+# and rustfmt and the web UI's tools write LF.
+* text=auto eol=lf

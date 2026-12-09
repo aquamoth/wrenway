@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest'
+import { BADGE_ROOM, INTERNET, layout, lens, spokes, type Placed } from './layout'
+import type { Attach, Node } from './tree'
+
+// A household as the tree has it: the router (WAN on port 2 of 5) with a desktop on port 1, the hall
+// switch on port 3 (its uplink port 8) with devices on its ports, and the attic access point on port 4
+// with a phone on its Wi-Fi.
+
+const ports = (n: number, wan?: number) => Array.from({ length: n }, (_, i) => ({ port: i + 1, wan: i + 1 === wan }))
+const hub = (key: string, kind: Node['kind'], name: string, children: Attach[] = [], n = 8, wan?: number): Node => ({ key, id: key, kind, name, online: true, ports: ports(n, wan), children })
+const device = (id: string, name = `device ${id}`): Node => ({ key: `device:${id}`, id, kind: 'device', name, online: true, group: 'home', ports: [], children: [] })
+const on = (port: number | undefined, item: Node, extra: Partial<Attach> = {}): Attach => ({ port, wifi: false, item, ...extra })
+
+function household(hallDevices = 3, signal?: number): Node {
+  const hall = hub(
+    'item:1',
+    'switch',
+    'Hall switch',
+    Array.from({ length: hallDevices }, (_, i) => on(i + 1, device(`h${i}`))),
+  )
+  const attic = hub('item:2', 'access_point', 'Attic AP', [{ wifi: true, signal, item: device('phone', 'phone') }], 1)
+  return hub('item:appliance', 'appliance', 'Router', [on(1, device('desktop')), on(3, hall, { uplink: 8 }), on(4, attic, { uplink: 1 })], 5, 2)
+}
+
+const angle = (from: Placed, to: Placed) => Math.atan2(to.y - from.y, to.x - from.x)
+const distance = (a: Placed, b: Placed) => Math.hypot(a.x - b.x, a.y - b.y)
+/** The smallest turn between two angles, in degrees. */
+const turn = (a: number, b: number) => Math.abs(((((a - b) * 180) / Math.PI + 540) % 360) - 180)
+
+describe('the star of hubs', () => {
+  it('has the router in the middle and the Internet as one of its spokes, on its WAN port, in port order', () => {
+    const root = household()
+    expect(spokes(root, true).map((a) => [a.port, a.item.name])).toEqual([
+      [1, 'device desktop'],
+      [2, 'Internet'],
+      [3, 'Hall switch'],
+      [4, 'Attic AP'],
+    ])
+    const placed = layout(root, Math.PI / 2)
+    expect(placed.get('item:appliance')).toMatchObject({ x: 0, y: 0 })
+    expect(placed.get(INTERNET.key)).toMatchObject({ parent: root, attach: { port: 2 } })
+  })
+
+  it('hangs the Internet off the router with no port while it has no WAN', () => {
+    const root = { ...household(), ports: ports(5) }
+    expect(spokes(root, true).find((a) => a.item === INTERNET)?.port).toBeUndefined()
+  })
+
+  it('points the router’s biggest spoke along the screen’s longer side: down on a phone, sideways on a laptop', () => {
+    const root = household(10)
+    const phone = layout(root, Math.PI / 2)
+    expect(turn(angle(phone.get('item:appliance')!, phone.get('item:1')!), Math.PI / 2)).toBeLessThan(1)
+    const laptop = layout(root, 0)
+    expect(turn(angle(laptop.get('item:appliance')!, laptop.get('item:1')!), 0)).toBeLessThan(1)
+  })
+
+  it('fans a hub’s devices away from what it hangs off', () => {
+    const placed = layout(household(10), Math.PI / 2)
+    const hall = placed.get('item:1')!
+    const up = angle(hall, placed.get('item:appliance')!)
+    for (const p of placed.values()) if (p.parent?.key === 'item:1') expect(turn(angle(hall, p), up)).toBeGreaterThan(40)
+  })
+
+  it('makes a line between hubs as long as what hangs off them needs', () => {
+    const few = layout(household(2), Math.PI / 2)
+    const many = layout(household(14), Math.PI / 2)
+    expect(distance(many.get('item:appliance')!, many.get('item:1')!)).toBeGreaterThan(distance(few.get('item:appliance')!, few.get('item:1')!))
+  })
+
+  it('keeps every two items apart, whatever their number', () => {
+    for (const n of [0, 1, 5, 16]) {
+      const placed = [...layout(household(n), Math.PI / 2).values()]
+      for (const a of placed) for (const b of placed) if (a !== b) expect(distance(a, b)).toBeGreaterThan(40)
+    }
+  })
+
+  it('sets a hub’s devices further out when one of their lines carries a badge, so it has room', () => {
+    const plain = layout(household(3), Math.PI / 2)
+    const badged = layout(household(3, -61), Math.PI / 2)
+    const ring = (placed: Map<string, Placed>) => distance(placed.get('item:2')!, placed.get('device:phone')!)
+    expect(ring(badged) - ring(plain)).toBeCloseTo(BADGE_ROOM)
+  })
+})
+
+describe('the focus', () => {
+  const view = { w: 390, h: 640, centre: { x: 100, y: 50 }, zoom: 1 }
+
+  it('draws what is at the centre at full size, in the middle of the screen', () => {
+    expect(lens(view, { x: 100, y: 50 })).toEqual({ x: 195, y: 320, scale: 1 })
+  })
+
+  it('draws what is further out closer in and smaller, and never past the edge of the screen', () => {
+    let last = lens(view, { x: 100, y: 50 })
+    for (const d of [50, 100, 200, 400, 800, 1600, 10000]) {
+      const at = lens(view, { x: 100 + d, y: 50 + d })
+      expect(at.x).toBeGreaterThan(last.x)
+      expect(at.scale).toBeLessThanOrEqual(last.scale)
+      expect(at.x).toBeLessThan(view.w)
+      expect(at.y).toBeLessThan(view.h)
+      last = at
+    }
+    expect(last.scale).toBeLessThan(0.5)
+  })
+
+  it('zooms', () => {
+    expect(lens({ ...view, zoom: 2 }, { x: 110, y: 50 })).toMatchObject({ x: expect.closeTo(215, 0), scale: expect.closeTo(2, 2) })
+  })
+})

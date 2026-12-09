@@ -1,0 +1,53 @@
+# The core: a dynamic user in the group that may call the HAL, with no capabilities. Started at
+# boot, so it hands the HAL its intent whether or not a browser ever comes; its first connection
+# starts the HAL. Any failure reboots the appliance (docs/design/hal.md). Exit code 4 is a restore:
+# the core starts again on the restored configuration, without a reboot, so a live box keeps its RAM
+# drive and the HAL routes on meanwhile.
+[Unit]
+Description=Wrenway core
+Wants=wrenway-hal.socket
+After=wrenway-hal.socket
+FailureAction=reboot
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/wrenway/wrenway-core \
+    --db %S/wrenway/store.sqlite \
+    --hal unix:/run/wrenway/hal.sock \
+    --ui /usr/share/wrenway/web \
+    --snmp-port 161 \
+    --switch-https-port 443 \
+    --switch-http-port 80
+Sockets=wrenway-https.socket wrenway-http.socket
+Restart=no
+SuccessExitStatus=4
+RestartForceExitStatus=4
+
+# Its store and certificate live in /var/lib/wrenway.
+DynamicUser=yes
+User=wrenway-core
+SupplementaryGroups=wrenway-hal
+StateDirectory=wrenway
+StateDirectoryMode=0700
+
+CapabilityBoundingSet=
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

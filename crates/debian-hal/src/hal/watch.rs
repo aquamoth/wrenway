@@ -1,0 +1,531 @@
+//! What the HAL does on its own, for as long as it runs: it looks at what each port sees upstream
+//! and what it runs at, probes for another router, hears every hardware address on the ports and the
+//! tagged frames the bridge drops on them, refuses a renewal with a DHCP server the box isn't, and
+//! follows the DHCP server's leases, the neighbour table, the WAN lease's DNS servers and the RADIUS
+//! requests FreeRADIUS accepted.
+
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
+use wrenway_hal::RadiusRequest;
+
+use super::{DebianHal, LOOK_UPSTREAM_EVERY};
+use crate::{
+    hearing::{self, Frame, Hearing},
+    internet::{self, Schedule},
+    link_speed::{self, LinkSettings},
+    listening::{self, Listening},
+    ports::Port,
+    probe::{self, Heard},
+    radius_requests, readback, renewal, tools,
+    upstream::{self, Held, LeaseId, Obtained},
+};
+
+impl DebianHal {
+    /// Looks at what each port sees upstream, and what it runs at, every [`LOOK_UPSTREAM_EVERY`], and
+    /// as each internet check ends, for as long as the HAL runs, and reports each change. The internet check runs
+    /// over each lease when [`Schedule`] says. What the HAL knows of each lease is kept in `kept` (a
+    /// file in its runtime directory) when there is one, so it survives the HAL's restarts.
+    pub async fn watch_upstream(&self, kept: Option<PathBuf>) {
+        let mut obtained: Obtained = kept
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let mut saved = obtained.clone();
+        let mut schedule = Schedule::default();
+        let mut checks: FuturesUnordered<BoxFuture<'static, (Held, Result<(), String>)>> = FuturesUnordered::new();
+        // Why each port's check failed last, while it fails.
+        let mut failing: BTreeMap<u32, String> = BTreeMap::new();
+        let mut every = tokio::time::interval(LOOK_UPSTREAM_EVERY);
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                Some((held, result)) = checks.next(), if !checks.is_empty() => {
+                    let lease = LeaseId::from(&held.lease);
+                    let passed = result.is_ok();
+                    schedule.ended(held.port, lease, passed, Instant::now());
+                    let changed = obtained.checked(held.port, lease, passed, self.clock.now().now);
+                    // Each pass after a failure is logged, and each new reason for a failure.
+                    match &result {
+                        Ok(()) if changed => tracing::info!("port {}: the internet check passes", held.port),
+                        Err(e) if failing.get(&held.port) != Some(e) => {
+                            tracing::info!("port {}: the internet check fails: {e}", held.port);
+                        }
+                        _ => {}
+                    }
+                    match result {
+                        Ok(()) => failing.remove(&held.port),
+                        Err(e) => failing.insert(held.port, e),
+                    };
+                }
+            }
+            let links = match tools::networkd_links().await {
+                Ok(links) => links,
+                Err(e) => {
+                    // networkd isn't up yet, or is restarting: what the ports saw last stands.
+                    tracing::debug!("can't read networkd's links: {e}");
+                    continue;
+                }
+            };
+            let ports = self.ports();
+            let now = Instant::now();
+            let up = ports.iter().map(|port| {
+                let link = port.interface.as_ref().and_then(|i| links.iter().find(|l| &l.name == i));
+                (port.number, link.is_some_and(|l| l.carrier))
+            });
+            if self.listening().links(up, now) {
+                // A link came up: the probe asks there at once.
+                self.ask_now.notify_one();
+            }
+            let speeds = ports.iter().map(|port| {
+                let link = port.interface.as_ref().and_then(|i| links.iter().find(|l| &l.name == i));
+                let settings = link.filter(|l| l.carrier).and_then(|l| link_settings(&l.name));
+                link_speed::port_speed(port.number, link.is_some_and(|l| l.carrier), settings.as_ref())
+            });
+            self.observations.speeds(speeds.collect());
+            for held in schedule.due(&upstream::held(&ports, &links), Instant::now()) {
+                checks.push(Box::pin(async move {
+                    let result = internet::check(&held).await;
+                    (held, result)
+                }));
+            }
+            let offers = self.heard().offers(Instant::now());
+            let mut upstreams = obtained.upstreams(&ports, &links, &offers, self.clock.now().now);
+            self.listening().mark(&mut upstreams, now);
+            if let Some(path) = kept.as_ref().filter(|_| obtained != saved) {
+                saved = obtained.clone();
+                let json = serde_json::to_string(&obtained).expect("JSON");
+                if let Err(e) = std::fs::write(path, json) {
+                    tracing::warn!("{}: {e}", path.display());
+                }
+            }
+            self.observations.upstreams(upstreams);
+            self.follow_wan_dns(&ports, &links).await;
+        }
+    }
+
+    /// Asks for an address on each served port every [`probe::ASK_EVERY`], and at once when the
+    /// bridge or a link may have changed, and on each port the HAL listens on every
+    /// [`listening::ASK_EVERY`], for as long as the HAL runs; and remembers each offer from another
+    /// router that answers, for [`Self::watch_upstream`] to report. It never takes one. On the same
+    /// socket it refuses each renewal on a served port with a DHCP server that isn't the box, in that
+    /// server's name ([`crate::renewal`]), and hears each device that asks again for an address, so
+    /// that the lease dnsmasq grants it next is told as asked again ([`crate::renewal::asking`], #182).
+    #[cfg(target_os = "linux")]
+    pub async fn probe(&self) {
+        use crate::{packet::PacketSocket, probe::Look, readback::ip};
+
+        let socket = loop {
+            match PacketSocket::open(&crate::packet::DHCP_REPLIES_AND_REQUESTS) {
+                Ok(socket) => break socket,
+                Err(e) => tracing::warn!("can't open the probe's packet socket: {e}"),
+            }
+            tokio::time::sleep(probe::ASK_EVERY).await;
+        };
+        let mut look = Look::default();
+        // When the HAL last logged refusing each device's renewal with each server.
+        let mut refused = BTreeMap::new();
+        let mut every = tokio::time::interval(listening::ASK_EVERY);
+        // When it last asked on every port, the served ones too.
+        let mut asked_all: Option<Instant> = None;
+        let mut xid =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        loop {
+            let mut all = false;
+            tokio::select! {
+                _ = every.tick() => {}
+                () = self.ask_now.notified() => all = true,
+                received = socket.receive() => {
+                    match received {
+                        Ok((received, frame)) if !received.outgoing => {
+                            let offer = probe::offer(&frame);
+                            if let Some((port, offer)) = offer.and_then(|o| Some((look.port_of(received.index, &o)?, o))) {
+                                tracing::debug!("port {port}: {} offers {}", offer.server, offer.address);
+                                self.heard().heard(port, offer, Instant::now());
+                            }
+                            let renewal = renewal::renewal(&frame);
+                            if let Some(((port, from), renewal)) =
+                                renewal.and_then(|r| Some((look.refuses(received.index, &r)?, r)))
+                            {
+                                refuse(&socket, &mut refused, received.index, port, from, &renewal).await;
+                            }
+                            // A device that asks again for an address, maybe plugged in elsewhere,
+                            // has the lease dnsmasq grants it next told as such (#182).
+                            let asking = renewal::asking(&frame).filter(|r| r.asking == renewal::Asking::Again);
+                            if let Some(request) = asking {
+                                let now = wrenway_hal::Time(jiff::Timestamp::now());
+                                self.observations.asked_again(&request.client.to_string(), request.xid, now);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!("the probe's packet socket: {e}");
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                    }
+                    continue;
+                }
+            }
+            let now = Instant::now();
+            let (listening, up) = {
+                let listening = self.listening();
+                (listening.listening(now), listening.up())
+            };
+            match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
+                Ok(links) => look = Look::new(&self.ports(), &links, &listening),
+                Err(e) => tracing::debug!("can't list the links: {e}"),
+            }
+            self.heard().keep_only(&up);
+            all |= asked_all.is_none_or(|at| now.saturating_duration_since(at) >= probe::ASK_EVERY);
+            if all {
+                asked_all = Some(now);
+            }
+            for (index, hardware) in look.asking(all) {
+                xid = xid.wrapping_add(1);
+                if let Err(e) = socket.send(index, &probe::discover(hardware, xid)).await {
+                    tracing::debug!("can't ask for an address as {hardware}: {e}");
+                }
+            }
+        }
+    }
+
+    /// Hears every hardware address a frame comes in from on the box's ports, for as long as the HAL
+    /// runs, and reports what it heard: once as soon as it listens, with nobody in it, and again each
+    /// time it hears someone new, or someone heard already on another port ([`crate::hearing`]). The
+    /// links are listed again when a frame comes in on an interface the HAL doesn't know, which a NIC
+    /// plugged in since makes.
+    #[cfg(target_os = "linux")]
+    pub async fn hear(&self) {
+        use crate::{packet::PacketSocket, readback::ip};
+
+        let list = || async {
+            match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
+                Ok(links) => self.hearing().links(&self.ports(), &links),
+                Err(e) => tracing::warn!("hearing can't list the links: {e}"),
+            }
+        };
+        list().await;
+        let socket = loop {
+            match PacketSocket::open(&self.hearing().filter()) {
+                Ok(socket) => break socket,
+                Err(e) => tracing::warn!("can't open the packet socket to hear the ports on: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        self.observations.heard(self.hearing().report());
+        loop {
+            let (received, frame) = match socket.receive().await {
+                Ok(received) => received,
+                Err(e) => {
+                    tracing::warn!("the packet socket the ports are heard on: {e}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            let Some(source) = hearing::source(&frame).filter(|_| !received.outgoing) else { continue };
+            let mut heard = self.hearing().frame(received.index, source);
+            if heard == Frame::NoPort {
+                list().await;
+                heard = self.hearing().frame(received.index, source);
+                if heard == Frame::NoPort {
+                    self.hearing().elsewhere(source);
+                }
+            }
+            match heard {
+                Frame::New => tracing::info!("heard {source} on a port"),
+                Frame::Moved => tracing::info!("heard {source} on another port"),
+                Frame::Known | Frame::NoPort => {}
+            }
+            if matches!(heard, Frame::New | Frame::Moved) {
+                self.observations.heard(self.hearing().report());
+            }
+            if heard != Frame::Known
+                && let Err(e) = socket.set_filter(&self.hearing().filter())
+            {
+                tracing::warn!("can't tell the packet socket whom it has heard: {e}");
+            }
+        }
+    }
+
+    /// Hears the tagged frames the bridge drops on a served port that doesn't carry their VLAN, for
+    /// as long as the HAL runs ([`crate::dropped_vlans`]): logs each port and VLAN (a warning, again
+    /// every so often while it goes on), and reports them, once as soon as it listens and again each
+    /// time they change. It reads what each served port carries from the bridge every
+    /// [`LOOK_AT_VLANS_EVERY`].
+    #[cfg(target_os = "linux")]
+    pub async fn hear_dropped_vlans(&self) {
+        use crate::{
+            dropped_vlans::{Dropping, Said},
+            packet::PacketSocket,
+            readback::ip,
+        };
+
+        let mut dropping = Dropping::default();
+        let socket = loop {
+            match PacketSocket::open_telling_tags(&dropping.filter(Instant::now())) {
+                Ok(socket) => break socket,
+                Err(e) => tracing::warn!("can't open the packet socket to hear dropped VLANs on: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        let log = |said: Said| match said {
+            Said::Dropping { .. } => tracing::warn!("{said}"),
+            Said::Carried { .. } | Said::Quiet { .. } => tracing::info!("{said}"),
+        };
+        let mut every = tokio::time::interval(LOOK_AT_VLANS_EVERY);
+        // Whether it has told the bridge's VLANs it can't read, since it last could.
+        let mut unread = false;
+        loop {
+            tokio::select! {
+                _ = every.tick() => {
+                    let listed = async {
+                        let links = ip::links(&tools::run("ip", &["-j", "address", "show"]).await?)?;
+                        let vlans = ip::bridge_vlans(&tools::run("bridge", &["-j", "vlan", "show"]).await?)?;
+                        Ok::<_, String>((links, vlans))
+                    };
+                    match listed.await {
+                        Ok((links, vlans)) => {
+                            unread = false;
+                            dropping.links(&self.ports(), &links, &vlans).into_iter().for_each(log);
+                        }
+                        Err(e) if !unread => {
+                            unread = true;
+                            tracing::warn!("can't read which VLANs the served ports carry, for the dropped VLANs: {e}");
+                        }
+                        Err(_) => {}
+                    }
+                    dropping.forget(Instant::now()).into_iter().for_each(log);
+                }
+                received = socket.receive() => match received {
+                    Ok((received, frame)) => {
+                        let (Some(tag), Some(source)) = (received.tag, hearing::source(&frame)) else { continue };
+                        if received.outgoing {
+                            continue;
+                        }
+                        match dropping.frame(received.index, tag, source, Instant::now()) {
+                            Some(said) => log(said),
+                            None => continue,
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("the packet socket dropped VLANs are heard on: {e}");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                },
+            }
+            self.observations.dropped_vlans(dropping.report());
+            if let Err(e) = socket.set_filter(&dropping.filter(Instant::now())) {
+                tracing::warn!("can't tell the packet socket which dropped VLANs it has heard: {e}");
+            }
+        }
+    }
+
+    /// Hears each neighbour's LLDP on the ports, for as long as the HAL runs ([`crate::lldp`]): logs
+    /// each that comes, tells something else or goes, and reports them, once as soon as it listens and
+    /// again each time they change. It lists the links every [`LOOK_AT_VLANS_EVERY`], to tell which
+    /// interface is which port and the box's own hardware addresses, and has each port take in LLDP's
+    /// group address, which a NIC outside the bridge otherwise drops.
+    #[cfg(target_os = "linux")]
+    pub async fn hear_lldp(&self) {
+        use std::collections::BTreeSet;
+
+        use crate::{
+            lldp::{FILTER, NEAREST_BRIDGE, Neighbours},
+            packet::PacketSocket,
+            readback::ip,
+        };
+
+        let mut neighbours = Neighbours::default();
+        let socket = loop {
+            match PacketSocket::open(&FILTER) {
+                Ok(socket) => break socket,
+                Err(e) => tracing::warn!("can't open the packet socket to hear LLDP on: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        // The interfaces that take in LLDP's group address for this socket.
+        let mut taking_in = BTreeSet::new();
+        let mut every = tokio::time::interval(LOOK_AT_VLANS_EVERY);
+        // Whether it has told the links it can't list, since it last could.
+        let mut unlisted = false;
+        loop {
+            tokio::select! {
+                _ = every.tick() => {
+                    match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
+                        Ok(links) => {
+                            unlisted = false;
+                            neighbours.links(&self.ports(), &links);
+                            let indexes: BTreeSet<u32> = neighbours.indexes().collect();
+                            taking_in.retain(|index| indexes.contains(index));
+                            for index in indexes {
+                                if !taking_in.contains(&index) {
+                                    match socket.take_in(index, NEAREST_BRIDGE.0) {
+                                        Ok(()) => { taking_in.insert(index); }
+                                        Err(e) => tracing::warn!("interface {index} can't take in LLDP's group address: {e}"),
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) if !unlisted => {
+                            unlisted = true;
+                            tracing::warn!("can't list the links, for LLDP: {e}");
+                        }
+                        Err(_) => {}
+                    }
+                    neighbours.forget(Instant::now()).into_iter().for_each(|said| tracing::info!("{said}"));
+                }
+                received = socket.receive() => match received {
+                    Ok((received, frame)) => {
+                        if received.outgoing {
+                            continue;
+                        }
+                        match neighbours.frame(received.index, &frame, Instant::now()) {
+                            Some(said) => tracing::info!("{said}"),
+                            None => continue,
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("the packet socket LLDP is heard on: {e}");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                },
+            }
+            self.observations.lldp(neighbours.report());
+        }
+    }
+
+    pub(super) fn hearing(&self) -> std::sync::MutexGuard<'_, Hearing> {
+        self.hearing.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn heard(&self) -> std::sync::MutexGuard<'_, Heard> {
+        self.heard.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn listening(&self) -> std::sync::MutexGuard<'_, Listening> {
+        self.listening.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Follows the leases dnsmasq hands out, for as long as the HAL runs, and reports each one.
+    #[cfg(target_os = "linux")]
+    pub async fn follow_leases(&self) {
+        crate::bus::follow_leases(&self.observations).await
+    }
+
+    /// Follows the journal of FreeRADIUS's unit, for as long as the HAL runs, and reports each request
+    /// it accepted ([`crate::radius_requests`]), as the HAL's clock tells when. `journalctl` is started
+    /// again a second after it ends.
+    #[cfg(target_os = "linux")]
+    pub async fn follow_radius(&self) {
+        use tokio::io::AsyncBufReadExt;
+
+        loop {
+            let started = tokio::process::Command::new("journalctl")
+                .args(radius_requests::JOURNALCTL)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn();
+            match started {
+                Ok(mut journal) => {
+                    if let Some(out) = journal.stdout.take() {
+                        let mut lines = tokio::io::BufReader::new(out).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let Some(request) = radius_requests::request(&line) else { continue };
+                            self.observations.radius(RadiusRequest {
+                                client: request.client.to_string(),
+                                hardware_address: request.hardware_address,
+                                port: request.port,
+                                port_id: request.port_id,
+                                seen: self.clock.now().now,
+                            });
+                        }
+                    }
+                    let _ = journal.wait().await;
+                    tracing::warn!("journalctl, following FreeRADIUS, ended");
+                }
+                Err(e) => tracing::warn!("can't follow FreeRADIUS's journal: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Follows the neighbour table on the LAN, for as long as the HAL runs, and reports each
+    /// hardware address that comes onto the LAN or leaves it ([`crate::presence`]).
+    #[cfg(target_os = "linux")]
+    pub async fn follow_presence(&self) {
+        crate::neighbours::follow(&self.observations).await
+    }
+
+    /// Points the resolver at the DNS servers the WAN lease names in `links`, when they changed.
+    /// A call converging now reads them itself, so this waits for nothing.
+    pub(super) async fn follow_wan_dns(&self, ports: &[Port], links: &[readback::networkd::Link]) {
+        let Ok(mut areas) = self.areas.try_lock() else { return };
+        let Some(networks) = &areas.networks else { return };
+        let forwarders = upstream::wan_dns(ports, networks.wan, links);
+        if forwarders == areas.forwarders {
+            return;
+        }
+        areas.forwarders = forwarders;
+        // A failure is logged; the next change, or the core's next call, converges it again.
+        let _ = self.converge_resolver(&mut areas).await;
+    }
+}
+
+/// How often the HAL reads which VLANs each served port carries, for the dropped VLANs.
+const LOOK_AT_VLANS_EVERY: Duration = Duration::from_secs(5);
+
+/// How often the HAL logs refusing one device's renewals with one server, at most: a device that
+/// heeds no refusal renews every few seconds.
+const LOG_REFUSALS_EVERY: Duration = Duration::from_secs(60);
+
+/// Refuses `renewal`, which came in on the served `port` (the interface `index`), in the name of the
+/// server it renewed with, from `from` ([`crate::renewal`]), and logs it, at most once every
+/// [`LOG_REFUSALS_EVERY`] for one device and one server (`refused` holds when each was last).
+#[cfg(target_os = "linux")]
+async fn refuse(
+    socket: &crate::packet::PacketSocket,
+    refused: &mut BTreeMap<(probe::HardwareAddress, std::net::Ipv4Addr), Instant>,
+    index: u32,
+    port: u32,
+    from: probe::HardwareAddress,
+    renewal: &renewal::Renewal,
+) {
+    let sent = socket.send(index, &renewal::refusal(renewal, from)).await;
+    let now = Instant::now();
+    let key = (renewal.client, renewal.server);
+    if refused.get(&key).is_some_and(|at| now.saturating_duration_since(*at) < LOG_REFUSALS_EVERY) {
+        return;
+    }
+    refused.retain(|_, at| now.saturating_duration_since(*at) < LOG_REFUSALS_EVERY);
+    refused.insert(key, now);
+    let (client, address, server) = (renewal.client, renewal.address, renewal.server);
+    match sent {
+        Ok(()) => tracing::warn!(
+            "port {port}: {client} renewed its lease of {address} with {server}, a DHCP server that isn't the box: \
+             refused it (a DHCPNAK in {server}'s name), so it asks the box again"
+        ),
+        Err(e) => tracing::warn!(
+            "port {port}: {client} renewed its lease of {address} with {server}, a DHCP server that isn't the box, \
+             and the box couldn't refuse it: {e}"
+        ),
+    }
+}
+
+/// What the kernel tells of `interface`'s link, or `None` when it can't be read (logged at debug,
+/// since a NIC that tells nothing is no fault).
+fn link_settings(interface: &str) -> Option<LinkSettings> {
+    #[cfg(target_os = "linux")]
+    let read = crate::interfaces::link_settings(interface);
+    #[cfg(not(target_os = "linux"))]
+    let read: std::io::Result<LinkSettings> = Err(std::io::Error::other("Linux only"));
+    read.map_err(|e| tracing::debug!("{interface}: can't read its link: {e}")).ok()
+}

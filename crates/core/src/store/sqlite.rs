@@ -1,0 +1,644 @@
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use wrenway_hal::Lease;
+
+use super::{HeardItem, Store, StoreError, Window, WindowAfter};
+use crate::{
+    observations::{SeenDevice, SeenInfrastructure},
+    resources::{Author, Revision, RevisionId, RevisionStatus, Via},
+    snmp::Found,
+    state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, State, WizardPlace},
+};
+
+/// The schema, one migration per file, applied in order. `PRAGMA user_version` says how many a
+/// database has had. Add a file and a line at the end; never edit one that has shipped.
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_state_and_devices.sql"),
+    include_str!("migrations/0002_setup_and_sessions.sql"),
+    include_str!("migrations/0003_revisions.sql"),
+    include_str!("migrations/0004_confirm_window.sql"),
+    include_str!("migrations/0005_session_device.sql"),
+    include_str!("migrations/0006_seen_infrastructure.sql"),
+    include_str!("migrations/0007_radius_asked.sql"),
+    include_str!("migrations/0008_no_owner_set_links.sql"),
+    include_str!("migrations/0009_connected_unasked.sql"),
+    include_str!("migrations/0010_heard_again_after_forget.sql"),
+    include_str!("migrations/0011_infrastructure_in_no_group.sql"),
+    include_str!("migrations/0012_over_wifi.sql"),
+    include_str!("migrations/0013_heard_with_no_address.sql"),
+];
+
+/// The version of the store's schema this core knows: how many migrations it has. A store made by a
+/// newer core has more, and this core can't open it.
+pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
+
+/// The store on SQLite. One connection; the engine serialises the calls.
+pub struct SqliteStore {
+    db: Connection,
+}
+
+impl SqliteStore {
+    /// Opens the database file, creating it and its directory when missing, and brings its
+    /// schema up to date.
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| StoreError(format!("{}: {e}", dir.display())))?;
+        }
+        Self::migrated(Connection::open(path)?)
+    }
+
+    /// A database in memory, gone when dropped. For tests.
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        Self::migrated(Connection::open_in_memory()?)
+    }
+
+    /// The store a database image holds ([`Store::image`]), as a configuration file has it, in memory
+    /// and brought up to date as [`SqliteStore::open`] brings a file: a restore reads the state out
+    /// of it. Changing it changes nothing but this copy.
+    pub fn from_image(image: &[u8]) -> Result<Self, StoreError> {
+        let mut db = Connection::open_in_memory()?;
+        db.deserialize_read_exact(rusqlite::MAIN_DB, image, image.len(), false)?;
+        Self::migrated(db)
+    }
+
+    fn migrated(mut db: Connection) -> Result<Self, StoreError> {
+        db.pragma_update(None, "foreign_keys", true)?;
+        let applied: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let applied = usize::try_from(applied).unwrap_or(usize::MAX);
+        if applied > MIGRATIONS.len() {
+            return Err(StoreError(format!(
+                "the database has {applied} migrations, and this core knows only {}; it was written by a newer core",
+                MIGRATIONS.len()
+            )));
+        }
+        for (i, migration) in MIGRATIONS.iter().enumerate().skip(applied) {
+            let tx = db.transaction()?;
+            tx.execute_batch(migration)?;
+            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            tx.commit()?;
+        }
+        Ok(SqliteStore { db })
+    }
+
+    /// The device the store keeps as `id`, as it recorded it: one whose hardware address is a switch's
+    /// or an access point's too.
+    fn recorded_device(&self, id: i64) -> Result<SeenDevice, StoreError> {
+        let sql = "SELECT id, ip_address, hostname, first_seen, last_seen, generation FROM seen_devices WHERE id = ?1";
+        let row =
+            self.db.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+        self.seen_device_from(row)
+    }
+
+    /// The seen devices whose rows match `filter` (an SQL condition), in the order they were first
+    /// seen: devices only, so none of them has a hardware address found as a switch's or an
+    /// access point's (see [`Store::seen_devices`]).
+    fn select_seen_devices(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<SeenDevice>, StoreError> {
+        let sql = format!(
+            "SELECT id, ip_address, hostname, first_seen, last_seen, generation FROM seen_devices
+             WHERE id NOT IN (
+                 SELECT device_id FROM seen_hardware_addresses
+                 WHERE hardware_address IN (SELECT hardware_address FROM seen_infrastructure)
+             )
+             AND ({filter})
+             ORDER BY id"
+        );
+        let mut statement = self.db.prepare_cached(&sql)?;
+        let rows = statement
+            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        rows.into_iter().map(|row| self.seen_device_from(row)).collect()
+    }
+
+    /// The switches and access points whose rows match `tail`, the end of the query.
+    fn select_infrastructure(
+        &self,
+        tail: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<SeenInfrastructure>, StoreError> {
+        let sql = format!(
+            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked, connected_unasked, generation, over_wifi FROM seen_infrastructure {tail}"
+        );
+        let mut statement = self.db.prepare_cached(&sql)?;
+        let rows = statement
+            .query_map(params, |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                    r.get::<_, u32>(10)?,
+                    r.get::<_, bool>(11)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(
+                |(
+                    id,
+                    kind,
+                    hardware_address,
+                    ip_address,
+                    name,
+                    model,
+                    first_seen,
+                    last_seen,
+                    radius_asked,
+                    connected_unasked,
+                    generation,
+                    over_wifi,
+                )| {
+                    Ok(SeenInfrastructure {
+                        id: InfrastructureId(id.to_string()),
+                        kind: InfrastructureKind::parse(&kind)
+                            .ok_or_else(|| StoreError(format!("infrastructure {id} is a {kind:?}")))?,
+                        hardware_address,
+                        ip_address,
+                        name,
+                        model,
+                        first_seen: timestamp(&first_seen)?,
+                        last_seen: timestamp(&last_seen)?,
+                        radius_asked: radius_asked.as_deref().map(timestamp).transpose()?,
+                        connected_unasked: connected_unasked.as_deref().map(timestamp).transpose()?,
+                        generation,
+                        over_wifi,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// The revisions whose rows match `tail`, the end of the query (`WHERE …`, `ORDER BY …`), with
+    /// when, who and the summary, and whether the appliance is as at each now: never the state they
+    /// hold, which only a rollback needs.
+    ///
+    /// Whether it is as at a revision now is told by the saved state's text, which is the same as the
+    /// revision's exactly when the states are: `serde_json` writes a `State` the same way every time,
+    /// and `save_revision` saves the one text as both. SQLite compares them where they lie, row by row
+    /// of those listed (a page at most), reading the current state's text once; no state is parsed.
+    fn select_revisions(&self, tail: &str, params: impl rusqlite::Params) -> Result<Vec<Revision>, StoreError> {
+        let sql = format!(
+            "SELECT id, made_at, account, via, summary, document = (SELECT document FROM state WHERE id = 1)
+             FROM revisions {tail}"
+        );
+        let mut statement = self.db.prepare_cached(&sql)?;
+        let rows = statement
+            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+            .collect::<Result<Vec<(i64, String, Option<String>, Option<String>, String, Option<bool>)>, _>>()?;
+        rows.into_iter()
+            .map(|(id, made_at, account, via, summary, same_as_now)| {
+                // Both are null for a revision the appliance made by itself.
+                let made_by = match (account, via) {
+                    (Some(account), Some(via)) => {
+                        let via =
+                            Via::parse(&via).ok_or_else(|| StoreError(format!("revision {id} came via {via:?}")))?;
+                        Some(Author { account: AccountId(account), via })
+                    }
+                    _ => None,
+                };
+                // Null with no state saved, which a store with revisions always has.
+                let same_as_now = same_as_now.unwrap_or(false);
+                let status = RevisionStatus { made_at: timestamp(&made_at)?, made_by, summary, same_as_now };
+                Ok(Revision { id: revision_id(id)?, status })
+            })
+            .collect()
+    }
+
+    fn seen_device_from(
+        &self,
+        (id, ip_address, hostname, first_seen, last_seen, generation): (
+            i64,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+            u32,
+        ),
+    ) -> Result<SeenDevice, StoreError> {
+        let mut addresses = self.db.prepare_cached(
+            "SELECT hardware_address FROM seen_hardware_addresses WHERE device_id = ?1 ORDER BY rowid",
+        )?;
+        let hardware_addresses = addresses.query_map([id], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok(SeenDevice {
+            id: DeviceId(id.to_string()),
+            hardware_addresses,
+            ip_address,
+            hostname,
+            first_seen: timestamp(&first_seen)?,
+            last_seen: timestamp(&last_seen)?,
+            generation,
+        })
+    }
+}
+
+/// Makes `document` the current state.
+fn write_state(db: &Connection, document: &str) -> Result<(), StoreError> {
+    db.execute(
+        "INSERT INTO state (id, document) VALUES (1, ?1)
+         ON CONFLICT (id) DO UPDATE SET document = excluded.document",
+        [document],
+    )?;
+    Ok(())
+}
+
+/// A revision's number as SQLite gave it: 1 and up.
+fn revision_id(rowid: i64) -> Result<RevisionId, StoreError> {
+    u64::try_from(rowid).map(RevisionId).map_err(|_| StoreError(format!("a revision numbered {rowid}")))
+}
+
+/// The device that has used the hardware address `address` (lowercase), if any has.
+fn device_with(db: &Connection, address: &str) -> Result<Option<i64>, StoreError> {
+    let id = db
+        .query_row("SELECT device_id FROM seen_hardware_addresses WHERE hardware_address = ?1", [address], |r| r.get(0))
+        .optional()?;
+    Ok(id)
+}
+
+/// Adds a device first seen `at`, with the hardware address `address` (lowercase), and answers its id.
+fn insert_device(
+    db: &Connection,
+    address: &str,
+    ip_address: Option<&str>,
+    hostname: Option<&str>,
+    at: &str,
+) -> Result<i64, StoreError> {
+    db.execute(
+        "INSERT INTO seen_devices (ip_address, hostname, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)",
+        params![ip_address, hostname, at],
+    )?;
+    let id = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO seen_hardware_addresses (hardware_address, device_id) VALUES (?1, ?2)",
+        params![address, id],
+    )?;
+    Ok(id)
+}
+
+fn timestamp(text: &str) -> Result<jiff::Timestamp, StoreError> {
+    text.parse().map_err(|e| StoreError(format!("a saved time {text:?} doesn't read: {e}")))
+}
+
+impl Store for SqliteStore {
+    fn state(&self) -> Result<State, StoreError> {
+        let document: Option<String> =
+            self.db.query_row("SELECT document FROM state WHERE id = 1", [], |r| r.get(0)).optional()?;
+        match document {
+            Some(document) => Ok(serde_json::from_str(&document)?),
+            None => Ok(State::default()),
+        }
+    }
+
+    fn save_state(&mut self, state: &State) -> Result<(), StoreError> {
+        write_state(&self.db, &serde_json::to_string(state)?)
+    }
+
+    fn image(&mut self) -> Result<Vec<u8>, StoreError> {
+        Ok(self.db.serialize(rusqlite::MAIN_DB)?.to_vec())
+    }
+
+    fn save_revision(
+        &mut self,
+        state: &State,
+        made: &RevisionStatus,
+        window: WindowAfter,
+    ) -> Result<Revision, StoreError> {
+        let document = serde_json::to_string(state)?;
+        let tx = self.db.transaction()?;
+        // The newest revision so far: the one a window that opens now reverts to.
+        let before: Option<i64> = tx.query_row("SELECT max(id) FROM revisions", [], |r| r.get(0))?;
+        write_state(&tx, &document)?;
+        tx.execute(
+            "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                made.made_at.to_string(),
+                made.made_by.as_ref().map(|by| &by.account.0),
+                made.made_by.as_ref().map(|by| by.via.as_str()),
+                made.summary,
+                document
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        match window {
+            WindowAfter::Unchanged => {}
+            WindowAfter::Pending { deadline } => {
+                let reverts_to = before.ok_or_else(|| StoreError("a pending revision with none before it".into()))?;
+                // A window that is open already keeps the revision it reverts to, so every change
+                // in it reverts together; only its deadline moves.
+                tx.execute(
+                    "INSERT INTO confirm_window (id, reverts_to, deadline) VALUES (1, ?1, ?2)
+                     ON CONFLICT (id) DO UPDATE SET deadline = excluded.deadline",
+                    params![reverts_to, deadline.to_string()],
+                )?;
+            }
+            WindowAfter::Closed => {
+                tx.execute("DELETE FROM confirm_window", [])?;
+            }
+        }
+        tx.commit()?;
+        // Its state is the current one now, whatever `made` says.
+        Ok(Revision { id: revision_id(id)?, status: RevisionStatus { same_as_now: true, ..made.clone() } })
+    }
+
+    fn revisions(&self) -> Result<Vec<Revision>, StoreError> {
+        self.select_revisions("ORDER BY id", [])
+    }
+
+    fn latest_revisions(&self, before: Option<RevisionId>, limit: usize) -> Result<Vec<Revision>, StoreError> {
+        // Past the largest number SQLite has, "before" means every revision.
+        let before = before.and_then(|id| i64::try_from(id.0).ok()).unwrap_or(i64::MAX);
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.select_revisions("WHERE id < ?1 ORDER BY id DESC LIMIT ?2", params![before, limit])
+    }
+
+    fn revisions_after(&self, id: RevisionId) -> Result<Vec<Revision>, StoreError> {
+        // Past the largest number SQLite has, there is none after it.
+        let Ok(id) = i64::try_from(id.0) else { return Ok(vec![]) };
+        self.select_revisions("WHERE id > ?1 ORDER BY id", [id])
+    }
+
+    fn revision_state(&self, id: RevisionId) -> Result<Option<State>, StoreError> {
+        let Ok(id) = i64::try_from(id.0) else { return Ok(None) };
+        let document: Option<String> =
+            self.db.query_row("SELECT document FROM revisions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        Ok(document.map(|d| serde_json::from_str(&d)).transpose()?)
+    }
+
+    fn window(&self) -> Result<Option<Window>, StoreError> {
+        let row: Option<(i64, String)> = self
+            .db
+            .query_row("SELECT reverts_to, deadline FROM confirm_window WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        row.map(|(reverts_to, deadline)| {
+            Ok(Window { reverts_to: revision_id(reverts_to)?, deadline: timestamp(&deadline)? })
+        })
+        .transpose()
+    }
+
+    fn close_window(&mut self) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM confirm_window", [])?;
+        Ok(())
+    }
+
+    fn move_deadline(&mut self, deadline: jiff::Timestamp) -> Result<(), StoreError> {
+        self.db.execute("UPDATE confirm_window SET deadline = ?1", [deadline.to_string()])?;
+        Ok(())
+    }
+
+    fn wizard_place(&self) -> Result<WizardPlace, StoreError> {
+        let document: Option<String> =
+            self.db.query_row("SELECT document FROM setup WHERE id = 1", [], |r| r.get(0)).optional()?;
+        match document {
+            Some(document) => Ok(serde_json::from_str(&document)?),
+            None => Ok(WizardPlace::default()),
+        }
+    }
+
+    fn save_wizard_place(&mut self, place: &WizardPlace) -> Result<(), StoreError> {
+        let document = serde_json::to_string(place)?;
+        self.db.execute(
+            "INSERT INTO setup (id, document) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET document = excluded.document",
+            [document],
+        )?;
+        Ok(())
+    }
+
+    fn add_session(
+        &mut self,
+        token_hash: &str,
+        account: &AccountId,
+        device: Option<&DeviceId>,
+    ) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT INTO sessions (token_hash, account, device) VALUES (?1, ?2, ?3)",
+            params![token_hash, account.0, device.map(|d| &d.0)],
+        )?;
+        Ok(())
+    }
+
+    fn end_sessions_on(&mut self, device: &DeviceId) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM sessions WHERE device = ?1", [&device.0])?;
+        Ok(())
+    }
+
+    fn session_account(&self, token_hash: &str) -> Result<Option<AccountId>, StoreError> {
+        let account = self
+            .db
+            .prepare_cached("SELECT account FROM sessions WHERE token_hash = ?1")?
+            .query_row([token_hash], |r| r.get(0))
+            .optional()?;
+        Ok(account.map(AccountId))
+    }
+
+    fn seen_devices(&self) -> Result<Vec<SeenDevice>, StoreError> {
+        self.select_seen_devices("TRUE", [])
+    }
+
+    fn seen_device(&self, id: &DeviceId) -> Result<Option<SeenDevice>, StoreError> {
+        match id.0.parse::<i64>() {
+            Ok(rowid) => Ok(self.select_seen_devices("id = ?1", [rowid])?.into_iter().next()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError> {
+        // Compared as times, not as text: RFC 3339 text with and without fractions of a second
+        // doesn't sort in time order.
+        let holders = self.select_seen_devices("ip_address = ?1", [ip_address])?;
+        Ok(holders.into_iter().max_by_key(|d| d.last_seen))
+    }
+
+    fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
+        let address = lease.hardware_address.to_ascii_lowercase();
+        let at = at.to_string();
+        let tx = self.db.transaction()?;
+        let id = match device_with(&tx, &address)? {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE seen_devices
+                     SET ip_address = ?2, hostname = coalesce(?3, hostname), last_seen = ?4
+                     WHERE id = ?1",
+                    params![id, lease.ip_address, lease.hostname, at],
+                )?;
+                id
+            }
+            None => insert_device(&tx, &address, Some(&lease.ip_address), lease.hostname.as_deref(), &at)?,
+        };
+        // A switch or an access point that asks for an address is where its lease is now.
+        tx.execute(
+            "UPDATE seen_infrastructure SET ip_address = ?2 WHERE hardware_address = ?1",
+            params![address, lease.ip_address],
+        )?;
+        tx.commit()?;
+        self.recorded_device(id)
+    }
+
+    fn record_heard_device(
+        &mut self,
+        hardware_address: &str,
+        ip_address: Option<&str>,
+        at: jiff::Timestamp,
+    ) -> Result<Option<SeenDevice>, StoreError> {
+        let address = hardware_address.to_ascii_lowercase();
+        let tx = self.db.transaction()?;
+        let infrastructure: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM seen_infrastructure WHERE hardware_address = ?1)",
+            [&address],
+            |r| r.get(0),
+        )?;
+        if infrastructure || device_with(&tx, &address)?.is_some() {
+            return Ok(None);
+        }
+        let id = insert_device(&tx, &address, ip_address, None, &at.to_string())?;
+        tx.commit()?;
+        self.recorded_device(id).map(Some)
+    }
+
+    fn record_found_device(&mut self, found: &Found, at: jiff::Timestamp) -> Result<(SeenDevice, bool), StoreError> {
+        let address = found.hardware_address.to_ascii_lowercase();
+        let tx = self.db.transaction()?;
+        let (id, new) = match device_with(&tx, &address)? {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE seen_devices SET hostname = coalesce(hostname, ?2) WHERE id = ?1",
+                    params![id, found.name],
+                )?;
+                (id, false)
+            }
+            None => {
+                let ip_address = found.ip_address.to_string();
+                (insert_device(&tx, &address, Some(&ip_address), found.name.as_deref(), &at.to_string())?, true)
+            }
+        };
+        tx.commit()?;
+        let seen = self.recorded_device(id)?;
+        Ok((seen, new))
+    }
+
+    fn record_device_anew(&mut self, id: &DeviceId, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
+        let row = id.0.parse::<i64>().map_err(|_| StoreError(format!("no device {id} to record anew")))?;
+        let changed = self.db.execute(
+            "UPDATE seen_devices SET generation = generation + 1, first_seen = ?2, last_seen = ?2 WHERE id = ?1",
+            params![row, at.to_string()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError(format!("no device {id} to record anew")));
+        }
+        self.recorded_device(row)
+    }
+
+    fn record_infrastructure_anew(
+        &mut self,
+        id: &InfrastructureId,
+        at: jiff::Timestamp,
+    ) -> Result<SeenInfrastructure, StoreError> {
+        let row = id.0.parse::<i64>().map_err(|_| StoreError(format!("no item {id} to record anew")))?;
+        self.db.execute(
+            "UPDATE seen_infrastructure SET generation = generation + 1, first_seen = ?2, last_seen = ?2 WHERE id = ?1",
+            params![row, at.to_string()],
+        )?;
+        self.select_infrastructure("WHERE id = ?1", [row])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| StoreError(format!("no item {id} to record anew")))
+    }
+
+    fn seen_infrastructure(&self) -> Result<Vec<SeenInfrastructure>, StoreError> {
+        self.select_infrastructure("ORDER BY id", [])
+    }
+
+    fn seen_infrastructure_item(&self, id: &InfrastructureId) -> Result<Option<SeenInfrastructure>, StoreError> {
+        match id.0.parse::<i64>() {
+            Ok(rowid) => Ok(self.select_infrastructure("WHERE id = ?1", [rowid])?.into_iter().next()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn record_infrastructure(
+        &mut self,
+        found: &Found,
+        kind: InfrastructureKind,
+        at: jiff::Timestamp,
+    ) -> Result<SeenInfrastructure, StoreError> {
+        let address = found.hardware_address.to_ascii_lowercase();
+        self.db.execute(
+            "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT (hardware_address) DO UPDATE SET
+                 kind = excluded.kind,
+                 ip_address = excluded.ip_address,
+                 name = coalesce(excluded.name, name),
+                 model = coalesce(excluded.model, model),
+                 last_seen = excluded.last_seen",
+            params![address, kind.as_str(), found.ip_address.to_string(), found.name, found.model, at.to_string()],
+        )?;
+        self.select_infrastructure("WHERE hardware_address = ?1", [&address])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| StoreError(format!("infrastructure {address} vanished")))
+    }
+
+    fn record_heard_infrastructure(
+        &mut self,
+        hardware_address: &str,
+        kind: InfrastructureKind,
+        heard: &HeardItem<'_>,
+        at: jiff::Timestamp,
+    ) -> Result<Option<SeenInfrastructure>, StoreError> {
+        let address = hardware_address.to_ascii_lowercase();
+        let inserted = self.db.execute(
+            "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT (hardware_address) DO NOTHING",
+            params![address, kind.as_str(), heard.ip_address, heard.name, heard.model, at.to_string()],
+        )?;
+        if inserted == 0 {
+            self.db.execute(
+                "UPDATE seen_infrastructure SET name = coalesce(name, ?2), model = coalesce(model, ?3)
+                 WHERE hardware_address = ?1",
+                params![address, heard.name, heard.model],
+            )?;
+            return Ok(None);
+        }
+        Ok(self.select_infrastructure("WHERE hardware_address = ?1", [&address])?.into_iter().next())
+    }
+
+    fn record_radius_request(
+        &mut self,
+        ip_address: &str,
+        at: jiff::Timestamp,
+    ) -> Result<Vec<SeenInfrastructure>, StoreError> {
+        self.db.execute(
+            "UPDATE seen_infrastructure SET radius_asked = ?2 WHERE ip_address = ?1",
+            params![ip_address, at.to_string()],
+        )?;
+        self.select_infrastructure("WHERE ip_address = ?1 ORDER BY id", [ip_address])
+    }
+
+    fn record_connected_unasked(&mut self, id: &InfrastructureId, at: jiff::Timestamp) -> Result<(), StoreError> {
+        let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
+        self.db.execute(
+            "UPDATE seen_infrastructure SET connected_unasked = coalesce(connected_unasked, ?2) WHERE id = ?1",
+            params![rowid, at.to_string()],
+        )?;
+        Ok(())
+    }
+
+    fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError> {
+        let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
+        self.db.execute("UPDATE seen_infrastructure SET over_wifi = 1 WHERE id = ?1", [rowid])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

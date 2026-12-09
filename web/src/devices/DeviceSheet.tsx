@@ -1,0 +1,149 @@
+// One device in a bottom sheet, grown from the device page of prototype/daily-phone-ui (variant A):
+// its head (icon, and name as an inline field), its own pause button, the access group it is in, as
+// one choice per group, which moves it at once (promoting it, out of Untrusted), a word on what that
+// group means for it where that matters, an anomaly on its own cable (a slow one, which clears once fixed), a
+// warning when it didn't take its new address after a move (#197, ./moving.ts), and what the appliance
+// knows about it, where "Right now" says it is moving to its group while it is, and its address is
+// marked old. Each part is a component of its own, in the order the sheet
+// shows them; a control for the device goes in under the head. In its action bar, Forget this device,
+// which asks in a confirmation dialog before it forgets the device (#163, #178, ./ForgetDialog.tsx):
+// the sheet goes, and so does the device, from every list; History's Roll back brings it back. On the
+// device this page is on, the lockout rules rule it out (./lockout.ts).
+//
+// On first boot's Devices step (`firstBoot`, grown from the device sheet on
+// prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
+// and places it in a group, with Done to dismiss it.
+import { useState, type ReactNode } from 'react'
+import { api, MAX_NAME, type Device, type Infrastructure } from '../api/client'
+import { useLive } from '../api/live'
+import { IN_PLACE, write } from '../api/write'
+import type { SheetProps } from '../ui/sheets'
+import type { Action } from '../ui/ActionBar'
+import { useGroups } from '../groups/live'
+import { lookOf } from '../groups/look'
+import { BottomSheet } from '../ui/BottomSheet'
+import { cx } from '../ui/cx'
+import { InlineField } from '../ui/InlineField'
+import { Section } from '../ui/Section'
+import { DevicePause } from './DevicePause'
+import { DEVICE_ICON } from './icon'
+import { GroupChooser } from './GroupChooser'
+import { ForgetDialog } from './ForgetDialog'
+import { forgetRuledOut } from './lockout'
+import { dbmText } from './signal'
+import { movingLine, overdueWarning } from './moving'
+import { useGroup } from '../groups/live'
+import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
+import type { Follow } from '../infrastructure/follow'
+import { FollowLink } from '../infrastructure/FollowLink'
+import { Address } from '../ui/CopyButton'
+
+export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: SheetProps & { id: string; firstBoot?: boolean; follow?: Follow }) {
+  const device = useLive('devices')?.find((d) => d.id === id)
+  const untrusted = useGroups()?.find((g) => g.id === 'untrusted')
+  const [forgetting, setForgetting] = useState(false)
+  if (!device) return null
+  if (firstBoot) {
+    return (
+      <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={[{ label: 'Done', primary: true, leaves: true }]}>
+        <DeviceHead device={device} />
+        <GroupChooser device={device} />
+      </BottomSheet>
+    )
+  }
+  // A device in the Black hole reaches nothing, for good: a pause would change nothing, so it shows
+  // no pause button.
+  const offNetwork = device.spec.group === 'black_hole'
+  const actions: Action[] = [{ label: 'Forget this device', local: true, ruledOut: forgetRuledOut(device, untrusted), onClick: () => setForgetting(true) }]
+  return (
+    <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={actions}>
+      <DeviceHead device={device} />
+      {!offNetwork && (
+        <div className="mt-4">
+          <DevicePause device={device} />
+        </div>
+      )}
+      <GroupChooser device={device} />
+      <DeviceNotice group={device.spec.group} />
+      <DeviceAnomalies device={device} />
+      <DeviceOverdue device={device} />
+      <DeviceDetails device={device} follow={follow} />
+      <ForgetDialog id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
+    </BottomSheet>
+  )
+}
+
+/** The device's icon and name, renamed in place. */
+function DeviceHead({ device }: { device: Device }) {
+  const rename = async (name: string) => !(await write(api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { name } } }), IN_PLACE)).refusal
+  return (
+    <div className="flex items-center gap-3">
+      <span className="text-4xl" aria-hidden="true">{DEVICE_ICON}</span>
+      <InlineField label="Name" value={device.spec.name} save={rename} maxLength={MAX_NAME} className="min-w-0 flex-1" />
+    </div>
+  )
+}
+
+/** What being in its access group means for the device, where the web UI has words for it (Untrusted, the Black hole). */
+function DeviceNotice({ group }: { group: string }) {
+  const { forDevice } = lookOf(group)
+  if (!forDevice) return null
+  return <p className={cx('mt-4 rounded-2xl p-4 text-sm', forDevice.note)}>{forDevice.text}</p>
+}
+
+/** What the appliance knows about the device: where it joins the network (its attachment point, "Connected to", whose item follows the cable there on the Network tab), its Wi-Fi signal there where its access point tells, and how strongly it is kept apart there (its separation). */
+function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) {
+  const infrastructure = useLive('infrastructure')
+  const signal = device.status.signal_dbm
+  const { moving, ip_address } = device.status
+  const group = useGroup(device.spec.group)?.spec.name ?? device.spec.group
+  const rows: [string, ReactNode][] = [
+    ['Right now', moving ? movingLine(moving, group) : device.status.online ? 'Online' : 'Offline'],
+    ['Connected to', attachment(device, infrastructure ?? [], follow)],
+    ...(signal != null ? [['Signal', dbmText(signal)] as [string, ReactNode]] : []),
+    ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
+    ['Address', ip_address ? <Address address={ip_address}>{moving ? `${ip_address} (old)` : ip_address}</Address> : '—'],
+    ['Hardware address', device.status.hardware_addresses.join(', ')],
+  ]
+  return (
+    <Section title="Details">
+      <div className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex justify-between gap-4 py-2">
+            <span className="text-slate-500">{k}</span>
+            <span className="truncate font-medium">{v}</span>
+          </div>
+        ))}
+      </div>
+    </Section>
+  )
+}
+
+/** The warning once the device is past the time it had to take its new address in its group's subnet, and still holds its old one. */
+function DeviceOverdue({ device }: { device: Device }) {
+  const group = useGroup(device.spec.group)?.spec.name ?? device.spec.group
+  if (!device.status.moving?.overdue) return null
+  const { why, fix } = overdueWarning(group)
+  return (
+    <div role="alert" className="mt-4 rounded-2xl border border-orange-300 bg-orange-50 p-4">
+      <p className="font-medium text-orange-950">{why}</p>
+      <p className="mt-1 text-sm text-orange-900">{fix}</p>
+    </div>
+  )
+}
+
+const SEPARATION = { strong: 'Strong', weak: 'Weak', unknown: '—' }
+
+/** Where the device joins the network, in words: an item's port, an access point's Wi-Fi, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
+function attachment(device: Device, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
+  const point = device.status.attachment_point
+  if (!point) return '—'
+  const item = infrastructure.find((i) => i.id === point.item)
+  const name = (
+    <FollowLink to={{ kind: 'item', id: point.item, port: point.port ?? undefined }} follow={follow}>
+      {item?.spec.name ?? point.item}
+    </FollowLink>
+  )
+  if (point.port) return <>{name}, port {point.port}</>
+  return item?.spec.kind === 'access_point' ? <>{name}, Wi-Fi</> : name
+}

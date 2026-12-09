@@ -1,0 +1,4 @@
+# The debug profile's addition to what starts at boot (10-wrenway.preset): a root login on the
+# third virtual console (Alt+F3). The first shows how to reach the box and the second the system
+# log, as on the shipped image. sshd starts with the LAN bridge (90-wrenway-debug-ssh.rules).
+enable getty@.service tty3

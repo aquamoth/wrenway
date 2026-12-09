@@ -1,0 +1,227 @@
+//! The Ethernet interfaces on the box now, and where each sits, read from sysfs; and what each one's
+//! link runs at, from the kernel (`SIOCETHTOOL`).
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+use crate::ports::{Found, Nic};
+
+/// The kernel's own sysfs.
+pub const SYSFS: &str = "/sys";
+
+/// Every Ethernet interface in `sys` (normally [`SYSFS`]), with its PCI address or USB path when it
+/// has one. Wi-Fi, loopback and other kinds of link are left out.
+pub fn found(sys: &Path) -> io::Result<Vec<Found>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(sys.join("class/net"))? {
+        let dir = entry?.path();
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()).map(String::from) else { continue };
+        // ARPHRD_ETHER; Wi-Fi is Ethernet too, but has a `wireless` or `phy80211` entry.
+        let ethernet = std::fs::read_to_string(dir.join("type")).is_ok_and(|t| t.trim() == "1");
+        if !ethernet || dir.join("wireless").exists() || dir.join("phy80211").exists() {
+            continue;
+        }
+        found.push(Found { name, bus: bus(sys, &dir) });
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
+}
+
+/// Where an interface's device sits: on PCI by its address, on USB by its path under
+/// `/sys/devices`. A virtual interface, such as a veth or a bridge, has no device. A VM's
+/// virtio-net NIC sits on the PCI device its virtio device hangs off.
+fn bus(sys: &Path, interface: &Path) -> Option<Nic> {
+    let mut device = std::fs::canonicalize(interface.join("device")).ok()?;
+    let mut subsystem = std::fs::canonicalize(device.join("subsystem")).ok()?;
+    if subsystem.file_name()? == "virtio" {
+        device = device.parent()?.to_path_buf();
+        subsystem = std::fs::canonicalize(device.join("subsystem")).ok()?;
+    }
+    match subsystem.file_name()?.to_str()? {
+        "pci" => Some(Nic::Pci(device.file_name()?.to_str()?.into())),
+        "usb" => {
+            let devices: PathBuf = std::fs::canonicalize(sys.join("devices")).ok()?;
+            Some(Nic::Usb(device.strip_prefix(devices).ok()?.to_str()?.into()))
+        }
+        _ => None,
+    }
+}
+
+/// What the kernel tells of `interface`'s link (`ETHTOOL_GLINKSETTINGS`): its speed, and the link
+/// modes it and the far end advertise. Asked twice, as the kernel wants: first how long its bitmaps
+/// are, then the settings with them.
+#[cfg(target_os = "linux")]
+pub fn link_settings(interface: &str) -> io::Result<crate::link_speed::LinkSettings> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    /// `SIOCETHTOOL`.
+    const SIOCETHTOOL: libc::c_ulong = 0x8946;
+    /// `ETHTOOL_GLINKSETTINGS`.
+    const GLINKSETTINGS: u32 = 0x4c;
+    /// `SPEED_UNKNOWN`.
+    const SPEED_UNKNOWN: u32 = u32::MAX;
+    /// The most words a bitmap may have: `link_mode_masks_nwords` is an `i8`.
+    const MOST_WORDS: usize = 127;
+
+    /// `struct ethtool_link_settings`, with room for its three bitmaps after it.
+    #[repr(C)]
+    struct Settings {
+        cmd: u32,
+        speed: u32,
+        duplex: u8,
+        port: u8,
+        phy_address: u8,
+        autoneg: u8,
+        mdio_support: u8,
+        eth_tp_mdix: u8,
+        eth_tp_mdix_ctrl: u8,
+        link_mode_masks_nwords: i8,
+        transceiver: u8,
+        master_slave_cfg: u8,
+        master_slave_state: u8,
+        rate_matching: u8,
+        reserved: [u32; 7],
+        // Supported, advertising and the far end's, each `link_mode_masks_nwords` long.
+        masks: [u32; 3 * MOST_WORDS],
+    }
+
+    /// `struct ifreq` with `ifr_data`: 40 bytes on a 64-bit box.
+    #[repr(C)]
+    struct Ifreq {
+        name: [u8; libc::IFNAMSIZ],
+        data: *mut Settings,
+        rest: [u8; 16],
+    }
+
+    let name = interface.as_bytes();
+    if name.len() >= libc::IFNAMSIZ {
+        return Err(io::Error::other(format!("{interface}: too long a name")));
+    }
+    // SAFETY: a plain socket, owned at once.
+    let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if socket < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: just opened, and nothing else owns it.
+    let socket = unsafe { OwnedFd::from_raw_fd(socket) };
+    // SAFETY: every field of both is a number or an array of them, for which zero is a value.
+    let mut settings: Box<Settings> = Box::new(unsafe { std::mem::zeroed() });
+    let ask = |settings: &mut Settings| {
+        let mut request = Ifreq { name: [0; libc::IFNAMSIZ], data: settings, rest: [0; 16] };
+        request.name[..name.len()].copy_from_slice(name);
+        // SAFETY: the request points at settings with room for the longest bitmaps the kernel writes.
+        match unsafe { libc::ioctl(socket.as_raw_fd(), SIOCETHTOOL, &mut request) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    settings.cmd = GLINKSETTINGS;
+    ask(&mut settings)?;
+    // The kernel says how long its bitmaps are, negated.
+    let words = settings.link_mode_masks_nwords.unsigned_abs() as usize;
+    if settings.link_mode_masks_nwords >= 0 || words > MOST_WORDS {
+        return Err(io::Error::other(format!("{interface}: the kernel didn't say how long its link modes are")));
+    }
+    settings.cmd = GLINKSETTINGS;
+    settings.link_mode_masks_nwords = words as i8;
+    ask(&mut settings)?;
+    Ok(crate::link_speed::LinkSettings {
+        speed_mbps: Some(settings.speed).filter(|s| *s != SPEED_UNKNOWN && *s != 0),
+        advertising: settings.masks[words..2 * words].to_vec(),
+        partner: settings.masks[2 * words..3 * words].to_vec(),
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// A sysfs of our own: `devices/` and `bus/`, and `class/net/` linking into them, as the
+    /// kernel lays it out.
+    struct Sysfs(tempfile::TempDir);
+
+    impl Sysfs {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            for bus in ["pci", "usb", "platform"] {
+                std::fs::create_dir_all(dir.path().join("bus").join(bus)).unwrap();
+            }
+            std::fs::create_dir_all(dir.path().join("class/net")).unwrap();
+            Sysfs(dir)
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+
+        /// An interface of `kind` (the ARPHRD number), on the device at `device` under `devices/`,
+        /// of `bus`; with no device when `device` is `None`.
+        fn interface(&self, name: &str, kind: &str, device: Option<(&str, &str)>) -> PathBuf {
+            let dir = self.path().join("class/net").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("type"), format!("{kind}\n")).unwrap();
+            if let Some((device, bus)) = device {
+                let device = self.path().join("devices").join(device);
+                std::fs::create_dir_all(&device).unwrap();
+                symlink(self.path().join("bus").join(bus), device.join("subsystem")).unwrap();
+                symlink(&device, dir.join("device")).unwrap();
+            }
+            dir
+        }
+    }
+
+    #[test]
+    fn each_ethernet_interface_is_found_with_its_pci_address_or_usb_path() {
+        let sys = Sysfs::new();
+        sys.interface("eno1", "1", Some(("pci0000:00/0000:00:1f.6", "pci")));
+        sys.interface("enx020000000003", "1", Some(("pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0", "usb")));
+        sys.interface("wp1", "1", None);
+
+        let found = found(sys.path()).unwrap();
+
+        assert_eq!(
+            found,
+            [
+                Found { name: "eno1".into(), bus: Some(Nic::Pci("0000:00:1f.6".into())) },
+                Found {
+                    name: "enx020000000003".into(),
+                    bus: Some(Nic::Usb("pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0".into()))
+                },
+                Found { name: "wp1".into(), bus: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_virtio_nic_is_found_at_the_pci_address_of_its_virtio_device() {
+        // A VM's virtio-net NIC (the hands-on lab's box): the interface's device is a virtio device,
+        // which sits on the PCI device.
+        let sys = Sysfs::new();
+        std::fs::create_dir_all(sys.path().join("bus/virtio")).unwrap();
+        let pci = sys.path().join("devices/pci0000:00/0000:00:02.0/0000:01:00.0");
+        std::fs::create_dir_all(&pci).unwrap();
+        symlink(sys.path().join("bus/pci"), pci.join("subsystem")).unwrap();
+        sys.interface("enp1s0", "1", Some(("pci0000:00/0000:00:02.0/0000:01:00.0/virtio1", "virtio")));
+
+        let found = found(sys.path()).unwrap();
+
+        assert_eq!(found, [Found { name: "enp1s0".into(), bus: Some(Nic::Pci("0000:01:00.0".into())) }]);
+    }
+
+    #[test]
+    fn wifi_loopback_and_devices_on_other_buses_are_no_ethernet_nics() {
+        let sys = Sysfs::new();
+        let wifi = sys.interface("wlp3s0", "1", Some(("pci0000:00/0000:03:00.0", "pci")));
+        std::fs::create_dir(wifi.join("wireless")).unwrap();
+        sys.interface("lo", "772", None);
+        sys.interface("end0", "1", Some(("platform/soc/ethernet", "platform")));
+
+        let found = found(sys.path()).unwrap();
+
+        assert_eq!(found, [Found { name: "end0".into(), bus: None }]);
+    }
+}

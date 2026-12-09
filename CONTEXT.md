@@ -1,0 +1,329 @@
+# Wrenway
+
+A management system for a home router appliance, built for households with one technical owner and family members who only ever use a phone. These are the words used across the map, tickets and specs; use them and avoid the listed synonyms.
+
+## People
+
+**Owner**:
+The person who sets up and runs the appliance for a household, and the role that may reconfigure everything: create and delete access groups, and set up the network itself. Technical enough to drive an AI coding agent, not necessarily a network engineer. The root account is the first owner; there can be more.
+_Avoid_: admin, superadmin, IT person, power user
+
+**Household member**:
+A person who uses the appliance's daily features from a phone without configuring the network. Typically holds the manager role.
+_Avoid_: end user, parent, family member (as a role)
+
+**Account**:
+Someone who signs in to the appliance, holding a role (owner or manager). People who never sign in, such as children, have no account; the access groups their devices are in stand for them.
+_Avoid_: user, person, profile
+
+**Root account**:
+The first account, created at first boot, with every right. The owner holds it.
+_Avoid_: admin account, superuser
+
+**Manager**:
+The role that runs what an owner has set up, on every access group: pauses groups and devices, uses overrides, creates, edits and deletes schedules, deactivates and activates them, promotes devices out of Untrusted, moves devices between existing access groups (the black hole included), and renames devices and access groups. It cannot create or delete access groups, or change how the network is set up.
+_Avoid_: admin, parent
+
+## Devices and groups
+
+**Device**:
+A phone, computer, TV or other thing of the household's that uses the network, as opposed to the infrastructure it connects through. The appliance knows a device by the hardware addresses it has used and, later, by its own Wi-Fi key. A new address counts as the same device only when the appliance has proof, such as the session of a signed-in browser; otherwise it is a new device: in Home before Activate, in Untrusted from Activate on.
+_Avoid_: client, host, station, endpoint
+
+**Access group**:
+A named set of devices that share the same network rules: which other groups they may reach, whether they may reach the appliance's management, internet schedules, filtering and speed. Every known device belongs to exactly one access group. Each has a group subnet of its own and, behind a reported or adopted switch or access point, a group VLAN.
+_Avoid_: zone, profile, network (as a synonym)
+
+**Untrusted**:
+The access group a device lands in when the appliance doesn't recognise it, from Activate on (before Activate a new device lands in Home). A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device and from the appliance's management, and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it. The web UI shows a device there only while it is online: offline, it is hidden, not forgotten, and shows again as it was once it is back. A switch or an access point not trusted yet (one reached over Wi-Fi the owner hasn't trusted, or one the owner untrusted) is in no access group, but its own traffic gets Untrusted's rules (isolated, throttled, logged), while the traffic of the devices behind it passes as through an unmanaged switch, each device in its own group.
+_Avoid_: guest, quarantine, blocked, "untrusted switch" for a switch in this group (a switch is never in an access group: say a switch not trusted yet)
+
+**Forget**:
+What the owner does to a device the household no longer has: everything set for it goes, and the appliance lists it nowhere. Should it be heard again, it is a new one, in Untrusted (in Home before Activate). It is a change like any other, so a rollback to before it brings it back as it was, whether or not it was heard again since. A switch or an access point isn't forgotten: the owner untrusts it, and one untrusted that is offline is hidden.
+_Avoid_: delete, remove (the thing itself is still out there; the appliance just no longer knows it)
+
+**Management access**:
+The access-group rule that lets a group's devices reach the appliance's management (the web UI, the API, the MCP server). The first device attached at install lands in a group that has it; Untrusted never has it.
+_Avoid_: admin network, role (a role belongs to a person)
+
+**Visitors**:
+The access group for guests' devices: good internet speed, isolated from each other and from the home's own networks. A deliberate placement, not a trusted device. It is built in, like Untrusted: it can't be deleted, renamed or given other rules.
+_Avoid_: guest (ambiguous with Untrusted)
+
+**Black hole**:
+The access group for devices that must stay off the network for good, such as a visitor who should not come back. A device there seems to be online, but all of its traffic is logged and silently discarded, with no feedback of any kind. It takes effect at Activate: until then a device placed there is in the setup group, like every other. Moving a switch or an access point there is a risky change. One there cuts off everything that comes through it, since the appliance can't trust it to pass traffic: alone on one of the box's ports, that port carries nothing; behind a trusted switch, the appliance drops everything heard on that switch's port to it, and the owner disables that port by hand; behind a switch not trusted yet, it drops what it places behind it, as best it can. It stays where it was on the map, its branch greyed, until it or anything behind it is heard or read somewhere else, where it moves: it is in one place on the map, ever. The devices behind it keep their own access groups, back in them once it leaves the Black hole or they turn up on another port. Devices on the same switch behind it still reach each other there, since that traffic never reaches the appliance.
+_Avoid_: blacklist, ban, blocked
+
+**Setup group**:
+The access group every device is in before the owner activates the appliance, whatever group the owner has placed it in, and every switch and access point but a trusted one, which is in the Infrastructure network from the start. The one exception among devices is the device driving setup: once the admin password is saved it is in Home, with the internet. Every device found before Activate is placed in Home, served from Home's subnet, and stays there at Activate, with neither a move nor a new address, unless the owner placed it elsewhere: one placed in Visitors, Untrusted or the Black hole moves at Activate. The setup group is captive, has management access, reaches no other device and has no internet, and its dropped traffic is logged. It is built in, nobody can move a device into it, and it exists only until Activate.
+_Avoid_: setup network, onboarding group
+
+**Recovery group**:
+The access group the HAL is handed, from Activate on, for the one device a recovery admits while its own group wouldn't let it reach the appliance's management: it reaches the management and nothing else, no internet and no other device. It is built in, nobody can move a device into it, and it exists only while the recovery lasts.
+_Avoid_: rescue group, admin group
+
+**Default group**:
+The access group whose rules the HAL applies to a hardware address the appliance hasn't placed yet, such as a new device whose lease the core hasn't heard: the setup group before Activate, Untrusted after. So a new device's first DHCP request and first captive-portal probe never fall into a gap.
+_Avoid_: fallback group, catch-all
+
+**Newcomer**:
+A hardware address the appliance hasn't placed in an access group or the Infrastructure network yet: a new device until the core hears its lease, or a switch or an access point not trusted yet. It gets the default group's rules, and its address before Activate from the LAN subnet, which is Home's, and from Activate on from Untrusted's subnet, from its very first DHCP request, so it never shares Home's subnet unless it is placed in Home ([#206](https://github.com/aquamoth/wrenway/issues/206)). The one device a recovery admits isn't one: it is on the LAN subnet while the recovery lasts.
+_Avoid_: unknown device, stranger
+
+**Promotion**:
+Moving a device from Untrusted into another access group, done by a person from a phone.
+_Avoid_: validation, approval
+
+## Rules over time
+
+**Schedule**:
+Recurring blocks of time on one or more access groups, during which their internet access is off. The appliance's own management stays reachable, so a schedule never locks anyone out. A schedule can be deactivated, and then it stays off until someone activates it again.
+_Avoid_: rule, timer
+
+**Pause**:
+Stopping all network access for one access group or one device, the appliance's management included, whatever its schedules say, until someone resumes it. The device stays in its access group; a pause is not the black hole. Nobody can pause, or move to another group, the device they are using.
+_Avoid_: block, override
+
+**Override**:
+A temporary change to one schedule's effect that ends by itself and leaves the schedule untouched: skip its next block, delay a block by 30 minutes, or end the running block. It applies to every access group the schedule covers.
+_Avoid_: rule change, editing the schedule
+
+**Time online**:
+How long an access group's devices had internet activity above a threshold, per day, week and month. Shown, never enforced.
+_Avoid_: screen time, usage
+
+**Family view**:
+The page where a person sees access groups and their schedules, pauses groups, uses overrides and sees time online. Every access group with schedules appears the same way; nothing is tied to particular people.
+_Avoid_: parent page, kids' page
+
+## Network
+
+**Infrastructure**:
+The appliance and the household's switches and access points, which devices connect through. A switch or an access point is in no access group. It is trusted (Reported, in the Infrastructure network), not trusted yet (its own traffic gets Untrusted's rules), or in the Black hole, which wins over trust. One reached by cable is trusted from the moment the appliance finds it: the home comes first. The owner can untrust any one, reached by cable or not, and it stays untrusted until the owner trusts it again. One reached over Wi-Fi, an extender or anything behind one, is not trusted until the owner trusts it. The appliance can't tell an extender from a cabled item when it finds it (both are heard on the box's port), only once an access point lists it among its Wi-Fi clients, so every item counts as reached by cable until then, and once reached over Wi-Fi it stays so.
+_Avoid_: network gear, equipment, unit, node (one item is simply a switch or an access point)
+
+**Adopted**:
+A switch or access point the appliance set up itself: its model has an adoption driver, and the owner chose **Adopt** for it while it was trusted, reached by cable and at its factory settings. The appliance sets its VLANs, ports, admin password, SNMP community and management, reads each back, and has it save only once it answers on the Infrastructure VLAN; until then a restart or a power cycle brings back its factory settings. The appliance keeps the admin password it picked and shows it to the owner. One not at its factory settings needs a factory reset before it can be adopted. Later builds: a hand edit is reverted at once and the owner is told; when the appliance loses control, after a factory reset or a changed password, the adoption is **broken** until the owner adopts it again; an owner who wants to configure it by hand un-adopts it first.
+_Avoid_: managed (a managed switch is one that can do VLANs), taken over
+
+**Reported**:
+A switch or access point the appliance doesn't configure, which is trusted: reached by cable, or trusted by the owner ("this is mine") when reached over Wi-Fi, so the appliance reads it and answers its RADIUS requests. Trust comes first; then the owner sets it up by hand, and the appliance's **check** of its settings confirms that setup by reading it, which it does only for one that is trusted. The appliance reads a trusted one with an SNMP community of its own, picked once as the RADIUS secret is, which the hand-setup steps ask for read-only; the check fails while it still answers `public`, or while that community can change its settings. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. Its own traffic is in the Infrastructure network. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
+Trust goes outward from the box, one hop at a time: one behind a switch or access point nobody trusted yet can be trusted only once that one is. The owner can **untrust** any one, reached by cable or not: it is not trusted yet again, its port loses its trunk, and it stays so, heard again or after a restart, until the owner trusts it again.
+_Avoid_: unmanaged, unsupported
+
+**Infrastructure network**:
+The network of the trusted switches and access points, built in, with a subnet and a VLAN of its own, which the appliance picks as it picks a group subnet and a group VLAN (a VLAN no group has and no multiple of 10, 99 unless taken), and which nobody changes. A trusted switch or access point gets its address there by DHCP, by its hardware address, from the moment it is trusted, before Activate too: one reached by cable takes its address there as soon as it is found, so trusting it never changes it. Its management address moves onto that VLAN with the last of its hand-setup steps. It reaches the appliance (DHCP, DNS, RADIUS, and the appliance reads it over SNMP) and the internet at full speed, from Activate on, and no device of the household's; only an access group with management access, such as Home, reaches it. Every trunk carries its VLAN, before Activate too, when it is the only one. It is not an access group: nobody places a device in it, and it has no schedule or pause.
+_Avoid_: management VLAN (as its name), infrastructure group, untrusted switch (a switch not trusted yet is not in this network)
+
+**LAN subnet**:
+The appliance's own network on its LAN side, untagged, and the first network the box serves: from first boot it is Home's group subnet too. The appliance takes its first address. Its DHCP server hands out addresses from it to every device before Activate, newcomers included, to Home's devices, and to the recovery group. From Activate on every other access group has a group subnet of its own, and a newcomer gets its address from Untrusted's, never from this one. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one, and Home's subnet goes with it; an owner's new subnet for Home before Activate takes the LAN subnet along the same way. From Activate on it stays, and a new subnet for Home leaves it where it is. A router activated before this was decided keeps Home on a group subnet apart from the LAN subnet ([ADR 0004](docs/adr/0004-homes-subnet-is-the-first-network.md)).
+_Avoid_: LAN range, local network (as a name for it)
+
+**Group subnet**:
+The subnet of one access group, which the DHCP server hands its devices addresses from by their hardware address, from Activate on. Home's is the LAN subnet, from first boot. So traffic between groups passes the appliance for every device that keeps the address it was given. The appliance picks it as it picks the LAN subnet, apart from every other group's and, for every group but Home, from the LAN subnet, and takes its first address; the owner sees it on request and may change it. A device moved to another group gets a new address.
+_Avoid_: group network, zone
+
+**Group VLAN**:
+The VLAN that carries one access group's devices behind a reported or adopted switch or access point, with an ID the appliance picks and shows, which the owner may change to fit a switch set up by hand. The box's port to such a switch or access point carries every group VLAN tagged, and the Infrastructure network's VLAN; no other port carries any, since devices plugged in elsewhere never tag their traffic. Before Activate it carries the Infrastructure network's VLAN alone.
+_Avoid_: group network, VLAN 1 (that is the LAN subnet, untagged)
+
+**LAN bridge**:
+The served ports joined into one network on the box, holding the appliance's address in the LAN subnet. A port is served when the appliance's DHCP server hands out addresses on it: every port but the WAN, those where another router does and, until Activate, those the appliance hasn't yet listened on long enough to tell (see "The WAN" in `docs/design/first-boot.md`). Every other port takes a lease from upstream, each in a routing table of its own, and only the WAN's carries the box's traffic out.
+_Avoid_: LAN interface, LAN switch (a switch is the household's)
+
+**Internet check**:
+Whether the internet comes through a port's upstream lease: the check host's name resolves, and HTTPS opens to it with a certificate the appliance's trust store verifies. A captive upstream or a dead modem is no internet. The HAL checks every port with a lease, each over its own lease, never through the WAN's.
+_Avoid_: connectivity check, ping test
+
+**Heard**:
+What the HAL has heard on the box's ports since it started: every hardware address a frame came in from, the box's own aside, with the port, a switch that only talks to other switches and a black-holed device included. Nothing is taken out until the HAL starts again. The recovery rests on it.
+_Avoid_: seen (a device is seen once, for good), sniffed, discovered
+
+**Presence**:
+Whether a hardware address is on the LAN now: online once it has answered the box, offline when it no longer answers. The box asks again by itself, so a silent device that still answers stays online, and one that left is offline within a minute. Online, it is at the IPv4 address it answered at, when it answered over IPv4. A lease says nothing about it.
+_Avoid_: connected, active, seen (a device is seen once, for good)
+
+**Asking what it is**:
+What the appliance does with each hardware address it hears online that is new, or heard at a new IPv4 address: it reads it once over SNMP at that address, with the community `public`, as devices come. A switch or an access point becomes infrastructure, trusted at once as reached by cable until it turns out to be reached over Wi-Fi, even one that asked for an address, which is then no device; anything else stays a device. One that doesn't answer is asked again only when it is heard at a new address, never on a timer. There is no scan: whatever sends a packet shows up by itself, as a new device (in Home before Activate, in Untrusted after), and a device that never sends one isn't found. A switch with no address on the LAN, still set up for another network, is found by what it says by LLDP or by its frames tagged with a VLAN its port doesn't carry, on the port it is heard on, and its owner is told to factory reset it.
+_Avoid_: scan, search, network discovery (as a feature name)
+
+**Link**:
+A cable between two ports, each on an item of infrastructure, the box included: a switch's link to the box, or to another switch or access point. An **extender**, an access point that joins another's Wi-Fi instead of a cable, is linked over that Wi-Fi: no port at either end, with the signal the access point hears it at. The appliance works links out by itself, from which of the box's ports heard a switch and from the LLDP neighbours, forwarding tables and access points' Wi-Fi clients it reads over SNMP. It reads every switch and access point it found, trusted or not, outside the Black hole (one in it keeps its place, in memory only: what it told before it went in, and the link last worked out to it, until it or anything behind it is heard or read elsewhere: the freshest observation wins, so each item is in one place), but what one nobody trusted yet tells only places things: its links, and where it and what is behind it hang. Only trust lets the appliance rely on what one tells: answering its RADIUS requests, strong separation on its ports, the box's port to it carrying the group VLANs, its hand-setup steps and its anomalies. A link is only what the appliance worked out: nobody confirms one or sets one by hand, and where it can't tell a link's port, that end is the item alone. On a reported switch the appliance works out from each port's links what the switch must be set to, and gives it as hand-setup steps.
+_Avoid_: uplink, downlink (a link has no direction), connection
+
+**Anomaly**:
+Where the network doesn't carry out the appliance's plan, such as a reported switch that can't put devices on their group VLAN, several devices sharing one port of a reported switch, a reported switch whose settings don't match its hand-setup steps, or a cable that runs slower than both its ends can (where both tell what they can), or tagged frames the box drops since its port doesn't carry their VLAN (on the switch or access point that sent them, trusted or not). The owner sees it on the item, port or device, with why and, where the appliance can tell, what would fix it. A limitation the household may live with (a switch that can't put devices on their group VLAN, several devices on one port) names what accepting it keeps, and the owner may accept it, which closes it; a switch shows it can't put devices on their group VLAN only once a device connects on it without it asking the appliance's RADIUS server. A fault (a slow cable, settings that don't match the steps, dropped tagged frames) can't be accepted: it clears itself once the appliance no longer sees it. Separation by group subnet behind an inferred switch on the box's own port is the plan there, not an anomaly. There is no minimum separation the appliance refuses to place a device below.
+_Avoid_: warning, alert (alerts reach the owner outside the UI), error, drift (the HAL's word for a hand change on the box)
+
+**Inferred switch**:
+Something that joins several devices behind one port without saying what it is: an unmanaged switch, a computer running virtual machines, or a switch or access point the appliance hasn't found over SNMP. The appliance infers it when it hears several hardware addresses behind a port that has no LLDP neighbour; nobody adds one by hand. Its devices have weak separation.
+_Avoid_: unknown switch, hub
+
+**Attachment point**:
+Where a device joins the network: a port on the appliance or on a switch, or an access point's Wi-Fi. A device that moves keeps its access group; only its attachment point changes.
+_Avoid_: level, port (too narrow), location
+
+**Separation**:
+How strongly an attachment point keeps an access group's devices apart from other groups' devices. It is strong when traffic between groups has to pass the appliance, and weak when devices can reach each other directly on the same wire or Wi-Fi. A device has the separation of the attachment point it is on now.
+_Avoid_: level, security level, isolation level
+
+## System
+
+**Captive portal**:
+How the appliance steers a device to its setup before the owner has set it up: every web request, on the setup Wi-Fi or on a port, lands on the appliance's setup in the device's own browser. It is a rule of the setup group. At the HAL the setup group is captive: the appliance's DNS answers every name with the appliance, at a TTL of 0, and plain HTTP to any address reaches the doorway. The doorway answers a request for any host but the appliance's own names with `302 Found` to `http://router.home.arpa/` (the name the appliance's own DNS answers on every system), never cached, because a redirected probe is what Windows, Android, Apple's systems and Firefox report as "sign in to this network"; a page in its place left Windows saying only "no internet". The rule and its sources (Microsoft's NCSI documentation, AOSP, Apple, Mozilla, RFC 8908, 8910 and 8952) are in `docs/design/first-boot.md`, "The doorway and the captive portal". It is never a login gate for internet access.
+_Avoid_: splash page, login page, hotspot portal
+
+**Platform**:
+A combination of hardware and operating system the appliance runs on, such as a two-port x86 box with a given Linux base.
+_Avoid_: target, device (ambiguous with a household's devices)
+
+**Image**:
+What a platform's disk is written with: the operating system, the HAL, the core and the web UI, read-only and checked. It is built in one of two profiles: shipped, what owners run, with no login of any kind; and debug, the same plus a developer's way in.
+_Avoid_: firmware (in the web UI's words for the installed version), OS image, build
+
+**Slot**:
+One of an image's two read-only system partitions. The image runs from one; an update is written into the other.
+_Avoid_: partition (alone), bank
+
+**Install stick**:
+The image written to a USB stick of 1 GB or more: the EFI system partition and one slot, nothing else. Booted from it, the box runs live; from there it can be installed onto the box's own disk, which then gets the full layout. The stick is never written to.
+_Avoid_: installer, live USB, boot media
+
+**Live**:
+Running from the install stick, with the state in memory: a RAM drive for `/var` and the journal, so nothing is kept after power off. The box decides it once, at boot: it is live when the disk its slot came from has no `/var` partition.
+_Avoid_: demo mode, trial
+
+**Core**:
+Our system code running on the appliance: the plugin host and the hooks it offers, the store, the REST API, the web server and the HAL. It runs no plugin code itself. Its parts with a swappable implementation, such as the HAL and the store, are not plugins.
+_Avoid_: backend, daemon, the system (taken by system versions)
+
+**Hook**:
+A named, versioned point where the core calls out to the HAL or a plugin service, or where they call in.
+_Avoid_: callback, endpoint, extension point
+
+**HAL**:
+The hardware access layer: the part of the core that reaches the box's own hardware through its operating system, behind one interface that is the same on every platform. It runs as a process of its own and is the only privileged part of the appliance, and it holds no business logic: the core decides, and the HAL carries that out as simply as it can. Each platform has its own HAL, which drives the packages that platform already has and installs plugins' OS components when the core tells it to. Switches and access points are not reached through it.
+_Avoid_: hardware abstraction layer, platform adapter, driver, backend
+
+**Drift**:
+A difference the HAL finds when it reads an area of the box back and it no longer matches what the core handed it, such as a firewall rule edited by hand. The HAL puts the area back and tells the core, which only logs it.
+_Avoid_: tampering, config drift
+
+**Port table**:
+Which interface is which port, by the numbers printed on the box. One general rule numbers a box's Ethernet ports: built-in PCI NICs first in PCI order, then USB NICs by USB path. A hardware model has a table of its own only where the numbers on its case disagree, and a table may name interfaces by name, as the behaviour suite's does. A port stays a port while its NIC is unplugged.
+_Avoid_: port map, interface list, port order
+
+**Store**:
+The core's database of the appliance's state, such as revisions, plugins' settings, the wizard's place, observations and statistics. It is the only source of truth: the HAL keeps nothing between boots.
+_Avoid_: database, config
+
+**Web server**:
+The part of the core that serves clients the web UI, the REST API and the live updates over the WebSocket. Intent lives in the core, committed to the store or not, and live state in the HAL: the web server and the browser may cache some of it for the web UI's speed, and own none of it.
+_Avoid_: frontend server, proxy
+
+**Plugin**:
+An installable package from one developer that brings one feature, such as Tailscale or the adoption of a family of switches. It is made of up to three parts: an OS component, a plugin service and a plugin UI. A feature becomes a plugin when it brings third-party software, talks to hardware or services outside the box, or only some households want it; what the daily view and first boot need is the core's. New features start in the core and are moved out into plugins only once that pays off. An **official plugin** is one maintained in this project.
+_Avoid_: package (taken by the OS's packages), extension, add-on, app, bundle
+
+**OS component**:
+The third-party software a plugin brings for the operating system, such as Tailscale's own programs and configuration, built for each platform the plugin supports. The HAL installs it in the disk's writable plugin area when the core tells it to.
+_Avoid_: package, payload, dependency
+
+**Plugin service**:
+A plugin's own program, running as an unprivileged, low-trust process. It drives the plugin's OS component and talks to the core through hooks, never to the HAL.
+_Avoid_: daemon (the OS component's own programs), agent (taken by AI agents), adapter, worker
+
+**Plugin UI**:
+What a plugin adds to the web UI. A plugin whose settings the core can show by itself has none.
+_Avoid_: bundle, web part, extension
+
+**Adoption driver**:
+The core's own code that adopts one family of switch or access point models, through their own channels (SNMP, their web UI), named by its models' device profile. It becomes an adoption plugin once that pays off.
+_Avoid_: recipe, infrastructure adapter
+
+**Adoption plugin**:
+A plugin that adopts one family of switch or access point models.
+_Avoid_: recipe, infrastructure adapter
+
+**Changeset**:
+Several changes applied together, all or none, as one revision. It can be previewed first: a dry run that says what would change and what it may cut off, and keeps nothing on the appliance. A single change is a changeset of one.
+_Avoid_: batch, transaction, draft
+
+**Revision**:
+The appliance's whole state as anyone set it (configuration, daily state such as pauses and placements, accounts and agent grants), saved each time a change is applied, with when, who and what changed. The appliance keeps as many as its storage allows. What the appliance only observes, such as which devices it has seen, is not part of a revision.
+_Avoid_: version (kept for system versions), snapshot, commit
+
+**Platform log**:
+The platform's own standard log, on Debian the journal (which syslog reads): what the appliance hears (devices and switches found, online and offline, DHCP and RADIUS requests and their answers, links worked out) and what it does by itself (a schedule's block starting and ending, an unconfirmed change reverted, a port bounce, a RADIUS Disconnect, drift put back), and sign-ins, sign-outs and refused sign-ins. Every change people make is a revision instead, in History. Wrenway keeps no log of its own in the store.
+_Avoid_: event log, audit log
+
+**Rollback**:
+Returning the appliance to an earlier revision, exactly as it was then. A rollback is itself a new revision, so it can be undone.
+_Avoid_: undo (alone), restore (kept for backups), fallback (kept for system versions)
+
+**Risky change**:
+A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, moving a switch or an access point into the Black hole, a restore on a router with History, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
+Adopting a switch is not one: it changes the switch, not the appliance, and confirms itself there, saved only once the appliance reaches it on the Infrastructure VLAN.
+_Avoid_: dangerous change, unsafe change
+
+**Confirm window**:
+The time, 90 seconds by the appliance's clock, during which a risky change is pending. Any client that reaches the appliance under the new state confirms it by itself, whichever device made the change: it is enough that some device can still manage the appliance; if nobody confirms, the change reverts, and the revert is a revision of its own. Every change made while it is open joins it, whoever makes it and whether or not it is risky, and restarts the 90 seconds; the changes in it are confirmed or reverted together, all or none. Every client shows a warning banner while it is open.
+_Avoid_: grace period, timeout, trial
+
+**Revert notice**:
+What the appliance keeps of the latest confirm window that reverted because nobody confirmed it in time: what it held and when. Every page shows it, red, until someone dismisses it, which clears it for every page; it survives a restart. A newer revert takes its place. A page that can't reach the appliance at the deadline doesn't have it yet: it says, orange, that the appliance reverts the change, until it reaches the appliance again.
+_Avoid_: revert alert, rollback notice
+
+**Fallback**:
+Returning the appliance to the system version it ran before an update: automatically, when the new version doesn't prove healthy within its first boots, or because the owner chooses it. The appliance comes back with the configuration it had before that update; changes made since are lost, and the owner is told.
+_Avoid_: rollback (kept for returning to an earlier revision), revert, downgrade
+
+**Factory reset**:
+Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and so are the leases the DHCP server handed out; the installed system version is kept. Nothing is routed again until the owner activates it. From the web UI it ends by shutting the box down, ready to hand on: from the Settings tab with the admin password, or without it during a recovery. A power cut in the middle never leaves it half done: the box finishes it at its next start.
+_Avoid_: reset (alone), wipe, reinstall, fallback
+
+**Recovery**:
+Regaining access with proof that someone is at the box: for the first 10 minutes after the box boots, when the HAL has heard one device on its ports for a minute and nothing else (no other device, no switch talking, no router upstream), that device may sign in whatever its access group, which moves it into Home (the recovery sign-in), restore a configuration file with that file's password, or factory reset the box without the password. From Activate on it reaches the appliance's management meanwhile through the recovery group, which reaches nothing else. Once anything else is heard it stays closed until the box boots again. There is no password reset.
+_Avoid_: rescue mode, password reset, recovery mode
+
+**Configuration file**:
+The router whole in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), and the box it was made on. Not the certificate or its private key: they belong to the box. The owner downloads it from the Settings tab, and restores it in the danger zone, at first boot, or during a recovery. A restore warns first when the file comes from another box. On a router with History it is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
+_Avoid_: backup (alone), export, config
+
+**Restore**:
+Putting a configuration file back on a router. On a router with History, the file's configuration becomes a new revision, "Restored a configuration", which can be rolled back as any other; the router keeps its History, sessions, certificate and what it observed. On a router without History yet (first boot, after a factory reset, live before Activate), the file replaces everything in the store, History included, and is kept at once: it is no risky change, since the only way back would be the empty first boot. Either way the router keeps its own certificate.
+_Avoid_: rollback (kept for revisions), import, load
+
+## Development and testing
+
+**Mock HAL**:
+A stand-in for the HAL inside the core's unit tests, which answers each hook call and records it.
+_Avoid_: fake HAL, stub HAL
+
+**Hardware simulator**:
+A stand-in for the HAL, in a program of its own, that answers the core's hook calls and reports simulated devices, leases and events, so the real core, REST API and web UI run with no hardware and no VM. Its switches, access points and printers answer the core over SNMP from addresses of their own, where they are heard online, on the computer's loopback. An agent drives it through its interface and a person through its command line. It only knows what some test has needed so far.
+_Avoid_: simulated HAL, fake router, emulator, CLI HAL
+
+**Agent-driven HAL**:
+The hardware simulator driven by an AI agent, while the same agent drives the core through the REST API or the MCP server. It lets an agent develop the core's workflows with no hardware and no VM.
+_Avoid_: AI HAL, relay
+
+**Behaviour suite**:
+The tests every HAL must pass. They play the core against one HAL with its platform's real packages and check the effects as real network traffic.
+_Avoid_: conformance tests, HAL tests
+
+**Smoke test**:
+A test of a whole, unchanged image of the appliance, with only the world outside it simulated: the ISP, clients, cables and power.
+_Avoid_: end-to-end test, integration test
+
+**Lab**:
+Where a person tries the appliance's unchanged image by hand, in virtual machines on a developer's computer with real internet, logging into clients and using the network from behind it. It is for trying the router, not for scripted tests.
+_Avoid_: VM lab (the deferred design for scripted tests), test bench (kept for real hardware), sandbox
+
+**Topology**:
+A description of what a test is wired to: the appliance and its ports, the ISP, the clients and any switches, and what plugs in where.
+_Avoid_: scenario (kept for the test steps), setup, network
+
+**Testbed**:
+What a scripted test drives, whatever backs it: the behaviour suite's container of the HAL's platform, the hardware simulator or a real bench, and virtual machines if map 4 brings them back. Tests reach ports, the ISP, clients, cables, power, the console and the appliance's API only through it.
+_Avoid_: target, environment

@@ -1,0 +1,220 @@
+// The Settings tab's actions, each in a bottom sheet of its own (pages/settings/SettingsTab.tsx), so
+// what it asks for is in front of the owner, over the page, whatever the page was scrolled to (#128).
+// Each sheet's head is the action's icon and name, then a line on what it does, its fields, and its
+// action bar: the button that does it, and Cancel. Cancel, the drag handle, a tap on the backdrop or
+// Esc dismiss it, and nothing has changed: what was typed goes with the sheet.
+//
+// - **Download configuration** asks for the admin password, since the file is encrypted with it; the
+//   browser then saves the file, and the sheet closes.
+// - **Restart** asks nothing more: "Restart now" ("Restart now · the session is lost" on the stick,
+//   which keeps nothing in memory). Once the router has answered, the sheet says "Restarting…" with a
+//   spinner, and stays (there is nothing to cancel) while the box is down, as the banner says too.
+//   Once the router answers again, the page loads afresh onto the Home tab by itself, so it never
+//   looks stale; a router never lost within 10 seconds (the simulator, whose core goes on) answered
+//   all along, and the page loads the same way. Off the stick, everything is kept, the session too.
+// - **Install on this box** (only while the router runs live from the USB stick and a disk can take
+//   it) names the disk, or lists them to pick one (a long press or hover shows its technical line),
+//   says the current setup is kept, and asks for the admin password: a red "Erase and install". Once
+//   the router accepts it, the page follows the install to "Remove the USB stick to finish"
+//   (system/InstallPage.tsx).
+// - **Restore a configuration** asks for the file and the admin password (and the file's own password
+//   only when the admin password doesn't open it): "Restore", blue, since it erases nothing. Once the
+//   router accepts it, the file's configuration is a new entry in History, pending as a rollback is:
+//   the page signs in again and loads afresh onto the Home tab, which confirms it
+//   (system/useRestore.tsx).
+// - **Factory reset** asks for the admin password: a red "Erase and shut down". Once the appliance
+//   accepts it, the page shows only that the router is erasing everything and shutting down
+//   (system/ShutDownPage.tsx).
+//
+// A button says what it still needs ("Download · needs the password"). A wrong password outlines its
+// field red and says so over the screen ("Incorrect admin password."), as every refusal does
+// (api/write.ts), and the sheet stays open.
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { api, isUnreachable } from '../../api/client'
+import { useReachable } from '../../api/live'
+import { write, type Refusal } from '../../api/write'
+import { loadHome } from '../../daily/loadHome'
+import type { SheetProps } from '../../ui/sheets'
+import { download } from '../../system/configuration'
+import { DiskChoice } from '../../system/DiskChoice'
+import { install, setInstalling, type InstallDisk } from '../../system/install'
+import { shutDown } from '../../system/shutDown'
+import { useRestore } from '../../system/useRestore'
+import type { Action } from '../../ui/ActionBar'
+import { BottomSheet } from '../../ui/BottomSheet'
+import { AccountName, PasswordField } from '../../ui/PasswordField'
+
+/** Each action's icon, on its row and at the head of its sheet. */
+export const ICON = { download: '💾', restart: '🔄', install: '💽', restore: '📥', factoryReset: '🗑️' }
+
+/** A sheet's head (the action's icon and name), what the action does (unless its fields say it), and its fields. */
+function Sheet({ icon, label, says, actions, open, onClose, children }: SheetProps & { icon: string; label: string; says?: ReactNode; actions: Action[]; children?: ReactNode }) {
+  return (
+    <BottomSheet open={open} onClose={onClose} label={label} actions={actions}>
+      <div className="flex items-center gap-3">
+        <span className="text-4xl" aria-hidden="true">{icon}</span>
+        <h2 className="min-w-0 text-xl font-semibold break-words">{label}</h2>
+      </div>
+      {says && <p className="mt-3 px-1 text-slate-700">{says}</p>}
+      {children && <div className="mt-4">{children}</div>}
+    </BottomSheet>
+  )
+}
+
+/** Cancel: it dismisses the sheet, and sends nothing. */
+const CANCEL: Action = { label: 'Cancel', leaves: true }
+
+/**
+ * The admin password a sheet asks for: its field, in a form with the id `form` that the sheet's
+ * primary button submits, and that button's state. `send` sends what the password confirms, through
+ * `write()`, which shows every refusal over the screen, and answers the refusal, if any: a wrong
+ * password outlines the field red as well.
+ */
+function useAdminPassword(form: string, send: (password: string) => Promise<Refusal | undefined>) {
+  const [password, setPassword] = useState('')
+  const [wrong, setWrong] = useState(false)
+  const [pending, setPending] = useState(false)
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!password || pending) return
+    setPending(true)
+    try {
+      const refusal = await send(password)
+      if (refusal?.code === 'wrong_password') setWrong(true)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const field = (
+    <PasswordField
+      label="Admin password"
+      placeholder="Admin password"
+      value={password}
+      onChange={(value) => {
+        setPassword(value)
+        setWrong(false)
+      }}
+      autoComplete="current-password"
+      invalid={wrong}
+    />
+  )
+  /** The form around `fields`, which the password field ends. */
+  const wrap = (fields?: ReactNode) => (
+    <form id={form} onSubmit={submit} className="flex flex-col gap-3">
+      <AccountName />
+      {fields}
+      {field}
+    </form>
+  )
+  /** The primary button's label: what it still needs, if anything. */
+  const needs = (label: string) => (password ? label : `${label} · needs the password`)
+  return { ready: !!password, pending, wrap, needs }
+}
+
+export function DownloadSheet({ open, onClose }: SheetProps) {
+  const admin = useAdminPassword('download', async (password) => {
+    const refusal = await download(password)
+    if (!refusal) onClose()
+    return refusal
+  })
+  const save: Action = { label: admin.needs('Download'), primary: true, disabled: !admin.ready, pending: admin.pending, form: 'download' }
+  return (
+    <Sheet open={open} onClose={onClose} icon={ICON.download} label="Download configuration" actions={[save, CANCEL]}
+      says="The file holds everything the router keeps, and it is locked with the admin password: you need it to restore the file.">
+      {admin.wrap()}
+    </Sheet>
+  )
+}
+
+/**
+ * How long the page waits, once the router answered a restart, to lose it, in milliseconds. A box
+ * stops its core within a few seconds of being told to restart; one whose core goes on through the
+ * restart (the simulator, whose HAL alone starts again) has answered all along.
+ */
+const LOST_WITHIN = 10_000
+
+export function RestartSheet({ live, open, onClose }: SheetProps & { live: boolean }) {
+  const [restarting, setRestarting] = useState(false)
+  const reachable = useReachable()
+  const [lost, setLost] = useState(false)
+  if (restarting && !reachable && !lost) setLost(true)
+
+  // Once the router answers again, the page loads afresh onto the Home tab.
+  useEffect(() => {
+    if (restarting && lost && reachable) loadHome()
+  }, [restarting, lost, reachable])
+  useEffect(() => {
+    if (!restarting || lost) return
+    const t = setTimeout(loadHome, LOST_WITHIN)
+    return () => clearTimeout(t)
+  }, [restarting, lost])
+
+  // The answer may be lost as the box goes down, which is no refusal: the banner then says the page
+  // can't reach the router, until it is back.
+  const restart = async () => {
+    const { refusal } = await write(api.POST('/api/v1/system/restart'), { report: (refusal) => !isUnreachable(refusal) })
+    if (refusal && !isUnreachable(refusal)) return
+    setRestarting(true)
+  }
+  const now: Action = { label: live ? 'Restart now · the session is lost' : 'Restart now', primary: true, onClick: restart }
+  // Restarting, it stays until the page loads afresh: there is nothing to cancel.
+  const waiting: Action = { label: 'Restarting…', primary: true, disabled: true, pending: true }
+  const says = live
+    ? 'The router runs from the USB stick and keeps nothing across a restart: download the configuration first to keep it.'
+    : 'The router restarts, keeping everything. The network is down until it is back.'
+  return (
+    <Sheet open={open} onClose={restarting ? () => {} : onClose} icon={ICON.restart} label="Restart" says={says} actions={restarting ? [waiting] : [now, CANCEL]} />
+  )
+}
+
+export function InstallSheet({ disks, open, onClose }: SheetProps & { disks: InstallDisk[] }) {
+  const [chosen, setChosen] = useState<string | null>(null)
+  // One disk needs no choice.
+  const disk = disks.length === 1 ? disks[0] : disks.find((d) => d.id === chosen)
+  const admin = useAdminPassword('install', async (password) => {
+    if (!disk) return undefined
+    const { data, refusal } = await write(install(disk.id, password))
+    if (data) setInstalling({ job: data.id, disk: disk.name })
+    return refusal
+  })
+  const label = disk ? admin.needs('Erase and install') : 'Erase and install · choose a disk'
+  const erase: Action = { label, primary: true, tone: 'danger', disabled: !disk || !admin.ready, pending: admin.pending, form: 'install' }
+  return (
+    <Sheet open={open} onClose={onClose} icon={ICON.install} label="Install on this box" actions={[erase, CANCEL]}>
+      {admin.wrap(
+        <>
+          <DiskChoice disks={disks} chosen={chosen} onChoose={setChosen} />
+          <p className="text-slate-700">Your current setup is kept: the router starts from its disk as it is now.</p>
+        </>,
+      )}
+    </Sheet>
+  )
+}
+
+export function RestoreSheet({ live, open, onClose }: SheetProps & { live: boolean }) {
+  const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: 'Admin password', action: 'Restore' })
+  const go: Action = { label: restore.label, primary: true, disabled: !restore.ready, pending: restore.pending, form: 'restore' }
+  const says = `The router's configuration becomes what the file holds, as a new entry in History${live ? ', for this session only' : ''}.`
+  return (
+    <Sheet open={open} onClose={onClose} icon={ICON.restore} label="Restore a configuration" says={says} actions={[go, CANCEL]}>
+      {restore.fields}
+    </Sheet>
+  )
+}
+
+export function FactoryResetSheet({ open, onClose }: SheetProps) {
+  const admin = useAdminPassword('factory-reset', async (password) => {
+    const { refusal } = await write(api.POST('/api/v1/system/factory-reset', { body: { password } }))
+    if (!refusal) shutDown()
+    return refusal
+  })
+  const erase: Action = { label: admin.needs('Erase and shut down'), primary: true, tone: 'danger', disabled: !admin.ready, pending: admin.pending, form: 'factory-reset' }
+  return (
+    <Sheet open={open} onClose={onClose} icon={ICON.factoryReset} label="Factory reset" actions={[erase, CANCEL]}
+      says="The router erases everything but its installed version, and then shuts down.">
+      {admin.wrap()}
+    </Sheet>
+  )
+}

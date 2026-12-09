@@ -1,0 +1,12 @@
+# Port 80: the doorway, which moves every browser on to HTTPS. IPv4 only. The core finds it by its
+# name.
+[Unit]
+Description=Wrenway doorway (HTTP)
+
+[Socket]
+ListenStream=0.0.0.0:80
+FileDescriptorName=http
+Service=wrenway-core.service
+
+[Install]
+WantedBy=sockets.target

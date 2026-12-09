@@ -1,0 +1,37 @@
+#!/bin/sh
+# Renders the boot screen's images into the image's Plymouth theme
+# (image/image.extra/usr/share/plymouth/themes/wrenway/), which ships them as PNGs: the box has no
+# font for them. Run it after changing an assets/boot-*.svg, and commit the PNGs it writes.
+#
+# It runs in a debian:trixie container (podman, rootless), with rsvg-convert (librsvg2-bin), for
+# the SVGs, and pango-view (pango1.0-tools), for the characters of the LAN address, in Inter
+# (fonts-inter), as the screen's mockup has it.
+#
+# The characters are one PNG each, as wide as the character's advance: the theme puts the address
+# together from them, "or router.local or http://" and then a digit or a dot at a time, centred
+# under the pill.
+# White at 75%, 32.64 pixels, for a 1920 by 1080 screen, as the SVGs are.
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+
+podman run --rm -v "$repo:/repo" -w /repo docker.io/library/debian:trixie sh -euc '
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        librsvg2-bin pango1.0-tools fonts-inter > /dev/null
+
+    theme=image/image.extra/usr/share/plymouth/themes/wrenway
+    for name in background dot logo message footer live installing remove-stick; do
+        rsvg-convert "assets/boot-$name.svg" -o "$theme/$name.png"
+    done
+
+    text() {
+        pango-view -q --font="Inter 32.64px" --margin=0 --hinting=none --antialias=gray \
+            --background=transparent --foreground="#ffffffbf" -o "$theme/$1.png" -t "$2"
+    }
+    text address-prefix "or router.local or http://"
+    for c in 0 1 2 3 4 5 6 7 8 9; do
+        text "address-$c" "$c"
+    done
+    text address-dot "."
+'

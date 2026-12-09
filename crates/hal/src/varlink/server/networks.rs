@@ -1,0 +1,31 @@
+use std::sync::Arc;
+
+use crate::{GroupNetwork, Hal, HalError, Networks};
+
+pub(super) struct NetworksInterface(pub(super) Arc<dyn Hal>);
+
+#[zlink::interface("org.wrenway.hal.Networks", types = [Networks, GroupNetwork])]
+impl NetworksInterface {
+    /// Converge the networks to this whole desired state.
+    async fn apply(&self, desired: Networks) -> Result<(), NetworksError> {
+        self.0.apply_networks(desired).await.map_err(Into::into)
+    }
+
+    /// Drop the link of `port`, a port the DHCP server serves, for 2 seconds, so that the one device
+    /// cabled to it asks for an address again. It answers once the link is down.
+    async fn bounce_port(&self, port: u32) -> Result<(), NetworksError> {
+        self.0.bounce_port(port).await.map_err(Into::into)
+    }
+}
+
+#[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]
+#[zlink(interface = "org.wrenway.hal.Networks")]
+pub(super) enum NetworksError {
+    Failed { message: String },
+}
+
+impl From<HalError> for NetworksError {
+    fn from(e: HalError) -> Self {
+        NetworksError::Failed { message: e.to_string() }
+    }
+}

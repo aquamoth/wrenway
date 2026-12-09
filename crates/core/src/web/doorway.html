@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f1f5f9" />
+    <link rel="icon" href="data:," />
+    <title>{{title}}</title>
+    <!-- The look of the web UI (Tailwind's slate and blue), written out: this page has no stylesheet to load. -->
+    <style>
+      * { box-sizing: border-box; }
+      html { -webkit-text-size-adjust: 100%; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 2.5rem 1.5rem;
+        text-align: center;
+        background: #f1f5f9;
+        color: #0f172a;
+        font-family: ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+      .icon { font-size: 3.75rem; line-height: 1; }
+      h1 { margin: 1rem 0 0; font-size: 1.5rem; line-height: 2rem; font-weight: 700; }
+      p { margin: 0.75rem 0 0; max-width: 20rem; color: #475569; }
+      a {
+        margin-top: 2rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        max-width: 20rem;
+        min-height: 3.5rem;
+        padding: 0 1rem;
+        border-radius: 0.75rem;
+        background: #2563eb;
+        color: #fff;
+        font-size: 1rem;
+        font-weight: 600;
+        text-decoration: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      a:active { background: #1d4ed8; }
+      a:focus { outline: none; }
+      a:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <div class="icon" aria-hidden="true">📦</div>
+    <h1>{{title}}</h1>
+    <p>{{note}}</p>
+    <a href="{{continue}}">{{action}}</a>
+  </body>
+</html>

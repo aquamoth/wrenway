@@ -1,0 +1,44 @@
+# The behaviour suite's container: Debian 13 with systemd as PID 1, the shipped image's packages
+# and files, and the testbed's tools. The suite builds it (crates/behaviour/src/image.rs) and tags
+# it by a hash of what goes in. Only building it reaches the internet; the tests never do.
+FROM docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+# The shipped image's packages, from image/mkosi.conf.d/packages.conf, installed as mkosi
+# installs them. Then the testbed's own tools, which never go in the image: socat for the core's
+# stand-in and for connections from clients, tcpdump for a pcap of each port, busybox for its DHCP
+# client (udhcpc), which clients ask for an address with, iperf3 for the throughput of a client
+# to and from the fake internet, openssl for the MD5 a RADIUS packet is signed with, and avahi-daemon
+# with libnss-mdns, which a client looks router.local up with as a desktop Linux does. radclient,
+# which a switch asks the box's RADIUS server with, comes with the shipped image's freeradius-utils,
+# which the HAL sends RADIUS Disconnects with.
+ARG PACKAGES
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends socat tcpdump busybox iperf3 openssl \
+      avahi-daemon libnss-mdns \
+ && rm -rf /var/lib/apt/lists/*
+
+# avahi-daemon is a client's, never the box's: it runs only in a client's namespaces, for one
+# look-up, so its own units never start in the box.
+RUN systemctl mask avahi-daemon.service avahi-daemon.socket
+
+# The host's AppArmor profiles for dnsmasq and avahi-daemon (/usr/{bin,sbin}/dnsmasq and
+# /usr/sbin/avahi-daemon, on Ubuntu) confine the container's too: dnsmasq may read no configuration
+# in /run/wrenway-hal, and takes no signal from the container's systemd, so it could be neither
+# started nor stopped; a client's avahi-daemon may read no configuration of the testbed's. A profile
+# attaches by the program's real path, so each binary moves, and its path stays as a link: the units
+# run it as the image does, unconfined.
+RUN mkdir -p /usr/lib/wrenway-testbed \
+ && mv /usr/sbin/dnsmasq /usr/lib/wrenway-testbed/dnsmasq \
+ && ln -s /usr/lib/wrenway-testbed/dnsmasq /usr/sbin/dnsmasq \
+ && mv /usr/sbin/avahi-daemon /usr/lib/wrenway-testbed/avahi-daemon \
+ && ln -s /usr/lib/wrenway-testbed/avahi-daemon /usr/sbin/avahi-daemon
+
+# The shipped image's own files (image/mkosi.extra): the HAL's units, its group, networkd's
+# directory. The HAL's programs (the HAL and its mDNS responder) are bind-mounted at
+# /usr/libexec/wrenway/ when a test starts.
+COPY extra/ /
+RUN systemd-sysusers && systemctl enable wrenway-hal.socket
+
+# The suite's port table: its veths, by name.
+COPY ports.conf /usr/lib/wrenway/ports.conf

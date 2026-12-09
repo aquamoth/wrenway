@@ -1,0 +1,30 @@
+[package]
+name = "wrenway-hal"
+description = "The HAL contract: the types and the trait the core and every HAL share, and the Varlink socket between them."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# The mock HAL, for the core's unit tests. Never in a release build of the core.
+mock = []
+
+[dependencies]
+async-trait.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zlink.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# Paused time, so a test can wait out the ten seconds a call has without taking them.
+tokio = { workspace = true, features = ["test-util"] }
+# The crate's own tests use the mock HAL.
+wrenway-hal = { path = ".", features = ["mock"] }

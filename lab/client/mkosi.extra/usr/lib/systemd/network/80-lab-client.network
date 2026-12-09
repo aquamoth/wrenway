@@ -1,0 +1,8 @@
+# Every wired port asks for an address over DHCP, as a household member's computer does.
+[Match]
+Type=ether
+
+[Network]
+DHCP=ipv4
+MulticastDNS=yes
+IPv6AcceptRA=no

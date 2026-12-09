@@ -1,0 +1,1 @@
+[{"class":"htb","handle":"1:100","root":true,"leaf":"0x100","prio":0,"rate":125000,"ceil":125000,"burst":1600,"cburst":1600},{"class":"htb","handle":"1:200","root":true,"leaf":"0x200","prio":0,"rate":125000,"ceil":125000,"burst":1600,"cburst":1600},{"class":"fq_codel","handle":"100:17","parent":"100:"},{"class":"fq_codel","handle":"100:2f9","parent":"100:"}]

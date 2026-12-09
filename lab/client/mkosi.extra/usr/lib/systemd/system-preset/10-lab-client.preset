@@ -1,0 +1,8 @@
+# What the client starts at boot, besides what Debian's presets enable.
+enable systemd-networkd.service
+enable systemd-networkd.socket
+enable systemd-resolved.service
+enable lightdm.service
+enable spice-vdagentd.socket
+enable spice-vdagentd.service
+enable qemu-guest-agent.service

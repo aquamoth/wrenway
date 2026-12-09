@@ -1,0 +1,495 @@
+//! What the clients do on the network: ping, look names up, connect, send datagrams, measure
+//! throughput, and the probes that many at once answer or not; and the core's stand-in on the box.
+
+use std::{
+    net::Ipv4Addr,
+    process::Stdio,
+    sync::atomic::{AtomicU32, Ordering},
+    time::Duration,
+};
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use super::{INTERNET, TESTBED, Testbed, lan::Client};
+use crate::dns;
+
+/// The fake internet's first iperf3 server's port ([`Testbed::throughput`]).
+pub const IPERF: u16 = 5201;
+
+/// What the throughput script prints between two clients' results.
+const RESULTS_APART: &str = "--- next client ---";
+
+impl Testbed {
+    /// `client` pings `to` once (busybox's `ping`), and says whether an answer came within two
+    /// seconds.
+    pub async fn ping(&self, client: &Client, to: &str) -> bool {
+        let name = &client.name;
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{name} busybox ping -c 1 -W 2 {to} > /dev/null 2>&1 \
+                   && echo answered || true\n"
+            ))
+            .await;
+        out.trim() == "answered"
+    }
+
+    /// `client` starts pinging `to`, one ping a tenth of a second after the last was answered or a
+    /// second went by without, until [`Testbed::pings_unanswered`].
+    pub async fn keep_pinging(&self, client: &Client, to: &str) {
+        let name = &client.name;
+        self.run(&format!(
+            "systemd-run --quiet --unit=wrenway-testbed-pinging-{name} nsenter --net=/run/netns/{name} sh -c \
+               'while :; do busybox ping -c 1 -W 1 {to} > /dev/null 2>&1 && echo answered || echo unanswered; \
+                sleep 0.1; done >> {TESTBED}/{name}.pings'\n"
+        ))
+        .await;
+    }
+
+    /// Stops `client`'s pinging ([`Testbed::keep_pinging`]), and says how many pings it sent and how
+    /// many of them went unanswered.
+    pub async fn pings_unanswered(&self, client: &Client) -> (usize, usize) {
+        let name = &client.name;
+        let out = self
+            .run(&format!("systemctl stop wrenway-testbed-pinging-{name}.service\ncat {TESTBED}/{name}.pings\n"))
+            .await;
+        let sent = out.lines().filter(|l| ["answered", "unanswered"].contains(l)).count();
+        (sent, out.lines().filter(|l| *l == "unanswered").count())
+    }
+
+    /// Whether anything on `from`'s link answers ARP for `to` (an IPv4 address) within a second:
+    /// whether a device there holds that address, whatever its firewall lets through.
+    pub async fn answers_arp(&self, from: &Client, to: &str) -> bool {
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{} busybox arping -q -c 1 -w 1 -I eth0 {to} && echo yes || echo no\n",
+                from.name
+            ))
+            .await;
+        out.trim() == "yes"
+    }
+
+    /// Asks `server` (an address, on port 53) from `from` for `name`'s IPv4 addresses, over UDP,
+    /// and waits a second for the answer: the addresses, or why there are none.
+    pub async fn look_up(&self, from: &Client, server: &str, name: &str) -> Result<Vec<Ipv4Addr>, String> {
+        Ok(self.look_up_with_ttl(from, server, name).await?.into_iter().map(|(address, _)| address).collect())
+    }
+
+    /// As [`Self::look_up`], with each address's TTL in seconds.
+    pub async fn look_up_with_ttl(
+        &self,
+        from: &Client,
+        server: &str,
+        name: &str,
+    ) -> Result<Vec<(Ipv4Addr, u32)>, String> {
+        self.ask(from, &format!("{server}:53"), name).await
+    }
+
+    /// Asks the LAN `from` is on over mDNS (`224.0.0.251`, port 5353) for `name`'s IPv4 addresses,
+    /// and waits a second for an answer: the addresses, or why there are none.
+    pub async fn look_up_mdns(&self, from: &Client, name: &str) -> Result<Vec<Ipv4Addr>, String> {
+        Ok(self.ask(from, "224.0.0.251:5353", name).await?.into_iter().map(|(address, _)| address).collect())
+    }
+
+    /// Looks `name` up on `from` as a desktop Linux does: `getent`, through nss-mdns
+    /// (`mdns4_minimal` alone) and an avahi-daemon of the client's own, a full mDNS querier on port
+    /// 5353 that checks where an answer comes from (RFC 6762, 11). The address it gives, or why
+    /// there is none (avahi's log, when nothing came within 5 seconds). Each look-up starts a fresh
+    /// avahi-daemon, in a mount namespace of its own (its socket, and `nsswitch.conf`), so nothing
+    /// is cached and clients don't share it.
+    pub async fn resolve_as_a_desktop(&self, from: &Client, name: &str) -> Result<Vec<Ipv4Addr>, String> {
+        let client = &from.name;
+        let out = self
+            .run(&format!(
+                "d=$(mktemp -d)\n\
+                 printf '[server]\\nhost-name={client}\\nuse-ipv4=yes\\nuse-ipv6=no\\nallow-interfaces=eth0\\n\
+                   enable-dbus=no\\n[wide-area]\\nenable-wide-area=no\\n[publish]\\ndisable-publishing=yes\\n' \
+                   > $d/avahi-daemon.conf\n\
+                 echo 'hosts: mdns4_minimal' > $d/nsswitch.conf\n\
+                 mkdir -p /run/avahi-daemon\n\
+                 cat > $d/look-up <<'EOF'\n\
+                 mount -t tmpfs tmpfs /run/avahi-daemon\n\
+                 mount --bind $1/nsswitch.conf /etc/nsswitch.conf\n\
+                 avahi-daemon --no-drop-root --no-chroot --no-rlimits -f $1/avahi-daemon.conf > $1/avahi.log 2>&1 &\n\
+                 for i in $(seq 50); do grep -q 'Server startup complete' $1/avahi.log && break; sleep 0.1; done\n\
+                 timeout 5 getent ahostsv4 $2 > $1/found\n\
+                 kill $! 2> /dev/null; wait\n\
+                 EOF\n\
+                 nsenter --net=/run/netns/{client} unshare --mount sh $d/look-up $d {name}\n\
+                 if [ -s $d/found ]; then echo found; awk '{{print $1}}' $d/found | sort -u; \
+                 else echo none; cat $d/avahi.log; fi\n\
+                 rm -r $d\n"
+            ))
+            .await;
+        let mut lines = out.lines();
+        match lines.next() {
+            Some("found") => lines.map(|l| l.parse().map_err(|e| format!("{l}: {e}"))).collect(),
+            _ => Err(format!("{name} not found on {client}: {out}")),
+        }
+    }
+
+    /// Sends a query for `name` from `from`'s `eth0` to `to`, and reads the first answer, from
+    /// whichever address it comes.
+    async fn ask(&self, from: &Client, to: &str, name: &str) -> Result<Vec<(Ipv4Addr, u32)>, String> {
+        static QUERIES: AtomicU32 = AtomicU32::new(1);
+        let id = (QUERIES.fetch_add(1, Ordering::Relaxed) & 0xffff) as u16;
+        let mut child = tokio::process::Command::new("podman")
+            .args(["exec", "--interactive", &self.container])
+            .args(["nsenter", &format!("--net=/run/netns/{}", from.name)])
+            .args(["socat", "-t", "1", "-", &format!("UDP4-DATAGRAM:{to},so-bindtodevice=eth0")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("podman");
+        let mut input = child.stdin.take().expect("piped");
+        input.write_all(&dns::query(id, name)).await.map_err(|e| format!("can't send: {e}"))?;
+        drop(input);
+        let out = child.wait_with_output().await.map_err(|e| format!("can't ask: {e}"))?;
+        if out.stdout.is_empty() {
+            let why = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("no answer from {to} within 1 s {}", why.trim()).trim_end().into());
+        }
+        dns::records(id, &out.stdout)
+    }
+
+    /// The core's stand-in on the box: ports 80 and 443 on every address, as systemd binds them for
+    /// the core, each answering each line with the same line.
+    pub async fn serve_as_core(&self) {
+        self.run(
+            "set -e\n\
+             for port in 80 443; do\n\
+               systemd-run --quiet --unit=wrenway-core-stand-in-$port \
+                 socat TCP-LISTEN:$port,reuseaddr,fork EXEC:cat\n\
+             done\n\
+             for i in $(seq 50); do\n\
+               [ $(ss -Hltn '( sport = :80 or sport = :443 )' | wc -l) = 2 ] && exit 0; sleep 0.1\n\
+             done\n\
+             echo the stand-in for the core never listened; exit 1\n",
+        )
+        .await;
+    }
+
+    /// Whether each probe is answered within a second, all of them at once: whether its client
+    /// reaches what it probes. A refusal is an answer (a TCP reset, or an ICMP "port unreachable"),
+    /// since only something that let the probe through can refuse it; silence is not.
+    pub async fn answered(&self, probes: &[(&Client, Probe)]) -> Vec<bool> {
+        let mut script = String::from(
+            "d=$(mktemp -d)\n\
+             tcp() { nsenter --net=/run/netns/$1 timeout 3 socat -u /dev/null TCP:$2,connect-timeout=1 > $3.out 2>&1 \
+               && echo yes > $3 || { grep -q refused $3.out && echo yes > $3 || echo no > $3; }; }\n\
+             udp() { printf \"$3\" | nsenter --net=/run/netns/$1 timeout 3 socat -t 1 - UDP:$2 > $4.out 2> $4.err; \
+               if [ -s $4.out ] || grep -q refused $4.err; then echo yes > $4; else echo no > $4; fi; }\n",
+        );
+        for (i, (client, probe)) in probes.iter().enumerate() {
+            let client = &client.name;
+            script.push_str(&match probe {
+                Probe::Tcp(to) => format!("tcp {client} {to} $d/{i} &\n"),
+                Probe::Dns(server) => format!("udp {client} {server}:53 '{DNS_QUERY}' $d/{i} &\n"),
+                Probe::Udp(to) => format!("udp {client} {to} x $d/{i} &\n"),
+            });
+        }
+        script
+            .push_str(&format!("wait\nfor i in $(seq 0 {}); do cat $d/$i; done\nrm -r $d\n", probes.len() as i64 - 1));
+        let out = self.run(&script).await;
+        let answers: Vec<bool> = out.lines().map(|l| l == "yes").collect();
+        assert_eq!(answers.len(), probes.len(), "every probe answers: {out}");
+        answers
+    }
+
+    /// Opens a TCP connection from `client` to `to` (`192.0.2.1:80`), and keeps it open until
+    /// the flow is dropped. It returns once the client is about to connect: starting `podman exec`
+    /// can take seconds on a busy computer, and that wait is the testbed's, so it never counts
+    /// against the time [`Flow::exchange`] gives the box.
+    pub async fn connect(&self, client: &Client, to: &str) -> Flow {
+        let name = &client.name;
+        let mut child = tokio::process::Command::new("podman")
+            .args(["exec", "--interactive", &self.container, "sh", "-c"])
+            .arg(format!("echo {CONNECTING}; exec nsenter --net=/run/netns/{name} socat - TCP:{to},connect-timeout=1"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("podman");
+        let input = child.stdin.take().expect("piped");
+        let mut output = BufReader::new(child.stdout.take().expect("piped"));
+        let mut started = String::new();
+        match tokio::time::timeout(Duration::from_secs(30), output.read_line(&mut started)).await {
+            Ok(Ok(_)) if started.trim() == CONNECTING => {}
+            other => panic!("{name}'s connection to {to} didn't start: {other:?}, {started:?}"),
+        }
+        Flow { _child: child, input, output }
+    }
+
+    /// Whether a datagram `from` sends to `address` (port 9) arrives at `to`, which listens there for
+    /// two seconds: one-way traffic, which a client can't see dropped any other way.
+    pub async fn datagram_arrives(&self, from: &Client, to: &Client, address: &str) -> bool {
+        let (from, to) = (&from.name, &to.name);
+        let out = self
+            .run(&format!(
+                "d=$(mktemp -d)\n\
+                 nsenter --net=/run/netns/{to} timeout 2 socat -u UDP4-RECV:9 - > $d/got 2>/dev/null &\n\
+                 sleep 0.5\n\
+                 printf x | nsenter --net=/run/netns/{from} socat -u - UDP4-SENDTO:{address}:9 || true\n\
+                 wait\n\
+                 [ -s $d/got ] && echo yes || echo no\n\
+                 rm -r $d\n"
+            ))
+            .await;
+        out.trim() == "yes"
+    }
+
+    /// Tells `client` that `address` is at `hardware_address` for good, so it sends to it without
+    /// asking over ARP, as a device that knew it from before would.
+    pub async fn pin_neighbour(&self, client: &Client, address: &str, hardware_address: &str) {
+        let name = &client.name;
+        self.run(&format!(
+            "nsenter --net=/run/netns/{name} ip neighbour replace {address} lladdr {hardware_address} \
+               dev eth0 nud permanent\n"
+        ))
+        .await;
+    }
+
+    /// How fast each of `clients` moves data to or from the fake internet, all of them at once, in
+    /// kilobits per second: TCP with iperf3, measured where it is received over three seconds, after
+    /// one to get going (TCP's slow start, and a shaper's first burst). The fake internet runs an
+    /// iperf3 server per client, from port [`IPERF`] up. Panics when a client gets no connection.
+    pub async fn throughput(&self, clients: &[&Client], direction: Direction) -> Vec<u64> {
+        self.serve_iperf(clients.len()).await;
+        let reverse = match direction {
+            Direction::Download => " -R",
+            Direction::Upload => "",
+        };
+        let mut script = String::from("d=$(mktemp -d)\n");
+        for (i, client) in clients.iter().enumerate() {
+            script.push_str(&format!(
+                "nsenter --net=/run/netns/{} iperf3 -c {INTERNET} -p {} -t 3 -O 1 -J --connect-timeout 2000{reverse} \
+                   > $d/{i} 2>&1 &\n",
+                client.name,
+                IPERF + i as u16
+            ));
+        }
+        script.push_str(&format!(
+            "wait\nfor i in $(seq 0 {}); do cat $d/$i; echo; echo {RESULTS_APART}; done\nrm -r $d\n",
+            clients.len() as i64 - 1
+        ));
+        let out = self.run(&script).await;
+        let results: Vec<&str> = out.split(RESULTS_APART).filter(|r| !r.trim().is_empty()).collect();
+        assert_eq!(results.len(), clients.len(), "iperf3 answers for every client: {out}");
+        results
+            .iter()
+            .zip(clients)
+            .map(|(result, client)| {
+                let json: serde_json::Value = serde_json::from_str(result.trim())
+                    .unwrap_or_else(|e| panic!("iperf3 for {}: {e}: {result}", client.name));
+                match json["end"]["sum_received"]["bits_per_second"].as_f64() {
+                    Some(bits) => (bits / 1000.0).round() as u64,
+                    None => panic!("iperf3 for {} measured nothing: {}", client.name, json["error"]),
+                }
+            })
+            .collect()
+    }
+
+    /// Has the fake internet run at least `servers` iperf3 servers, from port [`IPERF`] up.
+    async fn serve_iperf(&self, servers: usize) {
+        let mut running = self.iperf_servers.lock().await;
+        if *running >= servers {
+            return;
+        }
+        let ports: Vec<u16> = (*running..servers).map(|i| IPERF + i as u16).collect();
+        let mut script = String::from("set -e\n");
+        for port in &ports {
+            script.push_str(&format!(
+                "systemd-run --quiet --unit=wrenway-iperf-{port} nsenter --net=/run/netns/isp \
+                   iperf3 --server --bind {INTERNET} --port {port}\n"
+            ));
+        }
+        let listening = ports.iter().map(|p| format!("sport = :{p}")).collect::<Vec<_>>().join(" or ");
+        script.push_str(&format!(
+            "for i in $(seq 50); do\n\
+               [ $(nsenter --net=/run/netns/isp ss -Hltn '( {listening} )' | wc -l) = {} ] && exit 0; sleep 0.1\n\
+             done\n\
+             echo the iperf3 servers never listened; exit 1\n",
+            ports.len()
+        ));
+        self.run(&script).await;
+        *running = servers;
+    }
+}
+
+/// Which way data goes, as a client sees it, in [`Testbed::throughput`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// From the fake internet to the client.
+    Download,
+    /// From the client to the fake internet.
+    Upload,
+}
+
+/// What a client probes, in [`Testbed::answered`].
+#[derive(Debug, Clone)]
+pub enum Probe {
+    /// A TCP connection to an address and port (`192.0.2.1:443`).
+    Tcp(String),
+    /// A DNS query over UDP, for `router.home.arpa`, to a server's address.
+    Dns(String),
+    /// One UDP datagram to an address and port (`192.0.2.1:67`).
+    Udp(String),
+}
+
+/// A DNS query for `router.home.arpa` (A, IN, recursion desired), as `printf` takes it in octal.
+const DNS_QUERY: &str = "\\022\\064\\001\\000\\000\\001\\000\\000\\000\\000\\000\\000\
+                         \\006router\\004home\\004arpa\\000\\000\\001\\000\\001";
+
+/// What the shell of [`Testbed::connect`] says before its client connects.
+const CONNECTING: &str = "connecting";
+
+/// A TCP connection from a client, open until it is dropped.
+pub struct Flow {
+    _child: tokio::process::Child,
+    input: tokio::process::ChildStdin,
+    output: BufReader<tokio::process::ChildStdout>,
+}
+
+impl Flow {
+    /// Sends `line` and gives the line that comes back within 2 s (the client connects in that time
+    /// on a flow's first exchange), or why none did.
+    pub async fn exchange(&mut self, line: &str) -> Result<String, String> {
+        self.input.write_all(format!("{line}\n").as_bytes()).await.map_err(|e| format!("can't send: {e}"))?;
+        self.input.flush().await.map_err(|e| format!("can't send: {e}"))?;
+        let mut answer = String::new();
+        match tokio::time::timeout(Duration::from_secs(2), self.output.read_line(&mut answer)).await {
+            Err(_) => Err("no answer within 2 s".into()),
+            Ok(Err(e)) => Err(format!("can't read: {e}")),
+            Ok(Ok(0)) => Err("the connection is closed".into()),
+            Ok(Ok(_)) => Ok(answer.trim_end().into()),
+        }
+    }
+}
+
+/// What the box's RADIUS server answered a switch that asked for a hardware address
+/// ([`Testbed::ask_radius`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RadiusAnswer {
+    /// Access-Accept, with the VLAN its tunnel attributes give (RFC 3580), or none.
+    Accepted { vlan: Option<u16> },
+    /// Access-Reject.
+    Rejected,
+}
+
+impl Testbed {
+    /// `switch` asks the box's RADIUS server at `server` for `hardware_address`, as a switch's MAC
+    /// authentication (MAB) does: `User-Name` and `User-Password` the address as 12 hex digits,
+    /// `Calling-Station-Id` in RFC 3580's upper case with dashes, and `NAS-Port` `port`, signed with
+    /// `secret` (radclient, from the testbed's freeradius-utils). Gives the answer, or `None` when
+    /// nothing answered within 2 seconds.
+    pub async fn ask_radius(
+        &self,
+        switch: &Client,
+        server: &str,
+        hardware_address: &str,
+        port: u32,
+        secret: &str,
+    ) -> Option<RadiusAnswer> {
+        let bare: String = hardware_address.chars().filter(|c| *c != ':').collect();
+        let dashed = hardware_address.to_ascii_uppercase().replace(':', "-");
+        let request = format!(
+            "User-Name = {bare}, User-Password = {bare}, Calling-Station-Id = \\\"{dashed}\\\", NAS-Port = {port}"
+        );
+        let out = self
+            .run(&format!(
+                "echo \"{request}\" | nsenter --net=/run/netns/{} radclient -x -r 1 -t 2 {server}:1812 auth {secret} 2>&1 || true\n",
+                switch.name
+            ))
+            .await;
+        if out.contains("Received Access-Reject") {
+            return Some(RadiusAnswer::Rejected);
+        }
+        if !out.contains("Received Access-Accept") {
+            return None;
+        }
+        let vlan = out
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Tunnel-Private-Group-Id:0 = "))
+            .and_then(|vlan| vlan.trim_matches('"').parse().ok());
+        Some(RadiusAnswer::Accepted { vlan })
+    }
+}
+
+/// A RADIUS Disconnect-Request a switch heard ([`Testbed::disconnect_heard`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeardDisconnect {
+    /// The hardware address its `Calling-Station-Id` names, as written there.
+    pub calling_station_id: Option<String>,
+    /// Whether its Request Authenticator is right for the secret (RFC 5176, section 3.1): it was
+    /// signed with that secret.
+    pub signed: bool,
+}
+
+/// Where a switch's listener keeps every datagram it got, one after the other.
+fn disconnects_of(switch: &Client) -> String {
+    format!("/run/wrenway-testbed-disconnects-{}", switch.name)
+}
+
+impl Testbed {
+    /// `switch` listens for RADIUS Disconnect-Requests on its UDP port 3799, as a switch set up for
+    /// them does, and keeps what it gets without answering ([`Testbed::disconnect_heard`]).
+    pub async fn listen_for_disconnects(&self, switch: &Client) {
+        let (name, kept) = (&switch.name, disconnects_of(switch));
+        self.run(&format!(
+            "rm -f {kept}\n\
+             systemd-run --quiet --unit=wrenway-testbed-disconnects-{name} nsenter --net=/run/netns/{name} \
+               socat -u UDP4-RECV:3799,reuseaddr OPEN:{kept},creat,append\n\
+             for _ in $(seq 50); do \
+               nsenter --net=/run/netns/{name} ss -Hlun 'sport = :3799' | grep -q . && break; sleep 0.1; done\n"
+        ))
+        .await;
+    }
+
+    /// The first Disconnect-Request `switch` heard since it listened, waiting up to 5 seconds for
+    /// one, checked against `secret`; `None` when none came, or what came is no Disconnect-Request
+    /// (RADIUS code 40).
+    pub async fn disconnect_heard(&self, switch: &Client, secret: &str) -> Option<HeardDisconnect> {
+        let kept = disconnects_of(switch);
+        // The first datagram (its length is in its bytes 3 and 4), and the MD5 of it with its
+        // authenticator zeroed and the secret after it.
+        let out = self
+            .run(&format!(
+                "for _ in $(seq 50); do [ -s {kept} ] && break; sleep 0.1; done\n\
+                 [ -s {kept} ] || exit 0\n\
+                 length=$(od -An -tu1 -j2 -N2 {kept} | awk '{{print $1 * 256 + $2}}')\n\
+                 head -c $length {kept} > {kept}.first\n\
+                 od -An -tx1 -v {kept}.first | tr -d ' \\n'; echo\n\
+                 {{ head -c 4 {kept}.first; head -c 16 /dev/zero; tail -c +21 {kept}.first; printf '%s' '{secret}'; }} \
+                   | openssl dgst -md5 -r | cut -d' ' -f1\n"
+            ))
+            .await;
+        let mut lines = out.lines();
+        let packet = hex(lines.next()?)?;
+        let digest = lines.next()?.trim().to_owned();
+        if packet.len() < 20 || packet[0] != 40 {
+            return None;
+        }
+        let authenticator: String = packet[4..20].iter().map(|b| format!("{b:02x}")).collect();
+        let mut calling_station_id = None;
+        let mut attributes = &packet[20..];
+        while let [kind, length, ..] = *attributes {
+            let length = usize::from(length);
+            if length < 2 || length > attributes.len() {
+                break;
+            }
+            if kind == 31 {
+                calling_station_id = Some(String::from_utf8_lossy(&attributes[2..length]).into_owned());
+            }
+            attributes = &attributes[length..];
+        }
+        Some(HeardDisconnect { calling_station_id, signed: authenticator == digest })
+    }
+}
+
+/// The bytes `text` writes in hexadecimal, two digits each.
+fn hex(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}

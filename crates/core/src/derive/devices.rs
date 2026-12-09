@@ -1,0 +1,230 @@
+use jiff::Zoned;
+
+use super::HandedOver;
+use crate::{
+    observations::{Online, SeenDevice},
+    resources::{Device, DeviceStatus},
+    state::{DeviceSpec, GroupId, State},
+    wiring::Wiring,
+};
+
+/// A device as clients see it: its spec (see [`spec`]), and what was observed: it is online while
+/// the HAL sees any of its hardware addresses on the network (`online`), and it is where `wiring`
+/// has it, with the Wi-Fi signal its access point told while it is online, and whether its address
+/// is on its way to the subnet it is served from, as at `now`, by when it was handed over there
+/// (`handed`; #197, #200).
+pub fn device(
+    state: &State,
+    seen: &SeenDevice,
+    online: &Online,
+    wiring: &Wiring,
+    handed: &HandedOver,
+    now: Option<&Zoned>,
+) -> Device {
+    let attachment = wiring.attachments.get(&seen.id);
+    Device {
+        id: seen.id.clone(),
+        spec: spec(state, seen),
+        status: DeviceStatus {
+            online: seen.is_online(online),
+            hardware_addresses: seen.hardware_addresses.clone(),
+            ip_address: seen.ip_address.clone(),
+            hostname: seen.hostname.clone(),
+            first_seen: seen.first_seen,
+            last_seen: seen.last_seen,
+            // Whose device it is depends on who asks: the API marks it for each caller.
+            this_device: false,
+            attachment_point: attachment.map(|a| a.point.clone()),
+            separation: attachment.map(|a| a.separation),
+            link_speed_mbps: attachment.and_then(|a| a.link_speed_mbps),
+            signal_dbm: attachment.and_then(|a| a.signal_dbm).filter(|_| seen.is_online(online)),
+            moving: super::addresses::moving(state, seen, online, handed, now),
+        },
+    }
+}
+
+/// A device's spec: the one someone set, or else the default one: in Home before Activate, as every
+/// device found during setup is (#203), and in Untrusted from Activate on; named after the name it
+/// gave for itself, or after the end of its hardware address when it gave none.
+pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
+    state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(state, seen))
+}
+
+/// `state`, not activated yet, as Activate leaves its devices: each of `seen` that nobody placed is
+/// placed in Home, where it was found (#203), under the name it shows, since from Activate on a
+/// device nobody placed is in Untrusted. A device someone placed keeps its group, and a forgotten
+/// one stays forgotten. So the devices found during setup stay in Home, served from the subnet they
+/// were served from, and only one the owner placed in another group moves at Activate.
+pub fn kept_where_found(mut state: State, seen: &[SeenDevice]) -> State {
+    for seen in super::known_devices(&state, seen).iter() {
+        if !state.devices.contains_key(&seen.id) {
+            let spec = default_spec(&state, seen);
+            state.devices.insert(seen.id.clone(), spec);
+        }
+    }
+    state
+}
+
+/// The access group the HAL is to treat a device as in. From Activate on it is the device's own: the
+/// one someone placed it in, or Untrusted (the Black hole and a group that doesn't exist route
+/// nobody, so the device is black-holed). Until Activate every device is in the setup group
+/// ([`GroupId::setup`]), whatever its own group says, but the device driving setup once the admin
+/// password is saved: that one is in Home, since the claim gives it Home's access, the internet and
+/// the management, until Activate routes it as its group says. Every area that depends on a
+/// device's group places it by this, so they all agree.
+pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> GroupId {
+    if state.activated {
+        return spec(state, seen).group;
+    }
+    if state.password_saved() && state.driving_setup.as_ref() == Some(&seen.id) {
+        GroupId::home()
+    } else {
+        GroupId::setup()
+    }
+}
+
+fn default_spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
+    let name = match &seen.hostname {
+        Some(hostname) if !hostname.trim().is_empty() => hostname.trim().to_string(),
+        _ => {
+            let address = seen.hardware_addresses.first().map(String::as_str).unwrap_or("");
+            let tail = address.get(address.len().saturating_sub(5)..).unwrap_or(address);
+            format!("Device {tail}")
+        }
+    };
+    let group = if state.activated { GroupId::untrusted() } else { GroupId::home() };
+    DeviceSpec { name, group, paused: false }
+}
+
+/// Every device, in the order they were first seen.
+pub fn devices(
+    state: &State,
+    seen: &[SeenDevice],
+    online: &Online,
+    wiring: &Wiring,
+    handed: &HandedOver,
+    now: Option<&Zoned>,
+) -> Vec<Device> {
+    let seen = super::known_devices(state, seen);
+    seen.iter().map(|s| device(state, s, online, wiring, handed, now)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DeviceId;
+
+    fn seen(id: &str, hostname: &str) -> SeenDevice {
+        SeenDevice {
+            id: DeviceId(id.into()),
+            hardware_addresses: vec![format!("02:00:00:00:4f:2{id}")],
+            ip_address: Some(format!("192.0.2.1{id}")),
+            hostname: (!hostname.is_empty()).then(|| hostname.into()),
+            first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            last_seen: "2030-01-02T00:00:00Z".parse().unwrap(),
+            generation: 0,
+        }
+    }
+
+    #[test]
+    fn a_device_nobody_touched_has_the_default_spec_and_what_was_observed() {
+        let d = device(
+            &State::default(),
+            &seen("1", "tablet"),
+            &Online::new(),
+            &Wiring::default(),
+            &HandedOver::new(),
+            None,
+        );
+
+        assert_eq!(d.id, DeviceId("1".into()));
+        assert_eq!(
+            d.spec,
+            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false },
+            "found in setup"
+        );
+        assert_eq!(d.status.hardware_addresses, vec!["02:00:00:00:4f:21".to_string()]);
+        assert_eq!(d.status.ip_address.as_deref(), Some("192.0.2.11"));
+        assert_eq!(d.status.first_seen, "2030-01-01T00:00:00Z".parse().unwrap());
+        assert_eq!(d.status.last_seen, "2030-01-02T00:00:00Z".parse().unwrap());
+    }
+
+    #[test]
+    fn a_device_nobody_placed_is_in_home_before_activate_and_in_untrusted_from_activate_on() {
+        let tablet = seen("1", "tablet");
+        let activated = State { activated: true, ..State::default() };
+
+        assert_eq!(spec(&State::default(), &tablet).group, GroupId::home());
+        assert_eq!(spec(&activated, &tablet).group, GroupId::untrusted());
+    }
+
+    #[test]
+    fn activate_keeps_each_device_found_during_setup_where_it_is_and_one_found_after_lands_in_untrusted() {
+        let mut state = State::default();
+        let visitors = DeviceSpec { name: "Guest phone".into(), group: GroupId::visitors(), paused: false };
+        state.devices.insert(DeviceId("2".into()), visitors.clone());
+        let found = [seen("1", "tablet"), seen("2", "phone")];
+
+        let kept = State { activated: true, ..kept_where_found(state, &found) };
+
+        assert_eq!(
+            kept.devices[&DeviceId("1".into())],
+            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false }
+        );
+        assert_eq!(kept.devices[&DeviceId("2".into())], visitors, "placed on the Devices step");
+        assert_eq!(spec(&kept, &seen("9", "laptop")).group, GroupId::untrusted(), "found after Activate");
+    }
+
+    #[test]
+    fn a_device_that_gave_no_hostname_is_named_after_the_end_of_its_hardware_address() {
+        assert_eq!(
+            device(&State::default(), &seen("1", ""), &Online::new(), &Wiring::default(), &HandedOver::new(), None)
+                .spec
+                .name,
+            "Device 4f:21"
+        );
+        assert_eq!(
+            device(&State::default(), &seen("1", "  "), &Online::new(), &Wiring::default(), &HandedOver::new(), None)
+                .spec
+                .name,
+            "Device 4f:21"
+        );
+    }
+
+    #[test]
+    fn a_device_someone_set_something_for_has_that_spec() {
+        let mut state = State::default();
+        let named = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false };
+        state.devices.insert(DeviceId("1".into()), named.clone());
+
+        assert_eq!(spec(&state, &seen("1", "tablet")), named);
+    }
+
+    #[test]
+    fn a_device_is_online_while_the_hal_sees_any_of_its_hardware_addresses() {
+        let online: Online = ["02:00:00:00:4f:21".to_string()].into();
+
+        assert!(
+            device(&State::default(), &seen("1", "tablet"), &online, &Wiring::default(), &HandedOver::new(), None)
+                .status
+                .online
+        );
+        assert!(
+            !device(&State::default(), &seen("2", "laptop"), &online, &Wiring::default(), &HandedOver::new(), None)
+                .status
+                .online
+        );
+        assert!(
+            !device(
+                &State::default(),
+                &seen("1", "tablet"),
+                &Online::new(),
+                &Wiring::default(),
+                &HandedOver::new(),
+                None
+            )
+            .status
+            .online
+        );
+    }
+}

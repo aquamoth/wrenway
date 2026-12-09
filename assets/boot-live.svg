@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="64" viewBox="0 0 1920 64">
+  <!-- The boot screen's line while the box runs live, from the install stick: nothing it keeps
+       outlives a power off. A band across the screen, from line 916 of a 1920 by 1080 screen,
+       under the LAN address. In a dark pill, in amber, so it reads as a caution next to the
+       message's white. The pill is as wide as the text at this size (about 826 pixels in Inter
+       Medium) and 32 more each side. Inter (fonts-inter); render-boot-screen renders it. -->
+  <rect x="515" y="4" width="890" height="56" rx="28" fill="#000000" fill-opacity="0.25"/>
+  <text x="960" y="42.4" text-anchor="middle" font-family="Inter" font-size="28.8" font-weight="500" fill="#fde68a">Running from the USB stick: nothing is kept after power off</text>
+</svg>

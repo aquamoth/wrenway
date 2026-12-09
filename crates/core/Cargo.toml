@@ -1,0 +1,60 @@
+[package]
+name = "wrenway-core"
+description = "The core: decides everything, keeps the store, serves the REST API and the web UI, and hands the HAL its desired state."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wrenway-core"
+path = "src/main.rs"
+
+[dependencies]
+wrenway-hal.workspace = true
+wrenway-snmp.workspace = true
+age.workspace = true
+anyhow.workspace = true
+argon2.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+axum-server.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+rcgen.workspace = true
+ring.workspace = true
+# serialize: the store as one image, for the configuration file.
+rusqlite = { workspace = true, features = ["serialize"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+
+# The web server's ports as systemd passes them on the appliance (web/systemd.rs).
+[target.'cfg(unix)'.dependencies]
+sd-notify.workspace = true
+
+# The private key's file permissions on Windows (web/owner_only.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[dev-dependencies]
+# A GS1900 to adopt, its SNMP agent and its web UI (adoption/gs1900).
+wrenway-fakes.workspace = true
+wrenway-hal = { workspace = true, features = ["mock"] }
+wrenway-snmp = { workspace = true, features = ["agent"] }
+reqwest = { workspace = true, features = ["rustls-no-provider", "multipart"] }
+tempfile.workspace = true
+# A paused clock, for a test of what waits for a while (engine/tests/wiring.rs).
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite.workspace = true
+tower.workspace = true
+x509-parser.workspace = true

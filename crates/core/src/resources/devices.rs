@@ -1,0 +1,92 @@
+use serde::Serialize;
+
+use super::{ItemPort, Moment, Separation};
+use crate::state::{DeviceId, DeviceSpec};
+
+/// A device: a phone, computer, TV or other thing of the household's that uses the network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Device {
+    pub id: DeviceId,
+    pub spec: DeviceSpec,
+    pub status: DeviceStatus,
+}
+
+/// What the appliance observes about a device. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct DeviceStatus {
+    /// Whether it is on the network now, as the appliance sees it. False while the appliance can't
+    /// reach its hardware, since then it sees nothing.
+    pub online: bool,
+    /// Every hardware (MAC) address it has used, oldest first.
+    #[schema(example = json!(["02:00:00:00:00:01"]))]
+    pub hardware_addresses: Vec<String>,
+    /// Its latest leased IPv4 address.
+    #[schema(example = "192.0.2.10")]
+    pub ip_address: Option<String>,
+    /// The latest name it gave for itself.
+    pub hostname: Option<String>,
+    /// When the appliance first saw it.
+    pub first_seen: jiff::Timestamp,
+    /// When the appliance last saw it.
+    pub last_seen: jiff::Timestamp,
+    /// Whether this is the device the caller is using: the request, or the live subscription, comes
+    /// from its address. The appliance tells by the source address alone, which it matches to the
+    /// device whose latest lease has it; with no such device (the appliance itself, say), no device
+    /// is the caller's.
+    pub this_device: bool,
+    /// Where it joins the network: one of the appliance's ports (`{"item": "appliance", "port": 3}`),
+    /// or a switch, an access point or an inferred switch (by its id, with the port where the
+    /// appliance can tell), as the appliance last heard it. Null until the appliance has heard it on
+    /// one of its ports (the WAN's aside), and while no HAL is connected.
+    pub attachment_point: Option<ItemPort>,
+    /// How strongly its attachment point keeps it apart from other access groups' devices: strong
+    /// alone on one of the appliance's ports, weak behind a switch or an inferred switch. Null with
+    /// no attachment point.
+    pub separation: Option<Separation>,
+    /// The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
+    /// appliance's ports, the speed that port runs at.
+    pub link_speed_mbps: Option<u32>,
+    /// Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the
+    /// access point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every
+    /// few minutes; null on a cable, offline, or where the access point doesn't tell.
+    #[schema(example = -62)]
+    pub signal_dbm: Option<i32>,
+    /// While it holds an address from one of the appliance's subnets other than the one it is served
+    /// from now, and is online: it moved to another access group, Activate took it into its group's
+    /// subnet, or its group was given another subnet, and it hasn't asked for an address since (#197).
+    /// Its group's rules apply to it already; its address follows when it next asks. Observed, from
+    /// its latest lease (`ip_address`) and the subnet the appliance serves it from now; null once its
+    /// address is in that subnet, while it is offline, and for an address in none of the appliance's
+    /// subnets, which the appliance didn't hand out (one set by hand).
+    pub moving: Option<Moving>,
+}
+
+/// A device on its way to the subnet it is served from: what it waits for, and by when (#197).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Moving {
+    /// The subnet it is served from now, which its next address comes from: its access group's, or the
+    /// LAN subnet before Activate.
+    #[schema(example = "192.168.42.0/24")]
+    pub subnet: String,
+    /// The appliance's address in that subnet: where a page on the device reaches the router once the
+    /// device has its new address.
+    #[schema(example = "192.168.42.1")]
+    pub router_address: String,
+    /// A full lease of the subnet its address is from, with half a minute for asking again, after it
+    /// was handed over to the subnet it is served from, or after a renewal of its old address granted
+    /// since, whichever is later: the lease it holds ends by then at the latest, however long it has
+    /// held it, so it has its new address by then, whatever its DHCP client does with the refusal to
+    /// renew the old one.
+    pub by: Moment,
+    /// Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance
+    /// logs a warning. Its group's rules still apply to it, but its old address no longer answers.
+    pub overdue: bool,
+}
+
+impl Device {
+    /// The device as `caller`, the device a request comes from (if the appliance can tell), sees it.
+    pub fn seen_by(mut self, caller: Option<&DeviceId>) -> Self {
+        self.status.this_device = caller == Some(&self.id);
+        self
+    }
+}

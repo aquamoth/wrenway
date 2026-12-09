@@ -1,0 +1,1746 @@
+//! The simulated world: what the simulator has reported and what the core has handed it. It only
+//! knows what some test has needed so far.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::{Ipv4Addr, SocketAddr},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+use crate::control::snmp::Answering;
+use jiff::{SignedDuration, Timestamp};
+use tokio::sync::{Notify, broadcast, watch};
+use wrenway_hal::{
+    Alarm, ClockReading, Dhcp, Disk, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, InternetOff, Lease,
+    LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius, RadiusRequest, RateLimits,
+    Reachability, Time, Transport, Upstream, UpstreamLease,
+};
+
+/// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
+/// old router and two more. The handshake names them, and a cable goes into one of these only.
+pub const PORTS: std::ops::RangeInclusive<u32> = 1..=4;
+
+/// The address the first device to ask gets; each next one gets the next address. They are on the
+/// computer's loopback, so a connection can come from each of them (`crate::browsers`), and the
+/// core tells devices apart by the source address, as on a real appliance.
+const FIRST_DEVICE_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 2, 100);
+
+/// The port a device, switch, access point or printer the simulator puts on the network is heard on
+/// unless it is plugged into another (`--port`): as if all of them were behind one cable. Upstreams
+/// have ports of their own.
+pub const HEARD_ON: u32 = 1;
+
+/// The simulated box's own hardware address on the LAN: its switches learn it on their uplinks. Its
+/// HAL never hears it, as a real box never hears itself.
+pub const THE_BOX: &str = "02:00:00:00:ff:fe";
+
+/// Where something is plugged in behind a switch or an access point the simulator runs: that one's
+/// hardware address, and its port (none: on an access point's Wi-Fi).
+pub type Behind = (String, Option<u32>);
+
+/// A switch, an access point or a printer that answers SNMP, with the agent it answers with and the
+/// task that answers for it.
+#[derive(Debug)]
+struct Answer {
+    answering: Answering,
+    agent: wrenway_snmp::Agent,
+    /// Started once its agent answers for what it is.
+    task: Option<tokio::task::JoinHandle<()>>,
+    /// A factory GS1900 (`gs1900`): the fake whose agent it is, and the tasks that serve its web UI.
+    gs1900: Option<(wrenway_fakes::gs1900::Gs1900, Vec<tokio::task::JoinHandle<()>>)>,
+}
+
+/// The signal a device on an access point's Wi-Fi is heard at until `lease --signal` says otherwise,
+/// in dBm: close to the access point.
+const SIGNAL_DBM: i32 = -50;
+
+/// The speeds a simulated port and the far end advertise, fastest first: each port advertises
+/// those up to what it was given (`speed --can`).
+const SPEEDS: [u32; 6] = [10000, 5000, 2500, 1000, 100, 10];
+
+#[derive(Debug)]
+pub struct World {
+    inner: Mutex<Inner>,
+    /// Where the core serves HTTPS, which a device's browser reaches through `browse`.
+    core_https: SocketAddr,
+    /// The port its switches, access points and printers answer SNMP on.
+    snmp_port: u16,
+    /// The ports a GS1900 serves its web UI on, HTTPS and HTTP: the core's `--switch-https-port`
+    /// and `--switch-http-port`.
+    switch_web: (u16, u16),
+    /// Observations as they happen, to every core that is observing.
+    live: broadcast::Sender<Observation>,
+    /// Told whenever the alarm or the clock changes, so the alarm is set again (`run_alarm`).
+    rearm: Notify,
+    /// What the core asked of the box's power last: nothing yet, a restart, or off.
+    power: watch::Sender<Power>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    /// Every lease handed out so far. A core that connects hears them first.
+    leases: Vec<Lease>,
+    /// The hardware addresses of the devices on the network now, each with the address it is heard
+    /// at. A core that connects hears them after the leases.
+    online: BTreeMap<String, Option<String>>,
+    /// The VLAN each switch or access point the simulator runs has its management on, by its hardware
+    /// address, as `management` moved it (#199): the HAL hears it answer on that VLAN from then on.
+    /// Every other address answers on the LAN untagged.
+    management: BTreeMap<String, u16>,
+    /// The lease on each port with an upstream. A core that connects hears them first, with the
+    /// times they were obtained and first reached the internet, so it picks the same WAN again.
+    upstreams: BTreeMap<u32, UpstreamLease>,
+    /// The simulated clock: the OS's clock, moved by this much since someone set it.
+    offset: SignedDuration,
+    /// The desired state the core last handed each area; `None` until it has.
+    areas: Areas,
+    /// The port of each device's browser that has one, by the device's hardware address: what
+    /// `browse` opened for it.
+    browsers: BTreeMap<String, u16>,
+    /// What answers SNMP on the network, in the order it started to, each with the task that answers
+    /// for it.
+    snmp: Vec<Answer>,
+    /// What is plugged in behind a switch or an access point the simulator runs, by its hardware
+    /// address; anything else is on the box's port it was heard on.
+    behind: BTreeMap<String, Behind>,
+    /// What a port of a switch the simulator runs is set to run at, and what it and the far end
+    /// advertise (`speed --on`), by the switch's hardware address and the port. Others run at 1 Gbit/s
+    /// while something is on them, and have no link while nothing is, and answer no MAU-MIB.
+    item_speeds: BTreeMap<(String, u32), PortSpeed>,
+    /// What the ports of a switch the simulator runs are set to carry (`vlan`), by the switch's hardware
+    /// address and the port. A switch listed tells its VLAN settings over Q-BRIDGE-MIB, every port it
+    /// doesn't list as switches come; one not listed doesn't tell them.
+    item_vlans: BTreeMap<String, BTreeMap<u32, wrenway_snmp::Vlans>>,
+    /// The signal each device on an access point's Wi-Fi is heard at, in dBm, where `lease --signal`
+    /// set it; [`SIGNAL_DBM`] otherwise.
+    signals: BTreeMap<String, i32>,
+    /// How many times the box restarted since the simulator started (`reboot`).
+    reboots: u32,
+    /// Every port the core had the box drop the link of (`bounce_port`), in order, since the simulator
+    /// started.
+    bounced: Vec<u32>,
+    /// Every RADIUS Disconnect the core had the box send (`radius_disconnect`), in order, since the
+    /// simulator started.
+    disconnected: Vec<Disconnected>,
+    /// How long ago the box booted: this much when `booted` was, and it runs on from there.
+    since_boot: (SignedDuration, Instant),
+    /// Every hardware address the HAL heard since the box booted, in the order it first did, with the
+    /// port it was last heard on. A core that connects hears them first.
+    heard: Vec<HeardAddress>,
+    /// The switches the box can't reach (`unreachable`, #207): the LLDP the HAL hears from each, and
+    /// the tagged frames it drops of each, on its port. A core that connects hears them first.
+    lldp: Vec<LldpNeighbour>,
+    dropped: Vec<DroppedVlan>,
+    /// What each port runs at, as `speed` set it: a port it never set has no link the NIC tells of.
+    /// A core that connects hears every port's first.
+    speeds: BTreeMap<u32, PortSpeed>,
+    /// Whether the box runs live, from the install stick.
+    live: bool,
+    /// The disks put in the box (`disk`), in the order of their slots.
+    disks: Vec<Disk>,
+    /// The disk an install made ready, waiting for the stick to be pulled.
+    installing: Option<String>,
+    /// The disk the box was installed on, once it restarted from it.
+    installed_on: Option<String>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Inner {
+            leases: Vec::new(),
+            online: BTreeMap::new(),
+            management: BTreeMap::new(),
+            upstreams: BTreeMap::new(),
+            offset: SignedDuration::ZERO,
+            areas: Areas::default(),
+            browsers: BTreeMap::new(),
+            snmp: Vec::new(),
+            behind: BTreeMap::new(),
+            item_speeds: BTreeMap::new(),
+            item_vlans: BTreeMap::new(),
+            signals: BTreeMap::new(),
+            reboots: 0,
+            bounced: Vec::new(),
+            disconnected: Vec::new(),
+            since_boot: (SignedDuration::ZERO, Instant::now()),
+            heard: Vec::new(),
+            lldp: Vec::new(),
+            dropped: Vec::new(),
+            speeds: BTreeMap::new(),
+            live: false,
+            disks: Vec::new(),
+            installing: None,
+            installed_on: None,
+        }
+    }
+}
+
+/// Why a device has no browser.
+#[derive(Debug)]
+pub enum NoBrowser {
+    /// No device with that hardware address ever asked for an address.
+    NoSuchDevice,
+    /// Its port couldn't be opened.
+    CantOpen(std::io::Error),
+}
+
+/// The core has handed the box no networks yet, so it serves no subnet a device could get an address
+/// from (`lease --in-subnet`).
+#[derive(Debug)]
+pub struct NotServedYet;
+
+/// What the core asked of the box's power.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    /// Nothing: the box runs on.
+    On,
+    /// A restart, the how-manyth since the simulator started.
+    Reboot(u32),
+    /// Off: the simulator stops, as a box that is turned off.
+    Off,
+}
+
+/// The desired state the core last handed each area.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, zlink::introspect::Type)]
+pub struct Areas {
+    pub networks: Option<Networks>,
+    pub reachability: Option<Reachability>,
+    pub rate_limits: Option<RateLimits>,
+    pub dhcp: Option<Dhcp>,
+    pub internet_off: Option<InternetOff>,
+    pub radius: Option<Radius>,
+    // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
+    pub alarm: Option<Alarm>,
+}
+
+/// A RADIUS Disconnect the core had the box send.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, zlink::introspect::CustomType)]
+pub struct Disconnected {
+    // The switch or access point it went to, by the address it asks RADIUS from.
+    pub client: String,
+    // The hardware address it named, lowercase.
+    pub hardware_address: String,
+}
+
+impl World {
+    /// A world whose appliance serves HTTPS at `core_https`, and whose switches, access points and
+    /// printers answer SNMP on `snmp_port`.
+    pub fn new(core_https: SocketAddr, snmp_port: u16) -> Self {
+        World {
+            inner: Mutex::new(Inner::default()),
+            core_https,
+            snmp_port,
+            switch_web: (1443, 1080),
+            live: broadcast::channel(256).0,
+            rearm: Notify::new(),
+            power: watch::channel(Power::On).0,
+        }
+    }
+
+    /// A device asked for an address and got a lease: an address on the computer's loopback, one per
+    /// device, from 127.0.2.100 up, so that a browser can come from it (`browse`). A device asking
+    /// again gets its lease again, with its new hostname.
+    /// A device that asks is on the network, so it is online from then on, and the core hears that
+    /// too, after the lease.
+    /// It is plugged into `box_port` when that is given, or behind a switch or an access point the
+    /// simulator runs (`on`, [`World::plug_check`]), which moves it there; otherwise it stays where it
+    /// was heard, or is heard on [`HEARD_ON`] when new. Plugged in, it asked again for an address
+    /// (`asked_again`, #182); otherwise it renewed its lease.
+    #[cfg(test)]
+    pub fn lease(
+        &self,
+        hardware_address: String,
+        hostname: Option<String>,
+        box_port: Option<u32>,
+        on: Option<Behind>,
+    ) -> Lease {
+        self.lease_from(hardware_address, hostname, box_port, on, false).expect("the loopback is always there")
+    }
+
+    /// As [`World::lease`], but with `in_subnet` the address is one from the subnet the box serves the
+    /// device from now, as the core last handed the networks and DHCP areas ([`served_subnet`]): its
+    /// access group's subnet, the newcomers' group's for a device it lists in no group (#206), or the
+    /// LAN subnet.
+    /// That is the address a real device gets, and how a test sees a device follow a move (or not
+    /// yet); a browser can't come from it, since it isn't on the computer's loopback. The host part is
+    /// 100 up, one per device, as on the loopback. Refused while the core has handed no networks.
+    pub fn lease_from(
+        &self,
+        hardware_address: String,
+        hostname: Option<String>,
+        box_port: Option<u32>,
+        on: Option<Behind>,
+        in_subnet: bool,
+    ) -> Result<Lease, NotServedYet> {
+        let mut inner = self.lock();
+        let known = inner.leases.iter().position(|l| l.hardware_address == hardware_address);
+        let n = known.unwrap_or(inner.leases.len());
+        let first = if in_subnet {
+            served_subnet(&inner.areas, &hardware_address).ok_or(NotServedYet)?
+        } else {
+            FIRST_DEVICE_ADDRESS
+        };
+        let address = Ipv4Addr::from(u32::from(first) + n as u32);
+        // Kept as a lease the server holds, which a core that connects later hears again; the core
+        // observing now hears it granted, by the simulated clock.
+        let lease = Lease {
+            hardware_address: hardware_address.clone(),
+            ip_address: address.to_string(),
+            hostname,
+            granted: None,
+            asked_again: false,
+        };
+        match known {
+            Some(n) => inner.leases[n] = lease.clone(),
+            None => inner.leases.push(lease.clone()),
+        }
+        // Plugged in somewhere, even where it was, its link came up and it asked again (#182);
+        // otherwise it renewed.
+        let asked_again = box_port.is_some() || on.is_some();
+        let granted = Lease { granted: Some(Time(inner.now())), asked_again, ..lease.clone() };
+        let _ = self.live.send(Observation::lease(granted));
+        self.plug(&mut inner, &hardware_address, box_port, on);
+        // Heard where it answers SNMP, when it does, and otherwise at its lease.
+        let answering = inner.snmp.iter().find(|a| a.answering.hardware_address == hardware_address);
+        let at = answering.map_or_else(|| lease.ip_address.clone(), |a| a.answering.ip_address.clone());
+        self.heard_at(&mut inner, hardware_address, at);
+        self.settle(&mut inner);
+        Ok(lease)
+    }
+
+    /// The device, switch, access point or printer with this hardware address left the network: it is
+    /// offline. A device keeps its lease, as a real device does for hours, and comes back by asking
+    /// for an address again; something that answered SNMP stops answering, as when it is unplugged,
+    /// and comes back when told to answer again. `None` when nothing with that address ever asked for
+    /// an address or answers SNMP.
+    pub async fn leave(&self, hardware_address: String) -> Option<Presence> {
+        let (presence, stopped) = {
+            let mut inner = self.lock();
+            let leased = inner.leases.iter().any(|l| l.hardware_address == hardware_address);
+            let (stopped, answering) = std::mem::take(&mut inner.snmp)
+                .into_iter()
+                .partition::<Vec<_>, _>(|answer| answer.answering.hardware_address == hardware_address);
+            inner.snmp = answering;
+            if !leased && stopped.is_empty() {
+                return None;
+            }
+            let presence = Presence::offline(hardware_address);
+            if inner.online.remove(&presence.hardware_address).is_some() {
+                let _ = self.live.send(Observation::presence(presence.clone()));
+            }
+            self.settle(&mut inner);
+            (presence, stopped)
+        };
+        // Its socket is closed once the task has stopped, so it can answer there again at once.
+        let tasks: Vec<_> = stopped
+            .into_iter()
+            .flat_map(|answer| answer.gs1900.map(|(_, web)| web).unwrap_or_default().into_iter().chain(answer.task))
+            .collect();
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
+        Some(presence)
+    }
+
+    /// The address the device with this hardware address leased, if it has.
+    /// A browser on the device with this hardware address: the device's address, and the port on
+    /// `127.0.0.1` whose connections reach the core from that address. A device has one port, opened
+    /// the first time it is asked for.
+    pub async fn browser(&self, hardware_address: &str) -> Result<(Ipv4Addr, u16), NoBrowser> {
+        let (address, kept) = {
+            let inner = self.lock();
+            let lease =
+                inner.leases.iter().find(|l| l.hardware_address == hardware_address).ok_or(NoBrowser::NoSuchDevice)?;
+            let address = lease.ip_address.parse::<Ipv4Addr>().expect("the simulator leases IPv4 addresses");
+            (address, inner.browsers.get(hardware_address).copied())
+        };
+        if let Some(port) = kept {
+            return Ok((address, port));
+        }
+        let opened = crate::browsers::open(address, self.core_https).await.map_err(NoBrowser::CantOpen)?;
+        // Two asking at once may both have opened one: both get the one kept.
+        Ok((address, *self.lock().browsers.entry(hardware_address.to_string()).or_insert(opened)))
+    }
+
+    /// Something with a fixed address starts answering SNMP at `address` on the computer's
+    /// loopback, on the simulator's SNMP port, as `answering` says (its address and port are filled
+    /// in here). It never asks for an address, but it is on the network: the core hears that it is
+    /// online, at `address`, as a HAL sees any hardware address on the network. It answers until it
+    /// leaves (`leave`) or the simulator stops. A socket can be bound to any address of
+    /// `127.0.0.0/8` on Linux, so no setup and no privileges are needed.
+    ///
+    /// A switch or an access point answers for its wiring too, as it is now and as it changes: each
+    /// port's speed, what it learned there, and its LLDP neighbour there ([`ports_of`]). It is plugged
+    /// into `box_port`, or behind another (`answering.on`), as a device is.
+    pub async fn answer_snmp(
+        &self,
+        kind: wrenway_snmp::Kind,
+        address: Ipv4Addr,
+        answering: Answering,
+        box_port: Option<u32>,
+    ) -> std::io::Result<Answering> {
+        self.answer_as(kind, address, answering, box_port, wrenway_snmp::Agent::default(), None).await
+    }
+
+    /// As [`World::answer_snmp`], with `agent`, and the fake GS1900 it is the agent of, if any.
+    async fn answer_as(
+        &self,
+        kind: wrenway_snmp::Kind,
+        address: Ipv4Addr,
+        mut answering: Answering,
+        box_port: Option<u32>,
+        agent: wrenway_snmp::Agent,
+        gs1900: Option<(wrenway_fakes::gs1900::Gs1900, Vec<tokio::task::JoinHandle<()>>)>,
+    ) -> std::io::Result<Answering> {
+        bytes(&answering.hardware_address).ok_or_else(|| std::io::Error::other("a hardware address of six bytes"))?;
+        let socket = tokio::net::UdpSocket::bind((address, self.snmp_port)).await?;
+        answering.kind = kind.name().to_string();
+        answering.ip_address = address.to_string();
+        answering.port = self.snmp_port;
+        let hardware_address = answering.hardware_address.clone();
+        let on = answering.on.clone().map(|item| (item, answering.on_port));
+        let mut inner = self.lock();
+        self.plug(&mut inner, &hardware_address, box_port, on);
+        // Plugged in where it was before, when nothing says where.
+        if let Some((item, port)) = inner.behind.get(&hardware_address) {
+            (answering.on, answering.on_port) = (Some(item.clone()), *port);
+        }
+        inner.snmp.push(Answer { answering: answering.clone(), agent: agent.clone(), task: None, gs1900 });
+        self.heard_at(&mut inner, hardware_address, address.to_string());
+        self.settle(&mut inner);
+        // It answers once its agent holds what it is.
+        if let Some(answer) = inner.snmp.last_mut() {
+            answer.task = Some(tokio::spawn(agent.serve(socket)));
+        }
+        Ok(answering)
+    }
+
+    /// A GS1900-10HP as it comes from the factory (`wrenway-fakes`) answers at `address`, as
+    /// [`World::answer_snmp`] has a switch answer, its wiring as the simulator has it: its system group,
+    /// firmware, VLANs and `public` read-write as the factory leaves them, so the core offers to adopt
+    /// it; and its web UI on the switch web ports (HTTPS and HTTP), which the core adopts it through.
+    /// Its management moving to a VLAN by its web UI is heard there, as by `management`; a power cycle
+    /// ([`World::power_cycle`]) brings back what it last saved.
+    pub async fn answer_gs1900(
+        self: &Arc<Self>,
+        address: Ipv4Addr,
+        answering: Answering,
+        box_port: Option<u32>,
+    ) -> std::io::Result<Answering> {
+        use wrenway_fakes::gs1900::{Gs1900, TESTED_FIRMWARE};
+        let hardware_address = bytes(&answering.hardware_address)
+            .ok_or_else(|| std::io::Error::other("a hardware address of six bytes"))?;
+        let ports = answering.ports.unwrap_or(10);
+        // A real one's writes show 0.5 to 4 seconds later; the simulator's a little sooner.
+        let switch =
+            Gs1900::factory(hardware_address, &answering.model, TESTED_FIRMWARE, ports, Duration::from_millis(300));
+        let (https, http) = self.switch_web;
+        let https = tokio::net::TcpListener::bind((address, https)).await?;
+        let http = tokio::net::TcpListener::bind((address, http)).await?;
+        let tasks =
+            vec![tokio::spawn(switch.clone().serve_https(https)), tokio::spawn(switch.clone().serve_http(http))];
+        let (world, item) = (Arc::downgrade(self), answering.hardware_address.clone());
+        switch.on_management(move |vlan| {
+            if let Some(world) = world.upgrade() {
+                world.set_management(&item, (vlan != 1).then_some(vlan));
+            }
+        });
+        let agent = switch.agent();
+        let kind = wrenway_snmp::Kind::Switch;
+        self.answer_as(kind, address, answering, box_port, agent, Some((switch, tasks))).await
+    }
+
+    /// The GS1900 `item` (`gs1900`) loses power and starts again on what it last saved: `false` when
+    /// the simulator runs no such GS1900.
+    pub fn power_cycle(&self, item: &str) -> bool {
+        let switch = {
+            let inner = self.lock();
+            let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == item);
+            answer.and_then(|a| a.gs1900.as_ref()).map(|(switch, _)| switch.clone())
+        };
+        match switch {
+            Some(switch) => {
+                switch.power_cycle();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Its GS1900s serve their web UI on these ports, HTTPS and HTTP.
+    pub fn with_switch_web(mut self, https: u16, http: u16) -> Self {
+        self.switch_web = (https, http);
+        self
+    }
+
+    /// What answers SNMP on the network.
+    pub fn answering_snmp(&self) -> Vec<Answering> {
+        self.lock().snmp.iter().map(|answer| answer.answering.clone()).collect()
+    }
+
+    /// Whether `hardware_address` may be plugged in at `on`: behind a switch or an access point the
+    /// simulator runs, at one of a switch's ports, or on an access point's Wi-Fi (no port), and not
+    /// behind itself.
+    pub fn plug_check(&self, hardware_address: &str, (item, port): &Behind) -> Result<(), PlugError> {
+        let inner = self.lock();
+        let answer = inner
+            .snmp
+            .iter()
+            .find(|a| a.answering.hardware_address == *item && a.answering.ports.is_some())
+            .ok_or(PlugError::NoSuchItem)?;
+        let fits = match (answer.answering.kind.as_str(), port) {
+            ("access_point", None) => true,
+            ("switch", Some(port)) => (1..=answer.answering.ports.unwrap_or(0)).contains(port),
+            _ => false,
+        };
+        if !fits {
+            return Err(PlugError::NoSuchPort);
+        }
+        if item == hardware_address || under(&inner, hardware_address).contains(item.as_str()) {
+            return Err(PlugError::BehindItself);
+        }
+        Ok(())
+    }
+
+    /// The device with this hardware address is heard at `signal_dbm` on an access point's Wi-Fi, from
+    /// its next `lease` on.
+    pub fn set_signal(&self, hardware_address: &str, signal_dbm: i32) {
+        self.lock().signals.insert(hardware_address.to_string(), signal_dbm);
+    }
+
+    /// Port `port` of the switch `item` the simulator runs runs at `speed_mbps` (`None`: it has no
+    /// link), and it and the far end both advertise the speeds up to `can_mbps`, which its agent tells
+    /// over MAU-MIB (`None`: it answers no MAU-MIB for the port): its agent says so from now on.
+    /// `None` when the simulator runs no such switch, or it has no such port.
+    pub fn set_item_speed(
+        &self,
+        item: &str,
+        port: u32,
+        speed_mbps: Option<u32>,
+        can_mbps: Option<u32>,
+    ) -> Option<PortSpeed> {
+        let mut inner = self.lock();
+        let answer =
+            inner.snmp.iter().find(|a| a.answering.hardware_address == item && a.answering.kind == "switch")?;
+        if !(1..=answer.answering.ports.unwrap_or(0)).contains(&port) {
+            return None;
+        }
+        let speed = advertising(port, speed_mbps, can_mbps);
+        inner.item_speeds.insert((item.to_string(), port), speed.clone());
+        self.settle(&mut inner);
+        Some(speed)
+    }
+
+    /// The switch or access point `item` the simulator runs answers `communities` from now on, each
+    /// as it may, and no other, as its owner sets it up by hand (#194): until then it answers
+    /// `public`, read-write, as many come. `false` when the simulator runs no such switch or access
+    /// point.
+    pub fn set_communities(&self, item: &str, communities: &[(String, wrenway_snmp::Access)]) -> bool {
+        let inner = self.lock();
+        let Some(answer) =
+            inner.snmp.iter().find(|a| a.answering.hardware_address == item && a.answering.kind != "printer")
+        else {
+            return false;
+        };
+        answer.agent.communities(communities.iter().map(|(c, access)| (c.as_str(), *access)));
+        true
+    }
+
+    /// The switch or access point `item` the simulator runs has its management moved onto `vlan`, as
+    /// its owner does by its last step (#199), or back onto the LAN untagged (`None`): the HAL hears
+    /// it answer there from now on, and every observing core hears so at once while it is online.
+    /// `false` when the simulator runs no such switch or access point.
+    pub fn set_management(&self, item: &str, vlan: Option<u16>) -> bool {
+        let mut inner = self.lock();
+        if !inner.snmp.iter().any(|a| a.answering.hardware_address == item && a.answering.kind != "printer") {
+            return false;
+        }
+        let before = match vlan {
+            Some(vlan) => inner.management.insert(item.to_string(), vlan),
+            None => inner.management.remove(item),
+        };
+        if before != vlan
+            && let Some(at) = inner.online.get(item).cloned()
+        {
+            let _ = self.live.send(Observation::presence(presence_of(&inner, item, at)));
+        }
+        true
+    }
+
+    /// Port `port` of the switch `item` the simulator runs is set to carry `vlans`: its agent tells
+    /// so over Q-BRIDGE-MIB from now on, with every port not set as switches come. `None` when the
+    /// simulator runs no such switch, or it has no such port.
+    pub fn set_item_vlans(&self, item: &str, port: u32, vlans: wrenway_snmp::Vlans) -> Option<wrenway_snmp::Vlans> {
+        let mut inner = self.lock();
+        let answer =
+            inner.snmp.iter().find(|a| a.answering.hardware_address == item && a.answering.kind == "switch")?;
+        if !(1..=answer.answering.ports.unwrap_or(0)).contains(&port) {
+            return None;
+        }
+        inner.item_vlans.entry(item.to_string()).or_default().insert(port, vlans.clone());
+        self.settle(&mut inner);
+        Some(vlans)
+    }
+
+    /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,
+    /// with the internet coming through it or not. Port N gets the documentation address
+    /// 198.51.100.(100 + N), with 198.51.100.1 as its gateway, unless `address` names one, whose
+    /// /24's first address is then the gateway. A port that has a lease already keeps it, with the
+    /// internet as said here; one at another address than `address` is a new lease.
+    pub fn upstream(&self, port: u32, internet: bool, address: Option<Ipv4Addr>) -> Upstream {
+        let mut inner = self.lock();
+        let now = inner.now();
+        let (address, gateway) = match address {
+            Some(address) => {
+                let [a, b, c, _] = address.octets();
+                (address.to_string(), format!("{a}.{b}.{c}.1"))
+            }
+            None => (format!("198.51.100.{}", 100 + port), "198.51.100.1".to_string()),
+        };
+        if inner.upstreams.get(&port).is_some_and(|lease| lease.address != address) {
+            inner.upstreams.remove(&port);
+        }
+        let lease = inner.upstreams.entry(port).or_insert_with(|| UpstreamLease {
+            address,
+            gateway: Some(gateway),
+            obtained: Time(now),
+            internet: false,
+            reached_internet: None,
+        });
+        set_internet(lease, internet, now);
+        let upstream = Upstream { port, lease: Some(lease.clone()), listened: true };
+        self.report(upstream)
+    }
+
+    /// The cable on `port` was pulled: whatever was upstream there is gone.
+    pub fn unplug(&self, port: u32) -> Upstream {
+        let mut inner = self.lock();
+        inner.upstreams.remove(&port);
+        self.report(Upstream { port, lease: None, listened: true })
+    }
+
+    /// The internet beyond the upstream on `port` came up or went down. `None`: the port has no
+    /// upstream, so there is no internet to come or go.
+    pub fn internet(&self, port: u32, up: bool) -> Option<Upstream> {
+        let mut inner = self.lock();
+        let now = inner.now();
+        let lease = inner.upstreams.get_mut(&port)?;
+        set_internet(lease, up, now);
+        let upstream = Upstream { port, lease: Some(lease.clone()), listened: true };
+        Some(self.report(upstream))
+    }
+
+    /// Every hardware address the HAL has heard since the box booted, as a core that connects asks
+    /// it before it hands any area.
+    pub fn heard(&self) -> Heard {
+        Heard { addresses: self.lock().heard.clone() }
+    }
+
+    /// What a core that starts observing now hears first, and the live feed after it.
+    pub fn observe(&self) -> (Vec<Observation>, broadcast::Receiver<Observation>) {
+        let inner = self.lock();
+        let leases = inner.leases.iter().cloned().map(Observation::lease);
+        let online =
+            inner.online.iter().map(|(address, at)| Observation::presence(presence_of(&inner, address, at.clone())));
+        // The simulated box has listened on every port from the start: it has no links, and its
+        // listening takes no time.
+        let upstreams = PORTS.map(|port| {
+            Observation::upstream(Upstream { port, lease: inner.upstreams.get(&port).cloned(), listened: true })
+        });
+        // It has listened from the start too, and says what it heard, nobody included.
+        let heard = Observation::heard(Heard { addresses: inner.heard.clone() });
+        let speeds = PORTS.map(|port| Observation::port_speed(speed_of(&inner, port)));
+        let lldp = Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() });
+        let dropped = Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() });
+        let first = leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped]);
+        (first.collect(), self.live.subscribe())
+    }
+
+    /// A switch the box can't reach is on box port `port` (#207): its management `hardware_address`
+    /// has no address on the LAN, and the HAL hears it on the port, by its LLDP when it speaks it
+    /// (`lldp`, named `name`), and by its frames tagged with `vlan` when given, which the port doesn't
+    /// carry. Every observing core hears each. Gives its LLDP and its dropped frames, as reported.
+    pub fn unreachable_switch(
+        &self,
+        hardware_address: &str,
+        port: u32,
+        lldp: bool,
+        name: Option<String>,
+        vlan: Option<u16>,
+    ) -> (Option<LldpNeighbour>, Option<DroppedVlan>) {
+        let mut inner = self.lock();
+        self.plug(&mut inner, hardware_address, Some(port), None);
+        // A real switch sends its LLDP from its port's own hardware address, its chassis ID being its
+        // management's (a GS1900: the last octet 10 higher on its port 10), so the simulator does too.
+        let neighbour = lldp.then(|| LldpNeighbour {
+            port,
+            hardware_address: port_address(hardware_address),
+            chassis_id: hardware_address.into(),
+            port_id: "10".into(),
+            system_name: name,
+            system_description: None,
+            management_address: None,
+            capabilities: None,
+            med_endpoint: false,
+        });
+        inner.lldp.retain(|n| n.chassis_id != hardware_address);
+        inner.lldp.extend(neighbour.clone());
+        inner.lldp.sort_by(|a, b| (a.port, &a.hardware_address).cmp(&(b.port, &b.hardware_address)));
+        let _ = self.live.send(Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() }));
+        let dropped = vlan.map(|vlan| DroppedVlan { port, vlan, hardware_address: hardware_address.into() });
+        inner.dropped.retain(|d| d.hardware_address != hardware_address);
+        inner.dropped.extend(dropped.clone());
+        inner.dropped.sort_by_key(|d| (d.port, d.vlan));
+        let _ = self.live.send(Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() }));
+        self.settle(&mut inner);
+        (neighbour, dropped)
+    }
+
+    /// Port `port` runs at `speed_mbps` (`None`: it has no link), and it and the far end both
+    /// advertise the speeds up to `can_mbps`, which the NIC tells (`None`: it tells none, as a virtual
+    /// NIC). The core hears it at once.
+    pub fn set_speed(&self, port: u32, speed_mbps: Option<u32>, can_mbps: Option<u32>) -> PortSpeed {
+        let mut inner = self.lock();
+        let speed = advertising(port, speed_mbps, can_mbps);
+        inner.speeds.insert(port, speed.clone());
+        let _ = self.live.send(Observation::port_speed(speed.clone()));
+        speed
+    }
+
+    // ---- the clock ----
+
+    /// The simulated clock now. The box runs on UTC.
+    pub fn clock(&self) -> ClockReading {
+        self.lock().reading()
+    }
+
+    /// The clock jumps to `now` and runs on from there. The core hears it at once, as from a box
+    /// whose clock NTP set.
+    pub fn set_clock(&self, now: Timestamp) -> ClockReading {
+        let mut inner = self.lock();
+        inner.offset = now.duration_since(Timestamp::now());
+        let reading = inner.reading();
+        let _ = self.live.send(Observation::clock(reading.clone()));
+        self.rearm.notify_one();
+        reading
+    }
+
+    /// The box booted `since_boot` ago, and its clock since boot runs on from there; the core hears
+    /// it at once, with a clock reading. A real box's never jumps: this is how a test makes the time
+    /// since boot pass, or turns it back as if the box had just started.
+    pub fn set_since_boot(&self, since_boot: SignedDuration) -> ClockReading {
+        let mut inner = self.lock();
+        inner.since_boot = (since_boot, Instant::now());
+        let reading = inner.reading();
+        let _ = self.live.send(Observation::clock(reading.clone()));
+        reading
+    }
+
+    /// The core's alarm: the simulator wakes it once the clock reaches it.
+    pub fn handed_alarm(&self, desired: Alarm) {
+        self.lock().areas.alarm = Some(desired);
+        self.rearm.notify_one();
+    }
+
+    /// Wakes the core whenever the clock reaches the alarm it set, with a clock reading, and then
+    /// holds no alarm until the core sets another. A clock set past the alarm wakes it at once. It
+    /// runs for as long as the simulator does.
+    pub async fn run_alarm(&self) {
+        loop {
+            let wait = {
+                let mut inner = self.lock();
+                let alarm = inner.areas.alarm.as_ref().and_then(|a| a.wake_at);
+                match alarm {
+                    Some(at) if at.0 <= inner.now() => {
+                        let reading = inner.reading();
+                        println!("the alarm went off: {}", serde_json::to_string(&reading).unwrap_or_default());
+                        inner.areas.alarm = Some(Alarm { wake_at: None });
+                        let _ = self.live.send(Observation::clock(reading));
+                        continue;
+                    }
+                    Some(at) => Some(at.0.duration_since(inner.now()).unsigned_abs()),
+                    None => None,
+                }
+            };
+            match wait {
+                Some(wait) => {
+                    tokio::select! {
+                        () = tokio::time::sleep(wait) => {}
+                        () = self.rearm.notified() => {}
+                    }
+                }
+                None => self.rearm.notified().await,
+            }
+        }
+    }
+
+    pub fn handed_networks(&self, desired: Networks) {
+        self.lock().areas.networks = Some(desired);
+    }
+
+    pub fn handed_reachability(&self, desired: Reachability) {
+        self.lock().areas.reachability = Some(desired);
+    }
+
+    pub fn handed_rate_limits(&self, desired: RateLimits) {
+        self.lock().areas.rate_limits = Some(desired);
+    }
+
+    pub fn handed_dhcp(&self, desired: Dhcp) {
+        self.lock().areas.dhcp = Some(desired);
+    }
+
+    /// The core asked the box to drop the link of `port` for a moment. Refused unless the DHCP area
+    /// the core last handed serves it. A simulated device keeps its lease: it is only recorded.
+    pub fn bounce_port(&self, port: u32) -> Result<(), String> {
+        let mut inner = self.lock();
+        let served = inner.areas.dhcp.as_ref().is_some_and(|dhcp| dhcp.ports.contains(&port));
+        if !served {
+            return Err(format!("port {port} isn't served, so its link isn't dropped"));
+        }
+        inner.bounced.push(port);
+        Ok(())
+    }
+
+    /// Every port the core had the box drop the link of, in order, since the simulator started.
+    pub fn bounced(&self) -> Vec<u32> {
+        self.lock().bounced.clone()
+    }
+
+    /// The core asked the box to send a RADIUS Disconnect for `hardware_address` to `client`. Refused
+    /// unless `client` is one of the RADIUS area's clients the core last handed. Nothing answers it:
+    /// it is only recorded.
+    pub fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), String> {
+        let mut inner = self.lock();
+        let known = inner.areas.radius.as_ref().is_some_and(|radius| radius.clients.contains(&client));
+        if !known {
+            return Err(format!("{client} isn't a client of the RADIUS area, so it gets no Disconnect"));
+        }
+        inner.disconnected.push(Disconnected { client, hardware_address: hardware_address.to_ascii_lowercase() });
+        Ok(())
+    }
+
+    /// Every RADIUS Disconnect the core had the box send, in order, since the simulator started.
+    pub fn disconnected(&self) -> Vec<Disconnected> {
+        self.lock().disconnected.clone()
+    }
+
+    pub fn handed_internet_off(&self, desired: InternetOff) {
+        self.lock().areas.internet_off = Some(desired);
+    }
+
+    pub fn handed_radius(&self, desired: Radius) {
+        self.lock().areas.radius = Some(desired);
+    }
+
+    // ---- the install stick, the box's disks, and installing ----
+
+    /// Whether the box runs live, from the install stick, as its handshake says.
+    pub fn live(&self) -> bool {
+        self.lock().live
+    }
+
+    /// Says the box runs live from its stick (`run --live`), or not.
+    pub fn set_live(&self, live: bool) {
+        self.lock().live = live;
+    }
+
+    /// A disk is put in the box (`disk`): an NVMe disk, in the next slot on the board. It gives the
+    /// disk as the HAL lists it.
+    pub fn add_disk(&self, model: String, size_bytes: u64, serial: Option<String>) -> Disk {
+        let mut inner = self.lock();
+        let n = inner.disks.len();
+        let disk = Disk {
+            id: format!("nvme{n}n1"),
+            model,
+            size_bytes,
+            serial: serial.unwrap_or_else(|| format!("SIM{:04}", n + 1)),
+            transport: Transport::Nvme,
+            bus_position: format!("pci-0000:{:02x}:00.0-nvme-1", n + 1),
+            device_path: format!("/dev/nvme{n}n1"),
+            removable: false,
+            has_partitions: false,
+            boot: false,
+        };
+        inner.disks.push(disk.clone());
+        disk
+    }
+
+    /// The disks the HAL lists while the box runs live: the stick it runs from, then each disk put in
+    /// the box. None once it is installed.
+    pub fn disks(&self) -> Vec<Disk> {
+        let inner = self.lock();
+        if !inner.live {
+            return vec![];
+        }
+        std::iter::once(stick()).chain(inner.disks.iter().cloned()).collect()
+    }
+
+    /// An install onto `disk` started: refused unless the box runs live and the disk can take it.
+    /// From then on `stick out` restarts the box from that disk.
+    pub fn install(&self, disk: &str) -> Result<(), String> {
+        if !self.live() {
+            return Err("not_live: the box doesn't run live".into());
+        }
+        if !self.disks().iter().any(|d| d.id == disk && d.can_take_an_install()) {
+            return Err(format!("no_such_disk: no disk {disk} can take an install"));
+        }
+        self.lock().installing = Some(disk.to_owned());
+        Ok(())
+    }
+
+    /// The stick is pulled (`stick out`), once an install made a disk ready: the box restarts from that
+    /// disk, installed. `None` when no install is waiting for it.
+    pub fn stick_out(&self) -> Option<String> {
+        let disk = {
+            let mut inner = self.lock();
+            let disk = inner.installing.take()?;
+            inner.live = false;
+            inner.installed_on = Some(disk.clone());
+            disk
+        };
+        self.power(Power::Reboot(0));
+        Some(disk)
+    }
+
+    /// The disk the last install was made onto, once the box restarted from it.
+    pub fn installed_on(&self) -> Option<String> {
+        self.lock().installed_on.clone()
+    }
+
+    // ---- the box's power ----
+
+    /// The OS's part of a factory reset: the box's DHCP server forgets every lease it handed out, so
+    /// a core that connects later hears none. The devices stay on the network.
+    pub fn factory_reset(&self) {
+        self.lock().leases.clear();
+    }
+
+    /// The core asked the box to restart (`Power::Reboot`) or to turn off (`Power::Off`): the
+    /// simulator does it once its answer has gone out (`main.rs`).
+    pub fn power(&self, power: Power) {
+        let power = match power {
+            Power::Reboot(_) => {
+                let mut inner = self.lock();
+                inner.reboots += 1;
+                Power::Reboot(inner.reboots)
+            }
+            other => other,
+        };
+        self.power.send_replace(power);
+    }
+
+    /// What the core asks of the box's power, as it asks it.
+    pub fn power_asked(&self) -> watch::Receiver<Power> {
+        self.power.subscribe()
+    }
+
+    /// The box has started again: a fresh HAL, which has been handed nothing and holds no alarm. The
+    /// world around it (the devices and their leases, the upstreams, the clock, what answers SNMP)
+    /// is as it was.
+    /// It booted just now, and its HAL hears again every device, switch and access point on the
+    /// network, since they go on talking.
+    pub fn booted(&self) {
+        let mut inner = self.lock();
+        inner.areas = Areas::default();
+        inner.since_boot = (SignedDuration::ZERO, Instant::now());
+        let was = std::mem::take(&mut inner.heard);
+        inner.heard = inner
+            .online
+            .keys()
+            .map(|address| {
+                let port = was.iter().find(|h| h.hardware_address == *address).map_or(HEARD_ON, |h| h.port);
+                HeardAddress { hardware_address: address.clone(), port }
+            })
+            .collect();
+        // A switch it can't reach goes on talking on its port too (#207).
+        let unreachable: Vec<HeardAddress> = (inner.lldp.iter().map(|n| (&n.hardware_address, n.port)))
+            .chain(inner.dropped.iter().map(|d| (&d.hardware_address, d.port)))
+            .map(|(address, port)| HeardAddress { hardware_address: address.clone(), port })
+            .collect();
+        for address in unreachable {
+            if !inner.heard.iter().any(|h| h.hardware_address == address.hardware_address) {
+                inner.heard.push(address);
+            }
+        }
+        rehear(&mut inner);
+        self.rearm.notify_one();
+    }
+
+    /// How many times the box restarted since the simulator started.
+    pub fn reboots(&self) -> u32 {
+        self.lock().reboots
+    }
+
+    pub fn areas(&self) -> Areas {
+        self.lock().areas.clone()
+    }
+
+    /// The hardware simulator found drift in `area`, as a real HAL does when it reads an area back and
+    /// the OS no longer matches, and repaired it or not: the cores observing now hear it, stamped
+    /// with the simulated clock. Nothing in the world changes, and a core that observes later
+    /// doesn't hear it.
+    pub fn drift(&self, area: String, detail: String, repaired: bool) -> Drift {
+        let inner = self.lock();
+        let drift = Drift { area, detail, seen: Time(inner.now()), repaired };
+        let _ = self.live.send(Observation::drift(drift.clone()));
+        drift
+    }
+
+    /// The switch or access point at `client` asked the box's RADIUS server for `hardware_address`, on
+    /// its `port`, and was answered: every observing core hears it. Refused, with `client`, unless it is
+    /// one of the RADIUS area's clients the core last handed, as the box answers no one else.
+    pub fn radius_request(
+        &self,
+        client: String,
+        hardware_address: String,
+        port: Option<u32>,
+    ) -> Result<RadiusRequest, String> {
+        let inner = self.lock();
+        if !inner.areas.radius.as_ref().is_some_and(|radius| radius.clients.contains(&client)) {
+            return Err(client);
+        }
+        let hardware_address = hardware_address.to_ascii_lowercase();
+        let request = RadiusRequest { client, hardware_address, port, port_id: None, seen: Time(inner.now()) };
+        let _ = self.live.send(Observation::radius(request.clone()));
+        Ok(request)
+    }
+
+    /// The HAL heard `hardware_address` on `box_port`, or where it was heard before when that isn't
+    /// given, or on [`HEARD_ON`] when it is new: every observing core hears what it heard, when it is
+    /// new or on another port (it moved). Called under the lock, as [`World::report`] is.
+    fn hear(&self, inner: &mut Inner, hardware_address: &str, box_port: Option<u32>) {
+        match inner.heard.iter_mut().find(|h| h.hardware_address == hardware_address) {
+            Some(heard) if box_port.is_none_or(|port| port == heard.port) => return,
+            Some(heard) => heard.port = box_port.unwrap_or(HEARD_ON),
+            None => inner.heard.push(HeardAddress {
+                hardware_address: hardware_address.to_string(),
+                port: box_port.unwrap_or(HEARD_ON),
+            }),
+        }
+        let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
+    }
+
+    /// Plugs `hardware_address` in behind a switch or an access point (`on`), or into `box_port`, or
+    /// leaves it where it was: either way the HAL hears it on the box's port it is behind. Called under
+    /// the lock; [`World::settle`] follows.
+    fn plug(&self, inner: &mut Inner, hardware_address: &str, box_port: Option<u32>, on: Option<Behind>) {
+        match (on, box_port) {
+            (Some(on), _) => {
+                inner.behind.insert(hardware_address.to_string(), on);
+                let port = box_port_of(inner, hardware_address);
+                self.hear(inner, hardware_address, Some(port));
+            }
+            (None, Some(port)) => {
+                inner.behind.remove(hardware_address);
+                self.hear(inner, hardware_address, Some(port));
+            }
+            (None, None) => self.hear(inner, hardware_address, None),
+        }
+    }
+
+    /// `hardware_address` is on the network, heard at `at`: every observing core hears it once it
+    /// came, and again when it is heard at another address, as a HAL reports it. Called under the
+    /// lock.
+    fn heard_at(&self, inner: &mut Inner, hardware_address: String, at: String) {
+        let at = Some(at);
+        if inner.online.insert(hardware_address.clone(), at.clone()) != Some(at.clone()) {
+            let _ = self.live.send(Observation::presence(presence_of(inner, &hardware_address, at)));
+        }
+    }
+
+    /// After anything was plugged in, moved or left: everything behind a switch or an access point
+    /// is heard on the box's port that one is behind (every observing core hears it when that
+    /// changed), and every switch's and access point's agent answers for its wiring as it is now.
+    /// Called under the lock.
+    fn settle(&self, inner: &mut Inner) {
+        if rehear(inner) {
+            let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
+        }
+        for answer in &inner.snmp {
+            answer.agent.replace(&agent_of(inner, &answer.answering));
+        }
+    }
+
+    /// Sends what a port sees upstream to every observing core. Called under the lock, so that a
+    /// core that starts observing sees each report exactly once.
+    fn report(&self, upstream: Upstream) -> Upstream {
+        let _ = self.live.send(Observation::upstream(upstream.clone()));
+        upstream
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl Inner {
+    /// The simulated clock. The simulator stands in for the HAL, so it is the one part that reads
+    /// the OS's clock, moved by however much someone set it.
+    fn now(&self) -> Timestamp {
+        Timestamp::now().checked_add(self.offset).unwrap_or(Timestamp::MAX)
+    }
+
+    fn reading(&self) -> ClockReading {
+        let (since_boot, at) = self.since_boot;
+        let since_boot = since_boot.checked_add(SignedDuration::try_from(at.elapsed()).unwrap_or_default());
+        ClockReading::new(self.now(), since_boot.unwrap_or(SignedDuration::MAX))
+    }
+}
+
+/// `hardware_address` online, heard at `at`, on the VLAN its management was moved onto, or on the LAN
+/// untagged.
+fn presence_of(inner: &Inner, hardware_address: &str, at: Option<String>) -> Presence {
+    Presence::online(hardware_address, at).on_vlan(inner.management.get(hardware_address).copied())
+}
+
+/// The internet comes through `lease`, or stops. The first time it comes through is kept for as
+/// long as the lease lasts.
+/// The 100th address of the subnet the box serves this device from now, as the core last handed the
+/// networks and DHCP areas: its group's subnet when the DHCP area lists it in a group the networks
+/// area names; when it lists it in no group, a newcomer, the subnet of the group the area names for
+/// newcomers (Untrusted's from Activate on, #206); the LAN subnet otherwise. `None` while no
+/// networks were handed.
+fn served_subnet(areas: &Areas, hardware_address: &str) -> Option<Ipv4Addr> {
+    let networks = areas.networks.as_ref()?;
+    let group =
+        areas.dhcp.iter().flat_map(|dhcp| &dhcp.groups).find(|g| g.devices.iter().any(|d| d == hardware_address));
+    let id = match group {
+        Some(group) => Some(&group.id),
+        None => areas.dhcp.as_ref().and_then(|dhcp| dhcp.newcomers.as_ref()),
+    };
+    let named = id.and_then(|id| networks.groups.iter().find(|n| &n.id == id));
+    let (address, prefix) = named.map_or((&networks.lan_address, networks.lan_prefix), |n| (&n.address, n.prefix));
+    let address = address.parse::<Ipv4Addr>().ok()?;
+    let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+    Some(Ipv4Addr::from((u32::from(address) & mask) + 100))
+}
+
+fn set_internet(lease: &mut UpstreamLease, up: bool, now: Timestamp) {
+    lease.internet = up;
+    if up && lease.reached_internet.is_none() {
+        lease.reached_internet = Some(Time(now));
+    }
+}
+
+/// The install stick the simulated box runs from while it is live, as the HAL lists it.
+fn stick() -> Disk {
+    Disk {
+        id: "sda".into(),
+        model: "Example USB Stick".into(),
+        size_bytes: 1_000_000_000,
+        serial: "SIMSTICK".into(),
+        transport: Transport::Usb,
+        bus_position: "pci-0000:00:14.0-usb-0:1:1.0-scsi-0:0:0:0".into(),
+        device_path: "/dev/sda".into(),
+        removable: true,
+        has_partitions: true,
+        boot: true,
+    }
+}
+
+/// A port running at `speed_mbps` (`None`: no link) whose NIC and the far end both advertise every
+/// speed up to `can_mbps` (`None`: it tells none). With no link it hears nothing from a far end.
+fn advertising(port: u32, speed_mbps: Option<u32>, can_mbps: Option<u32>) -> PortSpeed {
+    let up_to = |most: u32| SPEEDS.into_iter().filter(|s| *s <= most).collect::<Vec<_>>();
+    let advertised_mbps = can_mbps.map(|can| up_to(can.max(speed_mbps.unwrap_or(0)))).unwrap_or_default();
+    let partner_mbps = match speed_mbps {
+        Some(_) => can_mbps.map(up_to).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    PortSpeed { port, speed_mbps, advertised_mbps, partner_mbps }
+}
+
+/// What `port` runs at, as `speed` last set it: with no link until it has.
+fn speed_of(inner: &Inner, port: u32) -> PortSpeed {
+    inner.speeds.get(&port).cloned().unwrap_or(PortSpeed { port, ..PortSpeed::default() })
+}
+
+/// Why something can't be plugged in where it was asked to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlugError {
+    /// The simulator runs no switch or access point with that hardware address.
+    NoSuchItem,
+    /// The switch has no such port, or none was given; an access point takes things on its Wi-Fi
+    /// only, with no port.
+    NoSuchPort,
+    /// It would be behind itself.
+    BehindItself,
+}
+
+/// A hardware address written `02:00:00:00:00:21`, as its six bytes.
+fn bytes(hardware_address: &str) -> Option<[u8; 6]> {
+    let bytes: Vec<u8> = hardware_address.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
+    bytes.try_into().ok()
+}
+
+/// The box's port `hardware_address` is heard on: its own, or for something behind a switch or an
+/// access point, the port the first of them is on.
+fn box_port_of(inner: &Inner, hardware_address: &str) -> u32 {
+    let mut at = hardware_address;
+    // A chain no longer than everything behind anything: a loop can't hold it.
+    for _ in 0..=inner.behind.len() {
+        match inner.behind.get(at) {
+            Some((item, _)) => at = item,
+            None => break,
+        }
+    }
+    inner.heard.iter().find(|h| h.hardware_address == at).map_or(HEARD_ON, |h| h.port)
+}
+
+/// Everything behind a switch or an access point heard on the box's port it is behind; whether any
+/// of it moved.
+fn rehear(inner: &mut Inner) -> bool {
+    let mut moved = false;
+    let behind: Vec<String> = inner.behind.keys().cloned().collect();
+    for address in behind {
+        let port = box_port_of(inner, &address);
+        match inner.heard.iter_mut().find(|h| h.hardware_address == address) {
+            Some(heard) if heard.port == port => {}
+            Some(heard) => {
+                heard.port = port;
+                moved = true;
+            }
+            None => {
+                inner.heard.push(HeardAddress { hardware_address: address, port });
+                moved = true;
+            }
+        }
+    }
+    moved
+}
+
+/// Everything behind `item`, however far.
+fn under(inner: &Inner, item: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut next = vec![item.to_string()];
+    while let Some(at) = next.pop() {
+        for (address, (on, _)) in &inner.behind {
+            if *on == at && found.insert(address.clone()) {
+                next.push(address.clone());
+            }
+        }
+    }
+    found
+}
+
+/// What `answering` says of itself.
+fn kind_of(answering: &Answering) -> wrenway_snmp::Kind {
+    wrenway_snmp::Kind::named(&answering.kind).unwrap_or(wrenway_snmp::Kind::Printer)
+}
+
+/// The agent `answering` answers with now: a printer's, of itself only; a switch's or an access
+/// point's, of its wiring too ([`ports_of`]).
+fn agent_of(inner: &Inner, answering: &Answering) -> wrenway_snmp::Agent {
+    let (kind, address) = (kind_of(answering), bytes(&answering.hardware_address).unwrap_or_default());
+    match kind {
+        wrenway_snmp::Kind::Printer => {
+            wrenway_snmp::Agent::answering_as(kind, address, &answering.name, &answering.model)
+        }
+        _ => wrenway_snmp::Agent::wired(kind, address, &answering.name, &answering.model, &ports_of(inner, answering)),
+    }
+}
+
+/// The ports of a switch or an access point the simulator runs, as its agent tells of them: its
+/// Ethernet ports, and an access point's radio after them.
+///
+/// - Its **uplink** runs at 1 Gbit/s (or what `speed --on` set), and learned the box's own address
+///   and everyone online that isn't behind it; its LLDP neighbour is the switch or access point it is
+///   plugged into, when both speak LLDP.
+/// - Each **other port** runs at 1 Gbit/s while something is plugged in there (or what `speed --on`
+///   set), and learned everyone online plugged in there and behind them; its LLDP neighbour is the
+///   first switch or access point plugged in there, when both speak LLDP.
+/// - An access point's **radio** learned everyone online on its Wi-Fi, and behind them, and lists
+///   everyone online on its Wi-Fi as its Wi-Fi clients, each with its signal (`lease --signal`), as
+///   RouterOS does: an access point on its Wi-Fi too (`snmp access-point --on` with no port), an
+///   extender (#174).
+/// - An **extender** reaches the network over its radio, so that is its uplink instead: it learned
+///   the box's own address and everyone online elsewhere there too, with no LLDP neighbour, and its
+///   Ethernet port has nothing plugged in.
+/// - Once `vlan` set any port of a switch, it tells **each port's VLAN settings** over Q-BRIDGE-MIB:
+///   what `vlan` set, or as switches come (the LAN untagged, nothing else).
+fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
+    let me = answering.hardware_address.as_str();
+    let mine = under(inner, me);
+    let online = |address: &&String| inner.online.contains_key(*address);
+    let address = |a: &String| bytes(a);
+    let answering_at = |address: &str| inner.snmp.iter().map(|a| &a.answering).find(|a| a.hardware_address == address);
+    let lldp = |other: &Answering| answering.lldp && other.lldp;
+    let neighbour = |other: &Answering, port: Option<u32>| {
+        Some(wrenway_snmp::Neighbour {
+            chassis: bytes(&other.hardware_address)?,
+            port: port?,
+            name: other.name.clone(),
+        })
+    };
+    let plugged = |port: Option<u32>| -> Vec<&String> {
+        inner.behind.iter().filter(|(_, (on, at))| on == me && *at == port).map(|(address, _)| address).collect()
+    };
+    let behind_them = |them: &[&String]| -> Vec<[u8; 6]> {
+        let mut all: BTreeSet<String> = them.iter().map(|a| (*a).clone()).collect();
+        for one in them {
+            all.extend(under(inner, one));
+        }
+        all.iter().filter(online).filter_map(address).collect()
+    };
+    // What a port runs at, and what it and the far end advertise, which it tells over MAU-MIB.
+    let running = |port: u32, on: bool| match inner.item_speeds.get(&(me.to_string(), port)) {
+        Some(set) => wrenway_snmp::Port {
+            speed_mbps: set.speed_mbps,
+            advertised_mbps: set.advertised_mbps.clone(),
+            partner_mbps: set.partner_mbps.clone(),
+            ..wrenway_snmp::Port::default()
+        },
+        None => wrenway_snmp::Port { speed_mbps: on.then_some(1000), ..wrenway_snmp::Port::default() },
+    };
+    // What each port is set to carry, where the switch tells its VLAN settings.
+    let vlans = |port: u32| inner.item_vlans.get(me).map(|set| set.get(&port).cloned().unwrap_or_default());
+    // An access point on another's Wi-Fi reaches the network over its radio, not its uplink port.
+    let extender = answering.kind == "access_point" && inner.behind.get(me).is_some_and(|(_, at)| at.is_none());
+    let away = || {
+        let elsewhere = inner.online.keys().filter(|a| a.as_str() != me && !mine.contains(*a));
+        std::iter::once(THE_BOX.to_string()).chain(elsewhere.cloned()).filter_map(|a| bytes(&a)).collect::<Vec<_>>()
+    };
+    let uplink = answering.uplink.unwrap_or(1);
+    let mut ports: Vec<wrenway_snmp::Port> = (1..=answering.ports.unwrap_or(1))
+        .map(|port| {
+            if port == uplink && !extender {
+                let parent = inner.behind.get(me).and_then(|(on, at)| Some((answering_at(on)?, *at)));
+                return wrenway_snmp::Port {
+                    learned: away(),
+                    neighbour: parent.filter(|(p, _)| lldp(p)).and_then(|(p, at)| neighbour(p, at)),
+                    vlans: vlans(port),
+                    ..running(port, true)
+                };
+            }
+            // A port `speed --on` took the link of (disabled by hand) carries nothing: it learns
+            // nobody, and hears no LLDP neighbour.
+            let down = inner.item_speeds.get(&(me.to_string(), port)).is_some_and(|set| set.speed_mbps.is_none());
+            let here: Vec<&String> = if down { Vec::new() } else { plugged(Some(port)) };
+            let child = here.iter().filter_map(|a| answering_at(a)).find(|a| lldp(a));
+            wrenway_snmp::Port {
+                learned: behind_them(&here),
+                neighbour: child.and_then(|c| neighbour(c, c.uplink)),
+                vlans: vlans(port),
+                ..running(port, !here.is_empty())
+            }
+        })
+        .collect();
+    if answering.kind == "access_point" {
+        let on_wifi = plugged(None);
+        ports.push(wrenway_snmp::Port {
+            speed_mbps: None,
+            wifi: true,
+            learned: [behind_them(&on_wifi), if extender { away() } else { Vec::new() }].concat(),
+            neighbour: None,
+            stations: on_wifi
+                .iter()
+                .filter(|a| inner.online.contains_key(**a))
+                .filter_map(|a| Some((bytes(a)?, inner.signals.get(a.as_str()).copied().unwrap_or(SIGNAL_DBM))))
+                .collect(),
+            ..wrenway_snmp::Port::default()
+        });
+    }
+    ports
+}
+
+/// The hardware address a switch whose management is `management` sends its LLDP from on its port
+/// 10: the last octet 10 higher, as a GS1900's (#207).
+fn port_address(management: &str) -> String {
+    let (head, last) = management.rsplit_once(':').unwrap_or(("", management));
+    let last = u8::from_str_radix(last, 16).unwrap_or(0).wrapping_add(10);
+    format!("{head}:{last:02x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use wrenway_core::readings::{self, ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station};
+
+    use super::*;
+
+    const HALL: &str = "02:00:00:00:00:21";
+    const DESK: &str = "02:00:00:00:00:22";
+    const ATTIC: &str = "02:00:00:00:00:23";
+    const TABLET: &str = "02:00:00:00:00:01";
+    const LAPTOP: &str = "02:00:00:00:00:02";
+    const PHONE: &str = "02:00:00:00:00:05";
+
+    /// A world whose agents answer on a port of their own of the computer's loopback.
+    fn world() -> World {
+        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        World::new(([127, 0, 0, 1], 8443).into(), port)
+    }
+
+    fn switch(hardware_address: &str, name: &str, ports: u32, uplink: u32, on: Option<Behind>) -> Answering {
+        Answering {
+            hardware_address: hardware_address.into(),
+            name: name.into(),
+            model: "Example GS".into(),
+            on_port: on.as_ref().and_then(|(_, port)| *port),
+            on: on.map(|(item, _)| item),
+            ports: Some(ports),
+            uplink: Some(uplink),
+            lldp: true,
+            ..Answering::default()
+        }
+    }
+
+    /// What the switch at `address` tells of its wiring, read as the core reads it.
+    async fn read(world: &World, address: Ipv4Addr) -> ItemReading {
+        let client = wrenway_snmp::Client::connect(
+            (address, world.snmp_port).into(),
+            wrenway_snmp::PUBLIC,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        readings::read(&client).await.unwrap()
+    }
+
+    fn learned(reading: &ItemReading) -> Vec<(String, u32)> {
+        let mut learned: Vec<(String, u32)> = reading
+            .learned
+            .iter()
+            .map(|Learned { hardware_address, port }| (hardware_address.clone(), *port))
+            .collect();
+        learned.sort();
+        learned
+    }
+
+    fn heard_on(world: &World, address: &str) -> Option<u32> {
+        world.lock().heard.iter().find(|h| h.hardware_address == address).map(|h| h.port)
+    }
+
+    #[test]
+    fn a_device_leased_in_its_subnet_gets_an_address_from_where_the_box_serves_it_now() {
+        let world = world();
+        assert!(world.lease_from(TABLET.into(), None, None, None, true).is_err(), "no networks handed yet");
+        world.handed_networks(Networks {
+            lan_address: "192.0.2.1".into(),
+            lan_prefix: 24,
+            groups: vec![wrenway_hal::GroupNetwork {
+                id: "home".into(),
+                address: "198.51.100.1".into(),
+                prefix: 24,
+                vlan: None,
+            }],
+            ..Networks::default()
+        });
+        let on_the_lan = world.lease_from(TABLET.into(), None, None, None, true).unwrap();
+        assert_eq!(on_the_lan.ip_address, "192.0.2.100");
+        world.handed_dhcp(Dhcp {
+            ports: vec![1],
+            groups: vec![wrenway_hal::DhcpGroup { id: "home".into(), devices: vec![TABLET.into()] }],
+            ..Dhcp::default()
+        });
+        assert_eq!(world.lease(LAPTOP.into(), None, None, None).ip_address, "127.0.2.101", "the loopback still");
+        let in_home = world.lease_from(TABLET.into(), None, None, None, true).unwrap();
+        assert_eq!(in_home.ip_address, "198.51.100.100");
+        assert_eq!(world.lease_from(LAPTOP.into(), None, None, None, true).unwrap().ip_address, "192.0.2.101");
+    }
+
+    #[test]
+    fn from_activate_on_a_newcomer_leased_in_its_subnet_gets_an_address_from_untrusteds() {
+        let world = world();
+        world.handed_networks(Networks {
+            lan_address: "192.0.2.1".into(),
+            lan_prefix: 24,
+            groups: vec![wrenway_hal::GroupNetwork {
+                id: "untrusted".into(),
+                address: "198.51.100.1".into(),
+                prefix: 24,
+                vlan: None,
+            }],
+            ..Networks::default()
+        });
+        world.handed_dhcp(Dhcp {
+            ports: vec![1],
+            groups: vec![wrenway_hal::DhcpGroup { id: "recovery".into(), devices: vec![TABLET.into()] }],
+            newcomers: Some("untrusted".into()),
+            ..Dhcp::default()
+        });
+
+        let newcomer = world.lease_from(LAPTOP.into(), None, None, None, true).unwrap();
+        let admitted = world.lease_from(TABLET.into(), None, None, None, true).unwrap();
+
+        assert_eq!(newcomer.ip_address, "198.51.100.100", "listed in no group: a newcomer, served from Untrusted's");
+        assert_eq!(admitted.ip_address, "192.0.2.101", "in a group with no subnet: the LAN subnet");
+    }
+
+    #[tokio::test]
+    async fn a_device_is_online_at_its_lease_and_a_switch_at_the_address_it_answers_snmp_at() {
+        let world = world();
+        let hall_at = Ipv4Addr::new(127, 0, 6, 9);
+        let (_, mut live) = world.observe();
+
+        let lease = world.lease(TABLET.into(), None, None, None);
+        world
+            .answer_snmp(wrenway_snmp::Kind::Switch, hall_at, switch(HALL, "hall-switch", 4, 4, None), None)
+            .await
+            .unwrap();
+        // A switch that asks for an address too is still heard where it answers SNMP.
+        world.lease(HALL.into(), None, None, None);
+
+        let mut presences = Vec::new();
+        while let Ok(observation) = live.try_recv() {
+            presences.extend(observation.presence);
+        }
+        assert_eq!(
+            presences,
+            [Presence::online(TABLET, Some(lease.ip_address)), Presence::online(HALL, Some(hall_at.to_string()))]
+        );
+        let (first, _) = world.observe();
+        let told: Vec<Presence> = first.into_iter().filter_map(|o| o.presence).collect();
+        assert_eq!(told, presences, "a core that connects later hears the same");
+    }
+
+    #[tokio::test]
+    async fn a_switch_whose_management_moved_onto_a_vlan_is_heard_there_and_untagged_again_once_moved_back() {
+        let world = world();
+        let hall_at = Ipv4Addr::new(127, 0, 6, 10);
+        world
+            .answer_snmp(wrenway_snmp::Kind::Switch, hall_at, switch(HALL, "hall-switch", 4, 4, None), None)
+            .await
+            .unwrap();
+        let (_, mut live) = world.observe();
+
+        assert!(world.set_management(HALL, Some(99)));
+        assert!(world.set_management(HALL, Some(99)), "told once");
+        let (first, _) = world.observe();
+        assert!(world.set_management(HALL, None));
+        assert!(!world.set_management(TABLET, Some(99)), "no switch or access point");
+
+        let mut presences = Vec::new();
+        while let Ok(observation) = live.try_recv() {
+            presences.extend(observation.presence);
+        }
+        let at = Presence::online(HALL, Some(hall_at.to_string()));
+        assert_eq!(presences, [at.clone().on_vlan(Some(99)), at.clone()]);
+        let told: Vec<Presence> = first.into_iter().filter_map(|o| o.presence).collect();
+        assert_eq!(told, [at.on_vlan(Some(99))], "a core that connects meanwhile hears it on VLAN 99");
+    }
+
+    #[tokio::test]
+    async fn a_switch_answers_for_what_is_plugged_into_it_as_the_core_reads_it() {
+        // The hall switch on the box's port 3 by its port 4; the desk switch on its port 2, by its
+        // port 1; the laptop on the hall switch's port 1; the tablet on the desk switch's port 2.
+        let world = world();
+        let hall_at = Ipv4Addr::new(127, 0, 6, 2);
+        let desk_at = Ipv4Addr::new(127, 0, 6, 3);
+        world
+            .answer_snmp(wrenway_snmp::Kind::Switch, hall_at, switch(HALL, "hall-switch", 4, 4, None), Some(3))
+            .await
+            .unwrap();
+        let desk = switch(DESK, "desk-switch", 2, 1, Some((HALL.into(), Some(2))));
+        world.answer_snmp(wrenway_snmp::Kind::Switch, desk_at, desk, None).await.unwrap();
+        world.lease(LAPTOP.into(), None, None, Some((HALL.into(), Some(1))));
+        world.lease(TABLET.into(), None, None, Some((DESK.into(), Some(2))));
+        // The laptop's cable runs at 100 Mbit/s, although both ends advertise 1 Gbit/s (MAU-MIB).
+        world.set_item_speed(HALL, 1, Some(100), Some(1000)).unwrap();
+
+        let hall = read(&world, hall_at).await;
+
+        assert_eq!(
+            hall.ports,
+            vec![
+                ReadPort { port: 1, speed_mbps: Some(100), both_can_mbps: Some(1000), wifi: false },
+                ReadPort { port: 2, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
+                ReadPort { port: 3, speed_mbps: None, both_can_mbps: None, wifi: false },
+                ReadPort { port: 4, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
+            ]
+        );
+        assert_eq!(
+            hall.neighbours,
+            vec![Neighbour {
+                port: 2,
+                chassis: Some(DESK.into()),
+                far_port: Some(1),
+                name: Some("desk-switch".into())
+            }]
+        );
+        assert_eq!(
+            learned(&hall),
+            [(TABLET.into(), 2), (LAPTOP.into(), 1), (DESK.into(), 2), (THE_BOX.into(), 4)],
+            "everyone behind each port, and the box on its uplink"
+        );
+        let desk = read(&world, desk_at).await;
+        assert_eq!(
+            desk.neighbours[0],
+            Neighbour { port: 1, chassis: Some(HALL.into()), far_port: Some(2), name: Some("hall-switch".into()) }
+        );
+        assert_eq!(learned(&desk), [(TABLET.into(), 2), (LAPTOP.into(), 1), (HALL.into(), 1), (THE_BOX.into(), 1)]);
+        for address in [HALL, DESK, LAPTOP, TABLET] {
+            assert_eq!(heard_on(&world, address), Some(3), "the box hears {address} on the port the hall switch is on");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_switch_tells_its_vlan_settings_once_a_port_is_set_as_the_core_reads_them() {
+        let world = world();
+        let hall_at = Ipv4Addr::new(127, 0, 6, 6);
+        world
+            .answer_snmp(wrenway_snmp::Kind::Switch, hall_at, switch(HALL, "hall-switch", 4, 4, None), Some(3))
+            .await
+            .unwrap();
+        assert_eq!(read(&world, hall_at).await.vlans, None, "as it came, it doesn't tell them");
+
+        let trunk = wrenway_snmp::Vlans { pvid: 1, tagged: vec![10, 20], untagged: vec![1] };
+        world.set_item_vlans(HALL, 4, trunk).unwrap();
+
+        let vlans = read(&world, hall_at).await.vlans.expect("it tells them now");
+        let set = |pvid: u16, tagged: &[u16], untagged: &[u16]| PortVlans {
+            pvid: Some(pvid),
+            tagged: tagged.iter().copied().collect(),
+            untagged: untagged.iter().copied().collect(),
+        };
+        assert_eq!(vlans[&4], set(1, &[10, 20], &[1]));
+        assert_eq!(vlans[&1], set(1, &[], &[1]), "every other port as switches come");
+        assert_eq!(vlans.len(), 4);
+        assert_eq!(world.set_item_vlans(HALL, 5, wrenway_snmp::Vlans::default()), None, "it has four ports");
+        assert_eq!(world.set_item_vlans(DESK, 1, wrenway_snmp::Vlans::default()), None, "no such switch");
+    }
+
+    #[tokio::test]
+    async fn an_access_point_answers_for_its_wifi_and_a_switch_without_lldp_for_no_neighbours() {
+        let world = world();
+        let hall_at = Ipv4Addr::new(127, 0, 6, 4);
+        let attic_at = Ipv4Addr::new(127, 0, 6, 5);
+        let hall = Answering { lldp: false, ..switch(HALL, "hall-switch", 4, 4, None) };
+        world.answer_snmp(wrenway_snmp::Kind::Switch, hall_at, hall, Some(2)).await.unwrap();
+        let attic = Answering { on: Some(HALL.into()), on_port: Some(3), ..Answering::default() };
+        let attic = Answering {
+            name: "attic-ap".into(),
+            hardware_address: ATTIC.into(),
+            lldp: true,
+            ports: Some(1),
+            uplink: Some(1),
+            ..attic
+        };
+        world.answer_snmp(wrenway_snmp::Kind::AccessPoint, attic_at, attic, None).await.unwrap();
+        world.lease(PHONE.into(), None, None, Some((ATTIC.into(), None)));
+
+        let attic = read(&world, attic_at).await;
+        let hall = read(&world, hall_at).await;
+
+        assert_eq!(attic.ports[1], ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true });
+        assert!(learned(&attic).contains(&(PHONE.into(), 2)), "on its Wi-Fi");
+        assert_eq!(attic.neighbours, vec![], "the hall switch speaks no LLDP");
+        assert_eq!(hall.neighbours, vec![]);
+        assert!(learned(&hall).contains(&(PHONE.into(), 3)));
+        assert_eq!(heard_on(&world, PHONE), Some(2));
+
+        // The phone leaves: no switch learns it any more.
+        world.leave(PHONE.into()).await.unwrap();
+        assert!(!learned(&read(&world, hall_at).await).iter().any(|(a, _)| a == PHONE));
+    }
+
+    #[tokio::test]
+    async fn an_access_point_lists_its_wifi_clients_with_their_signal_as_the_core_reads_it() {
+        // The attic access point on the box's port 2; the phone far off on its Wi-Fi, the tablet close
+        // by at the signal every Wi-Fi client has until told, and the laptop on a cable elsewhere.
+        let world = world();
+        let attic_at = Ipv4Addr::new(127, 0, 6, 7);
+        let attic = Answering {
+            name: "attic-ap".into(),
+            hardware_address: ATTIC.into(),
+            lldp: true,
+            ports: Some(1),
+            uplink: Some(1),
+            ..Answering::default()
+        };
+        world.answer_snmp(wrenway_snmp::Kind::AccessPoint, attic_at, attic, Some(2)).await.unwrap();
+        world.set_signal(PHONE, -78);
+        world.lease(PHONE.into(), None, None, Some((ATTIC.into(), None)));
+        world.lease(TABLET.into(), None, None, Some((ATTIC.into(), None)));
+        world.lease(LAPTOP.into(), None, Some(3), None);
+
+        let stations = read(&world, attic_at).await.stations;
+
+        let station = |address: &str, signal_dbm| Station { hardware_address: address.into(), signal_dbm };
+        assert_eq!(stations, [station(TABLET, SIGNAL_DBM), station(PHONE, -78)]);
+
+        // The phone comes closer, and the tablet leaves: it is no Wi-Fi client any more.
+        world.set_signal(PHONE, -55);
+        world.lease(PHONE.into(), None, None, None);
+        world.leave(TABLET.into()).await.unwrap();
+        assert_eq!(read(&world, attic_at).await.stations, [station(PHONE, -55)]);
+    }
+
+    #[tokio::test]
+    async fn an_access_point_on_anothers_wifi_is_its_wifi_client_and_reaches_the_network_over_its_radio() {
+        // The attic access point on the box's port 2, with the phone on its Wi-Fi; the landing
+        // extender on the attic's Wi-Fi at -67 dBm, with the tablet on its own Wi-Fi; the laptop on the
+        // box's port 3.
+        const LANDING: &str = "02:00:00:00:00:24";
+        let world = world();
+        let (attic_at, landing_at) = (Ipv4Addr::new(127, 0, 6, 7), Ipv4Addr::new(127, 0, 6, 8));
+        let access_point = |address: &str, on: Option<&str>| Answering {
+            hardware_address: address.into(),
+            on: on.map(Into::into),
+            lldp: true,
+            ports: Some(1),
+            uplink: Some(1),
+            ..Answering::default()
+        };
+        world.answer_snmp(wrenway_snmp::Kind::AccessPoint, attic_at, access_point(ATTIC, None), Some(2)).await.unwrap();
+        world.set_signal(LANDING, -67);
+        let landing = access_point(LANDING, Some(ATTIC));
+        world.answer_snmp(wrenway_snmp::Kind::AccessPoint, landing_at, landing, None).await.unwrap();
+        world.lease(PHONE.into(), None, None, Some((ATTIC.into(), None)));
+        world.lease(TABLET.into(), None, None, Some((LANDING.into(), None)));
+        world.lease(LAPTOP.into(), None, Some(3), None);
+
+        let station = |address: &str, signal_dbm| Station { hardware_address: address.into(), signal_dbm };
+        let attic = read(&world, attic_at).await;
+        assert_eq!(attic.stations, [station(PHONE, SIGNAL_DBM), station(LANDING, -67)]);
+        let on_radio =
+            |r: &ItemReading| learned(r).into_iter().filter(|(_, p)| *p == 2).map(|(a, _)| a).collect::<Vec<_>>();
+        assert_eq!(on_radio(&attic), [TABLET, PHONE, LANDING], "the extender and everyone behind it");
+        assert_eq!(heard_on(&world, LANDING), Some(2), "heard on the box's port the attic is on");
+
+        let landing = read(&world, landing_at).await;
+        assert_eq!(landing.stations, [station(TABLET, SIGNAL_DBM)]);
+        assert_eq!(landing.ports[0].speed_mbps, None, "no cable in its Ethernet port");
+        assert!(landing.ports[1].wifi);
+        assert_eq!(
+            on_radio(&landing),
+            [TABLET, LAPTOP, PHONE, ATTIC, THE_BOX],
+            "its radio is its way up: everyone else is learned there, with its own Wi-Fi clients"
+        );
+        assert!(landing.neighbours.is_empty(), "no LLDP over Wi-Fi");
+    }
+
+    #[test]
+    fn nothing_is_plugged_in_behind_itself_or_where_there_is_no_port() {
+        let world = world();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let hall = switch(HALL, "hall-switch", 4, 4, None);
+            world.answer_snmp(wrenway_snmp::Kind::Switch, Ipv4Addr::new(127, 0, 6, 6), hall, Some(2)).await.unwrap();
+            let desk = switch(DESK, "desk-switch", 4, 4, Some((HALL.into(), Some(3))));
+            world.answer_snmp(wrenway_snmp::Kind::Switch, Ipv4Addr::new(127, 0, 6, 7), desk, None).await.unwrap();
+        });
+        world.lease(TABLET.into(), None, None, Some((HALL.into(), Some(1))));
+
+        assert_eq!(world.plug_check(LAPTOP, &(HALL.into(), Some(4))), Ok(()));
+        assert_eq!(world.plug_check(LAPTOP, &(HALL.into(), Some(5))), Err(PlugError::NoSuchPort));
+        assert_eq!(world.plug_check(LAPTOP, &(HALL.into(), None)), Err(PlugError::NoSuchPort), "a switch's port");
+        assert_eq!(world.plug_check(LAPTOP, &(TABLET.into(), Some(1))), Err(PlugError::NoSuchItem));
+        assert_eq!(world.plug_check(HALL, &(HALL.into(), Some(1))), Err(PlugError::BehindItself));
+        assert_eq!(
+            world.plug_check(HALL, &(DESK.into(), Some(1))),
+            Err(PlugError::BehindItself),
+            "behind what is behind it"
+        );
+        assert_eq!(
+            world.plug_check(TABLET, &(HALL.into(), Some(2))),
+            Ok(()),
+            "moved to another port of the same switch"
+        );
+        assert_eq!(world.plug_check(TABLET, &(DESK.into(), Some(1))), Ok(()), "moved behind a switch further out");
+    }
+}

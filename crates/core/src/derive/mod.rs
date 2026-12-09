@@ -1,0 +1,173 @@
+//! Derivation: pure functions from the state and the observations to every resource as clients
+//! see it, and to the desired state of each HAL area. No I/O, and time is an input when a rule
+//! needs it, so everything here is a plain unit test.
+//!
+//! One kind of change is checked here rather than in `state`: an override of a schedule's block
+//! ([`with_override`]), since whether it can be made depends on the blocks, which only derivation
+//! works out.
+
+mod accounts;
+mod addresses;
+mod alarm;
+mod confirm_window;
+mod devices;
+mod dhcp;
+mod groups;
+mod infrastructure;
+mod internet_off;
+mod networks;
+mod radius;
+mod rate_limits;
+mod reachability;
+mod schedules;
+mod setup;
+mod wans;
+mod wifi;
+
+pub use accounts::account;
+pub use addresses::{
+    FOLLOW_GRACE, HandedOver, Served, group_subnet, group_words, holds_old, lan_group, newcomers, newcomers_served,
+    served, served_from, served_words, subnet_words, subnets,
+};
+pub use alarm::alarm;
+pub use confirm_window::confirm_window;
+pub use devices::{device, devices, kept_where_found, spec as device_spec};
+pub use dhcp::dhcp;
+pub use groups::{group, groups};
+pub use infrastructure::{
+    anomalies, appliance, black_holed, infrastructure, infrastructure_item, links, plan, spec as infrastructure_spec,
+    waits_behind, wiring,
+};
+pub use internet_off::internet_off;
+pub use networks::networks;
+pub use radius::{doing_radius, radius};
+pub use rate_limits::rate_limits;
+pub use reachability::{admitting, reachability};
+pub use schedules::{blocks, lasting_overrides, runs_at, schedule, schedules, with_override};
+pub use setup::setup;
+pub use wans::wans;
+pub use wifi::{access_points as wifi_access_points, wifi};
+
+use std::borrow::Cow;
+
+use jiff::{SignedDuration, Zoned};
+use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, Radius, RateLimits, Reachability};
+
+use crate::{
+    observations::{PortLeases, Ports, Readings, SeenDevice, SeenInfrastructure},
+    recovery,
+    state::State,
+    wan_pick,
+};
+
+/// The desired state of every HAL area: what the core hands the HAL. One field per area, and the
+/// clock's alarm, which says when the core must work it all out again.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Desired {
+    pub networks: Networks,
+    pub reachability: Reachability,
+    pub rate_limits: RateLimits,
+    pub dhcp: Dhcp,
+    pub internet_off: InternetOff,
+    pub radius: Radius,
+    pub alarm: Alarm,
+}
+
+/// What the HAL should have, from the state, what the HAL sees, the switches and access points a
+/// found (`infrastructure`) and what the appliance keeps of their wiring (`readings`), and `now`: the last reading of the HAL's clock, in the appliance's
+/// time zone (`None` while nobody can tell the time), which said the box booted `since_boot`
+/// before. `deadline` is the open confirm window's, which joins the alarm, as does the next moment
+/// the recovery may open or close ([`recovery::next_change`]), and the next moment a device is due to
+/// have followed to the subnet it is served from, by when it was handed over (`handed`).
+// Each argument is one thing the areas follow from: grouping them would only hide which.
+#[allow(clippy::too_many_arguments)]
+pub fn desired(
+    state: &State,
+    seen: &[SeenDevice],
+    infrastructure: &[SeenInfrastructure],
+    ports: &Ports,
+    readings: &Readings,
+    now: Option<&Zoned>,
+    since_boot: Option<SignedDuration>,
+    deadline: Option<jiff::Timestamp>,
+    handed: &HandedOver,
+) -> Desired {
+    let admitted = recovery::alone(state, ports, since_boot);
+    let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
+    // A device due to have taken its new address by then is told as followed or not (#197).
+    let due = addresses::next_due(state, seen, handed, now);
+    let deadline = [deadline, recovery, due].into_iter().flatten().min();
+    let dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
+    Desired {
+        // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
+        // they only tell what is behind it.
+        networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports), &Readings::new())),
+        // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
+        reachability: admitting(
+            reachability(state, seen, infrastructure, &wiring(state, seen, infrastructure, Some(ports), readings)),
+            state,
+            admitted.as_deref(),
+        ),
+        rate_limits: rate_limits(state, seen, infrastructure),
+        radius: radius(state, &dhcp, infrastructure, admitted.as_deref()),
+        dhcp,
+        internet_off: internet_off(state, now),
+        alarm: alarm(state, now, deadline),
+    }
+}
+
+/// The WAN port: the one the owner set by hand, whatever the ports see; until then, the one the WAN
+/// pick chose from the leases (`None` while nobody can tell what the ports see). `None`: no WAN.
+///
+/// Once the appliance is activated the WAN never moves by itself: it is the port fixed at Activate
+/// (or set by hand since), and with none, there is no WAN until someone sets one.
+pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
+    if state.activated {
+        return state.wan_port;
+    }
+    state.wan_port.or_else(|| leases.and_then(wan_pick::pick))
+}
+
+/// The ports, other than the WAN's, where another router hands out addresses: every port with a
+/// lease that isn't the WAN. The appliance can't tell an old router on the LAN side from a modem
+/// that isn't the WAN, and needn't: either hands out addresses there. Empty while nobody can tell
+/// what the ports see.
+pub fn other_routers(state: &State, leases: Option<&PortLeases>) -> Vec<u32> {
+    let wan = wan_port(state, leases);
+    leases.map(|l| l.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
+}
+
+/// Whether `state` forgot device `seen` ([`State::forgotten_devices`]): someone forgot this
+/// generation of it. One heard again since is the next generation, a new device under the same id
+/// (#165), which `state` doesn't forget.
+pub fn forgot_device(state: &State, seen: &SeenDevice) -> bool {
+    state.forgotten_devices.get(&seen.id) == Some(&seen.generation)
+}
+
+/// Whether `state` forgot switch or access point `seen`, as [`forgot_device`] tells for a device.
+pub fn forgot_infrastructure(state: &State, seen: &SeenInfrastructure) -> bool {
+    state.forgotten_infrastructure.get(&seen.id) == Some(&seen.generation)
+}
+
+/// The devices of `seen` that `state` knows: every one but those someone forgot
+/// ([`forgot_device`]), whose observations the store keeps for a rollback. Every derivation from the
+/// devices seen reads them through this, so a forgotten device is listed nowhere and placed
+/// nowhere: the HAL treats it as any hardware address it isn't handed, in Untrusted.
+pub fn known_devices<'a>(state: &State, seen: &'a [SeenDevice]) -> Cow<'a, [SeenDevice]> {
+    match state.forgotten_devices.is_empty() {
+        true => Cow::Borrowed(seen),
+        false => Cow::Owned(seen.iter().filter(|s| !forgot_device(state, s)).cloned().collect()),
+    }
+}
+
+/// The switches and access points of `infrastructure` that `state` knows, as [`known_devices`]: every
+/// one but those someone forgot ([`forgot_infrastructure`]).
+pub fn known_infrastructure<'a>(
+    state: &State,
+    infrastructure: &'a [SeenInfrastructure],
+) -> Cow<'a, [SeenInfrastructure]> {
+    match state.forgotten_infrastructure.is_empty() {
+        true => Cow::Borrowed(infrastructure),
+        false => Cow::Owned(infrastructure.iter().filter(|s| !forgot_infrastructure(state, s)).cloned().collect()),
+    }
+}

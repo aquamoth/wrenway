@@ -1,0 +1,7 @@
+# The core never reads the time from its OS: the clock comes from the HAL (`Hal::now`), so that
+# tests drive time. `cargo xtask test lint` fails on any of these in the core.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "the core reads the time only from the HAL's clock" },
+    { path = "jiff::Timestamp::now", reason = "the core reads the time only from the HAL's clock" },
+    { path = "jiff::Zoned::now", reason = "the core reads the time only from the HAL's clock" },
+]

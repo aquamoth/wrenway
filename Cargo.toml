@@ -1,0 +1,103 @@
+# The Rust side of Wrenway. See docs/development.md for the commands.
+[workspace]
+resolver = "3"
+members = ["crates/hal", "crates/snmp", "crates/fakes", "crates/core", "crates/simulator", "crates/debian-hal", "crates/behaviour", "xtask"]
+# `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner nor the
+# behaviour suite (which needs podman: `cargo xtask test behaviour`).
+default-members = ["crates/hal", "crates/snmp", "crates/fakes", "crates/core", "crates/simulator", "crates/debian-hal"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+wrenway-hal = { path = "crates/hal" }
+wrenway-core = { path = "crates/core" }
+wrenway-snmp = { path = "crates/snmp" }
+wrenway-fakes = { path = "crates/fakes" }
+
+# The configuration file: encrypted with a passphrase (scrypt), in the age format, so the owner can
+# open it with the `age` command too. Without the legacy decryption of old age files.
+age = { version = "0.13", default-features = false }
+anyhow = "1"
+argon2 = "0.6"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
+clap = { version = "4", features = ["derive"] }
+# DHCPv4 messages, encoded and parsed: the Debian HAL's probe asks for offers on the served ports.
+dhcproto = "0.15"
+futures-util = "0.3"
+jiff = { version = "0.2", features = ["serde"] }
+# SNMP messages, encoded as BER: the scan reads switches and access points with them.
+rasn = { version = "0.30", default-features = false }
+rasn-smi = "0.30"
+rasn-snmp = "0.30"
+rusqlite = { version = "0.43", features = ["bundled"] }
+# rtnetlink, on Tokio: the Debian HAL follows the neighbour table with it, for presence.
+rtnetlink = "0.24"
+# System calls std has no wrapper for, such as the Debian HAL's timerfd.
+rustix = "1.1"
+# What rustix doesn't wrap: the Debian HAL's packet socket (`sockaddr_ll`) and its filter.
+libc = "0.2"
+# The sockets systemd passes a service (socket activation), on Unix only.
+sd-notify = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The files inside the configuration file, as a tar, without extended attributes.
+tar = { version = "0.4", default-features = false }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util", "fs"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+utoipa = { version = "6", features = ["jiff_0_2"] }
+utoipa-axum = "0.3"
+# D-Bus, the system bus: the Debian HAL follows dnsmasq's lease signals on it. On Tokio, without its
+# default runtime.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+# Varlink: zlink's core alone, without its `std` feature, which passes file descriptors and so
+# builds only on Unix. Our own transport (`wrenway_hal::varlink::Endpoint`) carries it over a Unix
+# socket or loopback TCP, the same code on Linux and on Windows. Named `zlink`, as its macros expect.
+zlink = { package = "zlink-core", version = "0.9", default-features = false, features = ["service", "proxy", "tracing"] }
+
+# HTTPS. Every TLS crate uses `ring` for its cryptography: it builds with only a C compiler, on
+# Windows too, where aws-lc-rs (rustls' default) needs more tools.
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The OS trust store, which the Debian HAL's internet check verifies against.
+rustls-native-certs = "0.8"
+ring = "0.17"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tower-http = { version = "0.6", features = ["fs"] }
+
+# Test-only
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tempfile = "3"
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
+x509-parser = "0.18"
+
+# Argon2 (the password hash) is slow on purpose, and unoptimised it is slower still: tens of
+# milliseconds become seconds. Every build, tests included, optimises it and BLAKE2, the hash
+# Argon2 uses inside, so a sign-in in a debug build takes as long as on the appliance.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+# The same for scrypt, which the configuration file is encrypted with: a second becomes a minute.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3

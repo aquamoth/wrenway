@@ -1,0 +1,238 @@
+# Wrenway's screen, for Plymouth's script plugin. Plymouth shows it from the initrd on and never
+# quits (plymouth-quit.service and plymouth-quit-wait.service are masked), so it is the box's
+# screen, on the first virtual console, for as long as the box runs:
+#
+# - While the box starts (and while it shuts down or reboots): the logo on a purple gradient, and
+#   three dots under it that pulse.
+# - Once it is up: the logo, "Your router is running", how to reach it (router.home.arpa, in a
+#   white pill, and "or router.local or http://" and the LAN address under it), and at the bottom
+#   where the system log is (Alt+F2). While it runs live, from the install stick, a line under the
+#   address says so: "Running from the USB stick: nothing is kept after power off".
+# - While the box installs itself onto its disk, from the stick: "Installing…" in place of the
+#   message, then "Remove the USB stick to finish", until the box restarts. Nothing else on the
+#   screen changes it then.
+#
+# wrenway-screen.service says when the box is up and what the LAN address is, with a message:
+# `plymouth display-message --text=wrenway:192.0.2.1` (or `wrenway:` alone, with no address yet),
+# with `live:` after `wrenway:` while the box runs live (`wrenway:live:192.0.2.1`), and `plymouth
+# hide-message` with the same text when it stops, as at shutdown. The install program
+# (wrenway-install) says `wrenway-install:installing`, then `wrenway-install:remove-stick`. Messages
+# that start with neither "wrenway:" nor "wrenway-install:" aren't for this screen.
+#
+# Esc does nothing: Plymouth would show the boot text instead of the picture, and the screen would
+# stay there. The system log is on the second virtual console (Alt+F2).
+#
+# The images are drawn for a 1920 by 1080 screen from the SVGs in the repository's assets/, in
+# Inter, by assets/render-boot-screen, which says how. The theme scales them with the screen, by
+# the smaller of its width's and height's ratio to 1920 by 1080, and centres them on it; the footer
+# keeps to the bottom. The LAN address is put together from one image per character.
+
+# The gradient's edge colour (#2e1065), for the moment before the images are drawn.
+Window.SetBackgroundTopColor(0.18, 0.063, 0.396);
+Window.SetBackgroundBottomColor(0.18, 0.063, 0.396);
+
+# A name a function assigns to is the global one when there is a global by that name, and its own
+# otherwise: so no loop runs at the top level, and functions keep to names no global has.
+global.digits = "0123456789";
+fun load() {
+    global.background_png = Image("background.png");
+    global.logo_png = Image("logo.png");
+    global.message_png = Image("message.png");
+    global.footer_png = Image("footer.png");
+    global.live_png = Image("live.png");
+    global.installing_png = Image("installing.png");
+    global.remove_stick_png = Image("remove-stick.png");
+    global.dot_png = Image("dot.png");
+    global.prefix_png = Image("address-prefix.png");
+    for (i = 0; i < 10; i++) {
+        c = global.digits.CharAt(i);
+        global.char_png[c] = Image("address-" + c + ".png");
+        global.char_known[c] = 1;
+    }
+    global.char_png["."] = Image("address-dot.png");
+    global.char_known["."] = 1;
+}
+load();
+
+# Where the parts go on a 1920 by 1080 screen: the top of the logo's band, of the message's, of the
+# line with the address, and of the footer's, from the bottom; and the middle of the dots, where
+# the headline goes.
+global.LOGO_Y = 80;
+global.MESSAGE_Y = 500;
+global.ADDRESS_Y = 835.58;
+global.LIVE_Y = 916;
+global.FOOTER_FROM_BOTTOM = 80;
+global.DOTS_Y = 559;
+
+# Whether the box is up, its LAN address ("" while it has none), and whether it runs live.
+global.running = 0;
+global.address = "";
+global.live = 0;
+# Where an install stands: 0 none, 1 installing, 2 the stick to remove.
+global.install = 0;
+
+# A band across the screen: the image scaled, at its place on a 1920 by 1080 screen.
+fun band(image, y, z) {
+    band_image = image.Scale(Math.Int(image.GetWidth() * global.scale), Math.Int(image.GetHeight() * global.scale));
+    sprite = Sprite(band_image);
+    sprite.SetPosition(Math.Int(global.origin_x), Math.Int(global.origin_y + y * global.scale), z);
+    return sprite;
+}
+
+fun scale_image(image) {
+    w = Math.Int(image.GetWidth() * global.scale);
+    if (w < 1) w = 1;
+    return image.Scale(w, Math.Int(image.GetHeight() * global.scale));
+}
+
+# Lays the screen out for its size. Again when the size changes, as when the graphics driver takes
+# over from the firmware's display.
+fun layout() {
+    global.width = Window.GetWidth();
+    global.height = Window.GetHeight();
+    global.scale = global.width / 1920;
+    if (global.height / 1080 < global.scale) global.scale = global.height / 1080;
+    global.origin_x = Window.GetX() + (global.width - 1920 * global.scale) / 2;
+    global.origin_y = Window.GetY() + (global.height - 1080 * global.scale) / 2;
+
+    global.background = Sprite(global.background_png.Scale(global.width, global.height));
+    global.background.SetPosition(Window.GetX(), Window.GetY(), 0);
+
+    global.logo = band(global.logo_png, global.LOGO_Y, 1);
+    global.message = band(global.message_png, global.MESSAGE_Y, 1);
+    global.live_line = band(global.live_png, global.LIVE_Y, 1);
+    global.installing_band = band(global.installing_png, global.MESSAGE_Y, 1);
+    global.remove_stick_band = band(global.remove_stick_png, global.MESSAGE_Y, 1);
+
+    global.footer = Sprite(scale_image(global.footer_png));
+    global.footer.SetPosition(Math.Int(global.origin_x), Window.GetY() + global.height - Math.Int(global.FOOTER_FROM_BOTTOM * global.scale), 1);
+
+    global.prefix_image = scale_image(global.prefix_png);
+    for (i = 0; i < 10; i++) {
+        c = global.digits.CharAt(i);
+        global.char_image[c] = scale_image(global.char_png[c]);
+    }
+    global.char_image["."] = scale_image(global.char_png["."]);
+
+    dot_image = scale_image(global.dot_png);
+    gap = dot_image.GetWidth() * 2;
+    dots_x = Window.GetX() + Math.Int((global.width - dot_image.GetWidth()) / 2);
+    dots_y = Math.Int(global.origin_y + global.DOTS_Y * global.scale - dot_image.GetHeight() / 2);
+    for (i = 0; i < 3; i++) {
+        global.dot[i] = Sprite(dot_image);
+        global.dot[i].SetPosition(dots_x + (i - 1) * gap, dots_y, 2);
+    }
+
+    show();
+}
+
+# "or router.local or http://" and the address, centred, one sprite per character. Characters it
+# has no image for are left out.
+fun show_address() {
+    global.address_sprite = NULL;
+    if (!global.running || global.address == "" || global.install) return;
+
+    total = global.prefix_image.GetWidth();
+    for (i = 0; i < global.address.Length(); i++) {
+        c = global.address.CharAt(i);
+        if (global.char_known[c]) total += global.char_image[c].GetWidth();
+    }
+    x = Window.GetX() + Math.Int((global.width - total) / 2);
+    y = Math.Int(global.origin_y + global.ADDRESS_Y * global.scale);
+
+    global.address_sprite[0] = Sprite(global.prefix_image);
+    global.address_sprite[0].SetPosition(x, y, 2);
+    x += global.prefix_image.GetWidth();
+    n = 1;
+    for (i = 0; i < global.address.Length(); i++) {
+        c = global.address.CharAt(i);
+        if (global.char_known[c]) {
+            global.address_sprite[n] = Sprite(global.char_image[c]);
+            global.address_sprite[n].SetPosition(x, y, 2);
+            x += global.char_image[c].GetWidth();
+            n++;
+        }
+    }
+}
+
+# The message while the box is up, the dots while it isn't.
+fun show() {
+    up_message = global.running;
+    if (global.install) up_message = 0;
+    global.message.SetOpacity(up_message);
+    global.footer.SetOpacity(global.running);
+    global.live_line.SetOpacity(up_message * global.live);
+    installing_shown = 0;
+    if (global.install == 1) installing_shown = 1;
+    global.installing_band.SetOpacity(installing_shown);
+    stick_shown = 0;
+    if (global.install == 2) stick_shown = 1;
+    global.remove_stick_band.SetOpacity(stick_shown);
+    for (i = 0; i < 3; i++) {
+        global.dot[i].SetOpacity(0);
+    }
+    show_address();
+}
+
+fun on_display_message(text) {
+    if (text == "wrenway-install:installing") {
+        global.running = 1;
+        global.install = 1;
+        show();
+    }
+    if (text == "wrenway-install:remove-stick") {
+        global.running = 1;
+        global.install = 2;
+        show();
+    }
+    if (text.SubString(0, 8) == "wrenway:") {
+        global.running = 1;
+        global.address = text.SubString(8, text.Length());
+        global.live = 0;
+        if (global.address.SubString(0, 5) == "live:") {
+            global.live = 1;
+            global.address = global.address.SubString(5, global.address.Length());
+        }
+        show();
+    }
+}
+Plymouth.SetDisplayMessageFunction(on_display_message);
+
+fun on_hide_message(text) {
+    if (text.SubString(0, 8) == "wrenway:") {
+        global.running = 0;
+        show();
+    }
+}
+Plymouth.SetHideMessageFunction(on_hide_message);
+
+# Esc would show the boot text: refused, and nothing else is.
+fun validate_input(entry, add) {
+    if (add == "\e") return 0;
+    return 1;
+}
+Plymouth.SetValidateInputFunction(validate_input);
+
+layout();
+
+# A wave along the dots while the box isn't up, about once a second (Plymouth refreshes 50 times a
+# second). Twice a second the whole screen is drawn again, by a change to the background's opacity
+# too small to see: a display that comes later, from the graphics driver, gets only the parts that
+# change otherwise. (Drawing it on every frame for half a second after the display comes, from
+# Plymouth.SetDisplayHotplugFunction, doesn't shorten the moment it is black with only the dots.)
+global.frame = 0;
+fun refresh() {
+    if (Window.GetWidth() != global.width || Window.GetHeight() != global.height) {
+        layout();
+    }
+    global.frame++;
+    if (!global.running) {
+        for (i = 0; i < 3; i++) {
+            global.dot[i].SetOpacity(0.25 + 0.75 * (0.5 + 0.5 * Math.Sin(global.frame / 8 - i * 0.9)));
+        }
+    }
+    if (global.frame % 25 == 0) {
+        global.background.SetOpacity(1 - (global.frame / 25 % 2) * 0.01);
+    }
+}
+Plymouth.SetRefreshFunction(refresh);

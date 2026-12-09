@@ -1,0 +1,220 @@
+//! `wrenway-debian-hal`: the Debian HAL as a program. See `lib.rs`.
+//!
+//! It takes its socket from systemd (or binds `--socket` when started by hand), finds its ports,
+//! tells systemd it is ready, then serves the core, telling systemd every 10 seconds that it is
+//! alive, runs the clock and the internet off area's timer, follows what each port sees upstream
+//! (asking on the served ports itself, with the probe) and the leases its DHCP server hands out,
+//! and reads back what it converged, putting back what drifted (the drift loop). It changes
+//! nothing on the box when it starts: it waits for the core, and logs what it leaves as it is.
+//!
+//! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports, its
+//! timers) or a timer fails, 2 when its command line is wrong.
+
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    linux::main()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> std::process::ExitCode {
+    eprintln!("wrenway-debian-hal: the Debian HAL runs on Linux only");
+    std::process::ExitCode::FAILURE
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::{
+        path::{Path, PathBuf},
+        process::ExitCode,
+        sync::Arc,
+    };
+
+    use clap::Parser;
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+    use wrenway_debian_hal::{
+        box_id, drift,
+        hal::DebianHal,
+        interfaces, live,
+        ports::{Nic, Port, PortTable},
+        systemd,
+        timerfd::Timerfd,
+    };
+    use wrenway_hal::{
+        restart::restarting,
+        varlink::{Endpoint, HalServer, Listener, QuietDisconnects},
+    };
+
+    /// The Debian HAL. On the box systemd starts it on the core's first connection to its socket.
+    #[derive(Debug, Parser)]
+    #[command(name = "wrenway-debian-hal", version)]
+    struct Cli {
+        /// The model's port table, when it has one: one port per line, port 1 first, each
+        /// `pci ADDRESS`, `usb PATH` or `name INTERFACE`. Without the file the ports are numbered
+        /// by the general rule: PCI NICs in PCI order, then USB NICs in USB path order, as found at the
+        /// first start since boot (kept in the runtime directory).
+        #[arg(long, value_name = "FILE", default_value = "/usr/lib/wrenway/ports.conf")]
+        ports: PathBuf,
+
+        /// The socket to listen on when systemd hands over none: a Unix socket (unix:PATH, or just
+        /// PATH) or TCP on the loopback (tcp:127.0.0.1:PORT).
+        #[arg(long, value_name = "SOCKET", default_value = "/run/wrenway/hal.sock")]
+        socket: Endpoint,
+
+        /// Let the LAN bridge reach sshd (port 22) too: the debug profile's. The shipped image has
+        /// no sshd and doesn't pass it.
+        #[arg(long)]
+        ssh: bool,
+    }
+
+    pub fn main() -> ExitCode {
+        let cli = Cli::parse();
+        // The journal stamps each line, so the log has no time of its own, and colours only a terminal.
+        // The core restarting is ordinary: the socket logs it at info, and zlink's warning of it is
+        // dropped (`QuietDisconnects`).
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+            .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+            .finish()
+            .with(QuietDisconnects)
+            .init();
+        // One thread: a zlink server stays on the thread that runs it.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a Tokio runtime");
+        match runtime.block_on(run(cli)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("wrenway-debian-hal: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    async fn run(cli: Cli) -> Result<(), String> {
+        let listener = match systemd::socket().map_err(|e| format!("the socket systemd passed: {e}"))? {
+            Some(socket) => Listener::handed_over(socket).map_err(|e| format!("the socket systemd passed: {e}"))?,
+            None => cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?,
+        };
+        // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
+        // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
+        let runtime = std::env::var_os("RUNTIME_DIRECTORY").map(PathBuf::from);
+        let ports = runtime.as_ref().map(|dir| dir.join("ports.conf"));
+        let hal = DebianHal::new(table(&cli.ports, ports.as_deref())?, interfaces::SYSFS);
+        let hal = {
+            let (box_id, model) = this_box(&hal.ports());
+            hal.on_box(box_id, model)
+        };
+        tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&hal.ports()));
+        hal.log_left_alone().await;
+
+        let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
+        let internet_off_timer =
+            Timerfd::new().map_err(|e| format!("can't make the internet off area's timer: {e}"))?;
+        let hal = if cli.ssh { hal.admitting_ssh() } else { hal };
+        // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick.
+        let live = live::of(Path::new(live::VAR));
+        if live {
+            tracing::info!("the box runs live, from the install stick: /var is in memory");
+        }
+        let hal = Arc::new(hal.running_live(live));
+        let kept = runtime.map(|dir| dir.join("upstream.json"));
+        // The behaviour suite reads back sooner; the image never sets it.
+        let every = drift::read_back_every(std::env::var(drift::READ_BACK_EVERY_VARIABLE).ok().as_deref());
+        let server = HalServer::listen(hal.clone(), listener);
+        if let Err(e) = systemd::ready() {
+            tracing::warn!("can't tell systemd the HAL is ready: {e}");
+        }
+        // Each task but the server starts again when it panics; the server answers a call the HAL
+        // panics on with a failure. So a bug in one task stops neither the others nor the HAL.
+        let mut timer = Some(timer);
+        let mut internet_off_timer = Some(internet_off_timer);
+        tokio::select! {
+            r = server.run_until(stopped()) => r.map_err(|e| e.to_string()),
+            () = systemd::keep_alive() => Ok(()),
+            r = restarting("the clock", || {
+                let timer = timer.take().map_or_else(Timerfd::new, Ok);
+                async { hal.clock().run(timer?).await }
+            }) => r.map_err(|e| format!("the clock's timer failed: {e}")),
+            r = restarting("the internet off area's timer", || {
+                let timer = internet_off_timer.take().map_or_else(Timerfd::new, Ok);
+                async { hal.keep_internet_off(timer?).await }
+            }) => r.map_err(|e| format!("the internet off area's timer failed: {e}")),
+            () = restarting("the upstream watch", || hal.watch_upstream(kept.clone())) => Ok(()),
+            () = restarting("the leases", || hal.follow_leases()) => Ok(()),
+            () = restarting("the probe", || hal.probe()) => Ok(()),
+            () = restarting("presence", || hal.follow_presence()) => Ok(()),
+            () = restarting("hearing", || hal.hear()) => Ok(()),
+            () = restarting("the dropped VLANs", || hal.hear_dropped_vlans()) => Ok(()),
+            () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),
+            () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),
+            () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
+        }
+    }
+
+    /// The port table: the model's when there is one, else the general rule as the HAL first applied
+    /// it since boot, kept in `kept` (in its runtime directory), so a USB NIC unplugged across a HAL
+    /// restart keeps its port; at the first start, the general rule over the NICs found now.
+    fn table(table: &Path, kept: Option<&Path>) -> Result<PortTable, String> {
+        let found = interfaces::found(Path::new(interfaces::SYSFS))
+            .map_err(|e| format!("can't list the network interfaces: {e}"))?;
+        match std::fs::read_to_string(table) {
+            Ok(text) => PortTable::parse(&text).map_err(|e| format!("{}: {e}", table.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let first = kept.and_then(|path| std::fs::read_to_string(path).ok());
+                let general_rule = PortTable::first_found(first.as_deref(), &found);
+                let text = general_rule.to_string();
+                if let Some(path) = kept.filter(|_| first.as_deref() != Some(text.as_str()))
+                    && let Err(e) = std::fs::write(path, text)
+                {
+                    tracing::warn!("{}: {e}", path.display());
+                }
+                Ok(general_rule)
+            }
+            Err(e) => Err(format!("{}: {e}", table.display())),
+        }
+    }
+
+    /// Which box this is ([`box_id`]): its id, from the firmware's UUID, else the hardware address of
+    /// its first built-in NIC, else its machine ID (empty when none tells), and its model, as the
+    /// firmware names it.
+    fn this_box(ports: &[Port]) -> (String, String) {
+        let sysfs = Path::new(interfaces::SYSFS);
+        let read = |path: &Path| std::fs::read_to_string(path).ok();
+        let nics: Vec<String> = ports
+            .iter()
+            .filter(|p| matches!(p.nic, Nic::Pci(_)))
+            .filter_map(|p| read(&sysfs.join("class/net").join(p.interface.as_deref()?).join("address")))
+            .collect();
+        let id = box_id::choose(
+            read(&sysfs.join(box_id::PRODUCT_UUID)).as_deref(),
+            &nics,
+            read(Path::new("/etc/machine-id")).as_deref(),
+        )
+        .unwrap_or_else(|| {
+            tracing::warn!("neither the firmware, a built-in NIC nor a machine ID tells which box this is");
+            String::new()
+        });
+        let model = box_id::model(
+            read(&sysfs.join(box_id::SYS_VENDOR)).as_deref(),
+            read(&sysfs.join(box_id::PRODUCT_NAME)).as_deref(),
+        );
+        (id, model)
+    }
+
+    fn describe(ports: &[Port]) -> String {
+        if ports.is_empty() {
+            return "none".into();
+        }
+        let port = |p: &Port| format!("{} = {}", p.number, p.interface.as_deref().unwrap_or("(none now)"));
+        ports.iter().map(port).collect::<Vec<_>>().join(", ")
+    }
+
+    /// SIGTERM, as systemd stops it, or Ctrl-C.
+    async fn stopped() {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+}

@@ -1,0 +1,16 @@
+# The DHCP server on the LAN bridge: dnsmasq from dnsmasq-base, DHCPv4 only, with the HAL's
+# configuration. Ours rather than Debian's dnsmasq.service, which waits for network-online.target.
+# The HAL starts it through PID 1 once it has written the configuration, and restarts it only when
+# the LAN subnet changes. It isn't tied to the HAL: a HAL that stops or restarts leaves DHCP up.
+[Unit]
+Description=Wrenway DHCPv4 server (dnsmasq)
+ConditionPathExists=/run/wrenway-hal/dnsmasq.conf
+
+[Service]
+# Started means on the bus, so the HAL follows its lease signals from the first.
+Type=dbus
+BusName=uk.org.thekelleys.dnsmasq
+ExecStartPre=/usr/sbin/dnsmasq --test --conf-file=/run/wrenway-hal/dnsmasq.conf
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/run/wrenway-hal/dnsmasq.conf
+# After a crash systemd starts it again by itself; its leases are in its lease file on /var.
+Restart=on-failure

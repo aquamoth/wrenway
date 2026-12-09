@@ -1,0 +1,237 @@
+//! A factory reset, as the core carries it out (see "Factory reset" in `docs/design/first-boot.md`
+//! and `CONTEXT.md`).
+//!
+//! The owner asks for it with the admin password again ([`crate::engine::Engine::factory_reset`]).
+//! Then the core stops serving, so its store is closed and every connection with it, and finishes
+//! it ([`finish`]): the HAL erases what the OS keeps of the household (the DHCP server's leases, the
+//! logs), the core erases its own files (the store and the certificate, [`Files`]), and the HAL
+//! powers the box off. On its next start the box is at first boot, with a new certificate.
+//!
+//! **A power cut never leaves the box half erased.** Before anything is erased, the core writes a
+//! marker next to the store, [`MARKER`], and deletes it only once everything is erased. A core that
+//! starts and finds it finishes the factory reset before it opens the store, and the box powers off
+//! as the owner asked. So a store without its certificate, or a certificate without its private
+//! key (which the core would refuse to start with), never stands at a start.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use wrenway_hal::{Hal, HalError};
+
+use crate::web::certificate;
+
+/// The file next to the store that says a factory reset is under way.
+pub const MARKER: &str = "factory-reset";
+
+/// The core's files a factory reset erases: the store, with the files SQLite keeps beside it, and
+/// the certificate and its private key, which are kept next to it too, and the revert notice
+/// ([`crate::revert_notice`]). Anything else in the directory (a log, say) is left alone.
+#[derive(Debug, Clone)]
+pub struct Files {
+    store: PathBuf,
+}
+
+impl Files {
+    /// The files of a core whose store is `store`.
+    pub fn beside(store: &Path) -> Self {
+        Files { store: store.to_path_buf() }
+    }
+
+    /// The directory they are in: the store's.
+    pub(crate) fn dir(&self) -> &Path {
+        self.store.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    }
+
+    /// The store's own file.
+    pub(crate) fn store(&self) -> &Path {
+        &self.store
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.dir().join(MARKER)
+    }
+
+    /// Whether a factory reset was asked for and isn't finished.
+    pub fn under_way(&self) -> bool {
+        self.marker().exists()
+    }
+
+    /// Writes the marker, on the disk before it returns: from now on the factory reset is finished
+    /// even after a power cut.
+    pub fn begin(&self) -> io::Result<()> {
+        let marker = std::fs::File::create(self.marker())?;
+        marker.sync_all()?;
+        self.sync_dir()
+    }
+
+    /// Erases each of the files that is there, the store first.
+    pub fn erase(&self) -> io::Result<()> {
+        let store = self.store.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let sqlite = ["", "-wal", "-shm", "-journal"].map(|suffix| format!("{store}{suffix}"));
+        // The revert notice is of the old owner's setup too.
+        let others = certificate::FILES.into_iter().chain([crate::revert_notice::FILE]);
+        for name in sqlite.iter().map(String::as_str).chain(others) {
+            match std::fs::remove_file(self.dir().join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io::Error::new(e.kind(), format!("{name}: {e}"))),
+            }
+        }
+        // A restore's snapshot that wasn't put in place yet holds the old owner's setup too.
+        match std::fs::remove_dir_all(self.dir().join(crate::snapshot::DIR)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        self.sync_dir()
+    }
+
+    /// Deletes the marker: the factory reset is over.
+    pub fn end(&self) -> io::Result<()> {
+        match std::fs::remove_file(self.marker()) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => self.sync_dir(),
+        }
+    }
+
+    /// Puts the directory's entries on the disk: a file created or deleted is only there for good
+    /// once its directory is. Windows has no such call for a directory, and needs none.
+    pub(crate) fn sync_dir(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        std::fs::File::open(self.dir())?.sync_all()?;
+        Ok(())
+    }
+}
+
+/// Why a factory reset couldn't be finished.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("the core's files couldn't be erased: {0}")]
+    Files(#[from] io::Error),
+    #[error("the box didn't power off: {0}")]
+    PowerOff(HalError),
+}
+
+/// Finishes the factory reset that `files` say is under way, with the core's store closed: the HAL
+/// erases what the OS keeps of the household, the core erases its files and then the marker, and
+/// the HAL powers the box off. While the HAL can't be reached, it tries again every `retry`.
+///
+/// A HAL that can't erase its part doesn't keep the box from powering off: that is logged, and a box
+/// that powers off is better than one that tries again at each start. A box that doesn't power off
+/// is an error: on the appliance the core's exit then reboots it, into first boot.
+pub async fn finish(files: &Files, hal: &dyn Hal, retry: Duration) -> Result<(), Error> {
+    if let Err(e) = reached(retry, "erase what the OS keeps", || hal.factory_reset()).await {
+        tracing::error!("the HAL couldn't erase what the OS keeps of the household: {e}");
+    }
+    files.erase()?;
+    files.end()?;
+    tracing::info!("factory reset: everything is erased; powering the box off");
+    reached(retry, "power the box off", || hal.power_off()).await.map_err(Error::PowerOff)
+}
+
+/// `call`, made again every `retry` while the HAL can't be reached: on the appliance systemd starts
+/// it on the first connection, and again after it stops. `what` is for the log.
+async fn reached<F: Future<Output = Result<(), HalError>>>(
+    retry: Duration,
+    what: &str,
+    call: impl Fn() -> F,
+) -> Result<(), HalError> {
+    let mut said = false;
+    loop {
+        match call().await {
+            Err(HalError::Unreachable(e)) => {
+                if !said {
+                    tracing::info!("waiting for the HAL to {what}: {e}");
+                    said = true;
+                }
+                tokio::time::sleep(retry).await;
+            }
+            done => return done,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wrenway_hal::mock::{Call, MockHal};
+
+    use super::*;
+
+    /// A store's directory with a store, SQLite's files, the certificate and its key, a revert notice,
+    /// and a log.
+    fn place() -> (tempfile::TempDir, Files) {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm", "certificate.pem", "private-key.pem"];
+        for name in files.into_iter().chain([crate::revert_notice::FILE]) {
+            std::fs::write(dir.path().join(name), "of the old owner").unwrap();
+        }
+        std::fs::write(dir.path().join("core.log"), "a log").unwrap();
+        let files = Files::beside(&dir.path().join("store.sqlite"));
+        (dir, files)
+    }
+
+    fn left(dir: &tempfile::TempDir) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_factory_reset_is_under_way_from_its_beginning_to_its_end() {
+        let (_dir, files) = place();
+
+        let before = files.under_way();
+        files.begin().unwrap();
+        let begun = files.under_way();
+        files.end().unwrap();
+
+        assert_eq!((before, begun, files.under_way()), (false, true, false));
+    }
+
+    #[tokio::test]
+    async fn finishing_has_the_hal_erase_its_part_erases_the_cores_files_and_the_marker_then_powers_the_box_off() {
+        let (dir, files) = place();
+        files.begin().unwrap();
+        let hal = MockHal::new();
+
+        finish(&files, hal.as_ref(), Duration::from_millis(10)).await.unwrap();
+
+        assert_eq!(hal.calls(), vec![Call::FactoryReset, Call::PowerOff]);
+        assert_eq!(left(&dir), vec!["core.log"], "only what isn't the core's own is left");
+    }
+
+    #[tokio::test]
+    async fn a_box_that_doesnt_power_off_is_an_error_but_everything_is_erased_already() {
+        let (dir, files) = place();
+        files.begin().unwrap();
+        let hal = MockHal::new();
+        hal.set_failing(true);
+
+        let finished = finish(&files, hal.as_ref(), Duration::from_millis(10)).await;
+
+        assert!(matches!(finished, Err(Error::PowerOff(_))), "{finished:?}");
+        assert_eq!(hal.calls(), vec![Call::FactoryReset, Call::PowerOff]);
+        assert_eq!(left(&dir), vec!["core.log"]);
+    }
+
+    #[tokio::test]
+    async fn finishing_again_after_a_power_cut_erases_what_is_left_and_powers_off() {
+        let (dir, files) = place();
+        files.begin().unwrap();
+        // The power went before the certificate's key was erased.
+        for name in ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm", "certificate.pem"] {
+            std::fs::remove_file(dir.path().join(name)).unwrap();
+        }
+        let hal = MockHal::new();
+
+        let under_way = files.under_way();
+        finish(&files, hal.as_ref(), Duration::from_millis(10)).await.unwrap();
+
+        assert!(under_way, "the marker says it is under way");
+        assert_eq!(hal.calls(), vec![Call::FactoryReset, Call::PowerOff]);
+        assert_eq!(left(&dir), vec!["core.log"]);
+    }
+}

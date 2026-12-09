@@ -1,0 +1,42 @@
+#!/bin/sh
+# The system log on the second virtual console (wrenway-screen-log.service, whose standard input
+# and output are that console): this boot's journal from its start, and what comes after it as it
+# comes. Only to read: what is typed there is neither shown nor acted on, Ctrl+C included.
+#
+# Under QEMU (its standard VGA, bochs-drm) it also makes a text console show what it should when
+# the screen leaves Plymouth's: the first virtual console, where Plymouth draws and which it never
+# leaves. There, after the first switch from it to a text console (Alt+F2 here, or the debug
+# image's login on Alt+F3), the screen stays black, and the console's text is written unseen.
+# Blanking the screen and unblanking it again draws it. So, there, it looks at the active console
+# twice a second, and does that each time the console leaves the first one. Not elsewhere:
+# blanking turns the display off for a moment, which a monitor may take seconds to come back from.
+# Blanking a console needs it to be the caller's own (or CAP_SYS_ADMIN): this one is, and it acts
+# on whichever console is showing.
+set -uf
+
+stty -echo -icanon -isig 2>/dev/null
+
+journalctl --boot --follow --lines=all &
+journal=$!
+trap 'kill $journal 2>/dev/null; exit 0' TERM INT
+
+if [ ! -d /sys/module/bochs ]; then
+    wait $journal
+    # journalctl stopped: systemd starts the unit again.
+    exit 1
+fi
+
+shown=tty1
+while kill -0 $journal 2>/dev/null; do
+    read -r active < /sys/class/tty/tty0/active
+    if [ "$active" != "$shown" ]; then
+        if [ "$shown" = tty1 ]; then
+            setterm --term linux --blank force
+            setterm --term linux --blank poke
+        fi
+        shown=$active
+    fi
+    sleep 0.5 &
+    wait $!
+done
+exit 1
