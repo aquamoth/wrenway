@@ -366,3 +366,114 @@ pub(super) async fn a_switch_online_and_heard_nowhere_is_logged_as_linked_to_not
     let ((), log) = logged(engine.disconnected()).await;
     assert!(!log.contains("linked to nothing"), "the HAL going away is no fault of the wiring (#204):\n{log}");
 }
+
+/// Reads the hall switch, `02:00:00:00:00:15` at `192.0.2.21`, and counts each reading of its wiring:
+/// it answers once `up` is set, as a switch does once its SNMP agent has started.
+struct RestartingSwitch {
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+    up: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl crate::snmp::Reader for RestartingSwitch {
+    async fn read(&self, address: std::net::Ipv4Addr, _community: &str) -> Option<crate::snmp::Reading> {
+        let (at, reading) = super::heard::answering(21, 2, false, "hall-switch");
+        (address == at).then_some(reading)
+    }
+
+    async fn read_wiring(&self, _address: std::net::Ipv4Addr, community: &str) -> Option<crate::readings::ItemReading> {
+        // The router's own community, tried first for one trusted, never answers here.
+        if community != wrenway_snmp::PUBLIC {
+            return None;
+        }
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.up.load(std::sync::atomic::Ordering::Relaxed).then(crate::readings::ItemReading::default)
+    }
+}
+
+/// An engine that found the hall switch, which answers, and read it: the engine and the switch.
+async fn the_hall_switch_read() -> (Arc<Engine>, RestartingSwitch) {
+    use crate::engine::readings::SETTLE;
+    let switch = RestartingSwitch { reads: Arc::default(), up: Arc::new(std::sync::atomic::AtomicBool::new(true)) };
+    let reader = RestartingSwitch { reads: switch.reads.clone(), up: switch.up.clone() };
+    let engine = Engine::with_snmp(SqliteStore::open_in_memory().unwrap(), SnmpReader { reader: Arc::new(reader) });
+    engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+    super::heard::hear(&engine, 21).await;
+    tokio::spawn(engine.clone().keep_reading(std::time::Duration::from_secs(3600)));
+    tokio::time::sleep(SETTLE * 3).await;
+    (engine, switch)
+}
+
+/// The lease of `192.0.2.21` the hall switch was granted just now: as it asked again for it, or
+/// renewed it.
+fn the_hall_switch_granted(asked_again: bool) -> Observation {
+    Observation::lease(Lease {
+        hardware_address: "02:00:00:00:00:15".into(),
+        ip_address: "192.0.2.21".into(),
+        hostname: None,
+        granted: Some(wrenway_hal::Time("2030-01-07T12:00:00Z".parse().unwrap())),
+        asked_again,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+pub(super) async fn a_switch_that_asks_again_for_its_address_is_read_at_once_and_again_until_it_answers() {
+    use std::{sync::atomic::Ordering, time::Duration};
+    let (engine, switch) = the_hall_switch_read().await;
+    let reads = || switch.reads.load(Ordering::Relaxed);
+    let before = reads();
+
+    // It restarts: it asks again for its address before its SNMP agent answers.
+    switch.up.store(false, Ordering::Relaxed);
+    engine.observed(the_hall_switch_granted(true)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(reads(), before + 1, "at once");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(reads(), before + 2, "2 seconds on");
+    // Asked again meanwhile: the reads under way go on, none more.
+    engine.observed(the_hall_switch_granted(true)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(reads(), before + 3, "4 seconds on");
+    switch.up.store(true, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(reads(), before + 4, "8 seconds on, when it answers");
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert_eq!(reads(), before + 4, "and no more");
+
+    // A renewal of the address it holds says nothing of a restart.
+    engine.observed(the_hall_switch_granted(false)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(reads(), before + 4, "no reading for a renewal");
+}
+
+#[tokio::test(start_paused = true)]
+pub(super) async fn a_switch_that_comes_back_online_or_is_heard_anew_by_its_lldp_is_read_at_once() {
+    use std::{sync::atomic::Ordering, time::Duration};
+    let (engine, switch) = the_hall_switch_read().await;
+    let reads = || switch.reads.load(Ordering::Relaxed);
+    let before = reads();
+
+    engine.observed(Observation::presence(wrenway_hal::Presence::offline("02:00:00:00:00:15"))).await.unwrap();
+    engine.observed(super::heard::online_at("02:00:00:00:00:15", "192.0.2.21")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(reads(), before + 1, "back online");
+
+    let neighbour = wrenway_hal::LldpNeighbour {
+        port: 4,
+        hardware_address: "02:00:00:00:00:15".into(),
+        chassis_id: "02:00:00:00:00:15".into(),
+        port_id: "10".into(),
+        system_name: None,
+        system_description: None,
+        management_address: None,
+        capabilities: None,
+        med_endpoint: false,
+    };
+    let heard = |neighbours| Observation::lldp(wrenway_hal::LldpNeighbours { neighbours });
+    engine.observed(heard(vec![neighbour.clone()])).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(reads(), before + 2, "heard anew by its LLDP");
+    engine.observed(heard(vec![neighbour])).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(reads(), before + 2, "its LLDP heard again is no news");
+}

@@ -96,6 +96,9 @@ pub enum InstallPhase {
 pub enum AdoptionStep {
     /// The router's port toward it carries the Infrastructure VLAN, and so does every switch between.
     WayUp,
+    /// Nothing changed: it is as its driver knows it, its web UI as on a firmware adoption was tested
+    /// on (#210).
+    Inspect,
     /// Its VLANs: every group VLAN and the Infrastructure VLAN, over SNMP.
     Vlans,
     /// Its ports by role, over SNMP: trunks, the LAN untagged, disabled.
@@ -114,8 +117,9 @@ pub enum AdoptionStep {
 
 impl AdoptionStep {
     /// Every step, in order.
-    pub const ALL: [AdoptionStep; 8] = [
+    pub const ALL: [AdoptionStep; 9] = [
         AdoptionStep::WayUp,
+        AdoptionStep::Inspect,
         AdoptionStep::Vlans,
         AdoptionStep::Ports,
         AdoptionStep::Password,
@@ -124,6 +128,11 @@ impl AdoptionStep {
         AdoptionStep::Reached,
         AdoptionStep::Save,
     ];
+
+    /// Whether it changes anything on the switch: a failure before its first change needs no undo.
+    pub fn changes_the_switch(self) -> bool {
+        !matches!(self, AdoptionStep::WayUp | AdoptionStep::Inspect)
+    }
 
     /// Its number, from 1.
     pub fn number(self) -> u32 {
@@ -134,6 +143,7 @@ impl AdoptionStep {
     pub fn doing(self) -> &'static str {
         match self {
             AdoptionStep::WayUp => "Checking its way up",
+            AdoptionStep::Inspect => "Checking its web UI",
             AdoptionStep::Vlans => "Making its VLANs",
             AdoptionStep::Ports => "Setting its ports",
             AdoptionStep::Password => "Setting its admin password",

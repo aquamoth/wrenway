@@ -18,7 +18,68 @@ pub const READ_EVERY: Duration = Duration::from_secs(120);
 /// join at once, is one reading, and a switch has learned the newcomer by then.
 pub const SETTLE: Duration = Duration::from_secs(1);
 
+/// When a switch or an access point heard restarting is read (#211), each wait after the read
+/// before: at once, then again and again until it answers, for two minutes at most. Its DHCP request
+/// may come before its SNMP agent answers; a GS1900 answers within a minute of its request.
+pub const RESTART_READS: [Duration; 7] = [
+    Duration::ZERO,
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+
 impl Engine {
+    /// Reads the switch or access point heard by `address` at once, and again until it answers
+    /// ([`RESTART_READS`]), when it was heard as it is after a restart or a factory reset (#211):
+    /// asking again for its address, coming online, or heard anew by its LLDP. What it tells then,
+    /// for adoption above all, shows without waiting for the next reading of them all. One read so
+    /// already isn't read twice at once; an address no switch or access point found has is nothing to
+    /// read, and a core that reads nothing over SNMP reads nothing.
+    pub(super) fn read_if_restarted(&self, address: &str) {
+        if self.snmp.is_none() {
+            return;
+        }
+        let id = match self.found_item(address) {
+            Ok(Some(id)) => id,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!("whether {address} is a switch or an access point couldn't be told: {e}");
+                return;
+            }
+        };
+        if !self.restarting.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone()) {
+            return;
+        }
+        let Some(engine) = self.me.upgrade() else { return };
+        tracing::info!("item {id} may have restarted: it is read until it answers");
+        tokio::spawn(async move {
+            for wait in RESTART_READS {
+                tokio::time::sleep(wait).await;
+                if engine.read_item(&id).await.is_ok() && engine.answered_last(&id).is_some() {
+                    break;
+                }
+            }
+            engine.restarting.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+        });
+    }
+
+    /// The switch or access point found that is heard by `address`, if one is and it isn't
+    /// forgotten.
+    fn found_item(&self, address: &str) -> Result<Option<InfrastructureId>, Error> {
+        let store = self.store();
+        let state = store.state()?;
+        Ok(store
+            .seen_infrastructure()?
+            .into_iter()
+            .find(|seen| {
+                seen.hardware_address.eq_ignore_ascii_case(address) && !derive::forgot_infrastructure(&state, seen)
+            })
+            .map(|seen| seen.id))
+    }
+
     /// Reads every switch and access point now ([`Engine::read_infrastructure`]), and again every
     /// `every`, or at once when they may have changed (one was found, trusted, moved, or found again
     /// at another address), or [`SETTLE`] after someone turned up or moved behind one, for as long as

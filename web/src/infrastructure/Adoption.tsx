@@ -29,6 +29,7 @@ type Step = Schemas['AdoptionStep']
 /** Each step, in order, as the sheet names it. */
 export const STEPS: [Step, string][] = [
   ['way_up', 'Check its way up to the router'],
+  ['inspect', 'Check its web UI'],
   ['vlans', 'Make its VLANs'],
   ['ports', 'Set its ports'],
   ['password', 'Set a new admin password'],

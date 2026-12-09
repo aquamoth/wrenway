@@ -59,7 +59,7 @@ async fn a_factory_gs1900_is_offered_adopted_by_a_job_and_then_passes_its_check(
         until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
             .await;
     assert_eq!(job["status"]["state"], "done", "{job}");
-    assert_eq!(job["status"]["progress"], json!({ "done": 8, "total": 8 }));
+    assert_eq!(job["status"]["progress"], json!({ "done": 9, "total": 9 }));
 
     let saved = switch.saved();
     assert_eq!((saved.management_vlan, saved.dhcp), (INFRASTRUCTURE_VLAN, true));
@@ -87,6 +87,26 @@ async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
     let (status, refused) = core.get(&format!("{path}/admin-password")).await;
     assert_eq!((status, refused["code"].as_str()), (404, Some("not_adopted")), "no password kept for it: {refused}");
     assert!(switch.log().is_empty(), "nothing tried on it: {:?}", switch.log());
+}
+
+#[tokio::test]
+async fn a_switch_reset_to_its_factory_settings_is_offered_as_soon_as_it_asks_again_for_its_address() {
+    let (core, switch, id) = a_gs1900(true).await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
+
+    // The owner resets it; it starts again and asks for its address, long before the next reading of
+    // them all (`READ_EVERY`, two minutes): it is read at once (#211).
+    switch.agent().communities([("public", wrenway_snmp::Access::ReadWrite)]);
+    core.mock.report(wrenway_hal::Observation::lease(wrenway_hal::Lease {
+        hardware_address: GS1900.into(),
+        ip_address: "127.0.5.41".into(),
+        hostname: None,
+        granted: Some(wrenway_hal::Time("2030-01-07T12:00:00Z".parse().unwrap())),
+        asked_again: true,
+    }));
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] != "needs_factory_reset").await;
+    assert_eq!(item["status"]["adoption"]["state"], "offered", "{item}");
 }
 
 #[tokio::test]

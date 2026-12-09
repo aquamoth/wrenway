@@ -2,6 +2,13 @@
 //! it at `/cgi-bin/dispatcher.cgi`, its pages by number (`cmd`), over HTTP and HTTPS, the latter with
 //! a self-signed certificate made at its first start ("CN = My Name").
 //!
+//! **Its pages are the real ones** of firmware V2.90(AAZI.3), as captured from a GS1900-10HP
+//! (`crates/core/src/adoption/gs1900/pages/`), each with its own token and what it holds now in
+//! place: the forced password change, its answer, the communities, the IP page and the restart's
+//! answer. The communities' add page (`cmd=2573`) and the restart form (`cmd=5888`) aren't captured
+//! yet: those two are the fake's own. Each form's answer takes the fields its form has, as the
+//! driver fills them (#210).
+//!
 //! - **Login**, two POSTs: `username`, the password obfuscated ([`super::deobfuscate`]) and
 //!   `login=true;`, answered with an `authId`; then `authId` with `login_chk=true`, answered `OK` once
 //!   the password was right, with the session's cookie (`HTTP_XSSID` or `HTTPS_XSSID`), which every
@@ -11,17 +18,16 @@
 //!   the login) sets a new one and ends the session.
 //! - Every page carries an `XSSID` token, which its form must send back.
 //! - The SNMP communities (`cmd=2572`, a row each, its name in its first cell, its index in its
-//!   delete link), added by `cmd=2575` (`comm_name`, `comm_access` 0 read-only, 1 read-write),
-//!   deleted by a GET of `cmd=2576&_del=N`.
-//! - IP and management VLAN (`cmd=516`), set by `cmd=517` (`mode` 1 DHCP, `management_vlan`): a
-//!   change of VLAN moves it at once, so the request gets no answer.
+//!   delete link), its Add form posting `cmd=2573`, the add page, whose form posts `cmd=2575`
+//!   (`comm_name`, `comm_access` 0 read-only, 1 read-write); deleted by a GET of
+//!   `cmd=2576&_del=N`.
+//! - IP and management VLAN (`cmd=516`), set by `cmd=517` with every field of its form (`mode` 1
+//!   DHCP, `management_vlan`, `sysSubmit`): a change of VLAN moves it at once, so the request gets no
+//!   answer.
 //! - A GET of `cmd=6` saves; `cmd=5889`, posted by `cmd=5888`'s form with `sysSubmit=Reboot` or a
 //!   GET alone, restarts it; `cmd=4` signs out.
 //!
 //! Its answers break HTTP/1.1 as the real one's do: its header lines end in a bare line feed.
-//!
-//! The field names past those the research names are the fake's own, as the driver's are, and wait
-//! for a bench run to prove them.
 
 use std::{net::IpAddr, sync::Arc};
 
@@ -131,7 +137,8 @@ impl Gs1900 {
             if request.method == "POST" && cmd == 31 && token_ok() {
                 let plain = |name: &str| form(name).as_deref().and_then(super::deobfuscate);
                 let (old, new) = (plain("usrOldPass"), plain("usrPass"));
-                if old.as_deref() == Some(super::FACTORY_PASSWORD)
+                if form("usrName").as_deref() == Some("admin")
+                    && old.as_deref() == Some(super::FACTORY_PASSWORD)
                     && new.is_some()
                     && new == plain("usrPass2")
                     && new == plain("usrPassEncode")
@@ -142,10 +149,12 @@ impl Gs1900 {
                     }
                     self.note("web: admin password");
                     end();
-                    return Some(Page::Body(page("Password changed", "", "Log in again.")));
+                    return Some(Page::Body(real::PASSWORD_CHANGED.into()));
                 }
             }
-            return Some(Page::Body(self.with_token(&session, 30, "Change password", "")));
+            let changed = real::CHANGE_PASSWORD.replace("(321-len)", "(400-len)");
+            let page = if self.fails(Fault::OtherEncoding) { &changed } else { real::CHANGE_PASSWORD };
+            return Some(Page::Body(real::page(page, &self.token(&session))));
         }
         self.signed_in(request, cmd, &session, token_ok).map(Page::Body)
     }
@@ -156,31 +165,21 @@ impl Gs1900 {
         let form = |name: &str| request.field(name);
         match (request.method.as_str(), cmd) {
             ("GET", 2572) => {
-                let rows: String = self
-                    .agent
-                    .answers()
-                    .iter()
-                    .enumerate()
-                    .map(|(n, (name, access))| {
-                        let access = if *access == Access::ReadOnly { "Read-Only" } else { "Read-Write" };
-                        // As firmware V2.90 writes a row: the name on a line of its own, the index in
-                        // the links.
-                        format!(
-                            "<tr>\n<td class=\"font-4\" ><div align=center>\n{name}\n</div></td>\n\
-                             <td class=\"font-4\" ><div align=center>\n{access}\n</div></td>\n\
-                             <td class=\"font-4\" ><div align=center>\n\
-                             &nbsp;<a href=\"/cgi-bin/dispatcher.cgi?cmd=2573&_edit={n}\" title=\"Edit\"></a>\n\
-                             &nbsp;<a href=\"javascript:deleteConfirm('/cgi-bin/dispatcher.cgi?cmd=2576&_del={n}', 'Are you sure you want to do that? ');\" title=\"Delete\"></a>\n\
-                             </div></td>\n</tr>\n"
-                        )
-                    })
-                    .collect();
-                Some(self.with_token(session, 2572, "SNMP Community", &format!("<table>{rows}</table>")))
+                let communities = self.agent.answers();
+                let page = real::communities(&communities, &self.token(session));
+                Some(page)
+            }
+            // Its Add form's post: the add page.
+            ("POST", 2573) if token_ok() && form("sysSubmit").is_some() => {
+                Some(real::page(real::ADD_COMMUNITY, &self.token(session)))
             }
             ("POST", 2575) if token_ok() => {
                 let name = form("comm_name").unwrap_or_default();
-                let access =
-                    if form("comm_access").as_deref() == Some("1") { Access::ReadWrite } else { Access::ReadOnly };
+                let access = match form("comm_access").as_deref() {
+                    Some("0") => Access::ReadOnly,
+                    Some("1") => Access::ReadWrite,
+                    _ => return Some(page("Error", "", "Invalid access right.")),
+                };
                 if !name.is_empty() && !self.fails(Fault::Community) {
                     let mut communities = self.agent.answers();
                     communities.retain(|(c, _)| *c != name);
@@ -188,7 +187,7 @@ impl Gs1900 {
                     self.agent.communities(communities.iter().map(|(c, a)| (c.as_str(), *a)));
                 }
                 self.note("web: add community");
-                Some(self.with_token(session, 2572, "SNMP Community", ""))
+                Some(real::communities(&self.agent.answers(), &self.token(session)))
             }
             ("GET", 2576) if token_ok() => {
                 let at: usize = form("_del").and_then(|n| n.parse().ok()).unwrap_or(usize::MAX);
@@ -199,18 +198,24 @@ impl Gs1900 {
                     let what = if gone.0 == PUBLIC { "public" } else { "a community" };
                     self.note(format!("web: delete {what}"));
                 }
-                Some(self.with_token(session, 2572, "SNMP Community", ""))
+                Some(real::communities(&self.agent.answers(), &self.token(session)))
             }
             ("GET", 516) => {
                 let running = self.inner().running.clone();
-                let fields = format!(
-                    "<input name=\"mode\" value=\"{}\"><input name=\"ip\" value=\"192.168.1.1\"><input name=\"netmask\" value=\"255.255.255.0\"><input name=\"gateway\" value=\"0.0.0.0\"><input name=\"dns1\" value=\"0.0.0.0\"><input name=\"dns2\" value=\"0.0.0.0\"><input name=\"management_vlan\" value=\"{}\">",
-                    u8::from(running.dhcp),
-                    running.management_vlan
-                );
-                Some(self.with_token(session, 516, "IP Setup", &fields))
+                let page = real::ip(running.dhcp, running.management_vlan, &self.token(session));
+                match self.fails(Fault::OtherIpPage) {
+                    true => Some(page.replace("management_vlan", "mgmt_vlan")),
+                    false => Some(page),
+                }
             }
-            ("POST", 517) if token_ok() => {
+            // Every field of its form, as a browser sends it.
+            ("POST", 517)
+                if token_ok()
+                    && ["mode", "ip", "netmask", "gateway", "dns1", "dns2", "management_vlan"]
+                        .iter()
+                        .all(|name| form(name).is_some())
+                    && form("sysSubmit").as_deref() == Some("Apply") =>
+            {
                 let vlan: u16 = form("management_vlan").and_then(|v| v.parse().ok()).unwrap_or(1);
                 let moved = {
                     let mut inner = self.inner();
@@ -225,7 +230,8 @@ impl Gs1900 {
                     moved
                 };
                 if !moved {
-                    return Some(self.with_token(session, 516, "IP Setup", ""));
+                    let running = self.inner().running.clone();
+                    return Some(real::ip(running.dhcp, running.management_vlan, &self.token(session)));
                 }
                 if !self.fails(Fault::Management) {
                     self.tell_management(vlan);
@@ -240,33 +246,105 @@ impl Gs1900 {
                 self.save("web");
                 Some(page("Save", "", "Saved."))
             }
-            ("GET", 5888) => Some(self.with_token(session, 5888, "Reboot System", "")),
+            ("GET", 5888) => Some(real::page(real::RESTART, &self.token(session))),
             // Its form's post, or a GET of it alone, as the real one takes.
             (_, 5889) => {
                 self.note("web: restart");
                 let me = self.clone();
                 tokio::spawn(async move { me.power_cycle() });
-                Some(page("Reboot", "", "Rebooting now..."))
+                Some(real::RESTARTING.into())
             }
-            _ => Some(self.with_token(session, cmd, "Page", "")),
+            _ => {
+                let token = self.token(session);
+                Some(page("Page", &format!("<input type=\"hidden\" name=\"XSSID\" value=\"{token}\">"), ""))
+            }
         }
     }
 
-    /// Page `cmd` with a fresh token, which its form must send back.
-    fn with_token(&self, session: &str, cmd: u32, title: &str, content: &str) -> String {
-        let token = {
-            let mut inner = self.inner();
-            inner.tokens += 1;
-            let token = format!("{:016x}", inner.tokens.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            if let Some(signed_in) = inner.sessions.iter_mut().find(|(s, _)| s == session) {
-                signed_in.1 = token.clone();
-            }
-            token
+    /// A fresh token for `session`'s next page, which its form must send back.
+    fn token(&self, session: &str) -> String {
+        let mut inner = self.inner();
+        inner.tokens += 1;
+        let token =
+            format!("{:032X}", u128::from(inner.tokens).wrapping_mul(0x9e37_79b9_7f4a_7c15_0123_4567_89ab_cdef));
+        if let Some(signed_in) = inner.sessions.iter_mut().find(|(s, _)| s == session) {
+            signed_in.1 = token.clone();
+        }
+        token
+    }
+}
+
+/// Its real pages (`crates/core/src/adoption/gs1900/pages/`), and the two the fake makes up until
+/// they are captured.
+mod real {
+    use wrenway_snmp::Access;
+
+    macro_rules! captured {
+        ($file:literal) => {
+            include_str!(concat!("../../../core/src/adoption/gs1900/pages/v2.90-aazi.3/", $file))
         };
-        let hidden = format!(
-            "<input type=\"hidden\" name=\"cmd\" value=\"{cmd}\"><input type=\"hidden\" name=\"XSSID\" value=\"{token}\">"
-        );
-        page(title, &hidden, content)
+    }
+
+    /// The token every captured page has in place of its own.
+    const TOKEN: &str = "0123456789ABCDEF0123456789ABCDEF";
+
+    pub const CHANGE_PASSWORD: &str = captured!("30-change-password.html");
+    pub const PASSWORD_CHANGED: &str = captured!("31-password-changed.html");
+    const COMMUNITIES: &str = captured!("2572-communities.html");
+    const IP: &str = captured!("516-ip.html");
+    pub const RESTARTING: &str = captured!("5889-rebooting.html");
+
+    /// The fake's own add page (`cmd=2573`), not captured yet: a name, an access right, Apply.
+    pub const ADD_COMMUNITY: &str = "<html><body>\n<form method=\"post\" action=\"/cgi-bin/dispatcher.cgi\" >\n\
+        <input type=\"hidden\" name=\"XSSID\" value=\"0123456789ABCDEF0123456789ABCDEF\">\n\
+        <input type=\"text\" name=\"comm_name\" value=\"\" maxlength=\"32\">\n\
+        <select name=\"comm_access\"><option value=\"0\" selected>Read-Only</option><option value=\"1\">Read-Write</option></select>\n\
+        <input type=\"hidden\" name=\"cmd\" value=\"2575\">\n\
+        <input name=\"sysSubmit\" value=\"Apply\" class=\"font-btn\" type=\"submit\">\n\
+        <input name=\"Cancel\" value=\"Cancel\" class=\"font-btn\" type=\"button\" onclick=\"history.back();\">\n\
+        </form>\n</body></html>\n";
+
+    /// The fake's own restart form (`cmd=5888`), not captured yet.
+    pub const RESTART: &str = "<html><body>\n<form method=\"post\" action=\"/cgi-bin/dispatcher.cgi\" >\n\
+        <input type=\"hidden\" name=\"XSSID\" value=\"0123456789ABCDEF0123456789ABCDEF\">\n\
+        <input type=\"hidden\" name=\"cmd\" value=\"5889\">\n\
+        <input name=\"sysSubmit\" value=\"Reboot\" class=\"font-btn\" type=\"submit\">\n\
+        </form>\n</body></html>\n";
+
+    /// `page` with `token` in place of the captured one.
+    pub fn page(page: &str, token: &str) -> String {
+        page.replace(TOKEN, token)
+    }
+
+    /// The communities page with a row for each of `communities`, as the real one writes them.
+    pub fn communities(communities: &[(String, Access)], token: &str) -> String {
+        let start = COMMUNITIES.find("<tr>\n<td background=\"/image/bg_5.gif\"").expect("its row");
+        let end = start + COMMUNITIES[start..].find("<tr><td background=\"/image/hline.gif\"").expect("its end");
+        let row = &COMMUNITIES[start..end];
+        let rows: String = communities
+            .iter()
+            .enumerate()
+            .map(|(n, (name, access))| {
+                let access = if *access == Access::ReadOnly { "Read-Only" } else { "Read-Write" };
+                row.replace("\npublic\n", &format!("\n{name}\n"))
+                    .replace("\nRead-Write\n", &format!("\n{access}\n"))
+                    .replace("_edit=0", &format!("_edit={n}"))
+                    .replace("_del=0", &format!("_del={n}"))
+            })
+            .collect();
+        page(&format!("{}{rows}{}", &COMMUNITIES[..start], &COMMUNITIES[end..]), token)
+    }
+
+    /// The IP page, by DHCP or not, its management on `vlan`.
+    pub fn ip(dhcp: bool, vlan: u16, token: &str) -> String {
+        let (on, off) = (" value=\"1\" checked onclick", " value=\"1\" onclick");
+        assert!(IP.contains(on), "the captured page is by DHCP");
+        let mode = match dhcp {
+            true => IP.to_string(),
+            false => IP.replace(on, off).replace(" value=\"0\" onclick", " value=\"0\" checked onclick"),
+        };
+        let held = "name=\"management_vlan\" id=\"management_vlan\" value=\"1\"";
+        page(&mode.replace(held, &format!("name=\"management_vlan\" id=\"management_vlan\" value=\"{vlan}\"")), token)
     }
 }
 

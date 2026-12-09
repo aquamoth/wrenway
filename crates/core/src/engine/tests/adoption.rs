@@ -122,6 +122,10 @@ struct FakeSession(Arc<Bench>);
 
 #[async_trait::async_trait]
 impl Session for FakeSession {
+    async fn inspect(&mut self) -> Result<(), Failure> {
+        self.0.call(Some(AdoptionStep::Inspect), "inspect".into())
+    }
+
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {
         let named: Vec<String> = vlans.iter().map(|(v, name)| format!("{v} {name}")).collect();
         self.0.call(Some(AdoptionStep::Vlans), format!("vlans {}", named.join(", ")))
@@ -245,7 +249,7 @@ pub(super) async fn an_adoption_runs_every_step_in_order_saves_last_and_keeps_th
     .await;
 
     assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
-    assert_eq!((job.status.progress.done, job.status.progress.total), (8, 8));
+    assert_eq!((job.status.progress.done, job.status.progress.total), (9, 9));
     let calls: Vec<String> = bench.calls().into_iter().filter(|c| !c.starts_with("survey")).collect();
     let vlans = engine.infrastructure_item(&id).unwrap().status.hand_setup.unwrap().vlans;
     let named: Vec<String> = vlans
@@ -255,6 +259,7 @@ pub(super) async fn an_adoption_runs_every_step_in_order_saves_last_and_keeps_th
     assert_eq!(
         calls,
         [
+            "inspect".to_string(),
             format!("vlans {}", named.join(", ")),
             format!(
                 "ports 1 Untagged, 2 Untagged, 3 Untagged, 4 Untagged, 5 Untagged, 6 Untagged, 7 Untagged, 8 Trunk on {vlans:?}"
@@ -306,6 +311,23 @@ pub(super) async fn an_adoption_that_fails_at_any_step_stops_there_saves_nothing
         let adoption = adoption_of(&engine, &id).unwrap();
         assert_eq!((adoption.state, adoption.why), (AdoptionState::Failed, Some(error)));
     }
+}
+
+#[tokio::test]
+pub(super) async fn a_switch_that_isnt_as_its_driver_knows_it_is_left_as_it_was() {
+    let (engine, bench, id) = a_factory_gs1900(true).await;
+    *bench.fails_at.lock().unwrap() = Some(AdoptionStep::Inspect);
+    bench.calls.lock().unwrap().clear();
+
+    let job = engine.adopt(&id, None).await.unwrap();
+    let job = ended(&engine, &job.id).await;
+
+    assert_eq!((job.status.state, job.status.step), (JobState::Failed, Some(AdoptionStep::Inspect)));
+    assert_eq!(job.status.progress.done, 1, "its way up alone");
+    let error = job.status.error.unwrap();
+    assert_eq!(error, "Checking its web UI failed: the switch said no. Nothing was changed on it.");
+    let calls: Vec<String> = bench.calls().into_iter().filter(|c| !c.starts_with("survey")).collect();
+    assert_eq!(calls, ["inspect"], "nothing changed, and no restart");
 }
 
 #[tokio::test]

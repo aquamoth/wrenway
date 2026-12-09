@@ -152,6 +152,7 @@ impl Engine {
             tracing::info!("adopting switch {id}: {}", lowered(step.doing()));
             let done = match step {
                 AdoptionStep::WayUp => self.way_up(&id),
+                AdoptionStep::Inspect => session.inspect().await,
                 AdoptionStep::Vlans => {
                     let named: Vec<(u16, String)> = target
                         .vlans
@@ -201,8 +202,8 @@ impl Engine {
             Some((step, why)) => {
                 tracing::warn!("adopting switch {id} failed at \"{}\": {why}", lowered(step.doing()));
                 // Nothing to undo before its first change.
-                let undone = step == AdoptionStep::WayUp || session.undo(at).await;
-                let back = if step == AdoptionStep::WayUp {
+                let undone = !step.changes_the_switch() || session.undo(at).await;
+                let back = if !step.changes_the_switch() {
                     "Nothing was changed on it."
                 } else if undone {
                     "Nothing was saved on it: it was restarted, back at its factory settings."
