@@ -145,6 +145,9 @@ pub enum Changed {
     /// switch or an access point, which is no device).
     Devices(Vec<Device>),
     Group(Group),
+    /// Every access group, as they are now, in the order they are offered: after one was created or
+    /// deleted, so that clients list it in its place, or drop it.
+    Groups(Vec<Group>),
     Wan(Wan),
     /// A new revision: every change people make from Activate on is one (see [`Engine::make`]).
     Revision(Revision),

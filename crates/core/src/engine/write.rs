@@ -271,17 +271,18 @@ pub(super) async fn stamp_revision(conn: &HalConnection, by: Option<Author>, wha
 
 /// What clients must hear when the state, or the time it is worked out at, changed from `before`
 /// to `after`: every access group and schedule that isn't as it was. When a schedule is gone, they
-/// hear every schedule as it is now instead, so that they drop it.
+/// hear every schedule as it is now instead, so that they drop it; and when an access group came or
+/// went, every group, so that they list it in its place, or drop it.
 pub(super) fn differences(
     before: (&state::State, Option<&Zoned>),
     after: (&state::State, Option<&Zoned>),
 ) -> Vec<Changed> {
-    let groups_before = derive::groups(before.0, before.1);
-    let mut changed: Vec<Changed> = derive::groups(after.0, after.1)
-        .into_iter()
-        .filter(|group| !groups_before.contains(group))
-        .map(Changed::Group)
-        .collect();
+    let (groups_before, groups) = (derive::groups(before.0, before.1), derive::groups(after.0, after.1));
+    let ids = |groups: &[Group]| groups.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+    let mut changed: Vec<Changed> = match ids(&groups_before) == ids(&groups) {
+        true => groups.into_iter().filter(|group| !groups_before.contains(group)).map(Changed::Group).collect(),
+        false => vec![Changed::Groups(groups)],
+    };
     let (schedules_before, schedules) = (derive::schedules(before.0, before.1), derive::schedules(after.0, after.1));
     if schedules_before.iter().any(|old| !schedules.iter().any(|s| s.id == old.id)) {
         changed.push(Changed::Schedules(schedules));

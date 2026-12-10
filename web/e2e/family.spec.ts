@@ -1,6 +1,7 @@
 // The Family tab at phone width: the access groups, live from the appliance, each opening its own
 // bottom sheet with its devices. Home is renamed in place; Visitors, Untrusted and the Black hole keep
-// their names, and no built-in group can be deleted.
+// their names, and no built-in group can be deleted. A group of the owner's own is created with New
+// group, renamed in its sheet, and deleted there, its devices moving to the group the owner picks.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -165,3 +166,50 @@ async function spec(testbed: Testbed): Promise<{ subnet?: string; vlan?: number 
   const { body } = await testbed.request('GET', '/api/v1/groups/home')
   return (body as { spec: { subnet?: string; vlan?: number } }).spec
 }
+
+test('the owner creates a group with New group, renames it in its sheet, and deleting it asks where its devices go', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const tablet = await testbed.device('02:00:00:00:00:01', 'tablet', 'home')
+  const page = await onFamily(testbed)
+
+  await page.getByRole('button', { name: '+ New group' }).click()
+  const create = page.getByRole('dialog', { name: 'New group' })
+  await expect(create.getByRole('button', { name: 'Create · needs a name' })).toBeDisabled()
+  await create.getByRole('textbox', { name: 'Name' }).fill('Home')
+  await create.getByRole('button', { name: 'Create' }).click()
+  await expect(create.getByRole('button', { name: 'Create · There is an access group called "Home" already.' })).toBeVisible()
+  await create.getByRole('textbox', { name: 'Name' }).fill('Kids')
+  await create.getByRole('button', { name: 'Create' }).click()
+  await expect(create).toBeHidden()
+
+  // Listed after Home, with no devices yet.
+  const cards = page.getByRole('main').getByRole('button', { name: /devices?$/ })
+  await expect(cards).toHaveCount(4)
+  await expect(cards.nth(1)).toContainText('Kids')
+  await expect(cards.nth(1)).toContainText('0 devices')
+  const { body: groups } = await testbed.get('/api/v1/groups')
+  const kids = (groups as { items: { id: string; spec: { name: string } }[] }).items.find((g) => g.spec.name === 'Kids')!
+  expect(kids.id).toBe('1')
+  await testbed.request('PATCH', `/api/v1/devices/${tablet}`, { spec: { group: kids.id } })
+  await expect(card(page, /Kids/)).toContainText('1 device')
+
+  await card(page, /Kids/).click()
+  const sheet = page.getByRole('dialog', { name: 'Kids' })
+  await sheet.getByRole('textbox', { name: 'Name' }).fill('Children')
+  await sheet.getByRole('textbox', { name: 'Name' }).press('Enter')
+  await expect(card(page, /Children/)).toBeAttached()
+
+  await page.getByRole('dialog', { name: 'Children' }).getByRole('button', { name: 'Delete group' }).click()
+  const ask = page.getByRole('alertdialog', { name: 'Delete Children?' })
+  await expect(ask.getByRole('radio', { name: /Untrusted/ })).toHaveAttribute('aria-checked', 'true')
+  await expect(ask.getByRole('radio', { name: /Children/ })).toHaveCount(0)
+  await ask.getByRole('radio', { name: /Visitors/ }).click()
+  await ask.getByRole('button', { name: 'Delete', exact: true }).click()
+
+  await expect(ask).toBeHidden()
+  await expect(page.getByRole('dialog', { name: 'Children' })).toBeHidden()
+  await expect(card(page, /Children/)).toHaveCount(0)
+  await expect(card(page, /Visitors/)).toContainText('1 device')
+  expect((await testbed.get(`/api/v1/devices/${tablet}`)).body).toMatchObject({ spec: { group: 'visitors' } })
+})

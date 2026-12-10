@@ -47,7 +47,9 @@ fn changesets_and_every_operation_they_carry_are_in_the_openapi_document() {
         [
             "update_device",
             "forget_device",
+            "create_group",
             "update_group",
+            "delete_group",
             "update_wan",
             "create_schedule",
             "update_schedule",

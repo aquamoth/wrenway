@@ -324,12 +324,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the access groups, in the order they are offered: the built-in ones are Home, Visitors,
-         *     Untrusted and the Black hole.
+         * List the access groups, in the order they are offered: Home, the groups the owner created in the
+         *     order they were made, Visitors, Untrusted and the Black hole.
          */
         get: operations["list_groups"];
         put?: never;
-        post?: never;
+        /**
+         * Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in
+         *     the order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked
+         *     as for any group, unless the request gives them. Its devices reach each other and the internet,
+         *     with no throttle, and the appliance's management only once its management access is turned on.
+         *     It applies at once, and every live subscriber hears it.
+         */
+        post: operations["create_group"];
         delete?: never;
         options?: never;
         head?: never;
@@ -348,8 +355,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete an access group. A built-in group (`status.built_in`) can't be deleted, and so far every
-         *     group is built in, so this is always refused: groups of an owner's own come in a later build.
+         * Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless
+         *     given) in the same change, and its schedules lose it: a schedule that covered no other group is
+         *     deleted with it. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,
+         *     with its devices and schedules.
          */
         delete: operations["delete_group"];
         options?: never;
@@ -1802,8 +1811,8 @@ export interface components {
             /** @enum {string} */
             resource: "devices";
         } | {
-            after: components["schemas"]["Group"];
-            before: components["schemas"]["Group"];
+            after?: components["schemas"]["Group"] | null;
+            before?: components["schemas"]["Group"] | null;
             id: string;
             /** @enum {string} */
             resource: "groups";
@@ -1864,7 +1873,8 @@ export interface components {
         };
         /**
          * @description An access group's id: a short, stable string of the appliance's own. The built-in groups are
-         *     `home`, `visitors`, `untrusted` and `black_hole`.
+         *     `home`, `visitors`, `untrusted` and `black_hole`; a group the owner created is a number, `1`,
+         *     `2`, … in the order they were made, never used again once its group is deleted.
          * @example untrusted
          */
         GroupId: string;
@@ -1928,10 +1938,11 @@ export interface components {
              */
             icon?: string | null;
             /**
-             * @description `false` turns the group's management access off, `true` on. Only Home's can change so far:
-             *     Visitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the
-             *     value they have is taken. After Activate this is a risky change: it reverts in 90 seconds
-             *     unless it is confirmed (`/changesets/pending`).
+             * @description `false` turns the group's management access off, `true` on: Home's, and that of a group an
+             *     owner created, which has none when it is created. Visitors and Untrusted keep their rules, and
+             *     the Black hole reaches nothing; for them only the value they have is taken. After Activate
+             *     this is a risky change: it reverts in 90 seconds unless it is confirmed
+             *     (`/changesets/pending`).
              */
             management?: boolean | null;
             /**
@@ -1967,7 +1978,7 @@ export interface components {
             access: components["schemas"]["Access"];
             /**
              * @description Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it
-             *     can't be deleted.
+             *     can't be deleted. A group the owner created isn't.
              */
             built_in: boolean;
             /**
@@ -2469,6 +2480,15 @@ export interface components {
         NewChangeset: {
             spec: components["schemas"]["ChangesetSpec"];
         };
+        /**
+         * @description A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a
+         *     change to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out
+         *     is a household group's: no management access, not paused, and a subnet and VLAN ID the appliance
+         *     picks.
+         */
+        NewGroup: {
+            spec: components["schemas"]["GroupSpecPatch"];
+        };
         /** @description An override of one block of a schedule: what to do to which block. */
         NewOverride: {
             /**
@@ -2499,11 +2519,25 @@ export interface components {
             /** @enum {string} */
             op: "forget_device";
         } | {
+            /** @enum {string} */
+            op: "create_group";
+            spec: components["schemas"]["GroupSpecPatch"];
+        } | {
             /** @example home */
             id: string;
             /** @enum {string} */
             op: "update_group";
             spec: components["schemas"]["GroupSpecPatch"];
+        } | {
+            /**
+             * @description The access group its devices move to: Untrusted unless given.
+             * @example untrusted
+             */
+            devices_to?: string;
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "delete_group";
         } | {
             /** @example 1 */
             id: string;
@@ -3880,6 +3914,39 @@ export interface operations {
             };
         };
     };
+    create_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewGroup"];
+            };
+        };
+        responses: {
+            /** @description The access group, created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            /** @description It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_group: {
         parameters: {
             query?: never;
@@ -3912,10 +3979,16 @@ export interface operations {
     };
     delete_group: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The access group its devices move to, by its id: Untrusted unless given.
+                 * @example untrusted
+                 */
+                devices_to?: string;
+            };
             header?: never;
             path: {
-                /** @description The access group's id, such as `home` */
+                /** @description The access group's id, such as `1` */
                 id: string;
             };
             cookie?: never;
@@ -3937,7 +4010,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description A built-in group can't be deleted */
+            /** @description It can't be deleted: it is built in (`built_in`), `devices_to` names no group (`no_such_group`) or this one (`same_group`), or the device the request comes from would move where it no longer reaches the appliance (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3981,7 +4054,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
+            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
             422: {
                 headers: {
                     [name: string]: unknown;

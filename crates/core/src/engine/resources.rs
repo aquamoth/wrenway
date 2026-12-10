@@ -117,12 +117,35 @@ impl Engine {
         .await
     }
 
-    /// Deletes an access group, or says why it can't be. A built-in group can't be deleted, and so
-    /// far every group is built in: owners create groups of their own, and delete them, in a later
-    /// build. Until then this only ever refuses.
-    pub fn delete_group(&self, id: &GroupId) -> Result<(), Error> {
-        let group = self.group(id)?;
-        Err(Refusal::invalid("built_in", format!("{} is built in: it can't be deleted.", group.spec.name)).into())
+    /// Creates an access group of the owner's own from `patch`, which needs a name, under an id of
+    /// the appliance's own, never used before, with a group subnet and VLAN picked for it unless the
+    /// patch gives them. It is saved before this returns, and the HAL is handed it at once.
+    pub async fn create_group(&self, patch: &GroupSpecPatch, by: Option<Author>) -> Result<Group, Error> {
+        let operation = Operation::CreateGroup { spec: patch.clone() };
+        self.write(operation, by, None, |engine, before, state| {
+            // The one group the state has now that it didn't have before.
+            let id = state.group_ids().into_iter().find(|id| !before.groups.contains_key(id) && id.is_own());
+            let id =
+                id.ok_or_else(|| Error::from(Refusal::invalid("not_created", "The access group wasn't created.")))?;
+            Ok(derive::group(state, &id, engine.now().as_ref()).ok_or_else(|| no_group(&id))?)
+        })
+        .await
+    }
+
+    /// Deletes an access group an owner created, or says why it can't be: a built-in group can't be
+    /// deleted. Its devices move to `devices_to` in the same change, and its schedules lose it, one
+    /// that covered no other group going with it. `caller` is the device the request comes from, when
+    /// the core can tell: the lockout rules keep it from being moved where it would be cut off
+    /// ([`rules::check`]).
+    pub async fn delete_group(
+        &self,
+        id: &GroupId,
+        devices_to: &GroupId,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<(), Error> {
+        let operation = Operation::DeleteGroup { id: id.clone(), devices_to: devices_to.clone() };
+        self.write(operation, by, caller, |_, _, _| Ok(())).await
     }
 
     // ---- schedules ----

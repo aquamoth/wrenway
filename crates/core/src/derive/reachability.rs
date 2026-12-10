@@ -7,9 +7,9 @@ use crate::{
     wiring::Wiring,
 };
 
-/// The reachability area: every built-in group that routes (all but the Black hole), with its rules
-/// (see [`GroupId::reach`]) and the management access its spec says, and who is in it; and until
-/// Activate the setup group too.
+/// The reachability area: every access group that routes (all but the Black hole), the groups owners
+/// created included, with its rules (see [`GroupId::reach`]) and the management access its spec
+/// says, and who is in it; and until Activate the setup group too.
 ///
 /// **Until Activate** the box is closed but usable: every device the appliance has seen, and every
 /// switch and access point, is in the setup group ([`GroupId::setup`]), whatever its own group
