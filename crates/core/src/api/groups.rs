@@ -8,7 +8,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
     caller::Caller,
-    error::{ApiError, Json, Path, Rejection},
+    error::{ApiError, Json, Path, Query, Rejection},
 };
 use crate::{
     engine::Engine,
@@ -17,13 +17,36 @@ use crate::{
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(list_groups)).routes(routes!(get_group, update_group, delete_group))
+    OpenApiRouter::new().routes(routes!(list_groups, create_group)).routes(routes!(
+        get_group,
+        update_group,
+        delete_group
+    ))
 }
 
 /// Every access group.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GroupList {
     pub items: Vec<Group>,
+}
+
+/// A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a
+/// change to a group may (its management access, its subnet and VLAN ID, a pause). What it leaves out
+/// is a household group's: no management access, not paused, and a subnet and VLAN ID the appliance
+/// picks.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewGroup {
+    pub spec: GroupSpecPatch,
+}
+
+/// Where a deleted access group's devices go.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct DeleteGroupQuery {
+    /// The access group its devices move to, by its id: Untrusted unless given.
+    #[param(value_type = Option<String>, example = "untrusted")]
+    pub devices_to: Option<String>,
 }
 
 /// A change to an access group: the fields of its `spec` to change. Fields left out stay as they
@@ -34,11 +57,35 @@ pub struct GroupUpdate {
     pub spec: GroupSpecPatch,
 }
 
-/// List the access groups, in the order they are offered: the built-in ones are Home, Visitors,
-/// Untrusted and the Black hole.
+/// List the access groups, in the order they are offered: Home, the groups the owner created in the
+/// order they were made, Visitors, Untrusted and the Black hole.
 #[utoipa::path(get, path = "/groups", tag = "groups", responses((status = 200, body = GroupList)))]
 async fn list_groups(State(engine): State<Arc<Engine>>) -> Result<Json<GroupList>, Rejection> {
     Ok(Json(GroupList { items: engine.groups()? }))
+}
+
+/// Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in
+/// the order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked
+/// as for any group, unless the request gives them. Its devices reach each other and the internet,
+/// with no throttle, and the appliance's management only once its management access is turned on.
+/// It applies at once, and every live subscriber hears it.
+#[utoipa::path(
+    post,
+    path = "/groups",
+    tag = "groups",
+    request_body = NewGroup,
+    responses(
+        (status = 201, description = "The access group, created", body = Group),
+        (status = 422, description = "It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`)", body = ApiError)
+    )
+)]
+async fn create_group(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    Json(new): Json<NewGroup>,
+) -> Result<(StatusCode, Json<Group>), Rejection> {
+    let group = engine.create_group(&new.spec, by.map(|Extension(author)| author)).await?;
+    Ok((StatusCode::CREATED, Json(group)))
 }
 
 /// Read one access group.
@@ -67,7 +114,7 @@ async fn get_group(State(engine): State<Arc<Engine>>, Path(id): Path<String>) ->
     responses(
         (status = 200, description = "The access group, changed", body = Group),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name, a new name for a group that keeps its own, a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`)", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`)", body = ApiError)
     )
 )]
 async fn update_group(
@@ -81,20 +128,30 @@ async fn update_group(
     Ok(Json(engine.update_group(&GroupId(id), &update.spec, by, caller.device.as_ref()).await?))
 }
 
-/// Delete an access group. A built-in group (`status.built_in`) can't be deleted, and so far every
-/// group is built in, so this is always refused: groups of an owner's own come in a later build.
+/// Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless
+/// given) in the same change, and its schedules lose it: a schedule that covered no other group is
+/// deleted with it. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,
+/// with its devices and schedules.
 #[utoipa::path(
     delete,
     path = "/groups/{id}",
     tag = "groups",
-    params(("id" = String, Path, description = "The access group's id, such as `home`")),
+    params(("id" = String, Path, description = "The access group's id, such as `1`"), DeleteGroupQuery),
     responses(
         (status = 204, description = "Deleted"),
         (status = 404, body = ApiError),
-        (status = 422, description = "A built-in group can't be deleted", body = ApiError)
+        (status = 422, description = "It can't be deleted: it is built in (`built_in`), `devices_to` names no group (`no_such_group`) or this one (`same_group`), or the device the request comes from would move where it no longer reaches the appliance (`cuts_your_own_access`)", body = ApiError)
     )
 )]
-async fn delete_group(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Result<StatusCode, Rejection> {
-    engine.delete_group(&GroupId(id))?;
+async fn delete_group(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    Query(query): Query<DeleteGroupQuery>,
+    by: Option<Extension<Author>>,
+) -> Result<StatusCode, Rejection> {
+    let devices_to = query.devices_to.map_or_else(GroupId::untrusted, GroupId);
+    let by = by.map(|Extension(author)| author);
+    engine.delete_group(&GroupId(id), &devices_to, by, caller.device.as_ref()).await?;
     Ok(StatusCode::NO_CONTENT)
 }

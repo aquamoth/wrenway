@@ -269,6 +269,7 @@ fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Optio
         Changed::Device(item) => (Topic::Devices, ServerMessage::Devices(Item { item })),
         Changed::Devices(items) => (Topic::Devices, ServerMessage::Devices(CollectionEvent::Snapshot { items })),
         Changed::Group(item) => (Topic::Groups, ServerMessage::Groups(Item { item })),
+        Changed::Groups(items) => (Topic::Groups, ServerMessage::Groups(CollectionEvent::Snapshot { items })),
         Changed::Wan(item) => (Topic::Wans, ServerMessage::Wans(Item { item })),
         Changed::Schedule(item) => (Topic::Schedules, ServerMessage::Schedules(Item { item })),
         Changed::Schedules(items) => (Topic::Schedules, ServerMessage::Schedules(CollectionEvent::Snapshot { items })),

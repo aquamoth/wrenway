@@ -811,7 +811,7 @@
         "tags": [
           "groups"
         ],
-        "summary": "List the access groups, in the order they are offered: the built-in ones are Home, Visitors,\nUntrusted and the Black hole.",
+        "summary": "List the access groups, in the order they are offered: Home, the groups the owner created in the\norder they were made, Visitors, Untrusted and the Black hole.",
         "operationId": "list_groups",
         "responses": {
           "200": {
@@ -819,6 +819,45 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GroupList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in\nthe order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked\nas for any group, unless the request gives them. Its devices reach each other and the internet,\nwith no throttle, and the appliance's management only once its management access is turned on.\nIt applies at once, and every live subscriber hears it.",
+        "operationId": "create_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGroup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The access group, created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -869,17 +908,27 @@
         "tags": [
           "groups"
         ],
-        "summary": "Delete an access group. A built-in group (`status.built_in`) can't be deleted, and so far every\ngroup is built in, so this is always refused: groups of an owner's own come in a later build.",
+        "summary": "Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless\ngiven) in the same change, and its schedules lose it: a schedule that covered no other group is\ndeleted with it. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,\nwith its devices and schedules.",
         "operationId": "delete_group",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "The access group's id, such as `home`",
+            "description": "The access group's id, such as `1`",
             "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "devices_to",
+            "in": "query",
+            "description": "The access group its devices move to, by its id: Untrusted unless given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "untrusted"
           }
         ],
         "responses": {
@@ -896,7 +945,7 @@
             }
           },
           "422": {
-            "description": "A built-in group can't be deleted",
+            "description": "It can't be deleted: it is built in (`built_in`), `devices_to` names no group (`no_such_group`) or this one (`same_group`), or the device the request comes from would move where it no longer reaches the appliance (`cuts_your_own_access`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -955,7 +1004,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`)",
+            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4309,18 +4358,31 @@
           },
           {
             "type": "object",
+            "description": "An access group: created (`before` is null), changed, or deleted (`after` is null).",
             "required": [
               "id",
-              "before",
-              "after",
               "resource"
             ],
             "properties": {
               "after": {
-                "$ref": "#/components/schemas/Group"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Group"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "before": {
-                "$ref": "#/components/schemas/Group"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Group"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "id": {
                 "type": "string"
@@ -4603,7 +4665,7 @@
       },
       "GroupId": {
         "type": "string",
-        "description": "An access group's id: a short, stable string of the appliance's own. The built-in groups are\n`home`, `visitors`, `untrusted` and `black_hole`.",
+        "description": "An access group's id: a short, stable string of the appliance's own. The built-in groups are\n`home`, `visitors`, `untrusted` and `black_hole`; a group the owner created is a number, `1`,\n`2`, … in the order they were made, never used again once its group is deleted.",
         "example": "untrusted"
       },
       "GroupList": {
@@ -4672,7 +4734,7 @@
               "boolean",
               "null"
             ],
-            "description": "`false` turns the group's management access off, `true` on. Only Home's can change so far:\nVisitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the\nvalue they have is taken. After Activate this is a risky change: it reverts in 90 seconds\nunless it is confirmed (`/changesets/pending`)."
+            "description": "`false` turns the group's management access off, `true` on: Home's, and that of a group an\nowner created, which has none when it is created. Visitors and Untrusted keep their rules, and\nthe Black hole reaches nothing; for them only the value they have is taken. After Activate\nthis is a risky change: it reverts in 90 seconds unless it is confirmed\n(`/changesets/pending`)."
           },
           "name": {
             "type": [
@@ -4724,7 +4786,7 @@
           },
           "built_in": {
             "type": "boolean",
-            "description": "Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it\ncan't be deleted."
+            "description": "Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it\ncan't be deleted. A group the owner created isn't."
           },
           "fixed": {
             "type": "boolean",
@@ -5566,6 +5628,19 @@
         },
         "additionalProperties": false
       },
+      "NewGroup": {
+        "type": "object",
+        "description": "A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a\nchange to a group may (its management access, its subnet and VLAN ID, a pause). What it leaves out\nis a household group's: no management access, not paused, and a subnet and VLAN ID the appliance\npicks.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/GroupSpecPatch"
+          }
+        },
+        "additionalProperties": false
+      },
       "NewOverride": {
         "type": "object",
         "description": "An override of one block of a schedule: what to do to which block.",
@@ -5647,6 +5722,25 @@
           },
           {
             "type": "object",
+            "description": "Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and\nmay set anything else a change to a group may. It gets the next id of the appliance's own (a\nnumber never used before), and a group subnet and VLAN picked for it unless `spec` gives them.",
+            "required": [
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "create_group"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/GroupSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Change an access group, as `PATCH /groups/{id}` does.",
             "required": [
               "id",
@@ -5666,6 +5760,31 @@
               },
               "spec": {
                 "$ref": "#/components/schemas/GroupSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Delete an access group an owner created, as `DELETE /groups/{id}` does: its devices move to\n`devices_to` (Untrusted unless given), and its schedules lose it, a schedule that covered no\nother group going with it.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "devices_to": {
+                "type": "string",
+                "description": "The access group its devices move to: Untrusted unless given.",
+                "example": "untrusted"
+              },
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete_group"
+                ]
               }
             }
           },

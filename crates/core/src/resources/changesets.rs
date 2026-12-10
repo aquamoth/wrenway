@@ -127,11 +127,12 @@ pub enum Difference {
         before: Option<Device>,
         after: Option<Device>,
     },
+    /// An access group: created (`before` is null), changed, or deleted (`after` is null).
     Groups {
         #[schema(value_type = String)]
         id: GroupId,
-        before: Group,
-        after: Group,
+        before: Option<Group>,
+        after: Option<Group>,
     },
     Wans {
         #[schema(value_type = String)]

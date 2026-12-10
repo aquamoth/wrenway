@@ -2,7 +2,8 @@
 // A): its head (icon and name, renamed in place unless the appliance keeps the name fixed), its pause
 // button, a word on what the group is for, its devices, each opening its own sheet over this one, and
 // its technical details behind a disclosure (its subnet and VLAN ID, edited in place, to fit a network
-// or a switch already set up).
+// or a switch already set up). A group the owner created has Delete group in its action bar, which asks
+// where its devices go in a confirmation dialog before it deletes the group (./DeleteGroupDialog.tsx).
 // Each part is a component of its own, in the order the sheet shows them; a control for the group goes
 // in under the head, and a section of its own (such as its schedules) above its devices.
 import { useId, useState } from 'react'
@@ -18,15 +19,19 @@ import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
 import { refuse } from '../ui/Refusal'
 import { Section } from '../ui/Section'
+import { DeleteGroupDialog } from './DeleteGroupDialog'
 import { GroupPause } from './GroupPause'
 import { useGroup } from './live'
 import { lookOf } from './look'
 
 export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const group = useGroup(id)
+  const [deleting, setDeleting] = useState(false)
   if (!group) return null
+  // A built-in group can't be deleted.
+  const actions = group.status.built_in ? undefined : [{ label: 'Delete group', local: true, onClick: () => setDeleting(true) }]
   return (
-    <BottomSheet open={open} onClose={onClose} label={group.spec.name}>
+    <BottomSheet open={open} onClose={onClose} label={group.spec.name} actions={actions}>
       <GroupHead group={group} />
       <div className="mt-4">
         <GroupPause group={group} wide />
@@ -35,6 +40,7 @@ export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
       <GroupSchedules group={group} />
       <GroupDevices group={group} />
       <GroupTechnical group={group} />
+      <DeleteGroupDialog id={group.id} name={group.spec.name} open={deleting} onCancel={() => setDeleting(false)} onCloseSheet={onClose} />
     </BottomSheet>
   )
 }

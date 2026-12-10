@@ -31,7 +31,7 @@ A phone, computer, TV or other thing of the household's that uses the network, a
 _Avoid_: client, host, station, endpoint
 
 **Access group**:
-A named set of devices that share the same network rules: which other groups they may reach, whether they may reach the appliance's management, internet schedules, filtering and speed. Every known device belongs to exactly one access group. Each has a group subnet of its own and, behind a reported or adopted switch or access point, a group VLAN.
+A named set of devices that share the same network rules: which other groups they may reach, whether they may reach the appliance's management, internet schedules, filtering and speed. Every known device belongs to exactly one access group. Each has a group subnet of its own and, behind a reported or adopted switch or access point, a group VLAN. Four are built in (Home, Visitors, Untrusted and the Black hole); the owner creates others, each with a name no other group has and an id the appliance never gives again, and deletes them. A new one has a household group's rules, as Home has: its devices reach each other and the internet, with no throttle, but not the management until the owner turns that on. Deleting one moves its devices to a group the owner picks (Untrusted unless changed) in the same change, and its schedules lose it; a schedule left with no group goes with it.
 _Avoid_: zone, profile, network (as a synonym)
 
 **Untrusted**:
