@@ -170,3 +170,20 @@ async fn with_nothing_at_the_factory_address_the_probe_finds_nobody_and_no_relay
     assert_eq!(answers, []);
     assert!(matches!(refused, Err(HalError::Failed(_))), "{refused:?}");
 }
+
+#[tokio::test]
+async fn an_address_that_isnt_a_factory_one_or_is_in_a_served_subnet_isnt_probed() {
+    let (_bed, core) = the_box().await;
+    let lan = networks(None);
+
+    let off_the_list = core.probe_factory("192.168.1.2".into()).await;
+    let the_boxs_own = core.probe_factory(lan.lan_address.clone()).await;
+    core.apply_networks(wrenway_hal::Networks { lan_address: "192.168.1.254".into(), lan_prefix: 24, ..lan })
+        .await
+        .expect("a LAN at the factory address's subnet");
+    let in_the_lan = core.probe_factory(FACTORY.into()).await;
+
+    assert!(matches!(off_the_list, Err(HalError::Failed(_))), "{off_the_list:?}");
+    assert!(matches!(the_boxs_own, Err(HalError::Failed(_))), "{the_boxs_own:?}");
+    assert!(matches!(in_the_lan, Err(HalError::Failed(_))), "{in_the_lan:?}");
+}

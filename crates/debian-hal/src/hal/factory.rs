@@ -38,6 +38,9 @@ use crate::{
 /// How long a relay's TCP connection may take to connect.
 const CONNECT_WITHIN: Duration = Duration::from_secs(10);
 
+/// How long a relay waits after a connection it couldn't accept before it accepts again.
+const ACCEPT_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
 /// How many addresses the namespace tries, from `.254` down, before it gives up.
 const TRIES: usize = 8;
 
@@ -67,13 +70,17 @@ impl Factory {
 
 impl DebianHal {
     /// Every hardware address that answers ARP for `address` within [`factory::LISTEN_FOR`], asked
-    /// from the probe namespace, each with the port it was last heard on.
+    /// from the probe namespace, each with the port it was last heard on: [`factory::MOST_ANSWERS`]
+    /// at most. Refused for an address [`factory::probable`] refuses.
     pub(super) async fn probe_factory_at(&self, address: &str) -> Result<Vec<FactoryAnswer>, HalError> {
         let target: Ipv4Addr =
             address.parse().map_err(|_| HalError::Failed(format!("{address:?} isn't an IPv4 address")))?;
+        let networks = self.areas.lock().await.networks.clone();
+        factory::probable(target, networks.as_ref()).map_err(HalError::Failed)?;
         let mut probing = self.factory.probing.lock().await;
         let (namespace, link, own) = self.ready(&mut probing, target).await.map_err(failed)?;
-        let answered = arp(&namespace, link, own, target, factory::LISTEN_FOR).await.map_err(failed)?;
+        let answered =
+            arp(&namespace, link, own, target, factory::LISTEN_FOR, &self.own_addresses(link)).await.map_err(failed)?;
         drop(probing);
         self.factory.relays().probed(target, answered.clone());
         let heard = self.hearing().report();
@@ -93,6 +100,19 @@ impl DebianHal {
             if said.is_empty() { "nobody".into() } else { said.join(", ") }
         );
         Ok(answers)
+    }
+
+    /// The box's own hardware addresses: every interface's, as `sysfs` lists them, and the probe
+    /// namespace's `link`. None of them answers a probe.
+    fn own_addresses(&self, link: HardwareAddress) -> BTreeSet<HardwareAddress> {
+        let mut own = BTreeSet::from([link]);
+        if let Ok(interfaces) = std::fs::read_dir(self.sysfs.join("class/net")) {
+            for interface in interfaces.flatten() {
+                let address = std::fs::read_to_string(interface.path().join("address")).unwrap_or_default();
+                own.extend(address.trim().parse::<HardwareAddress>().ok());
+            }
+        }
+        own
     }
 
     /// A relay to `address:port` at `hardware_address`: the one open already, or a new socket the HAL
@@ -181,8 +201,9 @@ impl DebianHal {
         }
         in_namespace(&namespace, || probe_namespace::ip(&["address", "flush", "dev", INTERFACE]).map(drop)).await?;
         probing.address = None;
+        let own = self.own_addresses(link);
         for candidate in factory::candidates(target).take(TRIES) {
-            let taken = arp(&namespace, link, Ipv4Addr::UNSPECIFIED, candidate, factory::TAKEN_WITHIN).await?;
+            let taken = arp(&namespace, link, Ipv4Addr::UNSPECIFIED, candidate, factory::TAKEN_WITHIN, &own).await?;
             if !taken.is_empty() {
                 continue;
             }
@@ -207,13 +228,15 @@ async fn in_namespace<T: Send + 'static>(
 }
 
 /// Who answers an ARP request for `target` from `link`, as `sender`, within `within`: asked twice, a
-/// moment apart, in case one is lost. Each hardware address once, in the order it first answered.
+/// moment apart, in case one is lost. Each hardware address once, none of `own` (the box's), and
+/// [`factory::MOST_ANSWERS`] at most: the probe stops hearing once it has them.
 async fn arp(
     namespace: &Namespace,
     link: HardwareAddress,
     sender: Ipv4Addr,
     target: Ipv4Addr,
     within: Duration,
+    own: &BTreeSet<HardwareAddress>,
 ) -> Result<Vec<HardwareAddress>, String> {
     let (fd, index) = in_namespace(namespace, || {
         let socket = probe_namespace::arp_socket(INTERFACE).map_err(|e| format!("the probe's ARP socket: {e}"))?;
@@ -225,22 +248,23 @@ async fn arp(
     let deadline = tokio::time::Instant::now() + within;
     let mut again = Some(tokio::time::Instant::now() + within / 3);
     socket.send(index, &request).await.map_err(|e| format!("the probe's ARP request: {e}"))?;
-    let mut answered = Vec::new();
-    loop {
+    let mut answered = factory::Answers::default();
+    while !answered.full() {
         let wake = again.map_or(deadline, |at| at.min(deadline));
         tokio::select! {
             received = socket.receive() => {
                 let (_, frame) = received.map_err(|e| format!("the probe's ARP socket: {e}"))?;
-                if let Some(who) = factory::reply(&frame, target).filter(|who| !answered.contains(who)) {
-                    answered.push(who);
+                if let Some(who) = factory::reply(&frame, target, own) {
+                    answered.hear(who);
                 }
             }
             () = tokio::time::sleep_until(wake) => match again.take() {
                 Some(_) => socket.send(index, &request).await.map_err(|e| format!("the probe's ARP request: {e}"))?,
-                None => return Ok(answered),
+                None => break,
             },
         }
     }
+    Ok(answered.into_vec())
 }
 
 /// Listens at `path`, its file readable and writable by the group of the HAL's own socket,
@@ -271,7 +295,8 @@ fn forget_relays(dir: &Path) {
 }
 
 /// The relay with `mark`: each connection to `listener` carried to its device, until it is idle for
-/// [`factory::IDLE`]. Then its socket goes, and its device's pin.
+/// [`factory::IDLE`]. Then its socket goes, and its device's pin, and only then its mark, so a new
+/// relay that takes the mark never loses its socket or its pin to this one's closing.
 async fn relay(factory: Arc<Factory>, listener: UnixListener, mark: u32, path: PathBuf) {
     loop {
         // Looked at again at least once a minute, since a connection that ends moves it.
@@ -289,16 +314,24 @@ async fn relay(factory: Arc<Factory>, listener: UnixListener, mark: u32, path: P
                         factory.relays().ended(mark, Instant::now());
                     });
                 }
-                Err(e) => tracing::warn!("relay {mark}: {e}"),
+                Err(e) => {
+                    // Out of file descriptors, say: tried again in a moment, not at once.
+                    tracing::warn!("relay {mark}: {e}");
+                    tokio::time::sleep(ACCEPT_AGAIN_AFTER).await;
+                }
             },
             () = tokio::time::sleep_until(wake.into()) => {
-                if factory.relays().close_if_idle(mark, Instant::now()) {
-                    break unpin(&factory, mark).await;
+                // Nothing else takes a connection for it meanwhile: this is its only listener.
+                if factory.relays().idle(mark, Instant::now()) {
+                    break;
                 }
             }
         }
     }
     let _ = std::fs::remove_file(&path);
+    drop(listener);
+    unpin(&factory, mark).await;
+    factory.relays().close(mark);
     tracing::info!("closed relay {mark}: idle for {} minutes", factory::IDLE.as_secs() / 60);
 }
 

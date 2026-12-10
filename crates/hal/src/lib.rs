@@ -90,6 +90,10 @@ use serde::{Deserialize, Serialize};
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
 pub const CONTRACT_VERSION: u32 = 34;
 
+/// The factory addresses a HAL probes ([`Hal::probe_factory`]): where a fresh switch sits at its
+/// first boot, asking for no address. OpenWrt's `192.168.1.1`.
+pub const FACTORY_ADDRESSES: &[std::net::Ipv4Addr] = &[std::net::Ipv4Addr::new(192, 168, 1, 1)];
+
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
 ///
@@ -192,11 +196,13 @@ pub trait Hal: Send + Sync {
     /// The devices at a factory address: each that answered an ARP request for `address`, an IPv4
     /// address (OpenWrt's first-boot `192.168.1.1`), on the LAN untagged within about a second, by
     /// its hardware address, with the box's port it was heard on where the HAL can tell. Several
-    /// fresh switches may all answer for the same address. The HAL asks from a stack of its own,
-    /// never the LAN's, which never holds an address in `address`'s subnet for it: nothing anyone on
-    /// the LAN sees changes but the ARP exchange, and a LAN in the same subnet doesn't clash. The
-    /// answers are the HAL's latest probe of `address`, which [`Hal::relay`] goes by. Refused for an
-    /// address that isn't an IPv4 one.
+    /// fresh switches may all answer for the same address, eight at most counted. The HAL asks from a
+    /// stack of its own, never the LAN's, which never holds an address in `address`'s subnet for it:
+    /// nothing anyone on the LAN sees changes but the ARP exchange. The answers are the HAL's latest
+    /// probe of `address`, which [`Hal::relay`] goes by. Refused for an address that isn't one of
+    /// [`FACTORY_ADDRESSES`], so it is no way to reach any address on the LAN side, and for one
+    /// inside a subnet the box serves on its LAN side, the LAN's or a group's, as the networks area
+    /// last handed has them.
     async fn probe_factory(&self, address: String) -> Result<Vec<FactoryAnswer>, HalError>;
 
     /// A relay to `address:port` at `hardware_address` alone, over TCP: where the core connects

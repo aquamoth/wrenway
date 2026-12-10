@@ -8,8 +8,12 @@
 //! - **its address** in the probed address's `/24`, the first from `.254` down that nobody answers
 //!   ARP for ([`candidates`]), asked with an ARP probe from `0.0.0.0` (RFC 5227), never the probed
 //!   address;
+//! - **what it may probe** ([`probable`]): a factory address of the contract's list alone
+//!   ([`wrenway_hal::FACTORY_ADDRESSES`]), and none inside a subnet the box serves on its LAN side;
 //! - **the probe**: an ARP request for the address ([`request`]), every reply's sender hardware
-//!   address ([`reply`]) heard within a second ([`LISTEN_FOR`]);
+//!   address ([`reply`]) heard within a second ([`LISTEN_FOR`]): one each, [`MOST_ANSWERS`] at
+//!   most ([`Answers`]), never a group address, one of the box's own, or one that isn't the frame's
+//!   own source;
 //! - **the relays** ([`Relays`]): each to one address and port at one hardware address, only one that
 //!   answered the latest probe of that address, kept while used and closed after
 //!   [`IDLE`] carrying nothing. Each relay's connections carry its mark ([`Relays::open`]), which
@@ -18,10 +22,12 @@
 //!   the same address is relayed to.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::Ipv4Addr,
     time::{Duration, Instant},
 };
+
+use wrenway_hal::Networks;
 
 use crate::probe::HardwareAddress;
 
@@ -30,6 +36,10 @@ pub const LISTEN_FOR: Duration = Duration::from_secs(1);
 
 /// How long the HAL hears for a reply to an ARP probe of an address it would take.
 pub const TAKEN_WITHIN: Duration = Duration::from_millis(500);
+
+/// The most devices a probe takes as answering one address: a fresh switch or two, never more
+/// than a household plugs in at once. Past them the probe stops hearing.
+pub const MOST_ANSWERS: usize = 8;
 
 /// How long a relay that carries nothing stays open.
 pub const IDLE: Duration = Duration::from_secs(10 * 60);
@@ -67,6 +77,28 @@ pub fn candidates(probed: Ipv4Addr) -> impl Iterator<Item = Ipv4Addr> {
     (1..=254u8).rev().map(move |d| Ipv4Addr::new(a, b, c, d)).filter(move |a| *a != probed)
 }
 
+/// Whether the HAL may probe `address`, with `networks` the networks area the core handed it: only a
+/// factory address of the contract's list ([`wrenway_hal::FACTORY_ADDRESSES`]), and none inside a
+/// subnet the box serves on its LAN side, the LAN's or a group's, where the probe namespace would
+/// take an address of a served subnet. Why not, if not.
+pub fn probable(address: Ipv4Addr, networks: Option<&Networks>) -> Result<(), String> {
+    if !wrenway_hal::FACTORY_ADDRESSES.contains(&address) {
+        return Err(format!("{address} isn't a factory address the HAL probes"));
+    }
+    let served = networks.into_iter().flat_map(|n| {
+        let groups = n.groups.iter().map(|g| (g.address.as_str(), g.prefix));
+        std::iter::once((n.lan_address.as_str(), n.lan_prefix)).chain(groups)
+    });
+    for (own, prefix) in served {
+        let Ok(own) = own.parse::<Ipv4Addr>() else { continue };
+        let mask = u32::MAX.checked_shl(32 - u32::from(prefix.min(32))).unwrap_or(0);
+        if u32::from(own) & mask == u32::from(address) & mask {
+            return Err(format!("{address} is in {own}/{prefix}, a subnet the box serves"));
+        }
+    }
+    Ok(())
+}
+
 /// Whether `address`, the namespace's, still fits probing `probed`: in its `/24`, and not it.
 pub fn fits(address: Ipv4Addr, probed: Ipv4Addr) -> bool {
     address != probed && address.octets()[..3] == probed.octets()[..3]
@@ -88,14 +120,39 @@ pub fn request(source: HardwareAddress, sender: Ipv4Addr, target: Ipv4Addr) -> V
     frame
 }
 
-/// Who answered for `target` in `frame`, an ARP reply: its sender hardware address. `None` for any
-/// other frame.
-pub fn reply(frame: &[u8], target: Ipv4Addr) -> Option<HardwareAddress> {
+/// Who answered for `target` in `frame`, an ARP reply: its sender hardware address, which must be
+/// the frame's own Ethernet source, a single device's (not a group's, nor broadcast), and none of
+/// `own`, the box's. `None` for any other frame.
+pub fn reply(frame: &[u8], target: Ipv4Addr, own: &BTreeSet<HardwareAddress>) -> Option<HardwareAddress> {
     let arp = frame.get(14..42).filter(|_| frame[12..14] == [0x08, 0x06])?;
     let ethernet_ipv4 = arp[..6] == [0x00, 0x01, 0x08, 0x00, 6, 4];
     let is_reply = arp[6..8] == [0x00, 0x02];
     let sender = HardwareAddress(arp[8..14].try_into().ok()?);
-    (ethernet_ipv4 && is_reply && arp[14..18] == target.octets() && sender.0 != [0; 6]).then_some(sender)
+    let from_itself = frame[6..12] == sender.0;
+    let a_device = sender.0[0] & 0x01 == 0 && sender.0 != [0; 6] && !own.contains(&sender);
+    (ethernet_ipv4 && is_reply && arp[14..18] == target.octets() && from_itself && a_device).then_some(sender)
+}
+
+/// Who answered a probe so far: each hardware address once, [`MOST_ANSWERS`] at most.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Answers(BTreeSet<HardwareAddress>);
+
+impl Answers {
+    /// Takes `who`'s answer, unless the probe has as many as it takes.
+    pub fn hear(&mut self, who: HardwareAddress) {
+        if !self.full() {
+            self.0.insert(who);
+        }
+    }
+
+    /// Whether it has [`MOST_ANSWERS`]: the probe hears no more.
+    pub fn full(&self) -> bool {
+        self.0.len() >= MOST_ANSWERS
+    }
+
+    pub fn into_vec(self) -> Vec<HardwareAddress> {
+        self.0.into_iter().collect()
+    }
 }
 
 /// The relays open now, and the latest probe of each address, which they go by.
@@ -186,16 +243,14 @@ impl Relays {
         (open.carrying == 0).then(|| open.since + IDLE)
     }
 
-    /// Closes the relay with `mark` if it is idle long enough at `now`; whether it did.
-    pub fn close_if_idle(&mut self, mark: u32, now: Instant) -> bool {
-        let idle = self.closes_at(mark).is_some_and(|at| at <= now);
-        if idle {
-            self.open.retain(|_, o| o.mark != mark);
-        }
-        idle
+    /// Whether the relay with `mark` is idle long enough at `now` to close: its socket and its pin go
+    /// first, and only then is it closed ([`Relays::close`]), so its mark goes to no other meanwhile.
+    pub fn idle(&self, mark: u32, now: Instant) -> bool {
+        self.closes_at(mark).is_some_and(|at| at <= now)
     }
 
-    /// Closes the relay with `mark` at once, such as one the HAL can't listen for.
+    /// Closes the relay with `mark`, its mark free for another: one idle once its socket and its pin
+    /// are gone, or one the HAL can't listen for.
     pub fn close(&mut self, mark: u32) {
         self.open.retain(|_, o| o.mark != mark);
     }
@@ -247,10 +302,61 @@ mod tests {
         assert_eq!(asked.len(), 42);
         assert_eq!(&asked[..6], &[0xff; 6]);
         assert_eq!(&asked[38..42], &[192, 168, 1, 1]);
-        assert_eq!(reply(&answer(&asked, SWITCH), FACTORY), Some(SWITCH));
-        assert_eq!(reply(&answer(&asked, SWITCH), Ipv4Addr::new(192, 168, 1, 2)), None, "for another address");
-        assert_eq!(reply(&asked, FACTORY), None, "a request, not a reply");
-        assert_eq!(reply(&asked[..30], FACTORY), None, "cut short");
+        let none = BTreeSet::new();
+        assert_eq!(reply(&answer(&asked, SWITCH), FACTORY, &none), Some(SWITCH));
+        assert_eq!(reply(&answer(&asked, SWITCH), Ipv4Addr::new(192, 168, 1, 2), &none), None, "for another address");
+        assert_eq!(reply(&asked, FACTORY, &none), None, "a request, not a reply");
+        assert_eq!(reply(&asked[..30], FACTORY, &none), None, "cut short");
+    }
+
+    #[test]
+    fn an_answer_from_a_group_address_the_boxs_own_or_another_than_the_frames_source_is_no_answer() {
+        let asked = request(HardwareAddress([0x02, 0, 0, 0xff, 0, 0x01]), Ipv4Addr::new(192, 168, 1, 254), FACTORY);
+        let none = BTreeSet::new();
+        let multicast = HardwareAddress([0x01, 0x00, 0x5e, 0, 0, 0x01]);
+        assert_eq!(reply(&answer(&asked, multicast), FACTORY, &none), None, "multicast");
+        assert_eq!(reply(&answer(&asked, HardwareAddress([0xff; 6])), FACTORY, &none), None, "broadcast");
+        assert_eq!(reply(&answer(&asked, SWITCH), FACTORY, &BTreeSet::from([SWITCH])), None, "the box's own");
+        let mut spoofed = answer(&asked, SWITCH);
+        spoofed[6..12].copy_from_slice(&OTHER.0);
+        assert_eq!(reply(&spoofed, FACTORY, &none), None, "sent by another than it names");
+    }
+
+    #[test]
+    fn a_probe_takes_each_answer_once_and_eight_at_most() {
+        let mut answers = Answers::default();
+        answers.hear(SWITCH);
+        answers.hear(SWITCH);
+        assert_eq!(answers.clone().into_vec(), [SWITCH], "once");
+        for last in 0..20 {
+            answers.hear(HardwareAddress([0x02, 0, 0, 0, 1, last]));
+        }
+        assert!(answers.full());
+        assert_eq!(answers.into_vec().len(), MOST_ANSWERS);
+    }
+
+    #[test]
+    fn only_a_factory_address_of_the_list_is_probed_and_none_in_a_subnet_the_box_serves() {
+        use wrenway_hal::GroupNetwork;
+        let lan = |address: &str, prefix| Networks {
+            wan: None,
+            lan_address: address.into(),
+            lan_prefix: prefix,
+            groups: vec![],
+            trunks: vec![],
+        };
+        assert_eq!(probable(FACTORY, None), Ok(()));
+        assert_eq!(probable(FACTORY, Some(&lan("192.168.37.1", 24))), Ok(()));
+        assert!(probable(Ipv4Addr::new(192, 168, 37, 20), Some(&lan("192.168.37.1", 24))).is_err(), "off the list");
+        assert!(probable(Ipv4Addr::new(198, 51, 100, 1), None).is_err(), "off the list");
+        assert!(probable(FACTORY, Some(&lan("192.168.1.1", 24))).is_err(), "the LAN's subnet");
+        assert!(probable(FACTORY, Some(&lan("192.168.0.1", 16))).is_err(), "inside a wider LAN");
+        let group = GroupNetwork { id: "home".into(), address: "192.168.1.129".into(), prefix: 25, vlan: Some(10) };
+        let with_group = Networks { groups: vec![group], ..lan("192.168.37.1", 24) };
+        assert!(probable(Ipv4Addr::new(192, 168, 1, 1), Some(&with_group)).is_ok(), "beside a group's /25");
+        let group = GroupNetwork { id: "home".into(), address: "192.168.1.1".into(), prefix: 24, vlan: Some(10) };
+        let with_group = Networks { groups: vec![group], ..lan("192.168.37.1", 24) };
+        assert!(probable(FACTORY, Some(&with_group)).is_err(), "a group's subnet");
     }
 
     #[test]
@@ -301,12 +407,15 @@ mod tests {
 
         relays.connected(mark);
         assert_eq!(relays.closes_at(mark), None, "carrying a connection");
-        assert!(!relays.close_if_idle(mark, start + IDLE * 2));
+        assert!(!relays.idle(mark, start + IDLE * 2));
         relays.ended(mark, start + IDLE);
         assert_eq!(relays.closes_at(mark), Some(start + IDLE * 2));
-        assert!(!relays.close_if_idle(mark, start + IDLE + Duration::from_secs(1)));
-        assert!(relays.close_if_idle(mark, start + IDLE * 2));
+        assert!(!relays.idle(mark, start + IDLE + Duration::from_secs(1)));
+        assert!(relays.idle(mark, start + IDLE * 2));
+        assert_eq!(relays.open(to(OTHER, 443), start), Ok(Opened::New(2)), "its mark kept until it is closed");
+        relays.close(mark);
         assert_eq!(relays.to(mark), None);
+        relays.close(2);
         assert_eq!(relays.open(to(OTHER, 443), start), Ok(Opened::New(mark)), "its mark is free again");
     }
 
