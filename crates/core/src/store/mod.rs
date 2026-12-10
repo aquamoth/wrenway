@@ -142,6 +142,9 @@ pub trait Store: Send {
         account: &AccountId,
         device: Option<&DeviceId>,
     ) -> Result<(), StoreError>;
+    /// Records `user_agent` as the browser someone signed in from on `device` (#224), which tells the
+    /// system it likely runs. Answers whether that changed what the store had.
+    fn record_browser(&mut self, device: &DeviceId, user_agent: &str) -> Result<bool, StoreError>;
     /// Ends every session started on `device`: their browsers are signed out.
     fn end_sessions_on(&mut self, device: &DeviceId) -> Result<(), StoreError>;
     /// The account whose session has this token hash, if there is one.

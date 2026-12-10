@@ -1,7 +1,8 @@
 //! DHCP: a device on a served port gets an address in the LAN subnet and the core hears its lease;
 //! nothing is served on the WAN or on a port outside the bridge; neither a crash of the DHCP server
 //! nor a restart of the HAL loses a lease; and a device renewing a lease from another network with a
-//! server the box isn't is refused, and gets one from the box (#188).
+//! server the box isn't is refused, and gets one from the box (#188); and a lease carries what the
+//! device's DHCP client sent, its vendor class and the options it asked for (#224).
 
 use std::{
     net::Ipv4Addr,
@@ -9,7 +10,7 @@ use std::{
 };
 
 use wrenway_behaviour::{Client, Core, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Refusal, Testbed};
-use wrenway_hal::{Dhcp, Hal, Lease, Networks};
+use wrenway_hal::{Dhcp, DhcpClient, Hal, Lease, Networks};
 
 /// The LAN the core picked: the appliance's own address on it.
 const LAN: &str = "192.168.37.1";
@@ -51,14 +52,91 @@ async fn a_device_on_a_served_port_gets_an_address_in_the_lan_subnet_and_the_cor
     assert!(in_the_lan(&address, LAN), "{address}");
     assert!(lease.granted.is_some(), "granted just now, not a lease held already: {lease:?}");
     assert_eq!(
-        Lease { granted: None, asked_again: false, ..lease },
+        Lease { granted: None, asked_again: false, client: None, ..lease },
         Lease {
             hardware_address: "02:00:00:00:00:01".into(),
             ip_address: address,
             hostname: Some("tablet".into()),
             granted: None,
-            asked_again: false
+            asked_again: false,
+            client: None
         }
+    );
+}
+
+/// What each device's DHCP client sent goes with its lease (#224), as the HAL heard it ask: busybox's
+/// udhcpc names itself and asks for its options in its own order; a client that sends Windows' vendor
+/// class has that one; systemd-networkd's, as a Linux computer has, sends none and asks in ascending
+/// order, from the subnet mask, the router, DNS, the hostname and the domain.
+#[tokio::test]
+async fn a_lease_carries_the_vendor_class_and_the_options_the_devices_dhcp_client_asked_for() {
+    let bed = Testbed::start().await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", "02:00:00:00:00:01").await;
+    let switch = bed.plug_switch(3).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", "02:00:00:00:00:02").await;
+    let desktop = bed.plug_dhcp_client_into(&switch, "desktop", "02:00:00:00:00:03").await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks(LAN)).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
+
+    bed.ask_for_address(&tablet).await.expect("the tablet gets an address");
+    bed.ask_for_address_as(&laptop, "MSFT 5.0").await.expect("the laptop gets an address");
+    bed.keep_lease_with_networkd(&desktop).await;
+    let tablets = lease_of(&core, "02:00:00:00:00:01", 0).await.client.expect("what the tablet sent");
+    let laptops = lease_of(&core, "02:00:00:00:00:02", 0).await.client.expect("what the laptop sent");
+    let desktops = core
+        .heard(0, Duration::from_secs(30), |o| {
+            o.lease.as_ref().is_some_and(|l| l.hardware_address == "02:00:00:00:00:03" && l.client.is_some())
+        })
+        .await
+        .expect("what the desktop sent")
+        .lease
+        .unwrap()
+        .client
+        .unwrap();
+
+    assert!(tablets.vendor_class.as_deref().is_some_and(|c| c.starts_with("udhcp ")), "{tablets:?}");
+    assert_eq!(tablets.parameter_request_list, [1, 3, 6, 12, 15, 28, 42], "busybox's own order");
+    assert_eq!(laptops.vendor_class.as_deref(), Some("MSFT 5.0"));
+    assert_eq!(desktops.vendor_class, None, "networkd sends none: {desktops:?}");
+    let asked = &desktops.parameter_request_list;
+    assert!(asked.starts_with(&[1, 3, 6, 12, 15]) && asked.is_sorted(), "networkd's order: {asked:?}");
+}
+
+/// A lease the DHCP server held before the HAL started, read from its lease file, says nothing of the
+/// client until the device next asks: then the HAL tells the lease again, with what the client sent
+/// (#224).
+#[tokio::test]
+async fn a_lease_held_before_the_hal_started_is_told_again_with_what_the_client_sent_when_it_renews() {
+    const TABLET: &str = "02:00:00:00:00:01";
+    let bed = Testbed::start().await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", TABLET).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks(LAN)).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
+    bed.keep_lease(&tablet).await;
+    lease_of(&core, TABLET, 0).await;
+
+    let restarted = core.heard_so_far();
+    bed.restart_hal().await;
+    core.connect().await.unwrap();
+    let from_the_file = lease_of(&core, TABLET, restarted).await;
+    let renewing = core.heard_so_far();
+    bed.renew(&tablet).await;
+    let with_it = core
+        .heard(renewing, Duration::from_secs(10), |o| {
+            o.lease.as_ref().is_some_and(|l| l.hardware_address == TABLET && l.client.is_some())
+        })
+        .await;
+
+    assert_eq!(from_the_file.client, None, "the lease file doesn't say: {from_the_file:?}");
+    let sent: Option<DhcpClient> = with_it.ok().and_then(|o| o.lease?.client);
+    assert!(
+        sent.as_ref().is_some_and(|s| s.vendor_class.as_deref().is_some_and(|c| c.starts_with("udhcp "))),
+        "told again with what it sent: {:?}",
+        core.heard_after(renewing)
     );
 }
 

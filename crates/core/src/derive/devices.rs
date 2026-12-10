@@ -39,6 +39,7 @@ pub fn device(
             link_speed_mbps: attachment.and_then(|a| a.link_speed_mbps),
             signal_dbm: attachment.and_then(|a| a.signal_dbm).filter(|_| seen.is_online(online)),
             moving: super::addresses::moving(state, seen, online, handed, now),
+            likely_os: seen.likely_os(),
         },
     }
 }
@@ -123,6 +124,7 @@ mod tests {
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-02T00:00:00Z".parse().unwrap(),
             generation: 0,
+            told: Default::default(),
         }
     }
 

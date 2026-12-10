@@ -30,6 +30,10 @@
 //! again, at another port of a switch maybe, asks again, and gets the address it had, which dnsmasq
 //! signals as it signals a renewal. Only its request tells the two apart; dnsmasq tells neither its
 //! lease signals nor a lease script what the client asked.
+//!
+//! Each request also says what DHCP client sent it (#224): its vendor class (option 60) and the
+//! options it asks for, in its order (option 55), which tell the core what system the device likely
+//! runs. dnsmasq hands neither on either, so [`asking`] reads them too.
 
 use std::net::Ipv4Addr;
 
@@ -37,6 +41,8 @@ use dhcproto::{
     Decodable, Decoder, Encodable,
     v4::{DhcpOption, Message, MessageType, Opcode, OptionCode},
 };
+
+use wrenway_hal::DhcpClient;
 
 use crate::probe::HardwareAddress;
 
@@ -136,7 +142,7 @@ pub enum Asking {
 }
 
 /// A DHCP client's request ([`asking`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     /// The device, as the request names it (`chaddr`).
     pub client: HardwareAddress,
@@ -146,6 +152,9 @@ pub struct Request {
     /// share one, and the socket hears one request on each interface it crosses (the port, the
     /// bridge), so the same request heard again has the same.
     pub xid: u32,
+    /// What the client sent that tells which client it is (#224): its vendor class and the options
+    /// it asks for.
+    pub sent: DhcpClient,
 }
 
 /// The DHCP client's request in an Ethernet `frame`: a DHCPDISCOVER or a DHCPREQUEST to the server
@@ -181,7 +190,24 @@ pub fn asking(frame: &[u8]) -> Option<Request> {
         _ => return None,
     };
     let client = HardwareAddress(message.chaddr().get(..6)?.try_into().ok()?);
-    Some(Request { client, asking, xid: message.xid() })
+    Some(Request { client, asking, xid: message.xid(), sent: sent(&message) })
+}
+
+/// What a client's request says of the client (#224): its vendor class, as text without control
+/// characters (none when it is empty), and the options it asks for, by code, in its order.
+fn sent(message: &Message) -> DhcpClient {
+    let vendor_class = match message.opts().get(OptionCode::ClassIdentifier) {
+        Some(DhcpOption::ClassIdentifier(class)) => {
+            let text: String = String::from_utf8_lossy(class).chars().filter(|c| !c.is_control()).collect();
+            Some(text.trim().to_string()).filter(|text| !text.is_empty())
+        }
+        _ => None,
+    };
+    let parameter_request_list = match message.opts().get(OptionCode::ParameterRequestList) {
+        Some(DhcpOption::ParameterRequestList(codes)) => codes.iter().map(|code| u8::from(*code)).collect(),
+        _ => Vec::new(),
+    };
+    DhcpClient { vendor_class, parameter_request_list }
 }
 
 /// The DHCPNAK that refuses `renewal`, as a whole Ethernet frame from `from` (the box's hardware
@@ -398,6 +424,55 @@ pub(crate) mod tests {
         assert_eq!(kind(&recorded("dhcp-request-renewing")), Some((tablet, Asking::Renews)));
         let xid = |name| asking(&recorded(name)).unwrap().xid;
         assert_eq!(xid("dhcp-discover"), xid("dhcp-request-selecting"), "one transaction");
+    }
+
+    #[test]
+    fn busybox_udhcpc_sends_its_vendor_class_and_asks_for_its_options_in_its_order() {
+        let sent = |name| asking(&recorded(name)).unwrap().sent;
+        let busybox = DhcpClient {
+            vendor_class: Some("udhcp 1.37.0".into()),
+            parameter_request_list: vec![1, 3, 6, 12, 15, 28, 42],
+        };
+
+        assert_eq!(sent("dhcp-discover"), busybox);
+        assert_eq!(sent("dhcp-request-selecting"), busybox);
+    }
+
+    #[test]
+    fn a_request_tells_the_vendor_class_and_the_options_asked_for_in_the_order_asked() {
+        let broadcast = ("0.0.0.0", "255.255.255.255", EVERYONE);
+        let windows = from_laptop(
+            MessageType::Discover,
+            "0.0.0.0",
+            vec![
+                DhcpOption::ClassIdentifier(b"MSFT 5.0".to_vec()),
+                DhcpOption::ParameterRequestList(
+                    [1u8, 3, 6, 15, 31, 33, 43, 44, 46, 47, 119, 121, 249, 252].map(OptionCode::from).to_vec(),
+                ),
+            ],
+            broadcast,
+        );
+        let garbled = from_laptop(
+            MessageType::Discover,
+            "0.0.0.0",
+            vec![DhcpOption::ClassIdentifier(b" \x07Example\n ".to_vec())],
+            broadcast,
+        );
+        let silent = from_laptop(MessageType::Discover, "0.0.0.0", vec![], broadcast);
+
+        assert_eq!(
+            asking(&windows).unwrap().sent,
+            DhcpClient {
+                vendor_class: Some("MSFT 5.0".into()),
+                parameter_request_list: vec![1, 3, 6, 15, 31, 33, 43, 44, 46, 47, 119, 121, 249, 252],
+            }
+        );
+        assert_eq!(
+            asking(&garbled).unwrap().sent.vendor_class.as_deref(),
+            Some("Example"),
+            "without control characters"
+        );
+        assert_eq!(asking(&silent).unwrap().sent, DhcpClient::default(), "none sent");
     }
 
     #[test]

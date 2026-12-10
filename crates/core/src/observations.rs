@@ -30,6 +30,33 @@ pub struct SeenDevice {
     /// under the same id, and what was set for it before is a rollback's to bring back
     /// ([`crate::state::State::forgotten_devices`]). 0 for one never forgotten and heard again.
     pub generation: u32,
+    /// What it sent that tells which operating system it likely runs (#224), beside its hostname.
+    pub told: Told,
+}
+
+/// What a device sent that tells which operating system it likely runs (#224), as the store keeps
+/// it: what its DHCP client sent when it last asked, and the browser someone last signed in from on
+/// it. Each is the latest the appliance heard; none is ever set by anyone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Told {
+    /// Its DHCP client's vendor class (option 60).
+    pub vendor_class: Option<String>,
+    /// The options its DHCP client asked for (option 55), in its order; empty when none was heard.
+    pub parameter_request_list: Vec<u8>,
+    /// The User-Agent of the browser someone last signed in from on it.
+    pub user_agent: Option<String>,
+}
+
+impl SeenDevice {
+    /// The operating system it likely runs, from what it told and the name it gave for itself.
+    pub fn likely_os(&self) -> Option<crate::likely_os::LikelyOs> {
+        crate::likely_os::guess(&crate::likely_os::Evidence {
+            vendor_class: self.told.vendor_class.as_deref(),
+            parameter_request_list: &self.told.parameter_request_list,
+            hostname: self.hostname.as_deref(),
+            user_agent: self.told.user_agent.as_deref(),
+        })
+    }
 }
 
 /// A switch or an access point found, by its hardware address.

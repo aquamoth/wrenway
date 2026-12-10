@@ -70,6 +70,7 @@ fn lease(mac: &str, hostname: Option<&str>) -> Observation {
         hostname: hostname.map(Into::into),
         granted: None,
         asked_again: false,
+        client: None,
     })
 }
 

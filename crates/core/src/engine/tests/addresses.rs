@@ -15,6 +15,7 @@ pub(super) fn tablet_at(address: &str) -> Observation {
         hostname: Some("tablet".into()),
         granted: None,
         asked_again: false,
+        client: None,
     })
 }
 

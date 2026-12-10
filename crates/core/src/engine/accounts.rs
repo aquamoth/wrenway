@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The longest User-Agent the core keeps of a browser someone signed in from (#224), in characters.
+const MAX_USER_AGENT: usize = 512;
+
 impl Engine {
     /// The account signed in by the session with this token, if it is one.
     pub fn session_account(&self, token: &str) -> Result<Option<AccountId>, Error> {
@@ -35,6 +38,27 @@ impl Engine {
         let change = Change { before: &before, after: &state, summary, by, caller: None, rollback: false };
         self.make(&mut conn, change, &[], None).await?;
         Ok(account)
+    }
+
+    /// Someone signed in from `device` (the device the request came from, when the core can tell)
+    /// with a browser that names itself `user_agent` (#224), which tells the system the device likely
+    /// runs: it is kept with the device, without control characters and at most 512 of them, and
+    /// clients hear of the device when that changed what they see.
+    pub async fn signed_in_with(&self, device: Option<&DeviceId>, user_agent: Option<&str>) -> Result<(), Error> {
+        let agent: String =
+            user_agent.unwrap_or_default().chars().filter(|c| !c.is_control()).take(MAX_USER_AGENT).collect();
+        let (Some(device), agent) = (device, agent.trim()) else {
+            return Ok(());
+        };
+        if agent.is_empty() {
+            return Ok(());
+        }
+        let _conn = self.connection.lock().await;
+        let before = self.shown()?;
+        if self.store().record_browser(device, agent)? {
+            self.announce_all(before.changes(self.shown()?));
+        }
+        Ok(())
     }
 
     /// `device` is the device the request comes from, when the core can tell: the session is

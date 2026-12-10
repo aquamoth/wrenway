@@ -18,6 +18,7 @@ mod icons;
 mod infrastructure;
 mod install;
 mod jobs;
+mod likely_os;
 mod links;
 mod openapi;
 mod openwrt;

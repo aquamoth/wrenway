@@ -26,7 +26,7 @@ import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
 import { DevicePause } from './DevicePause'
-import { DEVICE_ICON, LIKELY_DEVICE_ICONS } from './icon'
+import { defaultDeviceIcon, LIKELY_DEVICE_ICONS } from './icon'
 import { DeviceIcon } from './DeviceIcon'
 import { IconButton } from '../icons/IconButton'
 import { GroupChooser } from './GroupChooser'
@@ -83,10 +83,10 @@ function DeviceHead({ device, firstBoot = false }: { device: Device; firstBoot?:
     <div className="flex items-center gap-3">
       {firstBoot ? (
         <span className="flex size-14 shrink-0 items-center justify-center text-slate-700" aria-hidden="true">
-          <DeviceIcon icon={device.spec.icon} size={34} />
+          <DeviceIcon icon={device.spec.icon} os={device.status.likely_os} size={34} />
         </span>
       ) : (
-        <IconButton current={device.spec.icon} fallback={DEVICE_ICON} likely={LIKELY_DEVICE_ICONS} save={saveIcon} />
+        <IconButton current={device.spec.icon} fallback={defaultDeviceIcon(device.status.likely_os)} likely={LIKELY_DEVICE_ICONS} save={saveIcon} />
       )}
       <InlineField label="Name" value={device.spec.name} save={rename} maxLength={MAX_NAME} className="min-w-0 flex-1" />
     </div>

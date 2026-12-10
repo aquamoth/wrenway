@@ -1819,6 +1819,7 @@ export interface components {
              * @description When the appliance last saw it.
              */
             last_seen: string;
+            likely_os?: components["schemas"]["LikelyOs"] | null;
             /**
              * Format: int32
              * @description The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
@@ -2416,6 +2417,12 @@ export interface components {
             state: components["schemas"]["JobState"];
             step?: components["schemas"]["AdoptionStep"] | null;
         };
+        /**
+         * @description The operating system a device likely runs, as the appliance guesses it from what the device sent.
+         *     A Linux whose distribution it can tell is that distribution.
+         * @enum {string}
+         */
+        LikelyOs: "windows" | "macos" | "ios" | "android" | "linux" | "ubuntu" | "debian";
         /**
          * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
          *     an access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by

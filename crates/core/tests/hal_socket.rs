@@ -49,6 +49,7 @@ async fn comes_back_on(endpoint: Endpoint) {
         hostname: Some("tablet".into()),
         granted: None,
         asked_again: false,
+        client: None,
     }));
     let in_setup = |reachability: Option<Reachability>| {
         reachability.is_some_and(|r| r.groups.iter().any(|g| g.id == "setup" && g.devices == ["02:00:00:00:00:01"]))

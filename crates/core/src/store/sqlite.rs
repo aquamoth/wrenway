@@ -5,7 +5,7 @@ use wrenway_hal::Lease;
 
 use super::{HeardItem, Store, StoreError, Window, WindowAfter};
 use crate::{
-    observations::{SeenDevice, SeenInfrastructure},
+    observations::{SeenDevice, SeenInfrastructure, Told},
     resources::{Author, Revision, RevisionId, RevisionStatus, Via},
     snmp::Found,
     state::{AccountId, DeviceId, GroupId, InfrastructureId, InfrastructureKind, State, WizardPlace},
@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0013_heard_with_no_address.sql"),
     include_str!("migrations/0014_own_groups.sql"),
     include_str!("migrations/0015_uploaded_icons.sql"),
+    include_str!("migrations/0016_what_a_device_told.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -86,9 +87,9 @@ impl SqliteStore {
     /// The device the store keeps as `id`, as it recorded it: one whose hardware address is a switch's
     /// or an access point's too.
     fn recorded_device(&self, id: i64) -> Result<SeenDevice, StoreError> {
-        let sql = "SELECT id, ip_address, hostname, first_seen, last_seen, generation FROM seen_devices WHERE id = ?1";
-        let row =
-            self.db.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+        let sql = "SELECT id, ip_address, hostname, first_seen, last_seen, generation, vendor_class,
+                   parameter_request_list, user_agent FROM seen_devices WHERE id = ?1";
+        let row = self.db.query_row(sql, [id], seen_device_row)?;
         self.seen_device_from(row)
     }
 
@@ -97,7 +98,8 @@ impl SqliteStore {
     /// access point's (see [`Store::seen_devices`]).
     fn select_seen_devices(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<SeenDevice>, StoreError> {
         let sql = format!(
-            "SELECT id, ip_address, hostname, first_seen, last_seen, generation FROM seen_devices
+            "SELECT id, ip_address, hostname, first_seen, last_seen, generation, vendor_class, parameter_request_list,
+                    user_agent FROM seen_devices
              WHERE id NOT IN (
                  SELECT device_id FROM seen_hardware_addresses
                  WHERE hardware_address IN (SELECT hardware_address FROM seen_infrastructure)
@@ -106,9 +108,7 @@ impl SqliteStore {
              ORDER BY id"
         );
         let mut statement = self.db.prepare_cached(&sql)?;
-        let rows = statement
-            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = statement.query_map(params, seen_device_row)?.collect::<Result<Vec<_>, _>>()?;
         drop(statement);
         rows.into_iter().map(|row| self.seen_device_from(row)).collect()
     }
@@ -215,14 +215,7 @@ impl SqliteStore {
 
     fn seen_device_from(
         &self,
-        (id, ip_address, hostname, first_seen, last_seen, generation): (
-            i64,
-            Option<String>,
-            Option<String>,
-            String,
-            String,
-            u32,
-        ),
+        (id, ip_address, hostname, first_seen, last_seen, generation, told): SeenDeviceRow,
     ) -> Result<SeenDevice, StoreError> {
         let mut addresses = self.db.prepare_cached(
             "SELECT hardware_address FROM seen_hardware_addresses WHERE device_id = ?1 ORDER BY rowid",
@@ -236,8 +229,24 @@ impl SqliteStore {
             first_seen: timestamp(&first_seen)?,
             last_seen: timestamp(&last_seen)?,
             generation,
+            told,
         })
     }
+}
+
+/// A row of `seen_devices`, as [`seen_device_row`] reads it.
+type SeenDeviceRow = (i64, Option<String>, Option<String>, String, String, u32, Told);
+
+/// A row of `seen_devices`, selected as its id, `ip_address`, `hostname`, `first_seen`, `last_seen`,
+/// `generation`, `vendor_class`, `parameter_request_list` and `user_agent`.
+fn seen_device_row(r: &rusqlite::Row) -> rusqlite::Result<SeenDeviceRow> {
+    let list: Option<String> = r.get(7)?;
+    let told = Told {
+        vendor_class: r.get(6)?,
+        parameter_request_list: list.iter().flat_map(|l| l.split(',')).filter_map(|code| code.parse().ok()).collect(),
+        user_agent: r.get(8)?,
+    };
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, told))
 }
 
 /// Makes `document` the current state.
@@ -443,6 +452,14 @@ impl Store for SqliteStore {
         Ok(())
     }
 
+    fn record_browser(&mut self, device: &DeviceId, user_agent: &str) -> Result<bool, StoreError> {
+        let changed = self.db.execute(
+            "UPDATE seen_devices SET user_agent = ?2 WHERE id = ?1 AND user_agent IS NOT ?2",
+            params![device.0, user_agent],
+        )?;
+        Ok(changed > 0)
+    }
+
     fn end_sessions_on(&mut self, device: &DeviceId) -> Result<(), StoreError> {
         self.db.execute("DELETE FROM sessions WHERE device = ?1", [&device.0])?;
         Ok(())
@@ -491,6 +508,15 @@ impl Store for SqliteStore {
             }
             None => insert_device(&tx, &address, Some(&lease.ip_address), lease.hostname.as_deref(), &at)?,
         };
+        // What its DHCP client sent, when the HAL heard it ask (#224); a lease without it keeps what
+        // was heard before.
+        if let Some(client) = &lease.client {
+            let list: Vec<String> = client.parameter_request_list.iter().map(u8::to_string).collect();
+            tx.execute(
+                "UPDATE seen_devices SET vendor_class = ?2, parameter_request_list = ?3 WHERE id = ?1",
+                params![id, client.vendor_class, list.join(",")],
+            )?;
+        }
         // A switch or an access point that asks for an address is where its lease is now.
         tx.execute(
             "UPDATE seen_infrastructure SET ip_address = ?2 WHERE hardware_address = ?1",

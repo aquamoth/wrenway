@@ -53,6 +53,8 @@ export type Node = {
   group?: string
   /** A device's own icon (`spec.icon`, #223), if it has one. */
   icon?: string | null
+  /** The system a device likely runs (`status.likely_os`, #224), whose icon is its default. */
+  os?: string | null
   /** A device on its way to its group's subnet, which it hasn't taken its new address in yet (#197). */
   moving?: Schemas['Moving']
   /** Its ports by number, as the appliance lists them, which is the WAN's, which is an access point's radio (`wifi`), and which has an open anomaly. */
@@ -182,7 +184,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
       attention: onPort(parent.id, port),
-      item: { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, ports: [], children: [] },
+      item: { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, os: device.status.likely_os, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, ports: [], children: [] },
     })
   }
 

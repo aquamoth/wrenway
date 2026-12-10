@@ -12,9 +12,9 @@ use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, Heard, HeardAddress, InternetOff,
-    Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius, RadiusRequest,
-    RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
+    Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, Heard, HeardAddress,
+    InternetOff, Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius,
+    RadiusRequest, RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -138,6 +138,10 @@ struct Inner {
     /// The signal each device on an access point's Wi-Fi is heard at, in dBm, where `lease --signal`
     /// set it; [`SIGNAL_DBM`] otherwise.
     signals: BTreeMap<String, i32>,
+    /// What each device's DHCP client sends as it asks (#224), by its hardware address, where `lease
+    /// --vendor-class` or `--asks-for` set it: its leases carry it from then on. A device it isn't set
+    /// for sends nothing the HAL reports.
+    clients: BTreeMap<String, DhcpClient>,
     /// How many times the box restarted since the simulator started (`reboot`).
     reboots: u32,
     /// Every port the core had the box drop the link of (`bounce_port`), in order, since the simulator
@@ -191,6 +195,7 @@ impl Default for Inner {
             item_speeds: BTreeMap::new(),
             item_vlans: BTreeMap::new(),
             signals: BTreeMap::new(),
+            clients: BTreeMap::new(),
             reboots: 0,
             bounced: Vec::new(),
             disconnected: Vec::new(),
@@ -324,6 +329,7 @@ impl World {
             hostname,
             granted: None,
             asked_again: false,
+            client: inner.clients.get(&hardware_address).cloned(),
         };
         match known {
             Some(n) => inner.leases[n] = lease.clone(),
@@ -590,6 +596,7 @@ impl World {
             hostname: Some("OpenWrt".into()),
             granted: None,
             asked_again: false,
+            client: None,
         };
         inner.leases.retain(|l| l.hardware_address != item);
         inner.leases.push(lease.clone());
@@ -650,6 +657,12 @@ impl World {
     /// its next `lease` on.
     pub fn set_signal(&self, hardware_address: &str, signal_dbm: i32) {
         self.lock().signals.insert(hardware_address.to_string(), signal_dbm);
+    }
+
+    /// The device with `hardware_address` has a DHCP client that sends `sent` as it asks (#224): its
+    /// leases carry it from now on, as the HAL reports what a real one sent.
+    pub fn set_dhcp_client(&self, hardware_address: &str, sent: DhcpClient) {
+        self.lock().clients.insert(hardware_address.to_string(), sent);
     }
 
     /// Port `port` of the switch `item` the simulator runs runs at `speed_mbps` (`None`: it has no
@@ -1591,6 +1604,19 @@ mod tests {
 
     fn heard_on(world: &World, address: &str) -> Option<u32> {
         world.lock().heard.iter().find(|h| h.hardware_address == address).map(|h| h.port)
+    }
+
+    #[test]
+    fn a_devices_leases_carry_what_its_dhcp_client_sends_once_set_and_anothers_carry_nothing() {
+        let world = world();
+        let windows = DhcpClient { vendor_class: Some("MSFT 5.0".into()), parameter_request_list: vec![1, 3, 6] };
+        assert_eq!(world.lease(TABLET.into(), None, None, None).client, None);
+
+        world.set_dhcp_client(TABLET, windows.clone());
+
+        assert_eq!(world.lease(TABLET.into(), None, None, None).client, Some(windows.clone()));
+        assert_eq!(world.lease(TABLET.into(), None, None, None).client, Some(windows), "and every later one");
+        assert_eq!(world.lease(LAPTOP.into(), None, None, None).client, None);
     }
 
     #[test]

@@ -38,6 +38,7 @@ fn seen(id: &str, mac: &str) -> SeenDevice {
         first_seen: at,
         last_seen: at,
         generation: 0,
+        told: Default::default(),
     }
 }
 

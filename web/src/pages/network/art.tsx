@@ -185,7 +185,7 @@ export function DeviceArt({ node, labels, mark }: { node: Node; labels: boolean;
     <g opacity={node.online ? 1 : 0.45}>
       <circle r={ICON} fill="white" stroke="#e2e8f0" />
       <g color="#475569">
-        <DeviceIcon icon={node.icon} size={22} x={-11} y={-11} />
+        <DeviceIcon icon={node.icon} os={node.os} size={22} x={-11} y={-11} />
       </g>
       {labels && (
         <>
