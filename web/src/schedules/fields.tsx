@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BlockSpec, Day } from '../api/client'
 import { useGroups } from '../groups/live'
-import { lookOf } from '../groups/look'
+import { GroupIcon } from '../groups/GroupIcon'
 import { cx } from '../ui/cx'
 import { blocked, useSend } from '../ui/send'
 import { DAY, WEEK } from './words'
@@ -31,7 +31,7 @@ export function GroupChips({ chosen, toggle, sends = false }: { chosen: string[]
           onClick={() => !why && toggle(g.id)}
           className={cx('flex min-h-10 items-center gap-2 rounded-full px-3 text-sm font-medium', chosen.includes(g.id) ? 'bg-blue-600 text-white' : 'bg-white shadow-sm active:bg-slate-50', why && 'cursor-not-allowed opacity-40')}
         >
-          <span aria-hidden="true">{lookOf(g.id).icon}</span>
+          <GroupIcon id={g.id} />
           {g.spec.name}
         </button>
       ))}

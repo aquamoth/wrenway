@@ -780,7 +780,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, or it would pause or move the device the request comes from (`cuts_your_own_access`)",
+            "description": "The change can't be made, such as an empty name, an icon not named as one (`invalid_icon`), or it would pause or move the device the request comes from (`cuts_your_own_access`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1004,7 +1004,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`)",
+            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4155,6 +4155,14 @@
             "$ref": "#/components/schemas/GroupId",
             "description": "The access group it is in, by its id: `untrusted` until someone moves it."
           },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:device-laptop`. Left out, the web UI shows the default for a device.",
+            "example": "tabler:device-laptop"
+          },
           "name": {
             "type": "string",
             "description": "The name people know it by.",
@@ -4177,6 +4185,16 @@
             ],
             "description": "The access group to move it to, by its id. The built-in groups are `home`, `visitors`,\n`untrusted` and `black_hole`. Nothing is routed until Activate, so before it a move changes\nonly where the device will be once the appliance is activated.",
             "example": "home"
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase\nletters and digits, with single dashes between them), such as `tabler:device-laptop`, 64\ncharacters at most. A name of another form is refused (`invalid_icon`); which icons there are\nis the web UI's to know, and it draws one it doesn't know as a plain device. `null` takes the\nicon away, so the device shows the default again.",
+            "example": "tabler:device-laptop",
+            "maxLength": 64,
+            "pattern": "^tabler:[a-z0-9]+(-[a-z0-9]+)*$"
           },
           "name": {
             "type": [
@@ -4692,6 +4710,14 @@
           "management"
         ],
         "properties": {
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:luggage`. Left out, the web UI shows its built-in look.",
+            "example": "tabler:luggage"
+          },
           "management": {
             "type": "boolean",
             "description": "Management access: whether its devices may reach the appliance's management (the web UI,\nthe API). Home has it from the start; Visitors, Untrusted and the Black hole never do."
@@ -4729,6 +4755,16 @@
         "type": "object",
         "description": "A change to an access group's spec, as a client writes it. A field left out stays as it is.",
         "properties": {
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase\nletters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters\nat most. A name of another form is refused (`invalid_icon`); which icons there are is the web\nUI's to know, and it draws one it doesn't know as the group's built-in look. `null` takes the\nicon away, so the group shows its built-in look again. Every group's icon can change, Visitors\nand Untrusted included.",
+            "example": "tabler:luggage",
+            "maxLength": 64,
+            "pattern": "^tabler:[a-z0-9]+(-[a-z0-9]+)*$"
+          },
           "management": {
             "type": [
               "boolean",
@@ -5630,7 +5666,7 @@
       },
       "NewGroup": {
         "type": "object",
-        "description": "A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a\nchange to a group may (its management access, its subnet and VLAN ID, a pause). What it leaves out\nis a household group's: no management access, not paused, and a subnet and VLAN ID the appliance\npicks.",
+        "description": "A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a\nchange to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out\nis a household group's: no management access, not paused, and a subnet and VLAN ID the appliance\npicks.",
         "required": [
           "spec"
         ],

@@ -70,7 +70,7 @@ async fn get_device(
     responses(
         (status = 200, description = "The device, changed", body = Device),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name, or it would pause or move the device the request comes from (`cuts_your_own_access`)", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, an icon not named as one (`invalid_icon`), or it would pause or move the device the request comes from (`cuts_your_own_access`)", body = ApiError)
     )
 )]
 async fn update_device(

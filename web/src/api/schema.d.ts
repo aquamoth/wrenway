@@ -1702,6 +1702,12 @@ export interface components {
             /** @description The access group it is in, by its id: `untrusted` until someone moves it. */
             group: components["schemas"]["GroupId"];
             /**
+             * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
+             *     as `tabler:device-laptop`. Left out, the web UI shows the default for a device.
+             * @example tabler:device-laptop
+             */
+            icon?: string | null;
+            /**
              * @description The name people know it by.
              * @example Kitchen tablet
              */
@@ -1723,6 +1729,15 @@ export interface components {
              * @example home
              */
             group?: string | null;
+            /**
+             * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
+             *     letters and digits, with single dashes between them), such as `tabler:device-laptop`, 64
+             *     characters at most. A name of another form is refused (`invalid_icon`); which icons there are
+             *     is the web UI's to know, and it draws one it doesn't know as a plain device. `null` takes the
+             *     icon away, so the device shows the default again.
+             * @example tabler:device-laptop
+             */
+            icon?: string | null;
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
             /** @description `true` pauses the device, `false` resumes it. Its access group is untouched. */
@@ -1870,6 +1885,12 @@ export interface components {
         /** @description What people set for an access group. */
         GroupSpec: {
             /**
+             * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
+             *     as `tabler:luggage`. Left out, the web UI shows its built-in look.
+             * @example tabler:luggage
+             */
+            icon?: string | null;
+            /**
              * @description Management access: whether its devices may reach the appliance's management (the web UI,
              *     the API). Home has it from the start; Visitors, Untrusted and the Black hole never do.
              */
@@ -1906,6 +1927,16 @@ export interface components {
         };
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {
+            /**
+             * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
+             *     letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
+             *     at most. A name of another form is refused (`invalid_icon`); which icons there are is the web
+             *     UI's to know, and it draws one it doesn't know as the group's built-in look. `null` takes the
+             *     icon away, so the group shows its built-in look again. Every group's icon can change, Visitors
+             *     and Untrusted included.
+             * @example tabler:luggage
+             */
+            icon?: string | null;
             /**
              * @description `false` turns the group's management access off, `true` on: Home's, and that of a group an
              *     owner created, which has none when it is created. Visitors and Untrusted keep their rules, and
@@ -2451,7 +2482,7 @@ export interface components {
         };
         /**
          * @description A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a
-         *     change to a group may (its management access, its subnet and VLAN ID, a pause). What it leaves out
+         *     change to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out
          *     is a household group's: no management access, not paused, and a subnet and VLAN ID the appliance
          *     picks.
          */
@@ -3835,7 +3866,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, or it would pause or move the device the request comes from (`cuts_your_own_access`) */
+            /** @description The change can't be made, such as an empty name, an icon not named as one (`invalid_icon`), or it would pause or move the device the request comes from (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4023,7 +4054,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`) */
+            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
             422: {
                 headers: {
                     [name: string]: unknown;

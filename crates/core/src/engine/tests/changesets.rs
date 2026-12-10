@@ -151,7 +151,7 @@ pub(super) async fn a_preview_answers_what_would_change_and_the_revision_it_was_
         panic!("not the diff: {:?}", status.diff)
     };
     assert_eq!((device_id, device_before), (&tablet, &device));
-    let renamed = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false };
+    let renamed = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None };
     assert_eq!(device_after, &Device { spec: renamed, ..device.clone() });
     // Home is no different as people set it, but the schedule covers it now: its next block.
     assert_eq!((group_id, group_before), (&GroupId::home(), &home));

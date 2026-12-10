@@ -7,10 +7,10 @@
 import type { ReactNode } from 'react'
 import { useLive } from '../api/live'
 import { DeviceSheet } from '../devices/DeviceSheet'
-import { DEVICE_ICON } from '../devices/icon'
+import { DeviceIcon } from '../devices/DeviceIcon'
 import { Signal } from '../devices/Signal'
 import { useGroups } from '../groups/live'
-import { lookOf } from '../groups/look'
+import { GroupIcon } from '../groups/GroupIcon'
 import { useOpenSheet } from '../ui/sheets'
 import { Section } from '../ui/Section'
 import { extenders, wifiClients } from './clients'
@@ -38,9 +38,14 @@ export function WifiClients({ id, follow }: { id: string; follow?: Follow }) {
         {clients.map(({ id, spec, status }) => (
           <Row
             key={`device:${id}`}
-            icon={<span className="text-2xl">{DEVICE_ICON}</span>}
+            icon={<DeviceIcon icon={spec.icon} className="text-2xl text-slate-600" />}
             name={spec.name}
-            mark={`${lookOf(spec.group).icon} ${groups?.find((g) => g.id === spec.group)?.spec.name ?? spec.group}`}
+            mark={
+              <>
+                <GroupIcon id={spec.group} className="mr-1 inline-block align-[-0.125em]" />
+                {groups?.find((g) => g.id === spec.group)?.spec.name ?? spec.group}
+              </>
+            }
             signal={status.signal_dbm ?? undefined}
             onClick={() => go({ kind: 'device', id })}
           />

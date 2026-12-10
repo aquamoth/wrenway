@@ -31,7 +31,7 @@ pub struct GroupList {
 }
 
 /// A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a
-/// change to a group may (its management access, its subnet and VLAN ID, a pause). What it leaves out
+/// change to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out
 /// is a household group's: no management access, not paused, and a subnet and VLAN ID the appliance
 /// picks.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -114,7 +114,7 @@ async fn get_group(State(engine): State<Arc<Engine>>, Path(id): Path<String>) ->
     responses(
         (status = 200, description = "The access group, changed", body = Group),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`)", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)", body = ApiError)
     )
 )]
 async fn update_group(

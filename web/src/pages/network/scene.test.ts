@@ -20,7 +20,7 @@ function drawn(root: Node, selected = 'item:appliance', w = 390): ReturnType<typ
   const placed = layout(root, Math.PI / 2)
   const at = new Map<string, Pt>([...placed].map(([key, p]) => [key, { x: p.x, y: p.y }]))
   const centre = at.get(selected)!
-  const input: SceneInput = { placed, at, view: { w, h: 640, centre, zoom: 1 }, selected, mark: (n) => (n.kind === 'device' ? '🏠 Home' : undefined) }
+  const input: SceneInput = { placed, at, view: { w, h: 640, centre, zoom: 1 }, selected, mark: (n) => (n.kind === 'device' ? { group: 'home', text: 'Home' } : undefined) }
   return scene(input)
 }
 
@@ -127,7 +127,7 @@ describe('badges', () => {
     const ap = hub('item:2', 'access_point', 'Attic AP', [{ wifi: true, signal: -60, item: device('phone', 'phone') }, { wifi: true, signal: -75, item: device('tablet', 'tablet') }], 1)
     for (const selected of ['item:2', 'item:1']) {
       const s = drawn(household([on(4, ap, { uplink: 1 })]), selected)
-      const labels = s.devices.flatMap((d) => deviceBoxes(d.placed.node, d.labels, '🏠 Home').map((b) => ({ x0: d.at.x + b.x0 * d.at.scale, x1: d.at.x + b.x1 * d.at.scale, y0: d.at.y + b.y0 * d.at.scale, y1: d.at.y + b.y1 * d.at.scale })))
+      const labels = s.devices.flatMap((d) => deviceBoxes(d.placed.node, d.labels, { group: 'home', text: 'Home' }).map((b) => ({ x0: d.at.x + b.x0 * d.at.scale, x1: d.at.x + b.x1 * d.at.scale, y0: d.at.y + b.y0 * d.at.scale, y1: d.at.y + b.y1 * d.at.scale })))
       for (const [, b] of s.badges) {
         const size = b.signal !== undefined ? BADGE.signal : BADGE.speed
         const rect = { x0: b.x - size.w * b.k, x1: b.x + size.w * b.k, y0: b.y - size.h * b.k, y1: b.y + size.h * b.k }

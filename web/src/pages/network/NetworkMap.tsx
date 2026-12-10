@@ -22,7 +22,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { DeviceArt, GREYED, HubArt, HubLabel, InternetArt, SignalBadge, SpeedBadge, TrustedTick, type Reach } from './art'
 import { layout, type Placed, type Pt } from './layout'
-import { labelDrop, scene, type BadgeDrawn } from './scene'
+import { labelDrop, scene, type BadgeDrawn, type Mark } from './scene'
 import { isHub } from './shapes'
 import type { Node } from './tree'
 
@@ -32,7 +32,7 @@ export type NetworkMapProps = {
   reach: (node: Node) => Reach
   internet: Reach
   /** The quiet mark under an item's name: a device's access group, a group a switch or an access point is apart in. */
-  mark: (node: Node) => string | undefined
+  mark: (node: Node) => Mark | undefined
   /** Opens an item's sheet. */
   onOpen: (node: Node) => void
   /** A tap on any hub opens its sheet too, not only on the selected one: first boot's, where each is there to be trusted. */
@@ -201,7 +201,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
   }
 
   const s = size.w > 0 ? scene({ placed: target, at: pos, view, selected, mark }) : undefined
-  const name = (node: Node) => [node.name, node.kind === 'device' || node.apart ? groupName(mark(node)) : undefined].filter(Boolean).join(' ')
+  const name = (node: Node) => [node.name, node.kind === 'device' || node.apart ? mark(node)?.text : undefined].filter(Boolean).join(' ')
 
   return (
     <div
@@ -257,9 +257,6 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     </div>
   )
 }
-
-/** The group's name in a quiet mark (its icon, a space, its name). */
-const groupName = (mark: string | undefined) => mark?.slice(mark.indexOf(' ') + 1)
 
 /** An item as a control: a tap, Enter or Space activates it. */
 function Control({ label, current, onActivate, transform, children }: { label: string; current?: boolean; onActivate: () => void; transform: string; children: ReactNode }) {

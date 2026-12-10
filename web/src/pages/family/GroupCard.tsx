@@ -8,7 +8,7 @@ import { useOpenSheet } from '../../ui/sheets'
 import { AccessLine } from '../../groups/access'
 import { GroupPause } from '../../groups/GroupPause'
 import { GroupSheet } from '../../groups/GroupSheet'
-import { lookOf } from '../../groups/look'
+import { GroupIcon } from '../../groups/GroupIcon'
 import { plural } from '../../ui/plural'
 
 export function GroupCard({ group, devices }: { group: Group; devices: number }) {
@@ -16,7 +16,9 @@ export function GroupCard({ group, devices }: { group: Group; devices: number })
   return (
     <div className="relative rounded-2xl bg-white p-4 shadow-sm has-[button:active]:bg-slate-50">
       <div className="flex items-center gap-3">
-        <span className="text-4xl" aria-hidden="true">{lookOf(group.id).icon}</span>
+        <span className="text-4xl text-slate-600" aria-hidden="true">
+          <GroupIcon id={group.id} />
+        </span>
         <button
           type="button"
           onClick={() => openSheet((sheet) => <GroupSheet id={group.id} {...sheet} />)}

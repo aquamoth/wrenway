@@ -12,5 +12,5 @@
     "resolveJsonModule": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "e2e", "vite.config.ts", "vitest.config.ts", "eslint.config.js", "playwright.config.ts"]
+  "include": ["src", "e2e", "vite.config.ts", "tabler.ts", "notices.ts", "vitest.config.ts", "eslint.config.js", "playwright.config.ts"]
 }

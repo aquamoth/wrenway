@@ -37,6 +37,12 @@ export const DEVICE_LABEL = { size: 11.5, name: 35, mark: 47 }
 /** A quiet mark's type size: a device's access group, or the group of a switch or an access point apart. */
 export const MARK = 9.5
 
+/** A quiet mark: the access group's icon (drawn as `GroupIcon` draws it, by the group's id) and words after it, its name and, for a device on its way to the group's subnet, that it moves. */
+export type Mark = { group: string; text: string }
+
+/** A quiet mark's width: its icon, a gap, its words. */
+export const markWidth = (mark: Mark) => MARK + 2 + textWidth(mark.text, MARK)
+
 /**
  * What a hub's label says on the map: its name; an inferred switch's how many devices are behind it
  * ("2 devices"), as the port it is on shows on the interface it hangs off, so a long name such as
@@ -52,17 +58,17 @@ export function hubLabel(node: Node): string {
 export const dotted = (node: Node) => node.kind !== 'inferred_switch'
 
 /** Where a hub's labels sit, from its centre, at full size. */
-export function hubLabelBox(node: Node, shape: Shape, mark?: string): Box {
+export function hubLabelBox(node: Node, shape: Shape, mark?: Mark): Box {
   const y = labelDrop(shape)
-  const w = Math.max(textWidth(hubLabel(node), HUB_LABEL.size, true) + (dotted(node) ? HUB_LABEL.dot * 2 : 0), mark ? textWidth(mark, MARK) + 4 : 0)
+  const w = Math.max(textWidth(hubLabel(node), HUB_LABEL.size, true) + (dotted(node) ? HUB_LABEL.dot * 2 : 0), mark ? markWidth(mark) + 4 : 0)
   return { x0: -w / 2, x1: w / 2, y0: y + 6, y1: y + (mark ? HUB_LABEL.mark + 3 : HUB_LABEL.name + 3) }
 }
 
 /** A device's icon, then (when its labels show) its name and its group's mark under it. */
-export function deviceBoxes(node: Node, labels: boolean, mark?: string): Box[] {
+export function deviceBoxes(node: Node, labels: boolean, mark?: Mark): Box[] {
   const icon = { x0: -ICON, x1: ICON, y0: -ICON, y1: ICON }
   if (!labels) return [icon]
-  const w = Math.max(textWidth(node.name, DEVICE_LABEL.size, true), mark ? textWidth(mark, MARK) + 4 : 0)
+  const w = Math.max(textWidth(node.name, DEVICE_LABEL.size, true), mark ? markWidth(mark) + 4 : 0)
   return [icon, { x0: -w / 2, x1: w / 2, y0: 23, y1: 50 }]
 }
 
@@ -149,7 +155,7 @@ export type SceneInput = {
   /** The selected hub, by key. */
   selected: string
   /** The quiet mark under an item's name, if any: a device's access group, or a group a switch or an access point is apart in. */
-  mark: (node: Node) => string | undefined
+  mark: (node: Node) => Mark | undefined
 }
 
 export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {

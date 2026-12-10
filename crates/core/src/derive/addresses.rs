@@ -254,7 +254,9 @@ mod tests {
             let spec = GroupSpec { subnet: Some(LanSubnet::slash_24(192, 168, c)), ..id.default_spec().unwrap() };
             state.groups.insert(id, spec);
         }
-        state.devices.insert(DeviceId("1".into()), DeviceSpec { name: "tablet".into(), group, paused: false });
+        state
+            .devices
+            .insert(DeviceId("1".into()), DeviceSpec { name: "tablet".into(), group, paused: false, icon: None });
         state
     }
 

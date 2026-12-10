@@ -69,7 +69,9 @@ mod tests {
     }
 
     fn placed(state: &mut State, id: &str, group: GroupId) {
-        state.devices.insert(DeviceId(id.into()), DeviceSpec { name: format!("device {id}"), group, paused: false });
+        state
+            .devices
+            .insert(DeviceId(id.into()), DeviceSpec { name: format!("device {id}"), group, paused: false, icon: None });
     }
 
     /// The rate limits area with only Untrusted throttled, to a megabit each way, with these devices.
