@@ -4074,10 +4074,12 @@ dependencies = [
  "jiff",
  "rcgen",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "wrenway-core",
  "wrenway-hal",
 ]

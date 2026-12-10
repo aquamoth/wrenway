@@ -19,3 +19,6 @@ tokio = { workspace = true, features = ["process"] }
 [dev-dependencies]
 wrenway-core.workspace = true
 jiff.workspace = true
+# HTTPS to a switch through the HAL's relay, as the core reaches one.
+rustls.workspace = true
+tokio-rustls.workspace = true

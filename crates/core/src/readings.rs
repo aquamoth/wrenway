@@ -80,6 +80,9 @@ pub struct ItemReading {
     /// Each port's VLAN settings, by its number, where it tells them over Q-BRIDGE-MIB; `None` when
     /// it doesn't, so they can't be checked.
     pub vlans: Option<BTreeMap<u32, PortVlans>>,
+    /// Its uplink, the port towards the box, where it tells it outright: an OpenWrt switch read over
+    /// ubus, which has no forwarding table to read (#214). The wiring goes by it over what it learned.
+    pub uplink: Option<u32>,
 }
 
 /// What one port of a switch is set to carry, as Q-BRIDGE-MIB tells of it.
@@ -248,6 +251,7 @@ impl Table {
             neighbours: self.neighbours(),
             learned: self.learned(),
             stations: Vec::new(),
+            uplink: None,
         }
     }
 

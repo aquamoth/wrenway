@@ -21,18 +21,22 @@
 //! in, where at its first boot any did: OpenWrt keeps a hash of the empty one, and no call LuCI's
 //! root may make clears it.
 //!
-//! **What it can't do yet.** OpenWrt comes with no SNMP agent and no LLDP agent, and the LuCI root
-//! session may not set one up, so [`Session::community`] sets nothing, and the router can't read or
-//! check an adopted one over SNMP: that needs a ubus reader (#214).
+//! **Found, read and checked over ubus too.** OpenWrt comes with no SNMP agent and no LLDP agent,
+//! and the LuCI root session may not set one up, so [`Session::community`] sets nothing. The router
+//! recognises one at its factory address by its ubus ([`Driver::recognise`], #213), and reads and
+//! checks it over ubus ([`read`], #214), signed in as root: with the empty password of its first
+//! boot before its adoption, with the one the router kept after it.
 //!
 //! Tested on OpenWrt 25.12.6: its switch build's first boot, in the lab's container.
+
+pub mod read;
 
 use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use serde_json::{Value, json};
 
 use super::{
-    Driver, Failure, Session, Survey, Timing, WebPorts,
+    Driver, Failure, Reach, Session, Survey, Timing, Unread, WebPorts,
     http::Web,
     ubus::{self, Ubus},
 };
@@ -67,12 +71,32 @@ impl OpenWrt {
     /// How long OpenWrt waits for the save: the 90 seconds the router waits to reach an adopted
     /// switch, with time to spare for the save.
     pub const ROLLBACK: Duration = Duration::from_secs(180);
+
+    /// A client of the ubus `reach` reaches: over HTTPS alone, through its connector, to the
+    /// certificate pinned for it, if one is.
+    fn ubus(&self, reach: &Reach) -> Ubus {
+        Ubus::new(
+            Web::https_only(self.web, self.timing.answer).through(reach.connector.clone()).pinned_to(reach.pin.clone()),
+        )
+    }
+
+    /// A session signed in as root with `password` at `reach`, or why not.
+    async fn signed_in(&self, reach: &Reach, password: &str) -> Result<Ubus, Unread> {
+        let mut ubus = self.ubus(reach);
+        match ubus.login(reach.at, ROOT, password).await {
+            Ok(Some(_)) => Ok(ubus),
+            Ok(None) => Err(Unread::Password),
+            Err(ubus::Error::OtherCertificate) => Err(Unread::OtherCertificate),
+            Err(e) => Err(Unread::NoAnswer(e.failure("its ubus couldn't be reached").0)),
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl Driver for OpenWrt {
-    async fn survey(&self, at: Ipv4Addr) -> Option<Survey> {
-        let mut ubus = Ubus::new(Web::https_only(self.web, self.timing.answer));
+    async fn survey(&self, reach: &Reach) -> Option<Survey> {
+        let at = reach.at;
+        let mut ubus = self.ubus(reach);
         // At its first boot root has no password; one with a password set refuses the empty one.
         let fresh = match ubus.login(at, ROOT, "").await {
             Ok(Some(_)) => Ok(()),
@@ -91,16 +115,58 @@ impl Driver for OpenWrt {
         Some(Survey { firmware, fresh })
     }
 
-    async fn session(&self, at: Ipv4Addr) -> Box<dyn Session> {
+    async fn session(&self, reach: &Reach) -> Box<dyn Session> {
         Box::new(OpenWrtSession {
-            at,
+            at: reach.at,
             timing: self.timing,
             rollback: self.rollback,
-            ubus: Ubus::new(Web::https_only(self.web, self.timing.answer)),
+            ubus: self.ubus(reach),
             bridge: None,
             password: None,
             applied: None,
         })
+    }
+
+    /// OpenWrt's switch build at its first boot, or close to it: OpenWrt by its ubus (anything that
+    /// answers a JSON-RPC call at `/ubus` without a session, `session access`, which OpenWrt answers
+    /// to anyone and denies everything else to), root signing in with the empty password, its board
+    /// telling OpenWrt's release, and laid out as a switch ([`laid_out_as_a_switch`]). Anything else
+    /// is left alone: an access point or a travel router on OpenWrt at its default address is no
+    /// switch to trust, and one whose root has a password may be anyone's. The certificate it showed
+    /// is pinned from then on.
+    async fn recognise(&self, reach: &Reach) -> Result<String, String> {
+        let at = reach.at;
+        let mut ubus = self.ubus(reach);
+        match ubus.call(at, "session", "access", json!({})).await {
+            Ok(_) | Err(ubus::Error::AccessDenied | ubus::Error::Refused(..) | ubus::Error::Status(_)) => {}
+            Err(ubus::Error::NoAnswer(_) | ubus::Error::OtherCertificate) => {
+                return Err("no ubus answers there".into());
+            }
+        }
+        match ubus.login(at, ROOT, "").await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("it is OpenWrt, but root has a password".into()),
+            Err(e) => return Err(e.failure("it is OpenWrt, but root couldn't sign in").0),
+        }
+        let board = ubus.call(at, "system", "board", json!({})).await.ok();
+        if board.as_ref().and_then(firmware_of).is_none() {
+            return Err("it doesn't tell OpenWrt's release".into());
+        }
+        laid_out_as_a_switch(&mut ubus, at).await.map_err(|f| format!("it is OpenWrt, but {f}"))?;
+        ubus.web.pinned().ok_or_else(|| "it showed no certificate".into())
+    }
+
+    fn reads(&self) -> bool {
+        true
+    }
+
+    async fn signs_in(&self, reach: &Reach, password: &str) -> Result<(), Unread> {
+        self.signed_in(reach, password).await.map(|_| ())
+    }
+
+    async fn read(&self, reach: &Reach, password: &str) -> Result<crate::readings::ItemReading, Unread> {
+        let mut ubus = self.signed_in(reach, password).await?;
+        read::read(&mut ubus, reach.at).await.map_err(|f| Unread::NoAnswer(f.0))
     }
 }
 
@@ -248,6 +314,31 @@ async fn first_boot(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Bridge, Failure> {
         return Err(Failure::new(format!("its port {set} on VLAN {LAN} was set since its first boot")));
     }
     Ok(Bridge { name: name.to_string(), lan: section.clone(), ports })
+}
+
+/// Whether it is laid out as OpenWrt's switch build, at its first boot or close to it, read in the
+/// signed-in session: its interface `lan` on a VLAN of a VLAN-aware bridge (a bridge device with
+/// `bridge-vlan` sections on it), and every port those list a front port, `lanN`. A router build's
+/// plain bridge `br-lan` with no bridge VLAN isn't; [`first_boot`] tells whether it is fresh.
+async fn laid_out_as_a_switch(ubus: &mut Ubus, at: Ipv4Addr) -> Result<(), Failure> {
+    let not = || Failure::new("it isn't laid out as its switch build: no VLAN-aware bridge of lanN ports");
+    let lan = section(ubus, at, "network", INTERFACE).await?.ok_or_else(not)?;
+    let (name, vlan) = text(&lan, "device").and_then(|d| d.rsplit_once('.')).ok_or_else(not)?;
+    if vlan.parse::<u16>().is_err() {
+        return Err(not());
+    }
+    let devices = sections(ubus, at, "network", "device").await?;
+    if !devices.values().any(|d| text(d, "name") == Some(name) && text(d, "type") == Some("bridge")) {
+        return Err(not());
+    }
+    let vlans = sections(ubus, at, "network", "bridge-vlan").await?;
+    let ports: Vec<String> =
+        vlans.values().filter(|v| text(v, "device") == Some(name)).flat_map(|v| list(v, "ports")).collect();
+    let front = |port: &String| read::port_number(port.split(':').next().unwrap_or_default()).is_some();
+    match !ports.is_empty() && ports.iter().all(front) {
+        true => Ok(()),
+        false => Err(not()),
+    }
 }
 
 /// The `bridge-vlan` section of VLAN `vlan` on `bridge`: the LAN's as its first boot made it, each
@@ -540,6 +631,21 @@ impl Session for OpenWrtSession {
         }
         tracing::warn!("adoption: the root password of the OpenWrt at {} couldn't be set back", self.at);
         false
+    }
+
+    fn pinned(&self) -> Option<String> {
+        self.ubus.web.pinned()
+    }
+
+    /// It isn't restarted: what was applied it puts back by itself, and the root password was set
+    /// back. One whose password couldn't be set back keeps it through a power cycle: only a factory
+    /// reset brings back its first boot.
+    fn way_back(&self, undone: bool) -> &'static str {
+        if undone {
+            "it goes back to its first-boot settings."
+        } else {
+            "factory reset it to bring back its first-boot settings."
+        }
     }
 }
 

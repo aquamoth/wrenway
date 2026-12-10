@@ -34,27 +34,40 @@ pub const OPENWRT_BRIDGE: &str = "switch";
 pub const OPENWRT_UPLINK: u32 = 4;
 
 /// What its first boot makes of it, as the switch build's `02_network` does: a switch's four ports
-/// in the bridge `switch`, the LAN on it at a fixed address, each port's hardware address counted
-/// up from the bridge's.
-const BOARD: &str = r#"{
-  "model": { "id": "example,switch-4", "name": "Example 4-port switch" },
-  "bridge": { "name": "switch", "macaddr": "02:00:00:00:00:31" },
-  "network": {
-    "lan": { "ports": ["lan1", "lan2", "lan3", "lan4"], "protocol": "static", "macaddr": "02:00:00:00:00:31" }
-  },
-  "network_device": {
-    "lan1": { "macaddr": "02:00:00:00:00:31" },
-    "lan2": { "macaddr": "02:00:00:00:00:32" },
-    "lan3": { "macaddr": "02:00:00:00:00:33" },
-    "lan4": { "macaddr": "02:00:00:00:00:34" }
-  }
-}"#;
+/// in the bridge `switch`, the LAN on it at a fixed address, the bridge at `hardware_address` and
+/// each port's hardware address counted up from it.
+fn board(hardware_address: &str) -> String {
+    let (prefix, last) = hardware_address.rsplit_once(':').expect("a hardware address");
+    let last = u8::from_str_radix(last, 16).expect("a hardware address");
+    let port = |n: u8| format!("{prefix}:{:02x}", last + n - 1);
+    format!(
+        r#"{{
+  "model": {{ "id": "example,switch-4", "name": "Example 4-port switch" }},
+  "bridge": {{ "name": "switch", "macaddr": "{hardware_address}" }},
+  "network": {{
+    "lan": {{ "ports": ["lan1", "lan2", "lan3", "lan4"], "protocol": "static", "macaddr": "{hardware_address}" }}
+  }},
+  "network_device": {{
+    "lan1": {{ "macaddr": "{}" }},
+    "lan2": {{ "macaddr": "{}" }},
+    "lan3": {{ "macaddr": "{}" }},
+    "lan4": {{ "macaddr": "{}" }}
+  }}
+}}"#,
+        port(1),
+        port(2),
+        port(3),
+        port(4)
+    )
+}
 
 /// An OpenWrt switch plugged into one of the box's ports. Dropped, its container is removed.
 pub struct OpenWrtSwitch {
     container: String,
     /// The box's port its cable leads to.
     pub port: u32,
+    /// The hardware address of its bridge, and so of its management.
+    pub hardware_address: String,
     /// The host's loopback ports its web server, and so its ubus, answers on.
     pub http_port: u16,
     pub https_port: u16,
@@ -89,12 +102,19 @@ impl Drop for OpenWrtSwitch {
 
 impl Testbed {
     /// Plugs an OpenWrt switch at its first-boot settings into `port`, its `lan4` the cable's far
-    /// end, and waits until its ubus answers.
+    /// end, its bridge at [`OPENWRT_HARDWARE`], and waits until its ubus answers.
     pub async fn plug_openwrt(&self, port: u32) -> OpenWrtSwitch {
+        self.plug_openwrt_at(port, OPENWRT_HARDWARE).await
+    }
+
+    /// Plugs an OpenWrt switch as [`Testbed::plug_openwrt`] does, its bridge at `hardware_address`
+    /// and its ports counted up from it: another switch beside the first, at the same first-boot
+    /// address.
+    pub async fn plug_openwrt_at(&self, port: u32, hardware_address: &str) -> OpenWrtSwitch {
         let container = format!("{}-openwrt{port}", self.container);
         let run = std::process::id();
         let label = format!("{RUN_LABEL}={run}");
-        let board = format!("BOARD={BOARD}");
+        let board = format!("BOARD={}", board(hardware_address));
         #[rustfmt::skip]
         let create = [
             "create", "--name", &container, "--label", &label, "--hostname", "OpenWrt",
@@ -107,7 +127,13 @@ impl Testbed {
              /bin/config_generate > /dev/null; exec /sbin/init",
         ];
         podman(&create).unwrap_or_else(|e| panic!("OpenWrt's container: {e}"));
-        let mut switch = OpenWrtSwitch { container: container.clone(), port, http_port: 0, https_port: 0 };
+        let mut switch = OpenWrtSwitch {
+            container: container.clone(),
+            port,
+            hardware_address: hardware_address.into(),
+            http_port: 0,
+            https_port: 0,
+        };
         podman(&["start", &container]).unwrap_or_else(|e| panic!("OpenWrt's container didn't start: {e}"));
         let pid = |name: &str| {
             podman(&["inspect", "--format", "{{.State.Pid}}", name])

@@ -26,6 +26,9 @@ pub enum Error {
     Refused(i64, String),
     /// The call was made and answered with a status other than 0 ([`status_words`]).
     Status(u64),
+    /// It showed another certificate than the one pinned for it, so nothing was sent
+    /// ([`super::http::OTHER_CERTIFICATE`]).
+    OtherCertificate,
 }
 
 impl Error {
@@ -36,6 +39,7 @@ impl Error {
             Error::AccessDenied => Failure::new(format!("{what}: its ubus refused it, access denied")),
             Error::Refused(code, message) => Failure::new(format!("{what}: its ubus answered {message} ({code})")),
             Error::Status(status) => Failure::new(format!("{what}: its ubus answered {}", status_words(*status))),
+            Error::OtherCertificate => Failure::new(format!("{what}: {}", super::http::OTHER_CERTIFICATE)),
         }
     }
 }
@@ -112,7 +116,10 @@ async fn call(
     let answer = web
         .request(at, "POST", "/ubus", Some(&request.to_string()))
         .await
-        .map_err(|failure| Error::NoAnswer(failure.0))?
+        .map_err(|failure| match failure.0.as_str() {
+            super::http::OTHER_CERTIFICATE => Error::OtherCertificate,
+            _ => Error::NoAnswer(failure.0),
+        })?
         .ok_or_else(|| Error::NoAnswer(format!("its ubus at {at} gave no answer")))?;
     answered(&answer)
 }

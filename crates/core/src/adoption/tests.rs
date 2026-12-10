@@ -218,7 +218,7 @@ fn one_under_way_is_adopting_one_failed_says_why_and_one_adopted_shows_its_passw
     assert_eq!((failed.state, failed.why.as_deref()), (AdoptionState::Failed, Some("Setting its ports failed.")));
 
     let mut state = State::default();
-    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa");
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
     adoptions.ended.insert(InfrastructureId("2".into()), (JobId("7".into()), None));
     let adopted = shown(switch("GS1900-10HP"), &state, &adoptions).status.adoption.unwrap();
     assert_eq!(adopted.state, AdoptionState::Adopted);
@@ -240,7 +240,7 @@ fn an_admin_password_has_sixteen_characters_with_a_letter_and_a_digit() {
 #[test]
 fn a_rollback_keeps_the_admin_password_of_every_switch_adopted_since() {
     let mut current = State::default();
-    adopt(&mut current, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa");
+    adopt(&mut current, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
     let kept = kept_from(State::default(), &current);
     assert_eq!(kept.adopted, current.adopted);
 }
@@ -248,7 +248,7 @@ fn a_rollback_keeps_the_admin_password_of_every_switch_adopted_since() {
 #[test]
 fn an_admin_password_never_shows_in_a_debug_print() {
     let mut state = State::default();
-    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa");
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
     assert!(!format!("{state:?}").contains("k7mq2xv9pt4hn3wa"));
 }
 

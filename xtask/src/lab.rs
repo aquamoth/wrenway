@@ -12,6 +12,8 @@
 //! - `lab cable <port> up|down` plugs or pulls the cable of one of the box's ports, and `lab isp
 //!   <port>` moves the ISP's cable to that port and the client's to the other (see `lab/cables.rs`).
 //! - `lab stick out|in` pulls the box's USB stick or plugs it in again, while the box runs.
+//! - `lab switch in|out|reset` boots an OpenWrt switch at its first boot and cables it between the
+//!   box's LAN port and the client, takes it out again, or resets it (see `lab/switch.rs`).
 //! - `lab reset [--debug]` empties the box's disk and its firmware's variables and plugs its stick
 //!   in, so the box boots live from its stick, as a new box does: under a running lab it shuts the
 //!   box down, empties them and starts it again. A new build does the same at the next `lab up`.
@@ -34,7 +36,9 @@
 //!   with its firmware's variables; its USB stick a copy of the image, read-only, on an xHCI
 //!   controller; its screen served over SPICE on a Unix socket, as the client's display is;
 //! - the client, built from `lab/client/` the first time, with a fixed hardware address, its
-//!   display served over SPICE on a Unix socket, which `remote-viewer` opens.
+//!   display served over SPICE on a Unix socket, which `remote-viewer` opens;
+//! - once `lab switch in` boots it, an OpenWrt switch, its taps on bridges of their own, its uplink
+//!   in the box's LAN port and the client's cable in its `lan1`.
 //!
 //! What persists is in `target/lab/` (the disks, the stick, the firmware's variables, the logs);
 //! the sockets and process IDs of the running lab are in `$XDG_RUNTIME_DIR/wrenway-lab/`.
@@ -43,6 +47,7 @@ mod cables;
 mod client;
 mod namespace;
 mod qmp;
+mod switch;
 
 use std::{
     fs,
@@ -61,6 +66,8 @@ const USAGE: &str =
        cargo xtask lab cable 1|2 up|down   plug or pull the cable of the box's port 1 or 2
        cargo xtask lab isp 1|2             move the ISP's cable to that port, and the client's to the other
        cargo xtask lab stick out|in        pull the box's USB stick, or plug it in again
+       cargo xtask lab switch in|out       put an OpenWrt switch between the box's LAN port and the client, or take it out
+       cargo xtask lab switch reset        reset the OpenWrt switch: it boots at its first boot again
        cargo xtask lab reset [--debug]     empty the box's disk and plug its stick in: it boots live, as a new box";
 
 /// The box's ports.
@@ -151,6 +158,7 @@ pub fn run(args: &[String]) -> ExitCode {
             Lab::here().and_then(|lab| cables::isp(&lab, port_number(port).expect("checked")))
         }
         ["stick", state @ ("out" | "in")] => stick(*state == "in"),
+        ["switch", action @ ("in" | "out" | "reset")] => Lab::here().and_then(|lab| switch::run(&lab, action)),
         ["reset"] => reset(false),
         ["reset", "--debug"] => reset(true),
         // Run by `lab up`, inside the lab's namespace.
@@ -346,6 +354,9 @@ fn down() -> Result<(), String> {
         let _ = fs::remove_dir_all(&lab.run);
         return Ok(());
     };
+    if switch::stop(&lab) {
+        say("the switch is off");
+    }
     say("shutting the box and the client down");
     for machine in ["client", "box"] {
         let _ = qmp::execute(&lab.socket(&format!("{machine}.qmp")), "system_powerdown");

@@ -10,6 +10,7 @@ mod clock;
 mod contract;
 mod dhcp;
 mod drift;
+mod factory;
 mod first_boot;
 mod group_subnets;
 mod group_vlans;

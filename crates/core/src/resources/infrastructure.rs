@@ -285,6 +285,11 @@ pub enum CheckReason {
     /// Its management answers the box on the LAN untagged, not on the Infrastructure network's VLAN
     /// (#199): the anomaly `management_vlan` is on it. `vlan` names that VLAN.
     ManagementVlan,
+    /// An adopted switch reached over HTTPS alone showed another certificate than the one kept
+    /// with it (#218): replaced or reset. The router sent it nothing.
+    Certificate,
+    /// An adopted switch the router signs in to refused the password the router gave it.
+    Password,
 }
 
 /// Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than
@@ -303,6 +308,10 @@ pub struct Adoption {
     /// The adoption under way, or the last one since the appliance started, by its job's id.
     #[schema(value_type = Option<String>)]
     pub job: Option<crate::resources::JobId>,
+    /// The user the admin password the router gives it signs in as, on its own settings page:
+    /// `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
+    #[schema(example = "admin")]
+    pub user: Option<String>,
 }
 
 /// Where a switch stands with adoption.

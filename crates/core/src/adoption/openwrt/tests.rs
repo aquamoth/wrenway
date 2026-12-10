@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 use wrenway_fakes::openwrt::{Fault, OpenWrt as Fake, REVISION, VERSION};
 
 use super::*;
-use crate::adoption::{Driver, Timing, WebPorts};
+use crate::adoption::{Driver, Reach, Timing, WebPorts};
 
 const AT: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const OWN: &str = "own-community-for-tests";
@@ -76,7 +76,7 @@ const ALL: usize = 7;
 #[tokio::test]
 async fn one_at_its_first_boot_is_surveyed_fresh_on_its_release_and_nothing_is_staged() {
     let bench = bench().await;
-    let survey = bench.driver.survey(AT).await.expect("its ubus answers");
+    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
     assert_eq!(survey.firmware, Some(format!("{VERSION} ({REVISION})")));
     assert_eq!(survey.fresh, Ok(()));
     assert!(changes(&bench.device).is_empty(), "a survey changes nothing: {:?}", bench.device.log());
@@ -85,12 +85,12 @@ async fn one_at_its_first_boot_is_surveyed_fresh_on_its_release_and_nothing_is_s
 #[tokio::test]
 async fn one_whose_root_has_a_password_is_not_fresh_and_fails_its_inspection() {
     let bench = bench().await;
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, 3).await.unwrap();
-    let survey = bench.driver.survey(AT).await.expect("its ubus answers");
+    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
     assert!(survey.fresh.unwrap_err().contains("root has a password"));
 
-    let mut again = bench.driver.session(AT).await;
+    let mut again = bench.driver.session(&Reach::direct(AT)).await;
     let refused = again.inspect().await.unwrap_err();
     assert!(refused.0.contains("refused root without a password"), "{refused}");
 }
@@ -98,7 +98,7 @@ async fn one_whose_root_has_a_password_is_not_fresh_and_fails_its_inspection() {
 #[tokio::test]
 async fn an_adoption_stages_vlans_and_ports_applies_them_with_its_management_and_saves_by_confirming() {
     let bench = bench().await;
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, 4).await.unwrap();
     // Up to its management, nothing it runs changed but its root password.
     assert!(!bench.device.runs("network", "wrenway_vlan10"), "staged alone");
@@ -136,7 +136,7 @@ async fn a_failure_at_any_step_leaves_it_at_its_first_boot_settings() {
     {
         let bench = bench().await;
         bench.device.fail_at(fault);
-        let mut session = bench.driver.session(AT).await;
+        let mut session = bench.driver.session(&Reach::direct(AT)).await;
         let (failed, why) = adopt(&mut *session, ALL).await.expect_err("it fails");
         assert_eq!(failed, step, "{fault:?}: {why}");
         assert!(session.undo(AT).await, "{fault:?}: undone");
@@ -148,7 +148,11 @@ async fn a_failure_at_any_step_leaves_it_at_its_first_boot_settings() {
         assert_eq!(device.running("network", "lan_vlan", "ports"), Some(json!("lan1 lan2 lan3 lan4")), "{fault:?}");
         assert_eq!(device.running("network", "lan", "proto"), Some(json!("static")), "{fault:?}");
         assert_eq!(device.running("network", "lan", "device"), Some(json!("switch.1")), "{fault:?}");
-        assert_eq!(bench.driver.survey(AT).await.map(|s| s.fresh), Some(Ok(())), "{fault:?}: fresh again");
+        assert_eq!(
+            bench.driver.survey(&Reach::direct(AT)).await.map(|s| s.fresh),
+            Some(Ok(())),
+            "{fault:?}: fresh again"
+        );
     }
 }
 
@@ -156,7 +160,7 @@ async fn a_failure_at_any_step_leaves_it_at_its_first_boot_settings() {
 async fn one_whose_root_session_may_not_apply_is_refused_before_any_change() {
     let bench = bench().await;
     bench.device.fail_at(Fault::NoApply);
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     let refused = session.inspect().await.unwrap_err();
     assert_eq!(refused.0, "its root session may not call uci apply");
     assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
@@ -165,7 +169,7 @@ async fn one_whose_root_session_may_not_apply_is_refused_before_any_change() {
 #[tokio::test]
 async fn a_save_after_it_put_its_changes_back_fails_and_says_so() {
     let bench = bench().await;
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, 5).await.unwrap();
     bench.device.time_out();
     let failed = session.save(AT).await.unwrap_err();
@@ -176,7 +180,7 @@ async fn a_save_after_it_put_its_changes_back_fails_and_says_so() {
 #[tokio::test]
 async fn a_port_its_bridge_lacks_is_refused_before_it_is_staged() {
     let bench = bench().await;
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     session.inspect().await.unwrap();
     session.vlans(&vlans()).await.unwrap();
     let refused = session.ports(&BTreeMap::from([(9, PortRole::Trunk)]), &[10]).await.unwrap_err();
@@ -204,7 +208,7 @@ fn its_firmware_is_its_release_and_revision_and_none_for_another_system() {
 #[tokio::test]
 async fn a_vlan_no_port_carries_is_staged_without_ports_as_uci_takes_no_empty_list() {
     let bench = bench().await;
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     session.inspect().await.unwrap();
     session.vlans(&vlans()).await.unwrap();
     session.ports(&BTreeMap::from([(1, PortRole::Untagged)]), &[10]).await.expect("VLAN 10 without ports");
@@ -221,14 +225,14 @@ async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
     // OpenWrt's router builds bridge the ports as `br-lan`, with no bridge VLAN, the LAN on it.
     let bench = bench().await;
     bench.device.lay_out_as_a_router();
-    let survey = bench.driver.survey(AT).await.expect("it answers");
+    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("it answers");
     assert_eq!(
         survey.fresh,
         Err("It isn't at its first-boot settings: its interface lan isn't on VLAN 1 of a VLAN-aware bridge, as \
              OpenWrt's switch build puts it."
             .to_string())
     );
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     assert!(session.inspect().await.is_err());
     assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
 }
@@ -237,7 +241,7 @@ async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
 async fn one_with_a_port_on_its_lan_set_since_its_first_boot_is_refused() {
     let bench = bench().await;
     bench.device.set_running("network", "lan_vlan", "ports", json!("lan1 lan2:t lan3 lan4"));
-    let survey = bench.driver.survey(AT).await.expect("it answers");
+    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("it answers");
     assert_eq!(
         survey.fresh,
         Err("It isn't at its first-boot settings: its port lan2:t on VLAN 1 was set since its first boot.".to_string())
@@ -248,7 +252,7 @@ async fn one_with_a_port_on_its_lan_set_since_its_first_boot_is_refused() {
 async fn its_password_is_set_back_though_its_answer_to_it_was_lost() {
     let bench = bench().await;
     bench.device.fail_at(Fault::PasswordUnanswered);
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     let (failed, _) = adopt(&mut *session, 3).await.expect_err("no answer");
     assert_eq!(failed, 3);
     assert_eq!(bench.device.password().as_deref(), Some(PASSWORD), "it took the password all the same");
@@ -261,11 +265,188 @@ async fn one_its_management_moved_out_of_reach_gets_its_password_back_once_it_pu
     let mut bench = bench().await;
     bench.driver.rollback = Duration::from_secs(1);
     bench.device.fail_at(Fault::Unreached);
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, 5).await.unwrap();
     bench.device.arm_rollback(Duration::from_millis(500));
     assert!(!session.answers(AT, OWN).await, "out of reach");
     assert!(session.undo(AT).await, "set back after its rollback");
     assert_eq!(bench.device.password().as_deref(), Some(""));
     assert_eq!(bench.device.running("network", "lan", "device"), Some(json!("switch.1")));
+}
+
+/// The fingerprint of the certificate `device` shows now.
+fn pin_of(device: &Fake) -> String {
+    crate::adoption::http::fingerprint(&device.certificate())
+}
+
+#[tokio::test]
+async fn one_at_its_first_boot_is_recognised_and_its_certificate_is_pinned_changing_nothing() {
+    let bench = bench().await;
+    let pin = bench.driver.recognise(&Reach::direct(AT)).await.expect("OpenWrt's switch build");
+    assert_eq!(pin, pin_of(&bench.device));
+    assert_eq!(bench.device.log(), ["login taken"], "signed in with the empty password alone");
+}
+
+#[tokio::test]
+async fn one_close_to_its_first_boot_is_recognised_too() {
+    let bench = bench().await;
+    bench.device.set_running("network", "lan_vlan", "ports", json!("lan1:u* lan2 lan3 lan4:t"));
+    assert!(bench.driver.recognise(&Reach::direct(AT)).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_openwrt_whose_root_has_a_password_or_laid_out_as_a_router_is_not_recognised() {
+    let locked = bench().await;
+    locked.device.set_root_password("set-by-someone");
+    let why = locked.driver.recognise(&Reach::direct(AT)).await.unwrap_err();
+    assert!(why.contains("root has a password"), "{why}");
+
+    let router = bench().await;
+    router.device.lay_out_as_a_router();
+    let why = router.driver.recognise(&Reach::direct(AT)).await.unwrap_err();
+    assert!(why.contains("switch build"), "{why}");
+    assert!(changes(&router.device).is_empty());
+}
+
+#[tokio::test]
+async fn something_else_at_its_address_is_not_recognised() {
+    // A web server that answers anything but JSON-RPC, as a home router's own page does.
+    let other = TcpListener::bind((AT, 0)).await.unwrap();
+    let port = other.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let acceptor = tokio_rustls::TlsAcceptor::from(self_signed());
+        loop {
+            let (stream, _) = other.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let Ok(mut stream) = acceptor.accept(stream).await else { return };
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer).await;
+                let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n<html>Router login</html>").await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    let mut driver = bench().await.driver;
+    driver.web.https = port;
+    assert!(driver.recognise(&Reach::direct(AT)).await.is_err());
+}
+
+/// A TLS configuration with a certificate of its own.
+fn self_signed() -> std::sync::Arc<rustls::ServerConfig> {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let certificate = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap().self_signed(&key).unwrap();
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certificate.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        )
+        .unwrap();
+    std::sync::Arc::new(config)
+}
+
+#[tokio::test]
+async fn one_that_shows_another_certificate_than_its_pin_is_sent_nothing() {
+    let bench = bench().await;
+    let pinned = Reach { pin: Some(pin_of(&bench.device)), ..Reach::direct(AT) };
+    assert_eq!(bench.driver.signs_in(&pinned, "").await, Ok(()));
+    bench.device.new_certificate();
+    let before = bench.device.log();
+
+    assert_eq!(bench.driver.signs_in(&pinned, PASSWORD).await, Err(Unread::OtherCertificate));
+    assert_eq!(bench.driver.read(&pinned, PASSWORD).await, Err(Unread::OtherCertificate));
+    assert!(bench.driver.survey(&pinned).await.is_none());
+    let mut session = bench.driver.session(&pinned).await;
+    let refused = session.inspect().await.unwrap_err();
+    assert!(refused.0.contains("another certificate"), "{refused}");
+    assert_eq!(bench.device.log(), before, "not even a sign-in reached it");
+}
+
+#[tokio::test]
+async fn the_password_it_takes_signs_it_in_and_another_is_refused() {
+    let bench = bench().await;
+    bench.device.set_root_password(PASSWORD);
+    assert_eq!(bench.driver.signs_in(&Reach::direct(AT), PASSWORD).await, Ok(()));
+    assert_eq!(bench.driver.signs_in(&Reach::direct(AT), "").await, Err(Unread::Password));
+    assert_eq!(bench.driver.read(&Reach::direct(AT), "").await, Err(Unread::Password));
+}
+
+#[tokio::test]
+async fn a_reading_has_its_ports_their_links_its_uplink_by_a_burst_and_its_vlans() {
+    let bench = bench().await;
+    bench.device.busy(1, 3);
+    let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
+    let port = |port, speed| crate::readings::ReadPort { port, speed_mbps: speed, both_can_mbps: None, wifi: false };
+    assert_eq!(reading.ports, [port(1, Some(1000)), port(2, None), port(3, None), port(4, Some(1000))]);
+    assert_eq!(reading.uplink, Some(4), "the burst came in on lan4, a little traffic on lan1");
+    let vlans = reading.vlans.expect("its VLAN settings");
+    let lan_alone = crate::readings::PortVlans { pvid: Some(1), tagged: Default::default(), untagged: [1].into() };
+    assert!((1..=4).all(|p| vlans[&p] == lan_alone), "as its first boot lays them out: {vlans:?}");
+    assert!(reading.learned.is_empty() && reading.neighbours.is_empty(), "no forwarding table, no LLDP");
+}
+
+#[tokio::test]
+async fn a_switch_adopted_reads_with_each_ports_vlans_as_its_role_set_them() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    let reading = bench.driver.read(&Reach::direct(AT), PASSWORD).await.expect("read");
+    let vlans = reading.vlans.expect("its VLAN settings");
+    assert_eq!(vlans[&4].pvid, Some(1));
+    assert_eq!(vlans[&4].tagged, [10, INFRASTRUCTURE].into(), "the trunk");
+    assert_eq!(vlans[&4].untagged, [1].into());
+    assert_eq!((vlans[&1].untagged.clone(), vlans[&1].tagged.is_empty()), ([1].into(), true), "untagged");
+    assert_eq!(vlans[&3], Default::default(), "disabled: on no VLAN");
+}
+
+#[tokio::test]
+async fn no_uplink_is_told_when_another_port_is_as_busy_as_the_burst() {
+    let bench = bench().await;
+    bench.device.chatter(2, wrenway_fakes::openwrt::PACKETS_PER_REQUEST);
+    let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
+    assert_eq!(reading.uplink, None);
+    assert_eq!(reading.ports.len(), 4, "read all the same");
+}
+
+#[tokio::test]
+async fn a_busy_client_port_isnt_taken_for_the_uplink() {
+    let bench = bench().await;
+    // Two devices copying files through lan1: far more than the burst brings in on lan4, as much
+    // without it.
+    bench.device.busy(1, 4000);
+    let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
+    assert_eq!(reading.uplink, Some(4));
+}
+
+#[tokio::test]
+async fn no_uplink_is_told_when_the_burst_comes_in_on_none_of_its_ports() {
+    let bench = bench().await;
+    bench.device.set_uplink(None);
+    assert_eq!(bench.driver.read(&Reach::direct(AT), "").await.expect("read").uplink, None);
+}
+
+#[tokio::test]
+async fn one_whose_password_was_set_back_goes_back_by_itself_and_one_whose_wasnt_needs_a_factory_reset() {
+    let kept = bench().await;
+    kept.device.fail_at(Fault::Password);
+    let mut session = kept.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 3).await.expect_err("it keeps its old password");
+    assert!(session.undo(AT).await);
+    assert_eq!(session.way_back(true), "it goes back to its first-boot settings.");
+
+    // Out of reach, and it never put its changes back meanwhile: its password holds through a power
+    // cycle, so the owner resets it.
+    let mut out = bench().await;
+    out.driver.rollback = Duration::from_secs(1);
+    out.device.fail_at(Fault::Unreached);
+    let mut session = out.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 5).await.unwrap();
+    assert!(!session.undo(AT).await, "out of reach");
+    assert_eq!(out.device.password().as_deref(), Some(PASSWORD));
+    assert_eq!(session.way_back(false), "factory reset it to bring back its first-boot settings.");
 }

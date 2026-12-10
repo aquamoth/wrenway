@@ -44,6 +44,8 @@ impl Engine {
         let ip = ip_address.map(|a| a.to_string());
         let Some(device) = self.store().record_heard_device(address, ip.as_deref(), at)? else { return Ok(vec![]) };
         tracing::info!("{address} was heard, at {}: it is device {}", ip.as_deref().unwrap_or("no address"), device.id);
+        // It may be a switch at a factory address, which asks for no address of the LAN (#213).
+        self.probe_soon();
         Ok(before.changes(self.shown()?))
     }
 

@@ -16,7 +16,7 @@ use std::{
 
 use wrenway_behaviour::{Core, OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Probe, Testbed};
 use wrenway_core::{
-    adoption::{Driver, Session, Timing, WebPorts, openwrt::OpenWrt},
+    adoption::{Driver, Reach, Session, Timing, WebPorts, openwrt::OpenWrt},
     resources::PortRole,
 };
 use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks};
@@ -114,11 +114,11 @@ async fn an_openwrt_switch_at_its_first_boot_is_adopted_and_a_client_behind_it_i
     let (bed, _core) = the_box().await;
     let switch = bed.plug_openwrt(2).await;
     let driver = driver(&switch, Duration::from_secs(120));
-    let survey = driver.survey(AT).await.expect("its ubus answers");
+    let survey = driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
     assert_eq!(survey.fresh, Ok(()), "at its first-boot settings");
     assert!(survey.firmware.as_deref().is_some_and(|f| f.starts_with("25.12.6 ")), "{:?}", survey.firmware);
 
-    let mut session = driver.session(AT).await;
+    let mut session = driver.session(&Reach::direct(AT)).await;
     adopt_up_to_management(&mut *session).await;
     let address = infrastructure_address(&switch, Duration::from_secs(60))
         .await
@@ -138,7 +138,7 @@ async fn an_openwrt_switch_at_its_first_boot_is_adopted_and_a_client_behind_it_i
     assert_eq!(switch.setting("network.lan.proto").await.as_deref(), Some("dhcp"));
     assert_eq!(switch.setting("network.lan.device").await.as_deref(), Some("switch.99"));
     assert_eq!(switch.setting("dhcp.lan").await, None, "a switch has no DHCP server");
-    let survey = driver.survey(AT).await.expect("its ubus answers");
+    let survey = driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
     assert!(survey.fresh.is_err(), "adopted: root has a password");
 }
 
@@ -148,7 +148,7 @@ async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_sett
     let switch = bed.plug_openwrt(2).await;
     let rollback = Duration::from_secs(20);
     let driver = driver(&switch, rollback);
-    let mut session = driver.session(AT).await;
+    let mut session = driver.session(&Reach::direct(AT)).await;
     adopt_up_to_management(&mut *session).await;
     assert_eq!(switch.setting("network.lan.proto").await.as_deref(), Some("dhcp"), "applied");
 
@@ -162,6 +162,6 @@ async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_sett
     assert_eq!(switch.setting("network.lan.device").await, Some(format!("{OPENWRT_BRIDGE}.1")), "the LAN's VLAN");
     assert_eq!(switch.setting("network.lan_vlan.ports").await.as_deref(), Some("lan1 lan2 lan3 lan4"));
     assert_eq!(switch.setting("network.wrenway_vlan99").await, None, "no bridge VLAN");
-    let survey = driver.survey(AT).await.expect("its ubus answers");
+    let survey = driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
     assert_eq!(survey.fresh, Ok(()), "at its first-boot settings again, root's password none");
 }

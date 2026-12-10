@@ -47,6 +47,10 @@ export function checkFailed(item: Infrastructure): string {
       return 'public on'
     case 'writes':
       return 'can write'
+    case 'certificate':
+      return 'another certificate'
+    case 'password':
+      return 'password refused'
     case 'ports': {
       const ports = failure.ports
       if (ports.length === 1) return `port ${ports[0]}`

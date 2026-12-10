@@ -4,10 +4,16 @@
 //! GS1900's session is one.
 //!
 //! **HTTPS with a pinned certificate.** A switch's certificate is self-signed at its first start, so
-//! nothing can vouch for it: the first one it shows is pinned, and every later connection, at its
-//! address now or later at another, must show the same one, or it is refused. One that serves no
-//! HTTPS at the first connection is reached over plain HTTP from then on, which the log says; one
-//! that served HTTPS once is never reached over plain HTTP.
+//! nothing can vouch for it: the first one it shows is pinned (its SHA-256 fingerprint,
+//! [`fingerprint`]), and every later connection, at its address now or later at another, must show
+//! the same one, or it is refused before anything is sent. A pin can be given in advance
+//! ([`Web::pinned_to`]): the one kept with an adopted switch (#218), or seen when it was found
+//! (#213). One that serves no HTTPS at the first connection is reached over plain HTTP from then on,
+//! which the log says; one that served HTTPS once is never reached over plain HTTP.
+//!
+//! **How it is reached** ([`Connector`]): directly at its address, or, for a device at its factory
+//! address (#213), through the HAL's relay to that device alone. The TLS is the core's either way, so
+//! the certificate is checked here, never by the HAL.
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -24,8 +30,61 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
 };
+use wrenway_hal::varlink::Endpoint;
 
 use super::{Failure, WebPorts};
+
+/// Why a connection was refused when the device showed another certificate than the one pinned
+/// for it: nothing was sent.
+pub const OTHER_CERTIFICATE: &str = "it showed another certificate than the one pinned for it: replaced or reset?";
+
+/// A certificate's SHA-256 fingerprint, as it is pinned and kept: 64 lowercase hex digits.
+pub fn fingerprint(der: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, der).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A byte stream to a device: a TCP connection, or a HAL's relay to it.
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+/// How a driver opens its TCP streams to a device: directly at the address it is given, or, for the
+/// one address it names, through a HAL relay to that device alone (#213), whatever the port.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Connector {
+    relay: Option<(Ipv4Addr, Endpoint)>,
+}
+
+impl Connector {
+    /// Directly, at every address.
+    pub fn direct() -> Connector {
+        Connector::default()
+    }
+
+    /// Through `relay` for `at`, a factory address where the relay reaches the one device meant;
+    /// directly at every other address, as once it has moved to its lease.
+    pub fn relayed(at: Ipv4Addr, relay: Endpoint) -> Connector {
+        Connector { relay: Some((at, relay)) }
+    }
+
+    /// Whether `at` is reached through a relay.
+    pub fn relays(&self, at: Ipv4Addr) -> bool {
+        self.relay.as_ref().is_some_and(|(relayed, _)| *relayed == at)
+    }
+
+    /// A stream to `at:port`.
+    pub async fn connect(&self, at: Ipv4Addr, port: u16) -> std::io::Result<Box<dyn Stream>> {
+        match &self.relay {
+            Some((relayed, endpoint)) if *relayed == at => match endpoint {
+                #[cfg(unix)]
+                Endpoint::Unix(path) => Ok(Box::new(tokio::net::UnixStream::connect(path).await?)),
+                #[cfg(not(unix))]
+                Endpoint::Unix(_) => Err(std::io::Error::other("no Unix sockets here")),
+                Endpoint::Tcp(address) => Ok(Box::new(TcpStream::connect(address).await?)),
+            },
+            _ => Ok(Box::new(TcpStream::connect(SocketAddr::from((at, port))).await?)),
+        }
+    }
+}
 
 /// How a switch's web UI is reached, decided at the first connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +99,9 @@ pub struct Web {
     ports: WebPorts,
     answer: Duration,
     scheme: Option<Scheme>,
-    pinned: Arc<Mutex<Option<Vec<u8>>>>,
+    connector: Connector,
+    /// The pinned certificate's fingerprint, shared with every client [`Web::alongside`] it.
+    pinned: Arc<Mutex<Option<String>>>,
     cookies: Vec<(String, String)>,
 }
 
@@ -50,13 +111,27 @@ pub type Body = String;
 
 impl Web {
     pub fn new(ports: WebPorts, answer: Duration) -> Web {
-        Web { ports, answer, scheme: None, pinned: Arc::default(), cookies: Vec::new() }
+        Web { ports, answer, scheme: None, connector: Connector::direct(), pinned: Arc::default(), cookies: Vec::new() }
     }
 
     /// A client that reaches the web UI over HTTPS alone, and never over plain HTTP: for a model
     /// that always serves HTTPS, so that a failed handshake fails rather than sends in the clear.
     pub fn https_only(ports: WebPorts, answer: Duration) -> Web {
         Web { scheme: Some(Scheme::Https), ..Web::new(ports, answer) }
+    }
+
+    /// The same client, its connections opened by `connector`.
+    pub fn through(self, connector: Connector) -> Web {
+        Web { connector, ..self }
+    }
+
+    /// The same client, the certificate whose fingerprint is `pin` pinned in advance: it is reached
+    /// over HTTPS alone, and a connection that shows another is refused before anything is sent.
+    pub fn pinned_to(self, pin: Option<String>) -> Web {
+        match pin {
+            Some(pin) => Web { scheme: Some(Scheme::Https), pinned: Arc::new(Mutex::new(Some(pin))), ..self },
+            None => self,
+        }
     }
 
     /// Another client of the same web UI, for a session of its own: the same certificate pinned,
@@ -66,6 +141,7 @@ impl Web {
             ports: self.ports,
             answer: self.answer,
             scheme: self.scheme,
+            connector: self.connector.clone(),
             pinned: self.pinned.clone(),
             cookies: Vec::new(),
         }
@@ -74,6 +150,11 @@ impl Web {
     /// Whether it reaches the web UI over HTTPS, once it has reached it.
     pub fn over_https(&self) -> Option<bool> {
         self.scheme.map(|s| s == Scheme::Https)
+    }
+
+    /// The fingerprint of the certificate pinned, once one is: given in advance, or the first shown.
+    pub fn pinned(&self) -> Option<String> {
+        self.pinned.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// `method` (`GET` or `POST`) of `target` at `at`, with a form `body` for a POST: its answer's
@@ -114,7 +195,9 @@ impl Web {
             match scheme {
                 Scheme::Https => exchange(self.tls(at).await?, &request).await,
                 Scheme::Http => {
-                    let stream = TcpStream::connect(SocketAddr::from((at, self.ports.http)))
+                    let stream = self
+                        .connector
+                        .connect(at, self.ports.http)
                         .await
                         .map_err(|e| Failure::new(format!("its web UI at {at} doesn't answer: {e}")))?;
                     exchange(stream, &request).await
@@ -133,7 +216,7 @@ impl Web {
     }
 
     /// A TLS connection to `at`'s web UI, its certificate pinned, or checked against the pinned one.
-    async fn tls(&self, at: Ipv4Addr) -> Result<tokio_rustls::client::TlsStream<TcpStream>, Failure> {
+    async fn tls(&self, at: Ipv4Addr) -> Result<tokio_rustls::client::TlsStream<Box<dyn Stream>>, Failure> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = Arc::new(Pin { pinned: self.pinned.clone(), provider: provider.clone() });
         let config = rustls::ClientConfig::builder_with_provider(provider)
@@ -143,7 +226,9 @@ impl Web {
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
         let connect = async {
-            let stream = TcpStream::connect(SocketAddr::from((at, self.ports.https)))
+            let stream = self
+                .connector
+                .connect(at, self.ports.https)
                 .await
                 .map_err(|e| Failure::new(format!("its web UI at {at} doesn't answer: {e}")))?;
             let name = ServerName::IpAddress(std::net::IpAddr::V4(at).into());
@@ -195,10 +280,10 @@ pub fn body_of(bytes: &[u8]) -> Option<Body> {
     Some(at.map_or_else(String::new, |at| text[at..].to_string()))
 }
 
-/// Pins the first certificate a switch shows, and refuses any other after.
+/// Pins the first certificate a switch shows, unless one is pinned already, and refuses any other.
 #[derive(Debug)]
 struct Pin {
-    pinned: Arc<Mutex<Option<Vec<u8>>>>,
+    pinned: Arc<Mutex<Option<String>>>,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
@@ -211,15 +296,12 @@ impl ServerCertVerifier for Pin {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
+        let shown = fingerprint(end_entity.as_ref());
         let mut pinned = self.pinned.lock().unwrap_or_else(|p| p.into_inner());
         match pinned.as_deref() {
-            None => *pinned = Some(end_entity.to_vec()),
-            Some(pin) if pin == end_entity.as_ref() => {}
-            Some(_) => {
-                return Err(rustls::Error::General(
-                    "its web UI showed another certificate than at the start of the adoption".into(),
-                ));
-            }
+            None => *pinned = Some(shown),
+            Some(pin) if pin == shown => {}
+            Some(_) => return Err(rustls::Error::General(OTHER_CERTIFICATE.into())),
         }
         Ok(ServerCertVerified::assertion())
     }
@@ -297,6 +379,63 @@ mod tests {
         assert!(verify(&first));
         assert!(verify(&first), "the same one again");
         assert!(!verify(&other), "another");
+    }
+
+    /// A web server on the loopback that answers `ok` over TLS: its address, its certificate's
+    /// fingerprint, and what each request it read said.
+    async fn served() -> (std::net::SocketAddr, String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap().self_signed(&key).unwrap();
+        let pin = fingerprint(certificate.der());
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let read = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = read.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (acceptor, log) = (acceptor.clone(), log.clone());
+                tokio::spawn(async move {
+                    let Ok(mut stream) = acceptor.accept(stream).await else { return };
+                    let mut buffer = [0u8; 4096];
+                    let n = stream.read(&mut buffer).await.unwrap_or(0);
+                    log.lock().unwrap().push(String::from_utf8_lossy(&buffer[..n]).into_owned());
+                    let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\nok").await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        (address, pin, read)
+    }
+
+    #[tokio::test]
+    async fn a_pin_given_ahead_refuses_another_certificate_before_anything_is_sent() {
+        let (address, pin, read) = served().await;
+        // A device at a factory address no route leads to, reached through a relay to it.
+        let at = Ipv4Addr::new(192, 0, 2, 1);
+        let web = |pin: &str| {
+            Web::new(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
+                .through(Connector::relayed(at, Endpoint::Tcp(address)))
+                .pinned_to(Some(pin.to_string()))
+        };
+
+        let refused = web(&"0".repeat(64)).request(at, "POST", "/login", Some("password=secret")).await.unwrap_err();
+        assert_eq!(refused.0, OTHER_CERTIFICATE);
+        assert!(read.lock().unwrap().is_empty(), "nothing was sent: {:?}", read.lock().unwrap());
+
+        let answer = web(&pin).request(at, "GET", "/", None).await.unwrap().expect("an answer");
+        assert_eq!(answer, "ok", "its own certificate, reached through the relay");
+        assert_eq!(read.lock().unwrap().len(), 1);
     }
 
     #[test]

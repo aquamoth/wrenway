@@ -298,6 +298,11 @@ impl Engine {
             changed.extend(self.change_ports(|known| {
                 known.get_or_insert_with(Ports::default).hearing = Some(Hearing::new(since, heard.addresses));
             })?);
+            // One heard by its frames alone may be a switch at a factory address, which sends
+            // nothing else and asks for no address, so never comes online (#213).
+            if !news.is_empty() {
+                self.probe_soon();
+            }
             for address in news {
                 self.read_if_behind_a_switch(&address);
             }

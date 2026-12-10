@@ -1,0 +1,26 @@
+#
+# The lab's OpenWrt switch (`cargo xtask lab switch`): this PC's board laid out as the switch build
+# (the realtek target) lays out a four-port switch at its first boot. It replaces x86's own
+# 02_network. Preinit names the NICs by their PCI paths, as QEMU places them (xtask/src/lab/
+# switch.rs: slots 0x10 to 0x13, the only virtio devices, so virtio0 to virtio3), and
+# config_generate puts them in the VLAN-aware bridge `switch`, untagged on VLAN 1 (`lan_vlan`),
+# with the LAN on `switch.1` at 192.168.1.1/24.
+#
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+ucidef_set_network_device_path lan1 pci0000:00/0000:00:10.0/virtio0
+ucidef_set_network_device_path lan2 pci0000:00/0000:00:11.0/virtio1
+ucidef_set_network_device_path lan3 pci0000:00/0000:00:12.0/virtio2
+ucidef_set_network_device_path lan4 pci0000:00/0000:00:13.0/virtio3
+
+ucidef_set_bridge_device switch
+ucidef_set_bridge_mac 52:54:00:00:03:01
+ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+ucidef_set_interface_macaddr lan 52:54:00:00:03:01
+
+board_config_flush
+
+exit 0

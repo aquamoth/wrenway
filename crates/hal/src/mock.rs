@@ -12,19 +12,25 @@
 //! at once, then waits for that),
 //! [`MockHal::end_observations`] ends every observation stream open now, as a HAL does when an
 //! observer fell behind,
+//! [`MockHal::set_factory`] puts devices at a factory address, which [`Hal::probe_factory`] then
+//! finds, and [`MockHal::set_relay`] says where the relay to one of them is (a socket named after it,
+//! unless a test says),
 //! [`MockHal::set_failing`] makes it fail every area it is handed and every system call (factory
 //! reset, power off, reboot; an install fails after it started erasing), and
 //! [`MockHal::set_panicking`] makes it panic on each, as a HAL with a bug.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::broadcast;
 
 use crate::{
-    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
-    Networks, Observation, Radius, RateLimits, Reachability,
+    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -48,6 +54,8 @@ pub enum Call {
     ApplyInternetOff(InternetOff),
     ApplyRadius(Radius),
     RadiusDisconnect { client: String, hardware_address: String },
+    ProbeFactory(String),
+    Relay { hardware_address: String, address: String, port: u16 },
     ApplyAlarm(Alarm),
     FactoryReset,
     PowerOff,
@@ -87,6 +95,13 @@ struct Inner {
     panicking: bool,
     /// Everything reported so far: a new observer gets these first, as from a real HAL.
     reported: Vec<Observation>,
+    /// The devices at each factory address ([`MockHal::set_factory`]), which a probe finds.
+    factory: BTreeMap<String, Vec<FactoryAnswer>>,
+    /// The latest probe of each factory address: what it found, which a relay goes by.
+    probed: BTreeMap<String, Vec<FactoryAnswer>>,
+    /// Where each relay is, by hardware address, address and port, where a test said
+    /// ([`MockHal::set_relay`]).
+    relays: BTreeMap<(String, String, u16), Relay>,
 }
 
 impl MockHal {
@@ -107,6 +122,9 @@ impl MockHal {
                 failing: false,
                 panicking: false,
                 reported: Vec::new(),
+                factory: BTreeMap::new(),
+                probed: BTreeMap::new(),
+                relays: BTreeMap::new(),
             }),
             live: broadcast::channel(64).0,
             media_out: tokio::sync::watch::channel(false).0,
@@ -167,6 +185,17 @@ impl MockHal {
         inner.now = now;
         let reading = ClockReading::new(now, inner.since_boot);
         let _ = self.live.send(Observation::clock(reading));
+    }
+
+    /// The devices at the factory address `address` from now on, which the next probe of it finds.
+    pub fn set_factory(&self, address: &str, answers: Vec<FactoryAnswer>) {
+        self.lock().factory.insert(address.into(), answers);
+    }
+
+    /// Where the relay to `address:port` at `hardware_address` is from now on: the address of a
+    /// test's own listener, say. Until a test says, it is a socket named after them.
+    pub fn set_relay(&self, hardware_address: &str, address: &str, port: u16, relay: Relay) {
+        self.lock().relays.insert((hardware_address.to_ascii_lowercase(), address.into(), port), relay);
     }
 
     /// Makes every `apply_*` call fail, as on a HAL whose OS tools said no.
@@ -362,6 +391,34 @@ impl Hal for MockHal {
 
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
         self.applied(Call::RadiusDisconnect { client, hardware_address })
+    }
+
+    /// What [`MockHal::set_factory`] put at `address`, none before it; it fails when the mock was
+    /// told to, as a system call does.
+    async fn probe_factory(&self, address: String) -> Result<Vec<FactoryAnswer>, HalError> {
+        self.applied(Call::ProbeFactory(address.clone()))?;
+        let mut inner = self.lock();
+        let answers = inner.factory.get(&address).cloned().unwrap_or_default();
+        inner.probed.insert(address, answers.clone());
+        Ok(answers)
+    }
+
+    /// The relay [`MockHal::set_relay`] set, or a socket named after it; refused unless
+    /// `hardware_address` answered for `address` in its latest probe, as from any HAL.
+    async fn relay(&self, hardware_address: String, address: String, port: u16) -> Result<Relay, HalError> {
+        let hardware_address = hardware_address.to_ascii_lowercase();
+        self.applied(Call::Relay { hardware_address: hardware_address.clone(), address: address.clone(), port })?;
+        let inner = self.lock();
+        let answered =
+            inner.probed.get(&address).is_some_and(|a| a.iter().any(|a| a.hardware_address == hardware_address));
+        if !answered {
+            return Err(HalError::Failed(format!(
+                "{hardware_address} didn't answer for {address} in the latest probe"
+            )));
+        }
+        let key = (hardware_address, address, port);
+        let named = || Relay { socket: Some(format!("relay-{}-{port}.sock", key.0.replace(':', ""))), address: None };
+        Ok(inner.relays.get(&key).cloned().unwrap_or_else(named))
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {

@@ -60,6 +60,7 @@
 
 pub mod areas;
 mod error;
+mod factory;
 mod install;
 mod observation;
 pub mod restart;
@@ -74,6 +75,7 @@ pub use areas::{
     RadiusDevice, RateLimits, Reachability,
 };
 pub use error::HalError;
+pub use factory::{FactoryAnswer, Relay};
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
     Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, Lease, LldpCapability, LldpNeighbour, LldpNeighbours,
@@ -86,7 +88,11 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 33;
+pub const CONTRACT_VERSION: u32 = 34;
+
+/// The factory addresses a HAL probes ([`Hal::probe_factory`]): where a fresh switch sits at its
+/// first boot, asking for no address. OpenWrt's `192.168.1.1`.
+pub const FACTORY_ADDRESSES: &[std::net::Ipv4Addr] = &[std::net::Ipv4Addr::new(192, 168, 1, 1)];
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -186,6 +192,27 @@ pub trait Hal: Send + Sync {
     /// the HAL only logs what the switch answered. Refused for an address that isn't one of the
     /// RADIUS area's clients, or a hardware address that isn't one, and before the area is handed.
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError>;
+
+    /// The devices at a factory address: each that answered an ARP request for `address`, an IPv4
+    /// address (OpenWrt's first-boot `192.168.1.1`), on the LAN untagged within about a second, by
+    /// its hardware address, with the box's port it was heard on where the HAL can tell. Several
+    /// fresh switches may all answer for the same address, eight at most counted. The HAL asks from a
+    /// stack of its own, never the LAN's, which never holds an address in `address`'s subnet for it:
+    /// nothing anyone on the LAN sees changes but the ARP exchange. The answers are the HAL's latest
+    /// probe of `address`, which [`Hal::relay`] goes by. Refused for an address that isn't one of
+    /// [`FACTORY_ADDRESSES`], so it is no way to reach any address on the LAN side, and for one
+    /// inside a subnet the box serves on its LAN side, the LAN's or a group's, as the networks area
+    /// last handed has them.
+    async fn probe_factory(&self, address: String) -> Result<Vec<FactoryAnswer>, HalError>;
+
+    /// A relay to `address:port` at `hardware_address` alone, over TCP: where the core connects
+    /// ([`Relay`], [`Relay::endpoint`]) for a stream that reaches that device and no other at that
+    /// address, from the same stack as [`Hal::probe_factory`]. It is no proxy into the network: it is
+    /// refused unless `hardware_address` answered for `address` in the HAL's latest probe of it. A
+    /// relay outlives the call: the HAL closes one that carried nothing for 10 minutes, and the same
+    /// hardware address, address and port again give the same relay while it is open. What the core
+    /// sends through it, TLS included, is the core's: the HAL only carries the bytes.
+    async fn relay(&self, hardware_address: String, address: String, port: u16) -> Result<Relay, HalError>;
 
     /// The clock's alarm: when to wake the core next, with a clock reading on the observation
     /// stream. It replaces the alarm before it.

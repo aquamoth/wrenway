@@ -443,8 +443,9 @@ export interface paths {
          *     password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
          *     management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
          *     only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
-         *     saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
-         *     either brings back its factory settings. Once adopted, the router keeps the admin password it gave
+         *     saved on the switch, which the router brings back to its factory settings where it can, and where
+         *     it can't, the error says what the owner does instead (a power cycle, or a factory reset for one
+         *     whose password holds through a restart). Once adopted, the router keeps the admin password it gave
          *     it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
          */
         post: operations["adopt"];
@@ -1099,7 +1100,7 @@ export interface components {
         };
         /** @description The admin password the router gave a switch it adopted. */
         AdminPassword: {
-            /** @description Its admin user's password, as `admin`, for its own settings page. */
+            /** @description Its admin password, as its model's user (`Adoption.user`), for its own settings page. */
             admin_password: string;
         };
         /**
@@ -1116,6 +1117,12 @@ export interface components {
             /** @description The adoption under way, or the last one since the appliance started, by its job's id. */
             job?: string | null;
             state: components["schemas"]["AdoptionState"];
+            /**
+             * @description The user the admin password the router gives it signs in as, on its own settings page:
+             *     `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
+             * @example admin
+             */
+            user?: string | null;
             /**
              * @description Why it isn't offered, or why the last adoption failed and what to do, for people; null while
              *     it is offered, under way or adopted.
@@ -1303,7 +1310,7 @@ export interface components {
          *     then its ports, then its management.
          * @enum {string}
          */
-        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan";
+        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan" | "certificate" | "password";
         /** @description What a client sends on the socket. */
         ClientMessage: {
             topic: components["schemas"]["Topic"];

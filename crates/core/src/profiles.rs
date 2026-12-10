@@ -36,6 +36,11 @@ pub struct Adoption {
     /// first space: `V2.90(AAZI.3)` for `V2.90(AAZI.3) | 10/05/2026`. Any other isn't offered, since
     /// what the driver relies on (its web UI's pages above all) may differ there.
     pub tested_firmware: &'static [&'static str],
+    /// The user the admin password the appliance gives it signs in as, on its own settings page.
+    pub user: &'static str,
+    /// The address it sits at, as it comes, asking for none, where the router looks for it (#213):
+    /// OpenWrt's `192.168.1.1`. None for a model that asks for its address as it comes.
+    pub found_at: Option<std::net::Ipv4Addr>,
 }
 
 /// The adoption drivers there are ([`crate::adoption::Drivers`]).
@@ -43,7 +48,13 @@ pub struct Adoption {
 pub enum Driver {
     /// Zyxel's GS1900 family ([`crate::adoption::gs1900`]).
     Gs1900,
+    /// OpenWrt's switch build ([`crate::adoption::openwrt`], #209, #213).
+    OpenWrt,
 }
+
+/// The model a switch running OpenWrt is found as (#213): it tells nothing of its make over SNMP or
+/// LLDP, having neither, so the router names it by its system.
+pub const OPENWRT: &str = "OpenWrt";
 
 /// Every known model, the first that matches wins.
 pub const PROFILES: &[Profile] = &[
@@ -53,7 +64,25 @@ pub const PROFILES: &[Profile] = &[
     Profile {
         model: "GS1900",
         mac_authentication: false,
-        adoption: Some(Adoption { driver: Driver::Gs1900, tested_firmware: &["V2.90(AAZI.3)"] }),
+        adoption: Some(Adoption {
+            driver: Driver::Gs1900,
+            tested_firmware: &["V2.90(AAZI.3)"],
+            user: "admin",
+            found_at: None,
+        }),
+    },
+    // OpenWrt's switch build, found at its first-boot address (#213): its driver sets up no MAC
+    // authentication (#209), so its ports stay on the LAN untagged. Adoption was tested on 25.12.6, in
+    // the lab.
+    Profile {
+        model: OPENWRT,
+        mac_authentication: false,
+        adoption: Some(Adoption {
+            driver: Driver::OpenWrt,
+            tested_firmware: &["25.12.6"],
+            user: "root",
+            found_at: Some(std::net::Ipv4Addr::new(192, 168, 1, 1)),
+        }),
     },
 ];
 
@@ -117,5 +146,16 @@ mod tests {
         assert!(!adoption.tested("V2.80(AAZI.0) | 01/02/2024"), "an older one");
         assert!(!adoption.tested("V2.90(AAHH.3) | 10/05/2026"), "another model's build");
         assert!(!adoption.tested(""));
+    }
+
+    #[test]
+    fn an_openwrt_switch_is_adopted_by_its_driver_on_tested_releases_alone_as_root_and_gets_no_mab() {
+        let adoption = adoption(Some(OPENWRT)).expect("adoptable");
+
+        assert_eq!(adoption.driver, Driver::OpenWrt);
+        assert_eq!(adoption.user, "root");
+        assert!(adoption.tested("25.12.6 (r33311-981c978eff)"), "as its board tells it");
+        assert!(!adoption.tested("24.10.4 (r28959-29397011cc)"), "an older release");
+        assert_eq!(mac_authentication(Some(OPENWRT)), MacAuthentication::Unsupported);
     }
 }

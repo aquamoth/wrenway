@@ -21,7 +21,7 @@ use std::{collections::BTreeMap, future::Future, net::Ipv4Addr, net::SocketAddr}
 
 use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
 
-use super::{Driver, Factory, FactorySigns, Failure, Session, Survey, Timing, WebPorts, http::Web};
+use super::{Driver, Factory, FactorySigns, Failure, Reach, Session, Survey, Timing, WebPorts, http::Web};
 use crate::resources::PortRole;
 
 /// Its system group as it comes from the factory.
@@ -50,7 +50,8 @@ pub struct Gs1900 {
 
 #[async_trait::async_trait]
 impl Driver for Gs1900 {
-    async fn survey(&self, at: Ipv4Addr) -> Option<Survey> {
+    async fn survey(&self, reach: &Reach) -> Option<Survey> {
+        let at = reach.at;
         let client = Client::connect(SocketAddr::from((at, self.snmp_port)), PUBLIC, self.timing.answer).await.ok()?;
         let asked =
             [mib::SYS_NAME, mib::SYS_LOCATION, mib::SYS_CONTACT, mib::ZYXEL_SYS_SW_VERSION_STRING].map(Oid::new);
@@ -98,12 +99,16 @@ impl Driver for Gs1900 {
         Some(Survey { firmware, fresh: signs.fresh(&FACTORY) })
     }
 
-    async fn session(&self, at: Ipv4Addr) -> Box<dyn Session> {
+    async fn session(&self, reach: &Reach) -> Box<dyn Session> {
         Box::new(Gs1900Session {
-            at,
+            at: reach.at,
             snmp_port: self.snmp_port,
             timing: self.timing,
-            ui: web::Ui { web: Web::new(self.web, self.timing.answer) },
+            ui: web::Ui {
+                web: Web::new(self.web, self.timing.answer)
+                    .through(reach.connector.clone())
+                    .pinned_to(reach.pin.clone()),
+            },
             password: None,
             public_gone: false,
         })
@@ -440,6 +445,11 @@ impl Session for Gs1900Session {
         }
         tracing::warn!("adoption: the switch at {} couldn't be restarted: it must be power-cycled", self.at);
         false
+    }
+
+    fn pinned(&self) -> Option<String> {
+        // Over plain HTTP, nothing was pinned.
+        self.ui.web.over_https().filter(|https| *https).and_then(|_| self.ui.web.pinned())
     }
 }
 

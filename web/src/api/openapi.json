@@ -1133,7 +1133,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only\nfor a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory\nsettings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and\n`status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`\ntopic), step by step (`status.step`), each read back before the next: the router's port toward\nit carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin\npassword, the router's SNMP community, read-only, and `public` removed, through its web UI; its\nmanagement on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and\nonly then has it save its settings. A step that fails stops it with why (`status.error`), nothing\nsaved on the switch, which the router restarts where it can, or asks the owner to power-cycle:\neither brings back its factory settings. Once adopted, the router keeps the admin password it gave\nit (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.",
+        "summary": "Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only\nfor a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory\nsettings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and\n`status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`\ntopic), step by step (`status.step`), each read back before the next: the router's port toward\nit carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin\npassword, the router's SNMP community, read-only, and `public` removed, through its web UI; its\nmanagement on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and\nonly then has it save its settings. A step that fails stops it with why (`status.error`), nothing\nsaved on the switch, which the router brings back to its factory settings where it can, and where\nit can't, the error says what the owner does instead (a power cycle, or a factory reset for one\nwhose password holds through a restart). Once adopted, the router keeps the admin password it gave\nit (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.",
         "operationId": "adopt",
         "parameters": [
           {
@@ -2542,7 +2542,7 @@
         "properties": {
           "admin_password": {
             "type": "string",
-            "description": "Its admin user's password, as `admin`, for its own settings page."
+            "description": "Its admin password, as its model's user (`Adoption.user`), for its own settings page."
           }
         }
       },
@@ -2570,6 +2570,14 @@
           },
           "state": {
             "$ref": "#/components/schemas/AdoptionState"
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user the admin password the router gives it signs in as, on its own settings page:\n`admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.",
+            "example": "admin"
           },
           "why": {
             "type": [
@@ -2957,7 +2965,9 @@
           "public",
           "writes",
           "ports",
-          "management_vlan"
+          "management_vlan",
+          "certificate",
+          "password"
         ]
       },
       "ClientMessage": {
