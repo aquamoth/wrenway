@@ -14,9 +14,10 @@
 // (`dim`, #175) is greyed (`GREYED`), disc, interfaces and name, its line too, with no mark: the grey
 // says it. First boot puts a green tick on one the owner trusted, which waited for Trust since it was reached over Wi-Fi (`TrustedTick`, #203).
 import { BAR_COLOUR, bars, dbmText } from '../../devices/signal'
-import { DEVICE_ICON } from '../../devices/icon'
+import { DeviceIcon } from '../../devices/DeviceIcon'
+import { GroupIcon } from '../../groups/GroupIcon'
 import { discOf } from './models'
-import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, textWidth, type Iface } from './scene'
+import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, markWidth, textWidth, type Iface, type Mark } from './scene'
 import { ATTENTION, cablePorts, ICON, IFACE, shapeOf, WIFI, type Shape } from './shapes'
 import { speedSaid, speedText } from './speed'
 import type { Node } from './tree'
@@ -162,7 +163,7 @@ export function ReachDot({ reach, x, y }: { reach: Reach; x: number; y: number }
 }
 
 /** A hub's name under it, bold, the dot before it; an inferred switch's count of devices in grey italics, with no dot; the quiet mark of a group it is apart in under it. */
-export function HubLabel({ node, shape, reach, mark }: { node: Node; shape: Shape; reach: Reach; mark?: string }) {
+export function HubLabel({ node, shape, reach, mark }: { node: Node; shape: Shape; reach: Reach; mark?: Mark }) {
   const inferred = node.kind === 'inferred_switch'
   const y = labelDrop(shape)
   const text = hubLabel(node)
@@ -173,35 +174,42 @@ export function HubLabel({ node, shape, reach, mark }: { node: Node; shape: Shap
       <text y={y + HUB_LABEL.name} textAnchor="middle" fontSize={HUB_LABEL.size} fontWeight={inferred ? 400 : 700} fontStyle={inferred ? 'italic' : undefined} fill={inferred ? QUIET : INK} style={HALO}>
         {text}
       </text>
-      {mark && (
-        <text y={y + HUB_LABEL.mark} textAnchor="middle" fontSize={MARK} fill={QUIET} style={HALO}>
-          {mark}
-        </text>
-      )}
+      {mark && <QuietMark mark={mark} y={y + HUB_LABEL.mark} />}
     </>
   )
 }
 
-/** A device: its icon, faded while it is offline, then (when labels show) its name and its group's mark. */
-export function DeviceArt({ node, labels, mark }: { node: Node; labels: boolean; mark?: string }) {
+/** A device: its icon (its own, or the default for a device), faded while it is offline, then (when labels show) its name and its group's mark. */
+export function DeviceArt({ node, labels, mark }: { node: Node; labels: boolean; mark?: Mark }) {
   return (
     <g opacity={node.online ? 1 : 0.45}>
       <circle r={ICON} fill="white" stroke="#e2e8f0" />
-      <text y={8} textAnchor="middle" fontSize={21}>
-        {DEVICE_ICON}
-      </text>
+      <g color="#475569">
+        <DeviceIcon icon={node.icon} size={22} x={-11} y={-11} />
+      </g>
       {labels && (
         <>
           <text y={DEVICE_LABEL.name} textAnchor="middle" fontSize={DEVICE_LABEL.size} fontWeight={600} fill={INK} style={HALO}>
             {node.name}
           </text>
-          {mark && (
-            <text y={DEVICE_LABEL.mark} textAnchor="middle" fontSize={MARK} fill={QUIET} style={HALO}>
-              {mark}
-            </text>
-          )}
+          {mark && <QuietMark mark={mark} y={DEVICE_LABEL.mark} />}
         </>
       )}
+    </g>
+  )
+}
+
+/** A quiet mark, centred, on the baseline `y`: its group's icon on a halo of the page's grey, then its words. */
+function QuietMark({ mark, y }: { mark: Mark; y: number }) {
+  const x = -markWidth(mark) / 2
+  const top = y - MARK * 0.85
+  return (
+    <g color={QUIET}>
+      <rect x={x - 1} y={top - 1} width={MARK + 2} height={MARK + 2} rx={3} fill={HALO.stroke} />
+      <GroupIcon id={mark.group} size={MARK} x={x} y={top} />
+      <text x={x + MARK + 2} y={y} fontSize={MARK} fill={QUIET} style={HALO}>
+        {mark.text}
+      </text>
     </g>
   )
 }

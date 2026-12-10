@@ -130,7 +130,10 @@ pub(super) async fn a_hardware_address_heard_online_is_a_device_in_home_at_its_a
 
     let devices = engine.devices().unwrap();
     assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].spec, DeviceSpec { name: "Device 00:1d".into(), group: GroupId::home(), paused: false });
+    assert_eq!(
+        devices[0].spec,
+        DeviceSpec { name: "Device 00:1d".into(), group: GroupId::home(), paused: false, icon: None }
+    );
     assert_eq!(devices[0].status.ip_address.as_deref(), Some("192.0.2.29"));
     assert_eq!(devices[0].status.hardware_addresses, vec!["02:00:00:00:00:1d".to_string()]);
     assert_eq!(devices[0].status.first_seen, heard_at);

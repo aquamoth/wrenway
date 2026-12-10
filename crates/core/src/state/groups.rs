@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Done, LanSubnet, checked_name};
+use super::{
+    Done, LanSubnet, checked_name,
+    icons::{changed_icon, icon_done},
+};
 use crate::refusal::Refusal;
 
 /// An access group's id: a short, stable string of the appliance's own. The built-in groups are
@@ -100,6 +103,7 @@ impl GroupId {
             management: self.has_management_by_default(),
             subnet: None,
             vlan: None,
+            icon: None,
         })
     }
 
@@ -182,6 +186,11 @@ pub struct GroupSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = 10)]
     pub vlan: Option<u16>,
+    /// The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
+    /// as `tabler:luggage`. Left out, the web UI shows its built-in look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "tabler:luggage")]
+    pub icon: Option<String>,
 }
 
 /// The access groups as a saved state document holds them. A document saved before management
@@ -200,13 +209,15 @@ pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
         subnet: Option<LanSubnet>,
         #[serde(default)]
         vlan: Option<u16>,
+        #[serde(default)]
+        icon: Option<String>,
     }
     let groups = std::collections::BTreeMap::<GroupId, Saved>::deserialize(saved)?;
     Ok(groups
         .into_iter()
-        .map(|(id, Saved { name, paused, management, subnet, vlan })| {
+        .map(|(id, Saved { name, paused, management, subnet, vlan, icon })| {
             let management = management.unwrap_or_else(|| id.has_management_by_default());
-            (id, GroupSpec { name, paused, management, subnet, vlan })
+            (id, GroupSpec { name, paused, management, subnet, vlan, icon })
         })
         .collect())
 }
@@ -244,6 +255,15 @@ pub struct GroupSpecPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = 70)]
     pub vlan: Option<u64>,
+    /// A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
+    /// letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
+    /// at most. A name of another form is refused (`invalid_icon`); which icons there are is the web
+    /// UI's to know, and it draws one it doesn't know as the group's built-in look. `null` takes the
+    /// icon away, so the group shows its built-in look again. Every group's icon can change, Visitors
+    /// and Untrusted included.
+    #[serde(default, deserialize_with = "super::icons::clearable", skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, example = "tabler:luggage", pattern = "^tabler:[a-z0-9]+(-[a-z0-9]+)*$", max_length = 64)]
+    pub icon: Option<Option<String>>,
 }
 
 impl GroupSpec {
@@ -266,6 +286,7 @@ impl GroupSpec {
         if let Some(vlan) = self.vlan.filter(|vlan| before.vlan != Some(*vlan)) {
             done.push(Done::set(&item, "VLAN ID", &vlan.to_string()));
         }
+        done.extend(icon_done(&item, &before.icon, &self.icon));
         // The engine saves no change that changes nothing, so this fallback is never a revision's.
         Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
     }
@@ -305,6 +326,7 @@ impl GroupSpecPatch {
         if let Some(vlan) = self.vlan {
             spec.vlan = Some(group_vlan(vlan)?);
         }
+        spec.icon = changed_icon(&spec.icon, &self.icon)?;
         Ok(spec)
     }
 }
@@ -398,7 +420,7 @@ mod tests {
     }
 
     fn home() -> GroupSpec {
-        GroupSpec { name: "Home".into(), paused: false, management: true, subnet: None, vlan: None }
+        GroupSpec { name: "Home".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
     }
 
     #[test]
@@ -407,7 +429,7 @@ mod tests {
 
         assert_eq!(
             renamed,
-            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None }
+            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
         );
     }
 
@@ -445,7 +467,14 @@ mod tests {
 
         assert_eq!(
             renamed,
-            Ok(GroupSpec { name: "Banned".into(), paused: false, management: false, subnet: None, vlan: None })
+            Ok(GroupSpec {
+                name: "Banned".into(),
+                paused: false,
+                management: false,
+                subnet: None,
+                vlan: None,
+                icon: None
+            })
         );
     }
 
@@ -517,7 +546,7 @@ mod tests {
 
         assert_eq!(
             state.groups[&GroupId::home()],
-            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None }
+            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
         );
         assert!(!state.groups[&GroupId::untrusted()].management);
     }
@@ -526,7 +555,7 @@ mod tests {
     fn a_revision_says_which_group_was_paused_resumed_or_renamed() {
         let paused = GroupSpec { paused: true, ..home() };
         let renamed_and_paused =
-            GroupSpec { name: "Family".into(), paused: true, management: true, subnet: None, vlan: None };
+            GroupSpec { name: "Family".into(), paused: true, management: true, subnet: None, vlan: None, icon: None };
 
         assert_eq!(paused.summary_since(&home()), "Paused access group \"Home\"");
         assert_eq!(home().summary_since(&paused), "Resumed access group \"Home\"");

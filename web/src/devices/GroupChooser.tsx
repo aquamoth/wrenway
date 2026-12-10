@@ -16,7 +16,7 @@ import { api, type Device } from '../api/client'
 import { write } from '../api/write'
 import { AccessDot } from '../groups/access'
 import { useGroups } from '../groups/live'
-import { lookOf } from '../groups/look'
+import { GroupIcon } from '../groups/GroupIcon'
 import { cx } from '../ui/cx'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
@@ -56,7 +56,9 @@ export function GroupChooser({ device }: { device: Device }) {
               chosen ? 'text-blue-700 ring-blue-600' : g.id === refused ? 'ring-red-500' : 'ring-transparent',
             )}
           >
-            <span className={cx('text-xl', why && 'opacity-40 grayscale')} aria-hidden="true">{lookOf(g.id).icon}</span>
+            <span className={cx('text-xl', why && 'opacity-40')} aria-hidden="true">
+              <GroupIcon id={g.id} />
+            </span>
             {g.spec.name}
             {g.status.access !== 'free' && <AccessDot group={g} />}
             {pending === g.id && <Spinner className="ml-auto text-blue-600" />}

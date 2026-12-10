@@ -93,7 +93,7 @@ fn default_spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
         }
     };
     let group = if state.activated { GroupId::untrusted() } else { GroupId::home() };
-    DeviceSpec { name, group, paused: false }
+    DeviceSpec { name, group, paused: false, icon: None }
 }
 
 /// Every device, in the order they were first seen.
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(d.id, DeviceId("1".into()));
         assert_eq!(
             d.spec,
-            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false },
+            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false, icon: None },
             "found in setup"
         );
         assert_eq!(d.status.hardware_addresses, vec!["02:00:00:00:4f:21".to_string()]);
@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn activate_keeps_each_device_found_during_setup_where_it_is_and_one_found_after_lands_in_untrusted() {
         let mut state = State::default();
-        let visitors = DeviceSpec { name: "Guest phone".into(), group: GroupId::visitors(), paused: false };
+        let visitors = DeviceSpec { name: "Guest phone".into(), group: GroupId::visitors(), paused: false, icon: None };
         state.devices.insert(DeviceId("2".into()), visitors.clone());
         let found = [seen("1", "tablet"), seen("2", "phone")];
 
@@ -169,7 +169,7 @@ mod tests {
 
         assert_eq!(
             kept.devices[&DeviceId("1".into())],
-            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false }
+            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false, icon: None }
         );
         assert_eq!(kept.devices[&DeviceId("2".into())], visitors, "placed on the Devices step");
         assert_eq!(spec(&kept, &seen("9", "laptop")).group, GroupId::untrusted(), "found after Activate");
@@ -194,7 +194,8 @@ mod tests {
     #[test]
     fn a_device_someone_set_something_for_has_that_spec() {
         let mut state = State::default();
-        let named = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false };
+        let named =
+            DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false, icon: None };
         state.devices.insert(DeviceId("1".into()), named.clone());
 
         assert_eq!(spec(&state, &seen("1", "tablet")), named);

@@ -14,6 +14,7 @@ mod devices;
 mod events;
 mod forget;
 mod groups;
+mod icons;
 mod infrastructure;
 mod install;
 mod jobs;

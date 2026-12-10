@@ -4,7 +4,7 @@
 import type { Device } from '../../api/client'
 import { useOpenSheet } from '../../ui/sheets'
 import { GroupSheet } from '../../groups/GroupSheet'
-import { lookOf } from '../../groups/look'
+import { GroupIcon } from '../../groups/GroupIcon'
 import { plural } from '../../ui/plural'
 import { Card } from './Card'
 
@@ -14,7 +14,9 @@ export function UntrustedCard({ devices }: { devices: Device[] }) {
   if (untrusted.length === 0) return null
   return (
     <Card className="mt-3" attention onClick={() => openSheet((sheet) => <GroupSheet id="untrusted" {...sheet} />)}>
-      <span className="text-4xl" aria-hidden="true">{lookOf('untrusted').icon}</span>
+      <span className="text-4xl text-amber-700" aria-hidden="true">
+        <GroupIcon id="untrusted" />
+      </span>
       <span className="min-w-0 flex-1">
         <span className="block font-semibold">{plural(untrusted.length, 'untrusted device')}</span>
         <span className="block truncate text-sm text-slate-600">{untrusted.map((d) => d.spec.name).join(', ')}</span>

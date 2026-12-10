@@ -4,6 +4,8 @@ import path from 'node:path'
 import { defineConfig, type ServerOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { notices } from './notices.ts'
+import { tabler } from './tabler.ts'
 
 // The running core that the dev server forwards the REST API and the live updates to, over HTTPS.
 // Start one with `cargo run -p wrenway-core`; point elsewhere with WRENWAY_CORE=https://host:port.
@@ -17,7 +19,7 @@ const state =
 const db = process.env.WRENWAY_DB ?? path.join(state, 'wrenway', 'store.sqlite')
 
 export default defineConfig(({ command }) => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), tabler(), notices(['@tabler/icons'])],
   // `vite build` needs no core; only the dev server does.
   server: command === 'serve' ? devServer() : undefined,
 }))

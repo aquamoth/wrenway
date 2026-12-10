@@ -381,7 +381,9 @@ mod tests {
 
     /// `state`, with device `id` in `group`, and paused or not.
     fn with_device(mut state: State, id: &str, group: GroupId, paused: bool) -> State {
-        state.devices.insert(DeviceId(id.into()), DeviceSpec { name: format!("device-{id}"), group, paused });
+        state
+            .devices
+            .insert(DeviceId(id.into()), DeviceSpec { name: format!("device-{id}"), group, paused, icon: None });
         state
     }
 
@@ -681,7 +683,7 @@ mod tests {
         let claimed = claim(&before, Some(&seen("1")));
 
         assert_eq!(claimed.driving_setup, Some(DeviceId("1".into())));
-        let spec = DeviceSpec { name: "device-1".into(), group: GroupId::home(), paused: false };
+        let spec = DeviceSpec { name: "device-1".into(), group: GroupId::home(), paused: false, icon: None };
         assert_eq!(claimed.devices, [(DeviceId("1".into()), spec)].into(), "named as it showed, in Home");
         assert_eq!(claimed.accounts, before.accounts, "and nothing else changed");
     }
@@ -693,7 +695,7 @@ mod tests {
 
         let claimed = claim(&named, Some(&seen("1")));
 
-        let spec = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false };
+        let spec = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None };
         assert_eq!(claimed.devices[&DeviceId("1".into())], spec);
     }
 
@@ -716,8 +718,8 @@ mod tests {
         let taken = claim(&before, Some(&seen("2")));
 
         assert_eq!(taken.driving_setup, Some(DeviceId("2".into())));
-        let first = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false };
-        let second = DeviceSpec { name: "device-2".into(), group: GroupId::home(), paused: false };
+        let first = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None };
+        let second = DeviceSpec { name: "device-2".into(), group: GroupId::home(), paused: false, icon: None };
         assert_eq!(taken.devices, [(DeviceId("1".into()), first), (DeviceId("2".into()), second)].into());
     }
 
