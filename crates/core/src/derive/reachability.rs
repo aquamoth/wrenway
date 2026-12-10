@@ -258,7 +258,9 @@ mod tests {
     }
 
     fn placed(state: &mut State, id: &str, group: GroupId) {
-        state.devices.insert(DeviceId(id.into()), DeviceSpec { name: format!("device {id}"), group, paused: false });
+        state
+            .devices
+            .insert(DeviceId(id.into()), DeviceSpec { name: format!("device {id}"), group, paused: false, icon: None });
     }
 
     // ---- before Activate: the setup group ----

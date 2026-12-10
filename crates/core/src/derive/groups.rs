@@ -48,7 +48,14 @@ mod tests {
     fn named(id: &str, name: &str, fixed: bool) -> Group {
         Group {
             id: GroupId(id.into()),
-            spec: GroupSpec { name: name.into(), paused: false, management: id == "home", subnet: None, vlan: None },
+            spec: GroupSpec {
+                name: name.into(),
+                paused: false,
+                management: id == "home",
+                subnet: None,
+                vlan: None,
+                icon: None,
+            },
             status: GroupStatus { built_in: true, fixed, access: Access::Free, limited_by: None, next_block: None },
         }
     }
@@ -71,7 +78,7 @@ mod tests {
         let mut state = State::default();
         state.groups.insert(
             GroupId::home(),
-            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None },
+            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None, icon: None },
         );
 
         assert_eq!(group(&state, &GroupId::home(), None), Some(named("home", "Family", false)));
@@ -83,7 +90,14 @@ mod tests {
         let mut state = State::default();
         state.groups.insert(
             GroupId::untrusted(),
-            GroupSpec { name: "Untrusted".into(), paused: true, management: false, subnet: None, vlan: None },
+            GroupSpec {
+                name: "Untrusted".into(),
+                paused: true,
+                management: false,
+                subnet: None,
+                vlan: None,
+                icon: None,
+            },
         );
 
         assert_eq!(group(&state, &GroupId::untrusted(), None).unwrap().status.access, Access::Paused);
@@ -91,7 +105,14 @@ mod tests {
 
         state.groups.insert(
             GroupId::untrusted(),
-            GroupSpec { name: "Untrusted".into(), paused: false, management: false, subnet: None, vlan: None },
+            GroupSpec {
+                name: "Untrusted".into(),
+                paused: false,
+                management: false,
+                subnet: None,
+                vlan: None,
+                icon: None,
+            },
         );
         assert_eq!(group(&state, &GroupId::untrusted(), None).unwrap().status.access, Access::Free);
     }
@@ -164,7 +185,7 @@ mod tests {
         schedule(&mut state, "1", &[GroupId::home()], "16:00", "18:00");
         state.groups.insert(
             GroupId::home(),
-            GroupSpec { name: "Home".into(), paused: true, management: true, subnet: None, vlan: None },
+            GroupSpec { name: "Home".into(), paused: true, management: true, subnet: None, vlan: None, icon: None },
         );
 
         let home = group(&state, &GroupId::home(), Some(&utc("2030-01-07 17:00"))).unwrap().status;

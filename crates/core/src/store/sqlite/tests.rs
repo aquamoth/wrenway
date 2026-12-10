@@ -35,7 +35,7 @@ fn the_state_reads_back_as_it_was_saved() {
     let mut state = State::default();
     state.devices.insert(
         DeviceId("1".into()),
-        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false },
+        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false, icon: None },
     );
 
     store.save_state(&state).unwrap();
@@ -50,7 +50,7 @@ fn a_store_opens_from_its_image_as_it_was_and_an_older_one_is_brought_up_to_date
     let mut state = State::default();
     state.devices.insert(
         DeviceId("1".into()),
-        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false },
+        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false, icon: None },
     );
     store.save_state(&state).unwrap();
     let mut older = Connection::open_in_memory().unwrap();
@@ -633,7 +633,7 @@ fn activated() -> State {
     let mut state = State { activated: true, wan_port: Some(2), ..State::default() };
     state.devices.insert(
         DeviceId("1".into()),
-        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false },
+        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None },
     );
     state
 }
@@ -743,7 +743,10 @@ fn a_revision_is_one_row_with_the_whole_state_and_no_session_or_anything_observe
         .unwrap();
     store.add_session("session-hash-5e1d", &AccountId::root(), None).unwrap();
     let mut state = activated();
-    state.devices.insert(seen.id, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false });
+    state.devices.insert(
+        seen.id,
+        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None },
+    );
 
     store
         .save_revision(
@@ -1002,7 +1005,7 @@ fn everything_is_still_there_when_the_file_is_opened_again() {
             .unwrap();
         state.devices.insert(
             seen.id.clone(),
-            DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false },
+            DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false, icon: None },
         );
         store.save_state(&state).unwrap();
         store.save_wizard_place(&WizardPlace { step: Step::Ready, furthest_step: Step::Ready }).unwrap();

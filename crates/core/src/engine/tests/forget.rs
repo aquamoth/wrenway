@@ -41,11 +41,17 @@ pub(super) async fn a_forgotten_device_heard_again_is_new_under_its_id_and_a_rol
 
     let [again] = &engine.devices().unwrap()[..] else { panic!("one device") };
     assert_eq!(again.id, tablet);
-    assert_eq!(again.spec, DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false });
+    assert_eq!(
+        again.spec,
+        DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false, icon: None }
+    );
     engine.roll_back(before, root_on_the_web(), None).await.unwrap();
     let [back] = &engine.devices().unwrap()[..] else { panic!("one device, no duplicate") };
     assert_eq!(back.id, tablet);
-    assert_eq!(back.spec, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false });
+    assert_eq!(
+        back.spec,
+        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None }
+    );
 }
 
 #[tokio::test]
