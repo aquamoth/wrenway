@@ -161,14 +161,15 @@ impl Testbed {
              systemd-run --quiet --unit=wrenway-pcap tcpdump -Z root -U -n -i any -w {EVIDENCE}/box.pcap\n"
         ));
         // What a client's DHCP client does with a lease: it takes the address, and the router it names
-        // as its default route, and says which address.
+        // as its default route, and says which address. Its IPv4 addresses alone, as DHCPv4's: a
+        // link-local IPv6 address stays.
         script.push_str(&format!(
             "mkdir -p {TESTBED}\n\
              cat > {UDHCPC_SCRIPT} <<'EOF'\n\
              #!/bin/sh\n\
              case \"$1\" in\n\
-               deconfig) ip address flush dev \"$interface\" ;;\n\
-               bound|renew) ip address flush dev \"$interface\"\n\
+               deconfig) ip -4 address flush dev \"$interface\" ;;\n\
+               bound|renew) ip -4 address flush dev \"$interface\"\n\
                  ip address add \"$ip/$mask\" dev \"$interface\"\n\
                  [ -z \"$router\" ] || ip route replace default via \"${{router%% *}}\" dev \"$interface\"\n\
                  echo \"leased $ip\" ;;\n\
