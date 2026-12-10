@@ -226,6 +226,18 @@ async fn a_changeset_names_an_uploaded_icon_as_a_single_write_does() {
 }
 
 #[tokio::test]
+async fn a_group_the_owner_creates_takes_an_uploaded_icon_only_while_it_is_kept() {
+    let core = TestCore::activated().await;
+    let icon = uploaded(&core, png(24, 24)).await;
+    let missing = format!("upload:{}", "cd".repeat(32));
+
+    let (status, refused) = core.post("/api/v1/groups", json!({ "spec": { "name": "Kids", "icon": missing } })).await;
+    assert_eq!((status, &refused["code"]), (422, &json!("no_such_icon")));
+    let (status, kids) = core.post("/api/v1/groups", json!({ "spec": { "name": "Kids", "icon": icon } })).await;
+    assert_eq!((status, &kids["spec"]["icon"]), (201, &json!(icon)), "{kids}");
+}
+
+#[tokio::test]
 async fn an_upload_too_large_not_an_image_that_doesnt_decode_or_of_too_many_pixels_is_refused() {
     let core = TestCore::activated().await;
     let truncated = {

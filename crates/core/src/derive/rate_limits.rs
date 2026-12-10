@@ -3,11 +3,11 @@ use wrenway_hal::{GroupRateLimit, RateLimits};
 use super::devices::placed_in;
 use crate::{
     observations::{SeenDevice, SeenInfrastructure},
-    state::{GroupId, State},
+    state::State,
 };
 
-/// The rate limits area: every built-in group whose devices are throttled (see
-/// [`GroupId::rate_limit`]), with its limit and who is in it. So far that is Untrusted alone.
+/// The rate limits area: every access group whose devices are throttled (see
+/// [`crate::state::GroupId::rate_limit`]), with its limit and who is in it. So far that is Untrusted alone.
 ///
 /// Devices, switches and access points are placed as the reachability area places them (see
 /// `placed_in`): until Activate every one is in the setup group but the device driving setup, which
@@ -19,7 +19,8 @@ pub fn rate_limits(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInf
     let (seen, infrastructure) =
         (super::known_devices(state, seen), super::known_infrastructure(state, infrastructure));
     let (seen, infrastructure) = (seen.as_ref(), infrastructure.as_ref());
-    let mut groups: Vec<GroupRateLimit> = GroupId::built_in()
+    let mut groups: Vec<GroupRateLimit> = state
+        .group_ids()
         .into_iter()
         .filter_map(|id| {
             let limit = id.rate_limit()?;
@@ -53,7 +54,7 @@ pub fn rate_limits(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInf
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{DeviceId, DeviceSpec};
+    use crate::state::{DeviceId, DeviceSpec, GroupId};
 
     fn seen(id: &str, addresses: &[&str]) -> SeenDevice {
         SeenDevice {
