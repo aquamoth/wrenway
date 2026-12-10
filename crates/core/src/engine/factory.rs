@@ -7,17 +7,22 @@
 //! - **When**: with every reading of the switches ([`super::READ_EVERY`]) and as the engine starts
 //!   reading, and [`super::SETTLE`] after a hardware address nobody knew is heard, or one is heard
 //!   on a box port anew: a switch just plugged in is found within seconds.
-//! - **Recognising**: each device that answered is asked, through a relay, without signing in, what
-//!   its model's driver asks ([`crate::adoption::Driver::recognise`]): OpenWrt answers in ubus's
-//!   JSON-RPC. The certificate it showed is pinned from then on, in memory
+//! - **Recognising**: each device that answered is asked, through a relay, what its model's driver
+//!   asks ([`crate::adoption::Driver::recognise`]), [`RECOGNISED_AT_ONCE`] at a time: an OpenWrt is
+//!   recorded only as its switch build, at its first boot (root signs in with the empty password)
+//!   and laid out as one. The certificate it showed is pinned from then on, in memory
 //!   ([`crate::adoption::Adoptions::pins`]), until its adoption keeps it. Anything else at that
-//!   address (many home routers' factory address) is left alone.
+//!   address (many home routers' factory address, an OpenWrt access point or travel router) is
+//!   logged once and left alone.
+//! - **How long**: the probes and the recognising together, [`FIND_WITHIN`] at most, so the readings
+//!   that follow never wait longer on them.
 //! - **Recorded** as a switch found at no LAN address, of that model, as one heard on a port is
 //!   (#207): trusted as any switch reached by cable (ADR 0003), and read through the relay from then
 //!   on, while it is there ([`crate::adoption::Adoptions::at_factory`]).
 
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, time::Duration};
 
+use futures_util::StreamExt;
 use wrenway_hal::varlink::Endpoint;
 
 use super::*;
@@ -27,6 +32,17 @@ use crate::{
     state::InfrastructureKind,
     store::HeardItem,
 };
+
+/// How long finding the switches at the factory addresses may take, probes and recognising together:
+/// what is left is looked at again at the next reading.
+pub const FIND_WITHIN: Duration = Duration::from_secs(30);
+
+/// How many devices that answered at a factory address are recognised at once.
+pub const RECOGNISED_AT_ONCE: usize = 4;
+
+/// What was found at the factory addresses: each recognised device, by hardware address, with its
+/// factory address, the certificate it showed and its model.
+type Found = BTreeMap<String, (Ipv4Addr, String, &'static str)>;
 
 impl Engine {
     /// The HAL's socket is at `endpoint`: a relay the HAL opens beside it is reached from there. Only
@@ -58,16 +74,28 @@ impl Engine {
     }
 
     /// Probes every factory address a model the router adopts sits at as it comes, recognises what
-    /// answers there, and records each recognised as a switch at no LAN address. Nothing while no HAL
-    /// is connected, the engine adopts nothing, or an adoption runs: the device it adopts may be
-    /// between its factory address and its lease, and nothing else is offered meanwhile anyway.
+    /// answers there, and records each recognised as a switch at no LAN address, within
+    /// [`FIND_WITHIN`]. Nothing while no HAL is connected, the engine adopts nothing, or an adoption
+    /// runs: the device it adopts may be between its factory address and its lease, and nothing else
+    /// is offered meanwhile anyway.
     pub(super) async fn find_at_factory(&self) {
+        match tokio::time::timeout(FIND_WITHIN, self.find_at_factory_now()).await {
+            Ok(()) => {}
+            Err(_) => tracing::warn!(
+                "the factory addresses weren't probed and recognised within {}s: the rest waits for the next reading",
+                FIND_WITHIN.as_secs()
+            ),
+        }
+    }
+
+    async fn find_at_factory_now(&self) {
         let Some(drivers) = self.drivers.get().cloned() else { return };
         if self.adoptions().running.is_some() {
             return;
         }
         let Some(hal) = self.connection.lock().await.hal.clone() else { return };
-        let mut found: BTreeMap<String, (Ipv4Addr, String, &'static str)> = BTreeMap::new();
+        let mut found: Found = BTreeMap::new();
+        let mut left_alone: BTreeMap<String, String> = BTreeMap::new();
         let mut probed = std::collections::BTreeSet::new();
         for profile in profiles::PROFILES {
             let Some(adoption) = profile.adoption else { continue };
@@ -80,25 +108,34 @@ impl Engine {
                 }
             };
             probed.insert(at);
-            for answer in answers {
-                let address = answer.hardware_address.to_ascii_lowercase();
-                let on = answer.port.map(|p| format!(" on port {p}")).unwrap_or_default();
-                if found.contains_key(&address) {
-                    continue;
-                }
-                let connector = match self.relay_to(&address, at).await {
-                    Ok(connector) => connector,
-                    Err(e) => {
-                        tracing::warn!("{address} answers at {at}{on}, but can't be reached there: {e}");
-                        continue;
-                    }
-                };
-                match driver.recognise(&Reach { at, connector, pin: None }).await {
-                    Some(pin) => {
+            let mut asked = std::collections::BTreeSet::new();
+            let answers: Vec<(String, String)> = answers
+                .into_iter()
+                .filter_map(|answer| {
+                    let address = answer.hardware_address.to_ascii_lowercase();
+                    let on = answer.port.map(|p| format!(" on port {p}")).unwrap_or_default();
+                    (!found.contains_key(&address) && asked.insert(address.clone())).then_some((address, on))
+                })
+                .collect();
+            let driver = &driver;
+            let recognised: Vec<(String, String, Result<String, String>)> = futures_util::stream::iter(answers)
+                .map(|(address, on)| async move {
+                    let what = match self.relay_to(&address, at).await {
+                        Ok(connector) => driver.recognise(&Reach { at, connector, pin: None }).await,
+                        Err(e) => Err(format!("it can't be reached there: {e}")),
+                    };
+                    (address, on, what)
+                })
+                .buffer_unordered(RECOGNISED_AT_ONCE)
+                .collect()
+                .await;
+            for (address, on, what) in recognised {
+                match what {
+                    Ok(pin) => {
                         found.insert(address, (at, pin, profile.model));
                     }
-                    None => {
-                        tracing::debug!("{address} answers at {at}{on}, but isn't {}: it is left alone", profile.model)
+                    Err(why) => {
+                        left_alone.insert(address, format!("answers at {at}{on}, but isn't {}: {why}", profile.model));
                     }
                 }
             }
@@ -106,6 +143,14 @@ impl Engine {
         {
             let mut adoptions = self.adoptions();
             adoptions.at_factory.retain(|_, at| !probed.contains(at));
+            for (address, why) in &left_alone {
+                // Once for each device and reason, not at every probe.
+                if adoptions.left_alone.get(address) != Some(why) {
+                    tracing::info!("{address} {why}; it is left alone");
+                }
+            }
+            adoptions.left_alone.retain(|address, _| !found.contains_key(address));
+            adoptions.left_alone.extend(left_alone);
             for (address, (at, pin, model)) in &found {
                 adoptions.at_factory.insert(address.clone(), *at);
                 match adoptions.pins.insert(address.clone(), pin.clone()) {
@@ -128,11 +173,7 @@ impl Engine {
 
     /// Records each of `found` as a switch at no LAN address, of the model it was recognised as, and
     /// tells clients. Takes the connection lock.
-    async fn record_at_factory(
-        &self,
-        hal: &Arc<dyn Hal>,
-        found: &BTreeMap<String, (Ipv4Addr, String, &'static str)>,
-    ) -> Result<(), Error> {
+    async fn record_at_factory(&self, hal: &Arc<dyn Hal>, found: &Found) -> Result<(), Error> {
         let at = hal.now().await?.now.0;
         let mut conn = self.connection.lock().await;
         let mut changed = self.come_back_as_new(&conn, |address| found.contains_key(address)).await?;

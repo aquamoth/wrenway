@@ -84,7 +84,8 @@ impl Engine {
     /// `every`, or at once when they may have changed (one was found, trusted, moved, or found again
     /// at another address), or [`SETTLE`] after someone turned up or moved behind one, for as long as
     /// the core runs. The factory addresses are probed first (#213), now and every `every` too, and
-    /// [`SETTLE`] after a hardware address nobody knew is heard, or one is heard on a box port anew.
+    /// [`SETTLE`] after a hardware address nobody knew is heard, or one is heard on a box port anew:
+    /// [`super::factory::FIND_WITHIN`] at most, which is all the reading waits on them.
     pub async fn keep_reading(self: Arc<Self>, every: Duration) {
         let mut probed: Option<tokio::time::Instant> = None;
         let mut probe = true;
@@ -216,34 +217,51 @@ impl Engine {
         (reads.id.clone(), reading.map(|(reading, _)| reading), Some((answered, survey)))
     }
 
-    /// Reads `reads` over its driver's own channel (#214), signed in as `own` says: at its factory
-    /// address through the HAL's relay with its first boot's password, surveyed for adoption too; or
-    /// at its address with the password the router kept. Signed in with its factory password counts
-    /// as `public` answering, with the router's as the router's community; refused, as answering
-    /// neither. No answer, or another certificate, tells nothing new.
+    /// Reads `reads` over its driver's own channel (#214), signed in as `own` says: at its address
+    /// with the password the router kept, or at its factory address through the HAL's relay with its
+    /// first boot's password, surveyed for adoption too; one the router adopted at its factory address
+    /// only once it no longer signs in at its address (#213). Signed in with its factory password
+    /// counts as `public` answering, with the router's as the router's community; refused, as
+    /// answering neither. No answer, or another certificate, tells nothing new.
     async fn read_over_its_own(&self, reads: &Reads, own: &Own) -> Read {
+        let mut read = (reads.id.clone(), None, None);
+        for way in &own.ways {
+            let this = self.read_one_way(reads, own, way).await;
+            if this.1.is_some() {
+                return this;
+            }
+            // A way that told nothing new leaves what an earlier one told, a refused password.
+            if this.2.is_some() || read.2.is_none() {
+                read = this;
+            }
+        }
+        read
+    }
+
+    /// Reads `reads` one `way` of `own`'s.
+    async fn read_one_way(&self, reads: &Reads, own: &Own, way: &Way) -> Read {
         use crate::{
             adoption::{Reach, Unread, http::Connector},
             snmp::Community,
         };
         let nothing = (reads.id.clone(), None, None);
-        let reach = match (own.factory, reads.address) {
+        let reach = match (way.factory, reads.address) {
             (Some(at), _) => match self.relay_to(&reads.hardware_address, at).await {
-                Ok(connector) => Reach { at, connector, pin: own.pin.clone() },
+                Ok(connector) => Reach { at, connector, pin: way.pin.clone() },
                 Err(e) => {
                     tracing::warn!("{} {} at {at} couldn't be read: {e}", reads.kind.as_str(), reads.id);
                     return nothing;
                 }
             },
-            (None, Some(address)) => Reach { at: address, connector: Connector::direct(), pin: own.pin.clone() },
+            (None, Some(address)) => Reach { at: address, connector: Connector::direct(), pin: way.pin.clone() },
             (None, None) => return nothing,
         };
         let what = format!("{} {} at {}", reads.kind.as_str(), reads.id, reach.at);
-        match own.driver.read(&reach, &own.password).await {
+        match own.driver.read(&reach, &way.password).await {
             Ok(reading) => {
-                let answered = if own.factory.is_some() { Community::Public } else { Community::Own };
+                let answered = if way.factory.is_some() { Community::Public } else { Community::Own };
                 self.log_signed_in(reads, &what, Some(answered));
-                let survey = match own.factory {
+                let survey = match way.factory {
                     Some(_) => own.driver.survey(&reach).await,
                     None => None,
                 };
@@ -265,9 +283,12 @@ impl Engine {
     }
 
     /// How `seen` is read: over its driver's own channel when its model's driver reads it so and it
-    /// is trusted, at its factory address while the latest probe recognised it there, else at its
-    /// address once the router adopted it, and not at all otherwise, nor while it is being adopted;
-    /// over SNMP for any other.
+    /// is trusted; over SNMP for any other. One the router adopted, at its address with the password
+    /// and the certificate kept for it, and at its factory address only where it doesn't sign in
+    /// there (#213): a device that took its hardware address and sits at the factory address is never
+    /// offered in its place. One adopted with no certificate kept is sent no password, and isn't read
+    /// (#218). Any other at its factory address while the latest probe recognised it there; not at
+    /// all otherwise, nor while it is being adopted.
     fn via(&self, state: &state::State, seen: &SeenInfrastructure, communities: &crate::snmp::Communities) -> Via {
         let Some(driver) = self.driver_for(seen.model.as_deref()).filter(|d| d.reads()) else { return Via::Snmp };
         let address = seen.hardware_address.to_ascii_lowercase();
@@ -275,18 +296,25 @@ impl Engine {
         if !communities.trusted() || adoptions.running.as_ref().is_some_and(|(id, _)| *id == seen.id) {
             return Via::Nothing;
         }
-        if let Some(at) = adoptions.at_factory.get(&address) {
-            let pin = adoptions.pins.get(&address).cloned();
-            return Via::Own(Own { driver, factory: Some(*at), password: String::new(), pin });
-        }
+        let at_factory = adoptions.at_factory.get(&address).map(|at| Way {
+            factory: Some(*at),
+            password: String::new(),
+            pin: adoptions.pins.get(&address).cloned(),
+        });
+        let mut ways = Vec::new();
         match state.adopted.get(&address) {
-            Some(adopted) if seen.address().is_some() => Via::Own(Own {
-                driver,
+            Some(adopted) if adopted.certificate.is_none() => return Via::Nothing,
+            Some(adopted) if seen.address().is_some() => ways.push(Way {
                 factory: None,
                 password: adopted.admin_password.clone(),
                 pin: adopted.certificate.clone(),
             }),
-            _ => Via::Nothing,
+            _ => {}
+        }
+        ways.extend(at_factory);
+        match ways.is_empty() {
+            true => Via::Nothing,
+            false => Via::Own(Own { driver, ways }),
         }
     }
 
@@ -407,9 +435,15 @@ enum Via {
     Nothing,
 }
 
-/// How a switch read over its driver's own channel is reached and signed in to.
+/// How a switch read over its driver's own channel is reached and signed in to: each way in turn,
+/// until one reads.
 struct Own {
     driver: Arc<dyn crate::adoption::Driver>,
+    ways: Vec<Way>,
+}
+
+/// One way to reach and sign in to a switch read over its driver's own channel.
+struct Way {
     /// The factory address it was recognised at by the latest probe, reached there through the HAL's
     /// relay; `None` for one reached at its address.
     factory: Option<std::net::Ipv4Addr>,

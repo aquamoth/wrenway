@@ -244,6 +244,17 @@ impl OpenWrt {
         self.inner().on_management = Some(Arc::new(f));
     }
 
+    /// It is reset to its first boot, as its reset button does: nothing saved, no root password, and
+    /// a new certificate, made at its next start.
+    pub fn factory_reset(&self) {
+        {
+            let mut inner = self.inner();
+            inner.saved = None;
+            inner.certificate = crate::gs1900::web::self_signed_with_der("OpenWrt");
+        }
+        self.power_cycle();
+    }
+
     /// It loses power and starts again on what it last saved (confirmed): at its first boot, its
     /// root password none again, while nothing was saved.
     pub fn power_cycle(&self) {

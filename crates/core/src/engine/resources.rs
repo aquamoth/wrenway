@@ -439,8 +439,15 @@ impl Engine {
         let Some(kept) = kept else {
             return fail(CheckReason::NoAnswer, "The router can't sign in to it: adopt it first.");
         };
+        // Its password goes only to the certificate its adoption kept: one kept with none is sent nothing.
+        let Some(certificate) = kept.certificate.clone() else {
+            return fail(
+                CheckReason::Certificate,
+                "No certificate is kept for it: factory reset it, and adopt it again.",
+            );
+        };
         let Some(address) = seen.address() else { return fail(CheckReason::NoAnswer, "It has no address.") };
-        let reach = Reach { at: address, connector: Connector::direct(), pin: kept.certificate.clone() };
+        let reach = Reach { at: address, connector: Connector::direct(), pin: Some(certificate) };
         match driver.signs_in(&reach, &kept.admin_password).await {
             Ok(()) => Ok(Ok(())),
             Err(Unread::OtherCertificate) => fail(

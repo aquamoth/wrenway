@@ -280,11 +280,32 @@ fn pin_of(device: &Fake) -> String {
 }
 
 #[tokio::test]
-async fn one_is_recognised_by_its_ubus_without_signing_in_and_its_certificate_is_pinned() {
+async fn one_at_its_first_boot_is_recognised_and_its_certificate_is_pinned_changing_nothing() {
     let bench = bench().await;
-    let pin = bench.driver.recognise(&Reach::direct(AT)).await.expect("OpenWrt");
+    let pin = bench.driver.recognise(&Reach::direct(AT)).await.expect("OpenWrt's switch build");
     assert_eq!(pin, pin_of(&bench.device));
-    assert!(bench.device.log().is_empty(), "no sign-in: {:?}", bench.device.log());
+    assert_eq!(bench.device.log(), ["login taken"], "signed in with the empty password alone");
+}
+
+#[tokio::test]
+async fn one_close_to_its_first_boot_is_recognised_too() {
+    let bench = bench().await;
+    bench.device.set_running("network", "lan_vlan", "ports", json!("lan1:u* lan2 lan3 lan4:t"));
+    assert!(bench.driver.recognise(&Reach::direct(AT)).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_openwrt_whose_root_has_a_password_or_laid_out_as_a_router_is_not_recognised() {
+    let locked = bench().await;
+    locked.device.set_root_password("set-by-someone");
+    let why = locked.driver.recognise(&Reach::direct(AT)).await.unwrap_err();
+    assert!(why.contains("root has a password"), "{why}");
+
+    let router = bench().await;
+    router.device.lay_out_as_a_router();
+    let why = router.driver.recognise(&Reach::direct(AT)).await.unwrap_err();
+    assert!(why.contains("switch build"), "{why}");
+    assert!(changes(&router.device).is_empty());
 }
 
 #[tokio::test]
@@ -309,7 +330,7 @@ async fn something_else_at_its_address_is_not_recognised() {
     });
     let mut driver = bench().await.driver;
     driver.web.https = port;
-    assert_eq!(driver.recognise(&Reach::direct(AT)).await, None);
+    assert!(driver.recognise(&Reach::direct(AT)).await.is_err());
 }
 
 /// A TLS configuration with a certificate of its own.

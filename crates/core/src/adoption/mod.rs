@@ -169,11 +169,11 @@ pub trait Driver: Send + Sync {
     /// An adoption of the switch reached by `reach`, step by step.
     async fn session(&self, reach: &Reach) -> Box<dyn Session>;
 
-    /// Whether what `reach` reaches at a factory address is of this driver's kind (#213), asked
-    /// without signing in: the fingerprint of the certificate it showed if so, `None` if not, or for
-    /// a driver that finds nothing at a factory address.
-    async fn recognise(&self, _reach: &Reach) -> Option<String> {
-        None
+    /// Whether what `reach` reaches at a factory address is a switch of this driver's kind the router
+    /// records (#213): the fingerprint of the certificate it showed if so, and if not, why not, in
+    /// words for the log; not for a driver that finds nothing at a factory address.
+    async fn recognise(&self, _reach: &Reach) -> Result<String, String> {
+        Err("its driver finds nothing at a factory address".into())
     }
 
     /// Whether the switch is read and checked over this driver's own channel rather than SNMP
@@ -339,6 +339,9 @@ pub struct Adoptions {
     /// The hardware addresses (lowercase) recognised at a factory address by the latest probe of it
     /// (#213), each with that address: reached there through the HAL's relay.
     pub at_factory: BTreeMap<String, Ipv4Addr>,
+    /// Each device that answered at a factory address but wasn't recognised (#213), by hardware
+    /// address, with why: logged once, and left alone.
+    pub left_alone: BTreeMap<String, String>,
     /// The certificate each switch found at a factory address showed when it was first recognised,
     /// by hardware address: pinned for every later connection to it until its adoption keeps it
     /// (#218).
@@ -392,6 +395,11 @@ fn adoption_of(
     };
     if running.is_some() {
         return Some(shown(AdoptionState::Adopting, None));
+    }
+    // Adopted, and it still signs in at its address with what the router kept: whatever answers at a
+    // factory address with its hardware address isn't offered in its place (#213).
+    if adopted.is_some() && adoptions.own.contains(&item.id) && failed.is_none() {
+        return Some(shown(AdoptionState::Adopted, None));
     }
     let Some(survey) = survey else {
         return match (failed, adopted) {

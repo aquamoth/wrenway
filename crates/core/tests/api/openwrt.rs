@@ -14,13 +14,10 @@ const OPENWRT: &str = "02:00:00:00:00:42";
 
 /// An OpenWrt switch at its first boot on the box's port 2, its lan4 the uplink, served at
 /// `127.0.5.42`, heard there (it sends nothing of its own, but answers the HAL's probe) and found:
-/// gives the core, the switch and its id. `password`: its root has one already.
-async fn an_openwrt(password: Option<&str>) -> (TestCore, wrenway_fakes::openwrt::OpenWrt, String) {
+/// gives the core, the switch and its id.
+async fn an_openwrt() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, String) {
     let mut core = TestCore::signed_in().await;
     let switch = core.openwrt("127.0.5.42", OPENWRT, 2).await;
-    if let Some(password) = password {
-        switch.set_root_password(password);
-    }
     core.mock.report(heard(&[(OPENWRT, 2)]));
     core.mock.report(Observation::presence(Presence::online(OPENWRT, None)));
     let list = core
@@ -53,7 +50,7 @@ async fn adopt(core: &TestCore, id: &str) -> Value {
 
 #[tokio::test]
 async fn a_fresh_openwrt_is_found_at_its_factory_address_offered_adopted_and_then_passes_its_check() {
-    let (core, switch, id) = an_openwrt(None).await;
+    let (core, switch, id) = an_openwrt().await;
     let path = format!("/api/v1/infrastructure/{id}");
     let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
     assert_eq!(item["spec"]["kind"], "switch");
@@ -97,22 +94,50 @@ async fn one_heard_by_its_frames_alone_is_found_at_once_not_at_the_next_reading(
     assert_eq!(item["status"]["model"], "OpenWrt");
 }
 
-#[tokio::test]
-async fn one_whose_root_has_a_password_is_found_and_needs_a_factory_reset() {
-    let (core, switch, id) = an_openwrt(Some("set-by-someone")).await;
-    let path = format!("/api/v1/infrastructure/{id}");
-    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
-    assert_eq!(item["status"]["model"], "OpenWrt");
-    assert_eq!(item["status"]["adoptable"], false);
+/// An OpenWrt at 192.168.1.1 on the box's port 2, as `an_openwrt` plugs one in, made other than a
+/// fresh switch by `made`, and probed and asked what it is: gives the core.
+async fn an_openwrt_made(made: impl FnOnce(&wrenway_fakes::openwrt::OpenWrt)) -> TestCore {
+    let mut core = TestCore::signed_in().await;
+    let device = core.openwrt("127.0.5.42", OPENWRT, 2).await;
+    made(&device);
+    core.mock.report(heard(&[(OPENWRT, 2)]));
+    core.mock.report(Observation::presence(Presence::online(OPENWRT, None)));
+    for _ in 0..400 {
+        if device.log().iter().any(|l| l.starts_with("login")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(device.log().iter().any(|l| l.starts_with("login")), "asked what it is: {:?}", device.log());
+    // Whatever recognising it leads to has happened by now.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    core
+}
 
-    let (status, refused) = core.post(&format!("{path}/adopt"), json!({})).await;
-    assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
-    assert_eq!(switch.password().as_deref(), Some("set-by-someone"), "nothing changed on it");
+/// Whether the infrastructure lists the OpenWrt.
+async fn listed(core: &TestCore) -> bool {
+    let (_, list) = core.get("/api/v1/infrastructure").await;
+    list["items"].as_array().unwrap().iter().any(|i| i["status"]["hardware_address"] == OPENWRT)
+}
+
+#[tokio::test]
+async fn one_whose_root_has_a_password_is_not_recorded() {
+    // Anyone's OpenWrt at its default address, set up since: no switch to trust (#219 reconsiders
+    // telling one reset by hand apart).
+    let core = an_openwrt_made(|device| device.set_root_password("set-by-someone")).await;
+    assert!(!listed(&core).await);
+}
+
+#[tokio::test]
+async fn one_laid_out_as_a_router_is_not_recorded() {
+    // An access point or a travel router on OpenWrt, at its default address.
+    let core = an_openwrt_made(|device| device.lay_out_as_a_router()).await;
+    assert!(!listed(&core).await);
 }
 
 #[tokio::test]
 async fn one_that_shows_another_certificate_after_its_adoption_fails_its_check_and_is_sent_no_password() {
-    let (core, switch, id) = an_openwrt(None).await;
+    let (core, switch, id) = an_openwrt().await;
     let path = format!("/api/v1/infrastructure/{id}");
     until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
     assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
@@ -131,4 +156,50 @@ async fn one_that_shows_another_certificate_after_its_adoption_fails_its_check_a
         "It shows another certificate than the switch that was adopted: replaced or reset?"
     );
     assert_eq!(switch.log(), before, "no sign-in reached it");
+}
+
+/// An OpenWrt adopted, and checked: gives the core, the switch and its path.
+async fn an_adopted_openwrt() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, String) {
+    let (core, switch, id) = an_openwrt().await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
+    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+    until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    (core, switch, path)
+}
+
+#[tokio::test]
+async fn a_device_at_the_factory_address_with_an_adopted_switchs_hardware_address_isnt_offered_in_its_place() {
+    let (mut core, switch, path) = an_adopted_openwrt().await;
+    let kept = switch.password();
+
+    let impostor = core.impostor("127.0.5.43", OPENWRT, 3).await;
+    // Heard on another port: probed, recognised and read again a second later.
+    core.mock.report(heard(&[(OPENWRT, 3)]));
+    for _ in 0..200 {
+        if impostor.log().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!impostor.log().is_empty(), "found at the factory address");
+    // A reading after it was recognised.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let (_, item) = core.get(&path).await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted", "{item}");
+    assert_eq!(item["status"]["adoptable"], false);
+    let (status, refused) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
+    assert_eq!(switch.password(), kept, "the switch keeps the router's password");
+}
+
+#[tokio::test]
+async fn an_adopted_switch_reset_to_its_first_boot_is_offered_again() {
+    let (core, switch, path) = an_adopted_openwrt().await;
+
+    // Back at its factory address, its lease no longer answers with the certificate kept for it.
+    switch.factory_reset();
+    core.mock.report(heard(&[(OPENWRT, 3)]));
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
+    assert_eq!(item["status"]["adoptable"], true);
 }

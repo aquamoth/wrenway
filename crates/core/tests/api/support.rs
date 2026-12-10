@@ -66,6 +66,8 @@ pub struct TestCore {
     /// The port it reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs, so that
     /// tests running at once, each answering on `127.0.5.x`, never meet.
     snmp_port: std::net::UdpSocket,
+    /// The port the core's adoption driver reaches an OpenWrt's ubus on, once `openwrt` set one.
+    openwrt_https: u16,
     engine: Arc<Engine>,
 }
 
@@ -162,6 +164,7 @@ impl TestCore {
             served: vec![],
             answering: vec![],
             snmp_port,
+            openwrt_https: 0,
             engine,
         };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
@@ -363,7 +366,24 @@ impl TestCore {
         let web = WebPorts { http: 0, https: served.port() };
         let snmp_port = self.snmp_port.local_addr().unwrap().port();
         self.engine.adopts_with(Arc::new(Real { snmp_port, web, timing }));
+        self.openwrt_https = served.port();
         switch
+    }
+
+    /// Another OpenWrt at its first boot that took the hardware address `mac` of the one `openwrt`
+    /// plugged in, at the factory address on the box's port `port` from now on, its ubus served at
+    /// `ip_address` (`127.0.5.x`), where the relay to `mac` leads: a device spoofing it. Gives it.
+    pub async fn impostor(&mut self, ip_address: &str, mac: &str, port: u32) -> wrenway_fakes::openwrt::OpenWrt {
+        use wrenway_hal::{FactoryAnswer, Relay};
+        let impostor = wrenway_fakes::openwrt::OpenWrt::first_boot();
+        let https = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
+        let served = https.local_addr().unwrap();
+        self.agents.push(tokio::spawn(impostor.clone().serve_https(https)));
+        let answer = FactoryAnswer { hardware_address: mac.into(), port: Some(port) };
+        self.mock.set_factory("192.168.1.1", vec![answer]);
+        let relay = Relay { socket: None, address: Some(served.to_string()) };
+        self.mock.set_relay(mac, "192.168.1.1", self.openwrt_https, relay);
+        impostor
     }
 
     /// Everything `answering` put on the network stops answering, as a switch does that was unplugged

@@ -11,6 +11,7 @@ mod changesets;
 mod check;
 mod community;
 mod devices;
+mod factory;
 mod forget;
 mod group_subnets;
 mod groups;
