@@ -6,7 +6,7 @@
 // devices only; while the filter is anything else, a dot on the funnel says so. There is no line
 // saying what is filtered: each control's state is in itself.
 import { useGroups } from '../../groups/live'
-import { lookOf } from '../../groups/look'
+import { GroupIcon } from '../../groups/GroupIcon'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { cx } from '../../ui/cx'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
@@ -63,7 +63,7 @@ function FiltersSheet({ open, onClose }: SheetProps) {
       <div role="group" aria-label="Access groups shown" className="mt-4 divide-y divide-slate-100 rounded-2xl bg-white px-4 shadow-sm">
         {groups.map((group) => (
           <label key={group.id} className="relative flex min-h-12 items-center gap-3">
-            <span aria-hidden="true">{lookOf(group.id).icon}</span>
+            <GroupIcon id={group.id} className="text-slate-600" />
             <span className="flex-1">{group.spec.name}</span>
             <input type="checkbox" role="switch" checked={!filter.hidden.has(group.id)} onChange={() => toggle(group.id)} className="peer absolute inset-0 size-full cursor-pointer appearance-none opacity-0" />
             <span

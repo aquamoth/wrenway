@@ -74,6 +74,10 @@ _Avoid_: unknown device, stranger
 Moving a device from Untrusted into another access group, done by a person from a phone.
 _Avoid_: validation, approval
 
+**Icon**:
+The picture a device or an access group shows wherever it appears, picked by a person from the icon pack bundled with the web UI (Tabler Icons), and kept by name in the item's spec. Without one, a device shows the icon for any device, and a built-in group its own.
+_Avoid_: avatar, logo, emoji
+
 ## Rules over time
 
 **Schedule**:

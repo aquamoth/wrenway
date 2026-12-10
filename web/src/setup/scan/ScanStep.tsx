@@ -16,7 +16,6 @@ import { useMemo } from 'react'
 import { useLive, useReachable } from '../../api/live'
 import { isShown } from '../../devices/shown'
 import { useGroups } from '../../groups/live'
-import { lookOf } from '../../groups/look'
 import { isSetUpByHand } from '../../infrastructure/InfrastructureRow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
 import type { Reach } from '../../pages/network/art'
@@ -39,7 +38,7 @@ export function ScanStep({ next }: StepProps) {
   const reach = (node: Node): Reach => (!reached ? 'unknown' : node.id === ROUTER || node.online ? 'reachable' : 'unreachable')
   const internet: Reach = !reached || !wan || wan.status.checking ? 'unknown' : wan.status.lease && wan.status.internet ? 'reachable' : 'unreachable'
   // Only one in the Black hole has a mark: one that waits for trust is greyed instead.
-  const mark = (node: Node) => (node.apart ? `${lookOf(node.apart).icon} ${groups?.find((g) => g.id === node.apart)?.spec.name ?? node.apart}` : undefined)
+  const mark = (node: Node) => (node.apart ? { group: node.apart, text: groups?.find((g) => g.id === node.apart)?.spec.name ?? node.apart } : undefined)
   const onOpen = (node: Node) => {
     if (node.id !== ROUTER) openSheet((sheet) => <InfrastructureSheet id={node.id} {...sheet} />)
   }
