@@ -35,7 +35,8 @@ pub struct DeviceSpec {
     #[schema(required)]
     pub paused: bool,
     /// The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
-    /// as `tabler:device-laptop`. Left out, the web UI shows the default for a device.
+    /// as `tabler:device-laptop`, or `upload:` and the hash of an image uploaded to `POST /icons`.
+    /// Left out, the web UI shows the default for a device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "tabler:device-laptop")]
     pub icon: Option<String>,
@@ -62,11 +63,13 @@ pub struct DeviceSpecPatch {
     pub paused: Option<bool>,
     /// A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
     /// letters and digits, with single dashes between them), such as `tabler:device-laptop`, 64
-    /// characters at most. A name of another form is refused (`invalid_icon`); which icons there are
-    /// is the web UI's to know, and it draws one it doesn't know as a plain device. `null` takes the
-    /// icon away, so the device shows the default again.
+    /// characters at most; or `upload:` and the hash `POST /icons` answered for an image uploaded
+    /// (refused with `no_such_icon` while the router doesn't keep it). A name of another form is
+    /// refused (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it
+    /// doesn't know as a plain device. `null` takes the icon away, so the device shows the default
+    /// again.
     #[serde(default, deserialize_with = "super::icons::clearable", skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<String>, example = "tabler:device-laptop", pattern = "^tabler:[a-z0-9]+(-[a-z0-9]+)*$", max_length = 64)]
+    #[schema(value_type = Option<String>, example = "tabler:device-laptop", pattern = "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$", max_length = 71)]
     pub icon: Option<Option<String>>,
 }
 

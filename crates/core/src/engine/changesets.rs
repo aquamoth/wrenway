@@ -99,6 +99,7 @@ impl Engine {
             readings,
             handed_over,
             last_own_group: store.last_own_group()?,
+            icons: store.icons()?,
         })
     }
 
@@ -124,6 +125,8 @@ pub(super) struct Current {
     pub(super) handed_over: derive::HandedOver,
     /// The highest number an access group an owner created ever had ([`Store::last_own_group`]).
     pub(super) last_own_group: u32,
+    /// The uploaded images the store keeps, by hash.
+    pub(super) icons: std::collections::BTreeSet<String>,
 }
 
 impl Current {
@@ -143,6 +146,7 @@ impl Current {
             readings: Some(&self.readings),
             handed_over: Some(&self.handed_over),
             last_own_group: self.last_own_group,
+            icons: Some(&self.icons),
         }
     }
 }

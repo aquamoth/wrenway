@@ -13,7 +13,7 @@ mod accounts;
 mod anomalies;
 mod devices;
 mod groups;
-mod icons;
+pub mod icons;
 mod infrastructure;
 mod lan;
 mod schedules;

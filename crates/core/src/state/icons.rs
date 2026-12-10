@@ -1,31 +1,69 @@
 //! A device's or an access group's icon (#223): a name the web UI draws, kept in the item's spec.
-//! The core checks only the name's form. Which icons there are is the web UI's to know (it bundles
-//! the pack), and it draws a fallback for a name it doesn't know.
+//! The core checks the name's form. Which icons a pack has is the web UI's to know (it bundles the
+//! pack), and it draws a fallback for a name it doesn't know.
 //!
 //! A name is a pack's prefix and an icon of that pack: `tabler:device-laptop`, one of Tabler Icons'
-//! outline icons. Uploaded images (#225) will be one more prefix, `upload:` and the image's hash.
+//! outline icons, or `upload:` and the hash of an image of one's own (#225), which the core keeps
+//! apart from the state ([`crate::uploads`], the store's `icons`). A spec may name an uploaded image
+//! only while the store keeps it ([`check_kept`]).
+
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Deserializer};
 
-use super::Done;
-use crate::refusal::Refusal;
+use super::{Done, State};
+use crate::{refusal::Refusal, uploads};
 
-/// The longest icon name, prefix included.
+/// The longest name of a pack's icon, prefix included.
 pub const MAX_ICON: usize = 64;
+
+/// The longest icon name of all: an uploaded image's, `upload:` and 64 hex digits.
+pub const MAX_ICON_NAME: usize = UPLOAD.len() + 64;
+
+/// The prefix of an uploaded image's name.
+pub const UPLOAD: &str = "upload:";
 
 /// The icon `text` names, or why it can't be one: `tabler:` and a Tabler icon's name, made of
 /// lowercase letters and digits with single dashes between them, at most [`MAX_ICON`] characters in
-/// all.
+/// all; or `upload:` and an uploaded image's hash, 64 lowercase hex digits.
 fn checked_icon(text: &str) -> Result<String, Refusal> {
     let word = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    let tabler = text.strip_prefix("tabler:").is_some_and(|name| name.split('-').all(word));
-    if !tabler || text.len() > MAX_ICON {
+    let tabler = text.strip_prefix("tabler:").is_some_and(|name| name.split('-').all(word)) && text.len() <= MAX_ICON;
+    let upload = uploaded(text).is_some();
+    if !tabler && !upload {
         return Err(Refusal::invalid(
             "invalid_icon",
-            "An icon is named tabler: and a Tabler icon's name, such as tabler:device-laptop.",
+            "An icon is named tabler: and a Tabler icon's name, such as tabler:device-laptop, or upload: and an \
+             uploaded image's hash.",
         ));
     }
     Ok(text.to_string())
+}
+
+/// The hash of the uploaded image the icon `name` names, if it names one.
+pub fn uploaded(name: &str) -> Option<&str> {
+    name.strip_prefix(UPLOAD).filter(|hash| uploads::is_hash(hash))
+}
+
+/// The hash of every uploaded image `state` names: as a device's or an access group's icon.
+pub fn uploads_named(state: &State) -> BTreeSet<&str> {
+    let devices = state.devices.values().filter_map(|spec| spec.icon.as_deref());
+    let groups = state.groups.values().filter_map(|spec| spec.icon.as_deref());
+    devices.chain(groups).filter_map(uploaded).collect()
+}
+
+/// Refuses a change from `before` to `after` that names an uploaded image `kept` doesn't hold, the
+/// images the store keeps (`None`: none): 422 `no_such_icon`. An image `before` named already is
+/// kept, since a revision names it, so only the new ones are looked for.
+pub fn check_kept(before: &State, after: &State, kept: Option<&BTreeSet<String>>) -> Result<(), Refusal> {
+    let named = uploads_named(before);
+    let missing = uploads_named(after)
+        .into_iter()
+        .any(|hash| !named.contains(hash) && !kept.is_some_and(|kept| kept.contains(hash)));
+    match missing {
+        true => Err(Refusal::invalid("no_such_icon", "That image isn't on the router: upload it again.")),
+        false => Ok(()),
+    }
 }
 
 /// A patch's icon as a client writes it: left out it is `None` (the icon stays), `null` is
@@ -89,6 +127,7 @@ mod tests {
             "tabler:device_laptop",
             "material:laptop",
             "upload:0a1b",
+            "upload:",
             " tabler:home",
             &too_long,
         ] {
@@ -97,8 +136,56 @@ mod tests {
         }
         assert_eq!(
             changed_icon(&None, &set("laptop")).unwrap_err().message(),
-            "An icon is named tabler: and a Tabler icon's name, such as tabler:device-laptop."
+            "An icon is named tabler: and a Tabler icon's name, such as tabler:device-laptop, or upload: and an \
+             uploaded image's hash."
         );
+    }
+
+    #[test]
+    fn an_uploaded_images_name_is_upload_and_its_hash() {
+        let hash = "0123456789abcdef".repeat(4);
+        let name = format!("upload:{hash}");
+        assert_eq!(changed_icon(&None, &set(&name)), Ok(Some(name.clone())));
+        assert_eq!(uploaded(&name), Some(hash.as_str()));
+        assert_eq!(name.len(), MAX_ICON_NAME);
+        for wrong in [
+            format!("upload:{}", hash.to_uppercase()),
+            format!("upload:{}", &hash[1..]),
+            format!("upload:{hash}0"),
+            format!("upload: {}", &hash[1..]),
+            format!("tabler:{hash}"),
+            format!("upload:{}g", &hash[1..]),
+        ] {
+            assert_eq!(changed_icon(&None, &set(&wrong)).unwrap_err().code(), "invalid_icon", "{wrong}");
+            assert_eq!(uploaded(&wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_change_may_name_an_uploaded_image_only_while_it_is_kept() {
+        let (first, second) = ("a".repeat(64), "b".repeat(64));
+        let named = |hash: &str| {
+            let mut state = State::default();
+            let tablet = DeviceSpec {
+                name: "tablet".into(),
+                group: GroupId::home(),
+                paused: false,
+                icon: Some(format!("upload:{hash}")),
+            };
+            state.devices.insert(crate::state::DeviceId("1".into()), tablet);
+            state
+        };
+        let kept: BTreeSet<String> = [first.clone()].into();
+
+        assert_eq!(check_kept(&State::default(), &named(&first), Some(&kept)), Ok(()));
+        let refused = check_kept(&State::default(), &named(&second), Some(&kept)).unwrap_err();
+        assert_eq!(
+            (refused.code(), refused.message()),
+            ("no_such_icon", "That image isn't on the router: upload it again.")
+        );
+        assert_eq!(check_kept(&State::default(), &named(&first), None).unwrap_err().code(), "no_such_icon");
+        assert_eq!(check_kept(&named(&second), &named(&second), None), Ok(()), "named before: a revision keeps it");
+        assert_eq!(uploads_named(&named(&first)), [first.as_str()].into());
     }
 
     #[test]
