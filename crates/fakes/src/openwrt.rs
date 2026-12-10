@@ -96,6 +96,9 @@ struct Inner {
     uplink: Option<u32>,
     /// What a busy device on a port sends it, in packets, for every request it serves.
     chatter: BTreeMap<u32, u64>,
+    /// What a busy device on a port sends it, in packets, from one reading of its counters to the
+    /// next, whatever it serves meanwhile ([`OpenWrt::busy`]).
+    busy: BTreeMap<u32, u64>,
     /// Told the VLAN its management is on, off the LAN, whenever that changes ([`OpenWrt::on_management`]).
     on_management: Option<Arc<dyn Fn(Option<u16>) + Send + Sync>>,
     /// A change to tell `on_management` of, once the lock is let go.
@@ -172,6 +175,7 @@ impl OpenWrt {
                 carrier: BTreeSet::from([UPLINK]),
                 uplink: Some(UPLINK),
                 chatter: BTreeMap::new(),
+                busy: BTreeMap::new(),
                 on_management: None,
                 moved: None,
                 keeps_time: false,
@@ -223,6 +227,15 @@ impl OpenWrt {
         let mut inner = self.inner();
         inner.carrier.insert(port);
         inner.chatter.insert(port, packets);
+    }
+
+    /// A busy device on port `port`, cabled, as two devices copying files through it: it sends
+    /// `packets` from one reading of the counters (`network.device status`) to the next, whatever it
+    /// serves meanwhile, so the same in two windows read back to back, the burst's or a quiet one.
+    pub fn busy(&self, port: u32, packets: u64) {
+        let mut inner = self.inner();
+        inner.carrier.insert(port);
+        inner.busy.insert(port, packets);
     }
 
     /// `f` is told the VLAN its management is on whenever an apply moves it off the LAN (`Some`), or
@@ -442,7 +455,13 @@ impl OpenWrt {
             return Called::Denied;
         }
         match (object, method) {
-            ("network.device", "status") => Called::Result(0, Some(inner.devices())),
+            ("network.device", "status") => {
+                let busy = inner.busy.clone();
+                for (port, packets) in busy {
+                    *inner.received.entry(port).or_default() += packets;
+                }
+                Called::Result(0, Some(inner.devices()))
+            }
             ("system", "board") => Called::Result(
                 0,
                 Some(json!({

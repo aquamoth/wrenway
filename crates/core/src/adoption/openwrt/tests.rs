@@ -358,11 +358,11 @@ async fn the_password_it_takes_signs_it_in_and_another_is_refused() {
 #[tokio::test]
 async fn a_reading_has_its_ports_their_links_its_uplink_by_a_burst_and_its_vlans() {
     let bench = bench().await;
-    bench.device.chatter(1, 3);
+    bench.device.busy(1, 3);
     let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
     let port = |port, speed| crate::readings::ReadPort { port, speed_mbps: speed, both_can_mbps: None, wifi: false };
     assert_eq!(reading.ports, [port(1, Some(1000)), port(2, None), port(3, None), port(4, Some(1000))]);
-    assert_eq!(reading.uplink, Some(4), "the burst came in on lan4, a little chatter on lan1");
+    assert_eq!(reading.uplink, Some(4), "the burst came in on lan4, a little traffic on lan1");
     let vlans = reading.vlans.expect("its VLAN settings");
     let lan_alone = crate::readings::PortVlans { pvid: Some(1), tagged: Default::default(), untagged: [1].into() };
     assert!((1..=4).all(|p| vlans[&p] == lan_alone), "as its first boot lays them out: {vlans:?}");
@@ -390,6 +390,16 @@ async fn no_uplink_is_told_when_another_port_is_as_busy_as_the_burst() {
     let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
     assert_eq!(reading.uplink, None);
     assert_eq!(reading.ports.len(), 4, "read all the same");
+}
+
+#[tokio::test]
+async fn a_busy_client_port_isnt_taken_for_the_uplink() {
+    let bench = bench().await;
+    // Two devices copying files through lan1: far more than the burst brings in on lan4, as much
+    // without it.
+    bench.device.busy(1, 4000);
+    let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
+    assert_eq!(reading.uplink, Some(4));
 }
 
 #[tokio::test]

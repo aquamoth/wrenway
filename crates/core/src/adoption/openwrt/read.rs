@@ -6,8 +6,10 @@
 //! - **Its uplink** ([`uplink`]): root's LuCI session can't read the bridge's forwarding table, so the
 //!   port the box is learned on can't be read. Its ports' received-packet counters can: they are read
 //!   before and after a burst of [`BURST`] calls from the router, each a connection of its own, and
-//!   the port whose count rose by the burst, with no other near it, is the one the router reaches it
-//!   through. Once more if none stands out, and else none: the wiring then can't tell its way up.
+//!   again after a quiet window as long as the burst took. A port busy with its own traffic rises by
+//!   as much in both; the one that rose by the burst more with it than without, with no other near
+//!   that, is the one the router reaches it through. Once more if none stands out, and else none:
+//!   the wiring then can't tell its way up.
 //! - **Its VLAN settings**: from UCI's `bridge-vlan` sections on its bridge, as set (`lan4:u*`
 //!   untagged and its PVID, `lan4:t` tagged; a port listed bare is untagged and its PVID on its one
 //!   VLAN, tagged where it is on several, as netifd takes it).
@@ -32,9 +34,9 @@ use crate::{
 /// packet a call, well above what a quiet home sends a switch's port in the second it takes.
 pub const BURST: u64 = 30;
 
-/// How much more the uplink's count must rise than any other port's: twice as much. A port with a
-/// busy device on it rises too; one that rises by half the burst or more can't be told from the
-/// uplink, and then none is.
+/// How far under the burst every other port's extra rise must stay: under half of it. A port whose
+/// count rises by half the burst or more with it than without can't be told from the uplink, and
+/// then none is.
 pub const STANDS_OUT: u64 = 2;
 
 /// How many times the burst is tried before the uplink is given up on.
@@ -47,12 +49,18 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure>
     let mut uplink = None;
     for _ in 0..TRIES {
         let before = received(&status);
+        let started = tokio::time::Instant::now();
         for _ in 0..BURST {
             // The answer doesn't matter: each call crosses its uplink, answered or not.
             let _ = ubus.call(at, "session", "access", json!({})).await;
         }
+        let took = started.elapsed();
         status = devices(ubus, at).await?;
-        uplink = self::uplink(&before, &received(&status));
+        let after = received(&status);
+        // As long again without the burst: what each port's own traffic brings in meanwhile.
+        tokio::time::sleep(took).await;
+        status = devices(ubus, at).await?;
+        uplink = self::uplink(&rises(&before, &after), &rises(&after, &received(&status)));
         if uplink.is_some() {
             break;
         }
@@ -108,17 +116,25 @@ pub fn received(status: &BTreeMap<String, Value>) -> BTreeMap<u32, u64> {
         .collect()
 }
 
-/// The port the burst came in on, from each port's received count `before` and `after` it: the one
-/// that rose by [`BURST`] at least while no other rose by more than 1/[`STANDS_OUT`] as much; `None`
-/// when none did.
-pub fn uplink(before: &BTreeMap<u32, u64>, after: &BTreeMap<u32, u64>) -> Option<u32> {
-    let rises: Vec<(u32, u64)> = after
+/// How much each port's received count rose from `before` to `after`: by nothing where it went back.
+pub fn rises(before: &BTreeMap<u32, u64>, after: &BTreeMap<u32, u64>) -> BTreeMap<u32, u64> {
+    after
         .iter()
         .map(|(port, count)| (*port, count.saturating_sub(before.get(port).copied().unwrap_or(*count))))
+        .collect()
+}
+
+/// The port the burst came in on, from how much each port's count rose in the window `with` it and
+/// in a quiet one as long `without` it: the one whose extra rise (with less without) is [`BURST`] at
+/// least, while every other's stays under 1/[`STANDS_OUT`] of it; `None` when no port does.
+pub fn uplink(with: &BTreeMap<u32, u64>, without: &BTreeMap<u32, u64>) -> Option<u32> {
+    let extra: Vec<(u32, u64)> = with
+        .iter()
+        .map(|(port, rise)| (*port, rise.saturating_sub(without.get(port).copied().unwrap_or_default())))
         .collect();
-    let (port, most) = rises.iter().copied().max_by_key(|(port, rise)| (*rise, std::cmp::Reverse(*port)))?;
-    let others_quiet = rises.iter().all(|(other, rise)| *other == port || rise * STANDS_OUT <= most);
-    (most >= BURST && others_quiet).then_some(port)
+    let mut up = extra.iter().filter(|(_, rise)| *rise >= BURST).map(|(port, _)| *port);
+    let (port, None) = (up.next()?, up.next()) else { return None };
+    extra.iter().all(|(other, rise)| *other == port || rise * STANDS_OUT < BURST).then_some(port)
 }
 
 /// Each of `ports`' VLAN settings, from the `bridge-vlan` sections on the bridge its interface `lan`
@@ -181,20 +197,29 @@ mod tests {
     }
 
     #[test]
-    fn the_uplink_is_the_port_that_rose_by_the_burst_with_no_other_near_it() {
-        let before = counts(&[(1, 100), (2, 0), (3, 7), (4, 5000)]);
-        assert_eq!(uplink(&before, &counts(&[(1, 110), (2, 0), (3, 9), (4, 5400)])), Some(4));
-        assert_eq!(uplink(&before, &counts(&[(1, 100), (2, 0), (3, 7), (4, 5000 + BURST)])), Some(4), "the least");
-        assert_eq!(uplink(&before, &counts(&[(1, 100), (2, 0), (3, 7), (4, 5000 + BURST - 1)])), None, "too few");
-        assert_eq!(uplink(&before, &counts(&[(1, 300), (2, 0), (3, 7), (4, 5400)])), Some(4), "another at half");
-        assert_eq!(uplink(&before, &counts(&[(1, 301), (2, 0), (3, 7), (4, 5400)])), None, "another above half");
+    fn the_uplink_is_the_one_port_that_rose_by_the_burst_more_with_it_than_without() {
+        let quiet = counts(&[(1, 10), (2, 0), (3, 2), (4, 3)]);
+        assert_eq!(uplink(&counts(&[(1, 10), (2, 0), (3, 2), (4, 400)]), &quiet), Some(4));
+        assert_eq!(uplink(&counts(&[(1, 10), (2, 0), (3, 2), (4, 3 + BURST)]), &quiet), Some(4), "the least");
+        assert_eq!(uplink(&counts(&[(1, 10), (2, 0), (3, 2), (4, 2 + BURST)]), &quiet), None, "too few");
+        let half = BURST / STANDS_OUT;
+        assert_eq!(uplink(&counts(&[(1, 10 + half - 1), (2, 0), (3, 2), (4, 400)]), &quiet), Some(4), "under half");
+        assert_eq!(uplink(&counts(&[(1, 10 + half), (2, 0), (3, 2), (4, 400)]), &quiet), None, "another at half");
+        assert_eq!(uplink(&counts(&[(1, 400), (2, 0), (3, 2), (4, 400)]), &quiet), None, "two");
         assert_eq!(uplink(&counts(&[]), &counts(&[])), None, "no ports");
     }
 
     #[test]
+    fn a_port_busy_with_its_own_traffic_rises_as_much_without_the_burst_and_isnt_the_uplink() {
+        let with = counts(&[(1, 5000), (2, 0), (3, 1), (4, 260)]);
+        let without = counts(&[(1, 4990), (2, 0), (3, 0), (4, 8)]);
+        assert_eq!(uplink(&with, &without), Some(4));
+        assert_eq!(uplink(&with, &counts(&[(1, 4000), (4, 8)])), None, "busier with the burst: can't be told");
+    }
+
+    #[test]
     fn a_count_that_went_back_rose_by_nothing() {
-        let before = counts(&[(1, 1000), (4, 10)]);
-        assert_eq!(uplink(&before, &counts(&[(1, 3), (4, 200)])), Some(4));
+        assert_eq!(rises(&counts(&[(1, 1000), (4, 10)]), &counts(&[(1, 3), (4, 200)])), counts(&[(1, 0), (4, 190)]));
     }
 
     #[test]
