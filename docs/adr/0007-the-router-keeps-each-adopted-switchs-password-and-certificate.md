@@ -1,6 +1,6 @@
 # The router keeps each adopted switch's password and certificate in its state
 
-**Status: proposed** ([#217](https://github.com/aquamoth/wrenway/issues/217)), written while the owner was away, for the owner to confirm. Whether the owner's own passwords belong in History is a separate question ([#133](https://github.com/aquamoth/wrenway/issues/133)).
+**Status: accepted** ([#217](https://github.com/aquamoth/wrenway/issues/217)), 2026-12-10. The owner accepted keeping them in the state as they are for now; a safer store, such as a key the hardware keeps, may come later. Whether the owner's own passwords belong in History is a separate question ([#133](https://github.com/aquamoth/wrenway/issues/133)).
 
 The router picks a random admin password for each switch it adopts ([ADR 0005](0005-adoption-confirms-itself-and-the-router-keeps-the-credentials.md)). From then on it signs in with it to read and check the switch ([#214](https://github.com/aquamoth/wrenway/issues/214)). It must send that password to that switch alone, so it also pins the switch's HTTPS certificate: it keeps the certificate the switch first showed and checks it on every connection ([#218](https://github.com/aquamoth/wrenway/issues/218)).
 
