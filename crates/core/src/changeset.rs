@@ -138,6 +138,9 @@ pub struct Context<'a> {
     /// The highest number an access group an owner created ever had in the store
     /// ([`crate::store::Store::last_own_group`]): a new one gets a higher one.
     pub last_own_group: u32,
+    /// The uploaded images the store keeps, by hash (#225), which a spec may name as its icon;
+    /// `None`: none.
+    pub icons: Option<&'a std::collections::BTreeSet<String>>,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -406,6 +409,8 @@ impl Operation {
                 }
             }
         };
+        // Whichever operation names an uploaded image, the store must keep it.
+        crate::state::icons::check_kept(state, &after, context.icons)?;
         Ok(Some(Made { state: after, summary }))
     }
 }

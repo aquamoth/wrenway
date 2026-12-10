@@ -69,7 +69,7 @@ async fn an_icon_named_in_another_form_is_refused_with_a_clear_message_and_chang
     let device = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
     let refused = json!({
         "code": "invalid_icon",
-        "message": "An icon is named tabler: and a Tabler icon's name, such as tabler:device-laptop."
+        "message": "An icon is named tabler: and a Tabler icon's name, such as tabler:device-laptop, or upload: and an uploaded image's hash."
     });
 
     for (path, icon) in [(&device, json!("laptop")), (&"/api/v1/groups/home".to_string(), json!("tabler:Home"))] {
@@ -88,8 +88,8 @@ fn the_openapi_document_says_what_a_valid_icon_is() {
 
     for patch in ["DeviceSpecPatch", "GroupSpecPatch"] {
         let icon: &Value = &schemas[patch]["properties"]["icon"];
-        assert_eq!(icon["pattern"], "^tabler:[a-z0-9]+(-[a-z0-9]+)*$", "{patch}");
-        assert_eq!(icon["maxLength"], 64, "{patch}");
+        assert_eq!(icon["pattern"], "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$", "{patch}");
+        assert_eq!(icon["maxLength"], 71, "{patch}");
         assert!(icon["description"].as_str().unwrap().contains("`null` takes the"), "{patch}");
     }
     for spec in ["DeviceSpec", "GroupSpec"] {

@@ -1016,6 +1016,130 @@
         }
       }
     },
+    "/api/v1/icons": {
+      "post": {
+        "tags": [
+          "icons"
+        ],
+        "summary": "Upload an image of one's own as an icon: a PNG, a JPEG or a WebP of at most 1 MB and 16\nmegapixels, as the request's body. The router decodes it, turns it upright as its Exif says,\ncrops it square about its middle and keeps a PNG of it of at most 256 pixels a side that it\nencoded itself: nothing else the upload carried (metadata, a location, text) is kept or served. It\nanswers the name a device's or an access group's `spec.icon` takes to show it, `upload:` and the\nPNG's SHA-256, which a `PATCH` then sets: the upload alone changes nothing anyone set, and is no\nrevision. An image is kept while the current state or any revision names it; one nobody names is\nremoved an hour after its upload, at the next upload, or when the core starts again.",
+        "operationId": "upload",
+        "requestBody": {
+          "description": "The image, as its bytes",
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "$ref": "#/components/schemas/Image"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "$ref": "#/components/schemas/Image"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "$ref": "#/components/schemas/Image"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The same image was kept already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedIcon"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The image, kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedIcon"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The image is larger than 1 MB (`too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It is no PNG, JPEG or WebP image (`not_an_image`), it doesn't decode (`unreadable_image`), or it has more than 16 megapixels (`too_many_pixels`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/icons/{hash}": {
+      "get": {
+        "tags": [
+          "icons"
+        ],
+        "summary": "The image the router keeps as an icon, as a PNG, by its hash. Its name is its content, so it is\ncached for good.",
+        "operationId": "get_icon",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "description": "The image's hash: the SHA-256 of its PNG, 64 lowercase hex digits",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The PNG",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/Image"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "That isn't an image's hash (`invalid_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The router keeps no such image (`no_such_icon`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/infrastructure": {
       "get": {
         "tags": [
@@ -4160,7 +4284,7 @@
               "string",
               "null"
             ],
-            "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:device-laptop`. Left out, the web UI shows the default for a device.",
+            "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:device-laptop`, or `upload:` and the hash of an image uploaded to `POST /icons`.\nLeft out, the web UI shows the default for a device.",
             "example": "tabler:device-laptop"
           },
           "name": {
@@ -4191,10 +4315,10 @@
               "string",
               "null"
             ],
-            "description": "A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase\nletters and digits, with single dashes between them), such as `tabler:device-laptop`, 64\ncharacters at most. A name of another form is refused (`invalid_icon`); which icons there are\nis the web UI's to know, and it draws one it doesn't know as a plain device. `null` takes the\nicon away, so the device shows the default again.",
+            "description": "A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase\nletters and digits, with single dashes between them), such as `tabler:device-laptop`, 64\ncharacters at most; or `upload:` and the hash `POST /icons` answered for an image uploaded\n(refused with `no_such_icon` while the router doesn't keep it). A name of another form is\nrefused (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it\ndoesn't know as a plain device. `null` takes the icon away, so the device shows the default\nagain.",
             "example": "tabler:device-laptop",
-            "maxLength": 64,
-            "pattern": "^tabler:[a-z0-9]+(-[a-z0-9]+)*$"
+            "maxLength": 71,
+            "pattern": "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$"
           },
           "name": {
             "type": [
@@ -4726,7 +4850,7 @@
               "string",
               "null"
             ],
-            "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:luggage`. Left out, the web UI shows its built-in look.",
+            "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,\nthe web UI shows its built-in look.",
             "example": "tabler:luggage"
           },
           "management": {
@@ -4771,10 +4895,10 @@
               "string",
               "null"
             ],
-            "description": "A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase\nletters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters\nat most. A name of another form is refused (`invalid_icon`); which icons there are is the web\nUI's to know, and it draws one it doesn't know as the group's built-in look. `null` takes the\nicon away, so the group shows its built-in look again. Every group's icon can change, Visitors\nand Untrusted included.",
+            "description": "A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase\nletters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters\nat most; or `upload:` and the hash `POST /icons` answered for an image uploaded (refused with\n`no_such_icon` while the router doesn't keep it). A name of another form is refused\n(`invalid_icon`); which icons there are is the web UI's to know, and it draws one it doesn't\nknow as the group's built-in look. `null` takes the icon away, so the group shows its built-in\nlook again. Every group's icon can change, Visitors and Untrusted included.",
             "example": "tabler:luggage",
-            "maxLength": 64,
-            "pattern": "^tabler:[a-z0-9]+(-[a-z0-9]+)*$"
+            "maxLength": 71,
+            "pattern": "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$"
           },
           "management": {
             "type": [
@@ -5020,6 +5144,11 @@
             "example": "6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d"
           }
         }
+      },
+      "Image": {
+        "type": "string",
+        "format": "binary",
+        "description": "An image, as uploaded: its bytes alone, which say what it is, whatever the `Content-Type`."
       },
       "Infrastructure": {
         "type": "object",
@@ -7151,6 +7280,38 @@
           "wifi",
           "revert_notice"
         ]
+      },
+      "UploadedIcon": {
+        "type": "object",
+        "description": "An image of one's own, uploaded to be a device's or an access group's icon (#225), as the router\nkeeps it: a square PNG of at most 256 pixels a side that it encoded itself. Nobody sets it: it is\nnamed by the SHA-256 of that PNG, and kept while any revision names it.",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The SHA-256 of the PNG kept, in lowercase hex: where it is served, `GET /icons/{hash}`.",
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "status": {
+            "$ref": "#/components/schemas/UploadedIconStatus"
+          }
+        }
+      },
+      "UploadedIconStatus": {
+        "type": "object",
+        "description": "What the router keeps of an uploaded image.",
+        "required": [
+          "icon"
+        ],
+        "properties": {
+          "icon": {
+            "type": "string",
+            "description": "The name a device's or an access group's `spec.icon` takes to show it: `upload:` and its hash.",
+            "example": "upload:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          }
+        }
       },
       "Via": {
         "type": "string",

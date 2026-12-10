@@ -373,6 +373,52 @@ export interface paths {
         patch: operations["update_group"];
         trace?: never;
     };
+    "/api/v1/icons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload an image of one's own as an icon: a PNG, a JPEG or a WebP of at most 1 MB and 16
+         *     megapixels, as the request's body. The router decodes it, turns it upright as its Exif says,
+         *     crops it square about its middle and keeps a PNG of it of at most 256 pixels a side that it
+         *     encoded itself: nothing else the upload carried (metadata, a location, text) is kept or served. It
+         *     answers the name a device's or an access group's `spec.icon` takes to show it, `upload:` and the
+         *     PNG's SHA-256, which a `PATCH` then sets: the upload alone changes nothing anyone set, and is no
+         *     revision. An image is kept while the current state or any revision names it; one nobody names is
+         *     removed an hour after its upload, at the next upload, or when the core starts again.
+         */
+        post: operations["upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/icons/{hash}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The image the router keeps as an icon, as a PNG, by its hash. Its name is its content, so it is
+         *     cached for good.
+         */
+        get: operations["get_icon"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/infrastructure": {
         parameters: {
             query?: never;
@@ -1703,7 +1749,8 @@ export interface components {
             group: components["schemas"]["GroupId"];
             /**
              * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
-             *     as `tabler:device-laptop`. Left out, the web UI shows the default for a device.
+             *     as `tabler:device-laptop`, or `upload:` and the hash of an image uploaded to `POST /icons`.
+             *     Left out, the web UI shows the default for a device.
              * @example tabler:device-laptop
              */
             icon?: string | null;
@@ -1732,9 +1779,11 @@ export interface components {
             /**
              * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
              *     letters and digits, with single dashes between them), such as `tabler:device-laptop`, 64
-             *     characters at most. A name of another form is refused (`invalid_icon`); which icons there are
-             *     is the web UI's to know, and it draws one it doesn't know as a plain device. `null` takes the
-             *     icon away, so the device shows the default again.
+             *     characters at most; or `upload:` and the hash `POST /icons` answered for an image uploaded
+             *     (refused with `no_such_icon` while the router doesn't keep it). A name of another form is
+             *     refused (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it
+             *     doesn't know as a plain device. `null` takes the icon away, so the device shows the default
+             *     again.
              * @example tabler:device-laptop
              */
             icon?: string | null;
@@ -1887,7 +1936,8 @@ export interface components {
         GroupSpec: {
             /**
              * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
-             *     as `tabler:luggage`. Left out, the web UI shows its built-in look.
+             *     as `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,
+             *     the web UI shows its built-in look.
              * @example tabler:luggage
              */
             icon?: string | null;
@@ -1931,10 +1981,11 @@ export interface components {
             /**
              * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
              *     letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
-             *     at most. A name of another form is refused (`invalid_icon`); which icons there are is the web
-             *     UI's to know, and it draws one it doesn't know as the group's built-in look. `null` takes the
-             *     icon away, so the group shows its built-in look again. Every group's icon can change, Visitors
-             *     and Untrusted included.
+             *     at most; or `upload:` and the hash `POST /icons` answered for an image uploaded (refused with
+             *     `no_such_icon` while the router doesn't keep it). A name of another form is refused
+             *     (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it doesn't
+             *     know as the group's built-in look. `null` takes the icon away, so the group shows its built-in
+             *     look again. Every group's icon can change, Visitors and Untrusted included.
              * @example tabler:luggage
              */
             icon?: string | null;
@@ -2089,6 +2140,11 @@ export interface components {
             /** @example 6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d */
             token: string;
         };
+        /**
+         * Format: binary
+         * @description An image, as uploaded: its bytes alone, which say what it is, whatever the `Content-Type`.
+         */
+        Image: string;
         /**
          * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
          *     switch or an access point found, or an inferred switch the appliance works out from what it
@@ -3064,6 +3120,27 @@ export interface components {
          * @enum {string}
          */
         Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice";
+        /**
+         * @description An image of one's own, uploaded to be a device's or an access group's icon (#225), as the router
+         *     keeps it: a square PNG of at most 256 pixels a side that it encoded itself. Nobody sets it: it is
+         *     named by the SHA-256 of that PNG, and kept while any revision names it.
+         */
+        UploadedIcon: {
+            /**
+             * @description The SHA-256 of the PNG kept, in lowercase hex: where it is served, `GET /icons/{hash}`.
+             * @example 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+             */
+            id: string;
+            status: components["schemas"]["UploadedIconStatus"];
+        };
+        /** @description What the router keeps of an uploaded image. */
+        UploadedIconStatus: {
+            /**
+             * @description The name a device's or an access group's `spec.icon` takes to show it: `upload:` and its hash.
+             * @example upload:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+             */
+            icon: string;
+        };
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -4063,6 +4140,101 @@ export interface operations {
             };
             /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The image, as its bytes */
+        requestBody: {
+            content: {
+                "image/jpeg": components["schemas"]["Image"];
+                "image/png": components["schemas"]["Image"];
+                "image/webp": components["schemas"]["Image"];
+            };
+        };
+        responses: {
+            /** @description The same image was kept already */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadedIcon"];
+                };
+            };
+            /** @description The image, kept */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadedIcon"];
+                };
+            };
+            /** @description The image is larger than 1 MB (`too_large`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It is no PNG, JPEG or WebP image (`not_an_image`), it doesn't decode (`unreadable_image`), or it has more than 16 megapixels (`too_many_pixels`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_icon: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The image's hash: the SHA-256 of its PNG, 64 lowercase hex digits */
+                hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The PNG */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": components["schemas"]["Image"];
+                };
+            };
+            /** @description That isn't an image's hash (`invalid_request`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router keeps no such image (`no_such_icon`) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -4,15 +4,21 @@
 // catalog to search, and every icon's shape, load only once the picker opens (web/tabler.ts). A tap
 // on an icon saves it at once and dismisses the picker; while the item has an icon of its own, the
 // action bar offers its default back.
-import { useEffect, useState } from 'react'
+//
+// The Upload tile, first among the likely icons, takes an image of one's own (#225): the appliance
+// keeps a square PNG of it and answers its name, `upload:<hash>`, which the picker then saves as any
+// icon picked. While the item shows an image of its own, it is the tile after Upload, marked.
+import { useEffect, useState, type ChangeEvent, type ReactNode } from 'react'
 import { catalog as loadCatalog } from 'virtual:tabler/drawn'
+import { api } from '../api/client'
+import { write } from '../api/write'
 import { BottomSheet } from '../ui/BottomSheet'
 import { cx } from '../ui/cx'
 import { Section } from '../ui/Section'
 import { Spinner } from '../ui/Spinner'
 import type { SheetProps } from '../ui/sheets'
 import { Icon } from './Icon'
-import { parseIcon, tabler } from './name'
+import { parseIcon, tabler, UPLOAD_ICON } from './name'
 import { search, type Entry } from './search'
 import { loadAllShapes } from './shapes'
 
@@ -54,7 +60,7 @@ export function IconPicker({ current, fallback, likely, save, open, onClose }: P
       </div>
       {!query.trim() ? (
         <Section title="Likely">
-          <Grid icons={likely} current={current ?? fallback} pick={pick} />
+          <Grid icons={parseIcon(current)?.pack === 'upload' ? [current!, ...likely] : likely} current={current ?? fallback} pick={pick} lead={<UploadTile pick={pick} />} />
         </Section>
       ) : !found ? (
         <p className="mt-6 text-center text-slate-500">
@@ -70,12 +76,14 @@ export function IconPicker({ current, fallback, likely, save, open, onClose }: P
   )
 }
 
-/** Icons to tap, in rows; the one the item shows now is marked. */
-function Grid({ icons, current, pick }: { icons: string[]; current: string; pick: (icon: string) => void }) {
+/** Icons to tap, in rows, after `lead`; the one the item shows now is marked. */
+function Grid({ icons, current, pick, lead }: { icons: string[]; current: string; pick: (icon: string) => void; lead?: ReactNode }) {
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(3.5rem,1fr))] gap-2">
+      {lead}
       {icons.map((icon) => {
-        const name = parseIcon(icon)?.icon ?? icon
+        const parsed = parseIcon(icon)
+        const name = parsed?.pack === 'tabler' ? parsed.icon : parsed?.pack === 'upload' ? 'Your image' : icon
         const chosen = icon === current
         return (
           <button
@@ -92,6 +100,28 @@ function Grid({ icons, current, pick }: { icons: string[]; current: string; pick
         )
       })}
     </div>
+  )
+}
+
+/** A tile that uploads an image of one's own, then picks it. The appliance's refusal goes to the notification bar. */
+function UploadTile({ pick }: { pick: (icon: string) => Promise<void> }) {
+  const [uploading, setUploading] = useState(false)
+  const upload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    // The same file chosen again is a change again.
+    e.target.value = ''
+    if (!file) return
+    setUploading(true)
+    const { data } = await write(api.POST('/api/v1/icons', { body: file as never, bodySerializer: (body: unknown) => body as Blob, headers: { 'Content-Type': file.type || 'application/octet-stream' } }))
+    if (data) await pick(data.status.icon)
+    setUploading(false)
+  }
+  return (
+    <label className="flex aspect-square cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl bg-white text-xs text-blue-600 shadow-sm focus-within:ring-2 focus-within:ring-blue-500 active:bg-slate-100">
+      <input type="file" accept="image/png,image/jpeg,image/webp" aria-label="Upload an image" disabled={uploading} onChange={upload} className="sr-only" />
+      {uploading ? <Spinner /> : <Icon name={UPLOAD_ICON} fallback={UPLOAD_ICON} size={24} />}
+      Upload
+    </label>
   )
 }
 

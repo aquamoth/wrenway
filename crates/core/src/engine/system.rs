@@ -500,6 +500,9 @@ impl Engine {
             ),
             &before,
         );
+        // The icons it names come along, from the file's store, before anything names them.
+        let file_store = SqliteStore::from_image(store)?;
+        self.keep_restored_icons(&file_store, &state, self.now().map(|now| now.timestamp()))?;
         let summary = "Restored a configuration".to_owned();
         // Never refused for what it does to the caller's device, as a rollback isn't.
         let change = Change { before: &before, after: &state, summary, by, caller, rollback: true };

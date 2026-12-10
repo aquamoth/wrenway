@@ -28,7 +28,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0012_over_wifi.sql"),
     include_str!("migrations/0013_heard_with_no_address.sql"),
     include_str!("migrations/0014_own_groups.sql"),
-    include_str!("migrations/0015_what_a_device_told.sql"),
+    include_str!("migrations/0015_uploaded_icons.sql"),
+    include_str!("migrations/0016_what_a_device_told.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -680,6 +681,79 @@ impl Store for SqliteStore {
         let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
         self.db.execute("UPDATE seen_infrastructure SET over_wifi = 1 WHERE id = ?1", [rowid])?;
         Ok(())
+    }
+
+    fn keep_icon(&mut self, hash: &str, png: &[u8], at: Option<jiff::Timestamp>) -> Result<bool, StoreError> {
+        let at = at.map(|at| at.to_string());
+        let tx = self.db.transaction()?;
+        let kept: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM icons WHERE hash = ?1)", [hash], |r| r.get(0))?;
+        tx.execute(
+            "INSERT INTO icons (hash, png, kept_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (hash) DO UPDATE SET kept_at = excluded.kept_at",
+            params![hash, png, at],
+        )?;
+        tx.commit()?;
+        Ok(!kept)
+    }
+
+    fn icon(&self, hash: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.db.query_row("SELECT png FROM icons WHERE hash = ?1", [hash], |r| r.get(0)).optional()?)
+    }
+
+    fn icons(&self) -> Result<std::collections::BTreeSet<String>, StoreError> {
+        let mut statement = self.db.prepare_cached("SELECT hash FROM icons")?;
+        let hashes = statement.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(hashes)
+    }
+
+    fn remove_unnamed_icons(&mut self, uploaded_before: Option<jiff::Timestamp>) -> Result<Vec<String>, StoreError> {
+        let tx = self.db.transaction()?;
+        let candidates: Vec<String> = {
+            let mut statement = tx.prepare("SELECT hash, kept_at FROM icons ORDER BY hash")?;
+            let rows = statement
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .filter(|(_, at)| match uploaded_before {
+                    None => true,
+                    Some(before) => {
+                        at.as_deref().and_then(|at| at.parse::<jiff::Timestamp>().ok()).is_some_and(|at| at < before)
+                    }
+                })
+                .map(|(hash, _)| hash)
+                .collect()
+        };
+        if candidates.is_empty() {
+            return Ok(vec![]);
+        }
+        // What the current state and every revision name, read from their saved text: a name found in
+        // it anywhere keeps its image, so an image is never removed while anything may name it.
+        let mut named = std::collections::BTreeSet::new();
+        {
+            let mut statement = tx.prepare("SELECT document FROM state UNION ALL SELECT document FROM revisions")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                named_uploads(&row.get::<_, String>(0)?, &mut named);
+            }
+        }
+        let unnamed: Vec<String> = candidates.into_iter().filter(|hash| !named.contains(hash)).collect();
+        for hash in &unnamed {
+            tx.execute("DELETE FROM icons WHERE hash = ?1", [hash])?;
+        }
+        tx.commit()?;
+        Ok(unnamed)
+    }
+}
+
+/// Adds to `named` the hash of every uploaded icon the saved text `document` names (`upload:` and
+/// a hash), wherever it is.
+fn named_uploads(document: &str, named: &mut std::collections::BTreeSet<String>) {
+    let prefix = crate::state::icons::UPLOAD;
+    for (at, _) in document.match_indices(prefix) {
+        let start = at + prefix.len();
+        if let Some(hash) = document.get(start..start + 64).filter(|hash| crate::uploads::is_hash(hash)) {
+            named.insert(hash.to_owned());
+        }
     }
 }
 

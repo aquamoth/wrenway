@@ -4,7 +4,8 @@
 //! [`Store`] is the trait the rest of the core uses; [`SqliteStore`] is the implementation, on
 //! SQLite with its C library built in. Inside it, the current state is one JSON document, each
 //! revision is one row holding a whole state with when, who and a summary, the wizard's place, the
-//! sessions and the confirm window are rows of their own, and observations are normal tables.
+//! sessions and the confirm window are rows of their own, observations are normal tables, and so are
+//! the uploaded icons, which a state names by their hash.
 
 mod sqlite;
 
@@ -235,4 +236,20 @@ pub trait Store: Send {
     /// point's Wi-Fi (#203): it is an extender, or behind one, so it waits for the owner's trust. It
     /// stays so, whatever the wiring has later.
     fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError>;
+
+    // ---- uploaded icons, apart from the state (#225) ----
+
+    /// Keeps the PNG `png` as the uploaded icon `hash` (its SHA-256), uploaded at `at` by the HAL's
+    /// clock (`None` when nobody could tell). Answers whether it is new: one kept already stays as
+    /// it is, uploaded at `at` from now on.
+    fn keep_icon(&mut self, hash: &str, png: &[u8], at: Option<jiff::Timestamp>) -> Result<bool, StoreError>;
+    /// The PNG of the uploaded icon `hash`, if it is kept.
+    fn icon(&self, hash: &str) -> Result<Option<Vec<u8>>, StoreError>;
+    /// The hash of every uploaded icon kept.
+    fn icons(&self) -> Result<std::collections::BTreeSet<String>, StoreError>;
+    /// Removes every uploaded icon that neither the current state nor any revision names, and answers
+    /// their hashes. With `uploaded_before`, only those uploaded before it, by the HAL's clock: one
+    /// uploaded since may be named by the next change. One whose upload time nobody could tell is
+    /// removed only without `uploaded_before`, as the core starts.
+    fn remove_unnamed_icons(&mut self, uploaded_before: Option<jiff::Timestamp>) -> Result<Vec<String>, StoreError>;
 }
