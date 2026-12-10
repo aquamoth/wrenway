@@ -7,6 +7,7 @@ mod anomalies;
 mod changesets;
 mod devices;
 mod groups;
+mod icons;
 mod infrastructure;
 mod jobs;
 mod links;
@@ -25,6 +26,7 @@ pub use changesets::{
 };
 pub use devices::{Device, DeviceStatus, Moving};
 pub use groups::{Access, Group, GroupStatus};
+pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{
     Adoption, AdoptionState, Check, CheckFailure, CheckReason, HandSetup, Infrastructure, InfrastructureStatus,
     MacAuthentication, Port, PortRole, Spec as ItemSpec,

@@ -78,6 +78,7 @@ mod changesets;
 mod factory;
 mod hal;
 mod heard;
+mod icons;
 mod jobs;
 mod log;
 mod readings;
@@ -90,6 +91,7 @@ mod window;
 mod write;
 
 pub use accounts::HANDOFF_LASTS;
+pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
 pub(crate) use window::not_pending;
@@ -247,6 +249,8 @@ pub struct Engine {
     restore: tokio::sync::watch::Sender<bool>,
     /// How many files are encrypted or opened at once: one (see [`Engine::with_scrypt`]).
     scrypt: tokio::sync::Semaphore,
+    /// How many uploaded images are decoded at once: one (see [`Engine::upload_icon`]).
+    decoding: tokio::sync::Semaphore,
     /// The box the connected HAL named in its handshake, which a configuration file records.
     on_box: Mutex<Option<Origin>>,
     /// Whether the box runs live, from the install stick, its state in memory: as the HAL said at its
@@ -318,6 +322,8 @@ impl Engine {
     }
 
     fn build(store: impl Store + 'static, snmp: Option<SnmpReader>) -> Arc<Self> {
+        let mut store = store;
+        icons::remove_unnamed_icons(&mut store);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             asked: Mutex::new(std::collections::HashMap::new()),
@@ -349,6 +355,7 @@ impl Engine {
             factory_reset: tokio::sync::watch::channel(false).0,
             restore: tokio::sync::watch::channel(false).0,
             scrypt: tokio::sync::Semaphore::new(1),
+            decoding: tokio::sync::Semaphore::new(1),
             on_box: Mutex::new(None),
             runs_live: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),

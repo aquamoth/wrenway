@@ -35,6 +35,7 @@
 //! - [`snapshot`]: a store, and for an install the certificate and its key, next to the store, put
 //!   in place of the core's own as it starts: how a restore is applied, and how an install carries
 //!   the setup onto the box's disk, after a power cut too.
+//! - [`uploads`]: an image of one's own as an icon, made into a PNG the core encoded itself (pure).
 //! - [`revert_notice`]: the latest revert nobody confirmed in time, kept next to the store until
 //!   someone dismisses it.
 //! - [`disks`]: which disks an install may use, named as people tell them apart (pure).
@@ -75,6 +76,7 @@ pub mod snapshot;
 pub mod snmp;
 pub mod state;
 pub mod store;
+pub mod uploads;
 pub mod wan_pick;
 pub mod web;
 pub mod wiring;

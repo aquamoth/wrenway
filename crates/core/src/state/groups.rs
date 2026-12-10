@@ -187,7 +187,8 @@ pub struct GroupSpec {
     #[schema(example = 10)]
     pub vlan: Option<u16>,
     /// The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
-    /// as `tabler:luggage`. Left out, the web UI shows its built-in look.
+    /// as `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,
+    /// the web UI shows its built-in look.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "tabler:luggage")]
     pub icon: Option<String>,
@@ -257,12 +258,13 @@ pub struct GroupSpecPatch {
     pub vlan: Option<u64>,
     /// A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
     /// letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
-    /// at most. A name of another form is refused (`invalid_icon`); which icons there are is the web
-    /// UI's to know, and it draws one it doesn't know as the group's built-in look. `null` takes the
+    /// at most; or `upload:` and the hash `POST /icons` answered for an image uploaded (refused with
+    /// `no_such_icon` while the router doesn't keep it). A name of another form is refused
+    /// (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it doesn't know as the group's built-in look. `null` takes the
     /// icon away, so the group shows its built-in look again. Every group's icon can change, Visitors
     /// and Untrusted included.
     #[serde(default, deserialize_with = "super::icons::clearable", skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<String>, example = "tabler:luggage", pattern = "^tabler:[a-z0-9]+(-[a-z0-9]+)*$", max_length = 64)]
+    #[schema(value_type = Option<String>, example = "tabler:luggage", pattern = "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$", max_length = 71)]
     pub icon: Option<Option<String>>,
 }
 

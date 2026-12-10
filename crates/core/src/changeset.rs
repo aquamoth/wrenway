@@ -118,6 +118,9 @@ pub struct Context<'a> {
     /// When each device was handed over to the subnet it is served from, as the engine keeps it
     /// ([`derive::HandedOver`]); `None`: none is known.
     pub handed_over: Option<&'a derive::HandedOver>,
+    /// The uploaded images the store keeps, by hash (#225), which a spec may name as its icon;
+    /// `None`: none.
+    pub icons: Option<&'a std::collections::BTreeSet<String>>,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -314,6 +317,8 @@ impl Operation {
                 }
             }
         };
+        // Whichever operation names an uploaded image, the store must keep it.
+        crate::state::icons::check_kept(state, &after, context.icons)?;
         Ok(Some(Made { state: after, summary }))
     }
 }
@@ -341,7 +346,7 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
 /// Wi-Fi, the links, the anomalies.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
-    let Context { seen, ports, now, infrastructure, checks, readings, handed_over } = *context;
+    let Context { seen, ports, now, infrastructure, checks, readings, handed_over, .. } = *context;
     let handed = handed_over.cloned().unwrap_or_default();
     let readings = readings.cloned().unwrap_or_default();
     let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings);

@@ -27,5 +27,6 @@ mod schedules;
 mod sessions;
 mod setup;
 mod system;
+mod uploaded_icons;
 mod wans;
 mod wifi;

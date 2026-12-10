@@ -98,6 +98,7 @@ impl Engine {
             checks,
             readings,
             handed_over,
+            icons: store.icons()?,
         })
     }
 
@@ -121,6 +122,8 @@ pub(super) struct Current {
     pub(super) checks: Checks,
     pub(super) readings: Readings,
     pub(super) handed_over: derive::HandedOver,
+    /// The uploaded images the store keeps, by hash.
+    pub(super) icons: std::collections::BTreeSet<String>,
 }
 
 impl Current {
@@ -139,6 +142,7 @@ impl Current {
             checks: Some(&self.checks),
             readings: Some(&self.readings),
             handed_over: Some(&self.handed_over),
+            icons: Some(&self.icons),
         }
     }
 }
