@@ -82,6 +82,23 @@ impl OpenWrtSwitch {
         address.split('/').next().map(String::from)
     }
 
+    /// Every address it holds now, IPv4 and IPv6, each with its interface (`switch.99`,
+    /// `192.168.61.10`; `switch`, `fe80::…`): those on its bridge, the bridge's VLANs and its ports,
+    /// not the loopback's or those on the container's own network, out of band.
+    pub async fn addresses(&self) -> Vec<(String, String)> {
+        let out = exec(&self.container, "ip -o address show").await.unwrap_or_else(|e| panic!("its addresses: {e}"));
+        let vlan = format!("{OPENWRT_BRIDGE}.");
+        out.lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace().skip(1);
+                let device = words.next()?.split('@').next()?;
+                let address = words.nth(1)?.split('/').next()?;
+                let on_its_ports = device == OPENWRT_BRIDGE || device.starts_with(&vlan) || device.starts_with("lan");
+                on_its_ports.then(|| (device.to_string(), address.to_string()))
+            })
+            .collect()
+    }
+
     /// Its UCI setting `key` (`network.lan.proto`) as it runs, if it has it.
     pub async fn setting(&self, key: &str) -> Option<String> {
         let out = exec(&self.container, &format!("uci -q get {key} || true")).await.ok()?;
@@ -179,6 +196,35 @@ impl Testbed {
              nsenter --net=/run/netns/{name} sh -ec '\
                ip link set {cable} name eth0\n\
                ip link set eth0 address {hardware_address}\n\
+               ip link set eth0 up\n\
+               ip link set lo up'\n"
+        ))
+        .await;
+        Client { name: name.into() }
+    }
+
+    /// Plugs a client into `switch`'s port `lan` (1 to 3) that sends on `vlan` tagged, as an access
+    /// point's management on the Infrastructure VLAN does behind a trunk: its `eth0` the VLAN's
+    /// interface on its cable, at `hardware_address`, no address until it asks for one
+    /// ([`Testbed::ask_for_address`]).
+    pub async fn plug_dhcp_client_into_openwrt_on_vlan(
+        &self,
+        switch: &OpenWrtSwitch,
+        lan: u32,
+        name: &str,
+        hardware_address: &str,
+        vlan: u16,
+    ) -> Client {
+        let cable = cable(switch.port, lan);
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/unplugged ip link set {cable} netns {name}\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set {cable} name wire\n\
+               ip link set wire address {hardware_address}\n\
+               ip link set wire up\n\
+               ip link add link wire name eth0 type vlan id {vlan}\n\
                ip link set eth0 up\n\
                ip link set lo up'\n"
         ))

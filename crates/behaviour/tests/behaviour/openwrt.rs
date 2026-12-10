@@ -2,11 +2,13 @@
 //! four-port switch at its first-boot settings ([`Testbed::plug_openwrt`]), its `lan4` cabled to the
 //! box's trunk port. The suite plays the core: it hands the box the Infrastructure network and the
 //! group subnets, and adopts the switch with the core's own OpenWrt driver, step by step in the
-//! core's order, over the switch's ubus out of band, over HTTPS. Once adopted, the switch takes its management
-//! address by DHCP on the Infrastructure VLAN, through the box, and a client behind it is served from
-//! its group's subnet and reaches it there. An adoption that fails once the switch applied its
-//! changes, and is never saved, leaves it at its first-boot settings: OpenWrt puts every change back
-//! by itself, and the undo sets its root password back to none.
+//! core's order, over the switch's ubus out of band, over HTTPS. Once adopted, the switch takes its
+//! management address by DHCP on the Infrastructure VLAN, through the box, and a client behind it is
+//! served from its group's subnet and reaches it there, but at none of its addresses on its own
+//! port, IPv6 link-local included (#216); a device on the Infrastructure VLAN behind it reaches it
+//! directly. An adoption that fails once the switch applied its changes, and is never saved, leaves
+//! it at its first-boot settings: OpenWrt puts every change back by itself, and the undo sets its
+//! root password back to none.
 
 use std::{
     collections::BTreeMap,
@@ -30,6 +32,8 @@ const HOME_VLAN: u16 = 10;
 const VISITORS_VLAN: u16 = 20;
 /// A tablet in Home, plugged into the switch.
 const TABLET: &str = "02:00:00:00:00:01";
+/// An access point's management, in the Infrastructure network, behind a trunk of the switch.
+const ACCESS_POINT: &str = "02:00:00:00:00:51";
 /// The root password the adoption gives it, as the core would pick one.
 const PASSWORD: &str = "k7mq2xv9pt4hn3wa";
 /// Its ubus, reached out of band on the host's loopback.
@@ -54,7 +58,7 @@ async fn the_box() -> (Testbed, Core) {
     rules.groups[0].reaches.push("infrastructure".into());
     rules.groups.push(AccessGroup {
         id: "infrastructure".into(),
-        devices: vec![OPENWRT_HARDWARE.into()],
+        devices: vec![OPENWRT_HARDWARE.into(), ACCESS_POINT.into()],
         reaches: vec![],
         internet: true,
         management: false,
@@ -62,7 +66,9 @@ async fn the_box() -> (Testbed, Core) {
     });
     core.apply_reachability(rules).await.unwrap();
     let mut served = dhcp(&[TABLET], &[]);
-    served.groups.push(DhcpGroup { id: "infrastructure".into(), devices: vec![OPENWRT_HARDWARE.into()] });
+    served
+        .groups
+        .push(DhcpGroup { id: "infrastructure".into(), devices: vec![OPENWRT_HARDWARE.into(), ACCESS_POINT.into()] });
     core.apply_dhcp(served).await.unwrap();
     (bed, core)
 }
@@ -76,20 +82,25 @@ fn driver(switch: &OpenWrtSwitch, rollback: Duration) -> OpenWrt {
     OpenWrt { web: WebPorts { http: closed, https: switch.https_port }, timing: Timing::REAL, rollback }
 }
 
-/// Every step of the adoption up to its management, in the core's order, each one passing.
-async fn adopt_up_to_management(session: &mut dyn Session) {
-    let vlans = [HOME_VLAN, VISITORS_VLAN, INFRASTRUCTURE_VLAN];
-    let named: Vec<(u16, String)> =
-        vlans.iter().map(|v| (*v, wrenway_core::adoption::vlan_name(*v, INFRASTRUCTURE_VLAN))).collect();
-    let roles = BTreeMap::from([
+/// Its ports 1 and 2 untagged, 3 disabled, and its uplink a trunk.
+fn roles() -> BTreeMap<u32, PortRole> {
+    BTreeMap::from([
         (1, PortRole::Untagged),
         (2, PortRole::Untagged),
         (3, PortRole::Disabled),
         (OPENWRT_UPLINK, PortRole::Trunk),
-    ]);
+    ])
+}
+
+/// Every step of the adoption up to its management, in the core's order, each one passing, its ports
+/// by `roles`.
+async fn adopt_up_to_management(session: &mut dyn Session, roles: &BTreeMap<u32, PortRole>) {
+    let vlans = [HOME_VLAN, VISITORS_VLAN, INFRASTRUCTURE_VLAN];
+    let named: Vec<(u16, String)> =
+        vlans.iter().map(|v| (*v, wrenway_core::adoption::vlan_name(*v, INFRASTRUCTURE_VLAN))).collect();
     session.inspect().await.expect("it is at its first-boot settings");
     session.vlans(&named).await.expect("its VLANs");
-    session.ports(&roles, &vlans).await.expect("its ports");
+    session.ports(roles, &vlans).await.expect("its ports");
     session.admin_password(PASSWORD).await.expect("its root password");
     session.community("own-community-for-tests").await.expect("its community");
     session.management(INFRASTRUCTURE_VLAN).await.expect("its management");
@@ -119,7 +130,7 @@ async fn an_openwrt_switch_at_its_first_boot_is_adopted_and_a_client_behind_it_i
     assert!(survey.firmware.as_deref().is_some_and(|f| f.starts_with("25.12.6 ")), "{:?}", survey.firmware);
 
     let mut session = driver.session(&Reach::direct(AT)).await;
-    adopt_up_to_management(&mut *session).await;
+    adopt_up_to_management(&mut *session, &roles()).await;
     let address = infrastructure_address(&switch, Duration::from_secs(60))
         .await
         .expect("its lease on the Infrastructure VLAN, through the box");
@@ -149,7 +160,7 @@ async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_sett
     let rollback = Duration::from_secs(20);
     let driver = driver(&switch, rollback);
     let mut session = driver.session(&Reach::direct(AT)).await;
-    adopt_up_to_management(&mut *session).await;
+    adopt_up_to_management(&mut *session, &roles()).await;
     assert_eq!(switch.setting("network.lan.proto").await.as_deref(), Some("dhcp"), "applied");
 
     // The router never reaches it: no save, and the undo.
@@ -164,4 +175,92 @@ async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_sett
     assert_eq!(switch.setting("network.wrenway_vlan99").await, None, "no bridge VLAN");
     let survey = driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
     assert_eq!(survey.fresh, Ok(()), "at its first-boot settings again, root's password none");
+}
+
+/// Once adopted, an OpenWrt switch is reached on the Infrastructure VLAN alone (#216). Its bridge
+/// keeps an IPv6 link-local address, OpenWrt makes the bridge itself a member of every bridge VLAN
+/// (`local`, on by default), the LAN's VLAN 1 among them, and its web server and SSH listen on every
+/// address. Yet a tablet on a client port reaches none of its addresses but through the box: not at
+/// its link-local ones, not over IPv4 on VLAN 1, not tagged onto the Infrastructure VLAN (its port
+/// isn't on it). Two things hold that, each enough alone: netifd makes the bridge a tagged member of
+/// each VLAN, with no PVID, so a client port's untagged frames reach it only through `switch.1`,
+/// which nothing is on once its management moved; and its firewall (the switch build has
+/// `firewall4`) takes input only from the `lan` zone, whose device follows `lan` onto
+/// `switch.<Infrastructure VLAN>`. An access point's management on the Infrastructure VLAN, behind a
+/// trunk of the switch, reaches it there, at its address and at its link-local one, as on any switch.
+#[tokio::test]
+async fn an_adopted_openwrt_switch_is_reached_on_the_infrastructure_vlan_alone() {
+    let (bed, _core) = the_box().await;
+    let switch = bed.plug_openwrt(2).await;
+    let driver = driver(&switch, Duration::from_secs(120));
+    let mut session = driver.session(&Reach::direct(AT)).await;
+    // Its port 2 a trunk too, for the access point.
+    let mut roles = roles();
+    roles.insert(2, PortRole::Trunk);
+    adopt_up_to_management(&mut *session, &roles).await;
+    let address = infrastructure_address(&switch, Duration::from_secs(60))
+        .await
+        .expect("its lease on the Infrastructure VLAN, through the box");
+    session.save(AT).await.expect("saved");
+
+    let tablet = bed.plug_dhcp_client_into_openwrt(&switch, 1, "tablet", TABLET).await;
+    bed.turn_on_link_local(&tablet).await;
+    let tablets = bed.ask_for_address(&tablet).await.expect("the tablet's address");
+    assert!(in_subnet_of(&tablets, HOME), "{tablets}: in Home's subnet");
+    let hop = bed.tag_onto(&tablet, INFRASTRUCTURE_VLAN).await;
+    let access_point =
+        bed.plug_dhcp_client_into_openwrt_on_vlan(&switch, 2, "ap", ACCESS_POINT, INFRASTRUCTURE_VLAN).await;
+    bed.turn_on_link_local(&access_point).await;
+    let aps = bed.ask_for_address(&access_point).await.expect("the access point's address");
+    assert!(in_subnet_of(&aps, INFRASTRUCTURE), "{aps}: in the Infrastructure subnet");
+
+    let addresses = switch.addresses().await;
+    let management = format!("{OPENWRT_BRIDGE}.{INFRASTRUCTURE_VLAN}");
+    assert!(
+        !addresses.iter().any(|(device, _)| *device == format!("{OPENWRT_BRIDGE}.1")),
+        "nothing on VLAN 1's interface: {addresses:?}"
+    );
+    let link_local: Vec<&str> =
+        addresses.iter().filter(|(_, a)| a.starts_with("fe80:")).map(|(_, a)| a.as_str()).collect();
+    let on_management: Vec<&str> =
+        addresses.iter().filter(|(d, a)| *d == management && a.starts_with("fe80:")).map(|(_, a)| a.as_str()).collect();
+    assert!(!on_management.is_empty(), "its management has a link-local address: {addresses:?}");
+    // Every IPv4 address of it but its management's, and its first-boot one, each tried on the
+    // tablet's own link.
+    let ipv4: Vec<&str> = addresses
+        .iter()
+        .filter(|(d, a)| *d != management && !a.contains(':'))
+        .map(|(_, a)| a.as_str())
+        .chain(["192.168.1.1"])
+        .collect();
+    for at in &ipv4 {
+        bed.route_on_link(&tablet, at).await;
+    }
+
+    // From the client port, nothing of it over IPv6: the access point's cable answers, untagged on
+    // VLAN 1 behind the trunk, so the ping crosses the switch, but the switch doesn't.
+    let answering = bed.answer_all_nodes(&tablet).await;
+    assert!(!answering.is_empty(), "the ping to every node crosses the switch");
+    assert!(!answering.iter().any(|a| link_local.contains(&a.as_str())), "it answers on VLAN 1: {answering:?}");
+    // Nor its web UI and SSH at any of its addresses.
+    let mut tried = Vec::new();
+    for port in [22, 80, 443] {
+        for at in &link_local {
+            tried.push(Probe::Tcp(format!("[{at}%eth0]:{port}")));
+            tried.push(Probe::Tcp(format!("[{at}%{hop}]:{port}")));
+        }
+        tried.extend(ipv4.iter().map(|at| Probe::Tcp(format!("{at}:{port}"))));
+    }
+    let probes: Vec<_> = tried.iter().map(|p| (&tablet, p.clone())).collect();
+    let reached: Vec<&Probe> =
+        tried.iter().zip(bed.answered(&probes).await).filter(|(_, answered)| *answered).map(|(p, _)| p).collect();
+    assert!(reached.is_empty(), "the tablet reached it on its client port, at {reached:?}, of {addresses:?}");
+    // Through the box, as Home reaches it.
+    assert_eq!(bed.answered(&[(&tablet, Probe::Tcp(format!("{address}:443")))]).await, [true]);
+
+    // On the Infrastructure VLAN, as any switch is.
+    let mut tried = vec![Probe::Tcp(format!("{address}:443")), Probe::Tcp(format!("{address}:80"))];
+    tried.extend(on_management.iter().map(|at| Probe::Tcp(format!("[{at}%eth0]:443"))));
+    let probes: Vec<_> = tried.iter().map(|p| (&access_point, p.clone())).collect();
+    assert_eq!(bed.answered(&probes).await, vec![true; tried.len()], "the access point reaches it at {tried:?}");
 }
