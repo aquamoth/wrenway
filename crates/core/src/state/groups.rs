@@ -1,17 +1,18 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Done, LanSubnet, checked_name,
+    Done, LanSubnet, MAX_NAME, checked_name,
     icons::{changed_icon, icon_done},
 };
 use crate::refusal::Refusal;
 
 /// An access group's id: a short, stable string of the appliance's own. The built-in groups are
-/// `home`, `visitors`, `untrusted` and `black_hole`.
+/// `home`, `visitors`, `untrusted` and `black_hole`; a group the owner created is a number, `1`,
+/// `2`, … in the order they were made, never used again once its group is deleted.
 //
 // (A `//` comment, so it stays out of the OpenAPI document.) It is a string, not a fixed list,
-// because owners will create access groups of their own, with ids of their own. A device points at
-// its access group by this id (`DeviceSpec::group`), so renaming a group never touches its devices.
+// because owners create access groups of their own, with ids of their own. A device points at its
+// access group by this id (`DeviceSpec::group`), so renaming a group never touches its devices.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(transparent)]
 #[schema(value_type = String, example = "untrusted")]
@@ -69,8 +70,8 @@ impl GroupId {
         GroupId("infrastructure".into())
     }
 
-    /// The access groups every appliance has from the start, in the order they are offered. So
-    /// far they are the only ones; groups that owners create join them later.
+    /// The access groups every appliance has from the start, in the order they are offered. The
+    /// groups owners create join them ([`crate::state::State::group_ids`]).
     pub fn built_in() -> [GroupId; 4] {
         [GroupId::home(), GroupId::visitors(), GroupId::untrusted(), GroupId::black_hole()]
     }
@@ -78,6 +79,25 @@ impl GroupId {
     /// Whether every appliance has this group from the start. A built-in group can't be deleted.
     pub fn is_built_in(&self) -> bool {
         GroupId::built_in().contains(self)
+    }
+
+    /// The id of the `n`th access group an owner created: `1`, `2`, …
+    pub fn own(n: u32) -> Self {
+        GroupId(n.to_string())
+    }
+
+    /// Which access group an owner created this id names, by the order they were made: `Some(2)`
+    /// for `2`; `None` for a built-in group's id, and for any id that isn't such a number. Only
+    /// digits make one, so it never meets an id of the appliance's own (`home`, `setup`, …).
+    pub fn own_number(&self) -> Option<u32> {
+        let digits = !self.0.is_empty() && self.0.bytes().all(|b| b.is_ascii_digit()) && !self.0.starts_with('0');
+        digits.then(|| self.0.parse().ok()).flatten()
+    }
+
+    /// Whether this is the id of an access group an owner created ([`GroupId::own`]): one that can be
+    /// deleted, with a household group's rules.
+    pub fn is_own(&self) -> bool {
+        self.own_number().is_some()
     }
 
     /// Whether this group's name and rules are the appliance's own: Visitors and Untrusted, which
@@ -115,7 +135,9 @@ impl GroupId {
 
     /// What this group's devices may reach once the appliance is activated. `None` for the Black
     /// hole, whose devices reach nothing (all they send is logged and dropped), and for an id that
-    /// names no group, so that a device the appliance can't place is never routed.
+    /// names no group, so that a device the appliance can't place is never routed. Whether a group
+    /// exists is the state's to say ([`crate::state::State::group_ids`]): this is only what its
+    /// devices reach if it does.
     ///
     /// These are the rules of the built-in groups, from what each one is (`CONTEXT.md`):
     ///
@@ -125,6 +147,10 @@ impl GroupId {
     /// - **Untrusted** reaches the internet only: isolated from every other device, itself
     ///   included, and from the management. (Its throttle is [`GroupId::rate_limit`]; the logging of
     ///   its DNS lookups is the DNS area, which comes later.)
+    /// - **A group an owner created** ([`GroupId::is_own`]) has a household group's rules, as Home
+    ///   has: its own devices and the internet, no throttle, and management access only once the
+    ///   owner turns it on in its spec ([`GroupSpec::management`], off when it is created). Which
+    ///   other groups it may reach comes later.
     ///
     /// Visitors, Untrusted and the Black hole can never be given other rules. Home's are its
     /// defaults, which the owner's configuration may change once it exists; its management access
@@ -135,6 +161,7 @@ impl GroupId {
         match self.0.as_str() {
             "home" => Some(reach(vec![GroupId::home()], true)),
             "visitors" | "untrusted" => Some(reach(vec![], false)),
+            _ if self.is_own() => Some(reach(vec![self.clone()], false)),
             _ => None,
         }
     }
@@ -236,10 +263,11 @@ pub struct GroupSpecPatch {
     /// Untrusted included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
-    /// `false` turns the group's management access off, `true` on. Only Home's can change so far:
-    /// Visitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the
-    /// value they have is taken. After Activate this is a risky change: it reverts in 90 seconds
-    /// unless it is confirmed (`/changesets/pending`).
+    /// `false` turns the group's management access off, `true` on: Home's, and that of a group an
+    /// owner created, which has none when it is created. Visitors and Untrusted keep their rules, and
+    /// the Black hole reaches nothing; for them only the value they have is taken. After Activate
+    /// this is a risky change: it reverts in 90 seconds unless it is confirmed
+    /// (`/changesets/pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<bool>,
     /// A new group subnet, technical, written as `192.168.42.0/24`: a private subnet (in
@@ -293,6 +321,22 @@ impl GroupSpec {
 }
 
 impl GroupSpecPatch {
+    /// The spec of a new access group an owner creates, `id`, from what this says: its name, which
+    /// it needs, and anything else it gives (a subnet, a VLAN, management access, a pause, an icon). What it
+    /// leaves out is a household group's: no management access, not paused, and the subnet and VLAN
+    /// still to be picked (`None`).
+    pub fn created(&self, id: &GroupId) -> Result<GroupSpec, Refusal> {
+        if self.name.is_none() {
+            return Err(Refusal::invalid(
+                "invalid_name",
+                format!("An access group's name needs 1 to {MAX_NAME} characters."),
+            ));
+        }
+        let fresh =
+            GroupSpec { name: String::new(), paused: false, management: false, subnet: None, vlan: None, icon: None };
+        self.apply_to(id, &fresh)
+    }
+
     /// The spec of group `id` with this change made, or why it can't be.
     pub fn apply_to(&self, id: &GroupId, spec: &GroupSpec) -> Result<GroupSpec, Refusal> {
         let mut spec = spec.clone();
@@ -403,6 +447,40 @@ mod tests {
         assert_eq!(GroupId::untrusted().reach(), Some(internet_only));
         assert_eq!(GroupId::black_hole().reach(), None);
         assert_eq!(GroupId("garage".into()).reach(), None, "a group that doesn't exist routes nothing");
+    }
+
+    #[test]
+    fn a_group_an_owner_created_is_a_number_and_reaches_its_own_devices_and_the_internet() {
+        let kids = GroupId::own(3);
+
+        assert_eq!(kids.0, "3");
+        assert_eq!(kids.own_number(), Some(3));
+        assert_eq!(kids.reach(), Some(Reach { groups: vec![kids.clone()], internet: true, management: false }));
+        assert_eq!(kids.rate_limit(), None, "no throttle");
+        assert!(!kids.is_built_in() && !kids.is_fixed());
+        for id in ["home", "setup", "recovery", "infrastructure", "", "07", "1a"] {
+            assert_eq!(GroupId(id.into()).own_number(), None, "for {id:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_group_needs_a_name_and_starts_as_a_household_groups_spec() {
+        let id = GroupId::own(1);
+
+        let kids = GroupSpecPatch { name: Some(" Kids ".into()), ..Default::default() }.created(&id).unwrap();
+        let refusal = GroupSpecPatch::default().created(&id).unwrap_err();
+        let managed =
+            GroupSpecPatch { name: Some("Office".into()), management: Some(true), ..Default::default() }.created(&id);
+
+        assert_eq!(
+            kids,
+            GroupSpec { name: "Kids".into(), paused: false, management: false, subnet: None, vlan: None, icon: None }
+        );
+        assert_eq!(
+            (refusal.code(), refusal.message()),
+            ("invalid_name", "An access group's name needs 1 to 64 characters.")
+        );
+        assert!(managed.unwrap().management, "an owner's own group may have management access");
     }
 
     #[test]

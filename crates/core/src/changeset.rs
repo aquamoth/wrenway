@@ -1,12 +1,14 @@
 //! Changesets: every change people make to the state, as operations, each defined once here, and
-//! several of them made together. Pure logic, no I/O, like the rules, but for one draw of the OS's
+//! several of them made together. Pure logic, no I/O, like the rules, but for draws of the OS's
 //! random generator: the Wi-Fi that the first trusted access point brings in is a fresh suggestion
-//! ([`WifiSpec::suggested`]), so a preview shows one suggestion and applying saves another.
+//! ([`WifiSpec::suggested`]), and a new access group's subnet is picked at random
+//! ([`group_addressing::pick`]), so a preview shows one and applying saves another.
 //!
 //! The writes people make every day are each an [`Operation`]: a change to a device, an access group
-//! or the WAN, a schedule created, changed or deleted, an override of one of its blocks, and a
-//! change to a switch, an access point or the Wi-Fi. A single write (such as `PATCH /devices/{id}`) is a changeset with one operation, and it is worked
-//! out by the same [`Operation::apply`]; a changeset (`POST /changesets`) makes several in order, all
+//! created, changed or deleted, a change to the WAN, a schedule created, changed or deleted, an
+//! override of one of its blocks, and a change to a switch, an access point or the Wi-Fi. A single
+//! write (such as `PATCH /devices/{id}`) is a changeset with one operation, and it is worked out by
+//! the same [`Operation::apply`]; a changeset (`POST /changesets`) makes several in order, all
 //! or none ([`apply_all`]), and they are saved as one revision. So there is one definition of what
 //! each operation does, whichever way it arrives.
 //!
@@ -49,11 +51,26 @@ pub enum Operation {
         #[schema(value_type = String, example = "1")]
         id: DeviceId,
     },
+    /// Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and
+    /// may set anything else a change to a group may. It gets the next id of the appliance's own (a
+    /// number never used before), and a group subnet and VLAN picked for it unless `spec` gives them.
+    CreateGroup { spec: GroupSpecPatch },
     /// Change an access group, as `PATCH /groups/{id}` does.
     UpdateGroup {
         #[schema(value_type = String, example = "home")]
         id: GroupId,
         spec: GroupSpecPatch,
+    },
+    /// Delete an access group an owner created, as `DELETE /groups/{id}` does: its devices move to
+    /// `devices_to` (Untrusted unless given), and its schedules lose it, a schedule that covered no
+    /// other group going with it.
+    DeleteGroup {
+        #[schema(value_type = String, example = "1")]
+        id: GroupId,
+        /// The access group its devices move to: Untrusted unless given.
+        #[serde(default = "GroupId::untrusted")]
+        #[schema(value_type = String, example = "untrusted")]
+        devices_to: GroupId,
     },
     /// Change a WAN, as `PATCH /wans/{id}` does.
     UpdateWan {
@@ -118,6 +135,9 @@ pub struct Context<'a> {
     /// When each device was handed over to the subnet it is served from, as the engine keeps it
     /// ([`derive::HandedOver`]); `None`: none is known.
     pub handed_over: Option<&'a derive::HandedOver>,
+    /// The highest number an access group an owner created ever had in the store
+    /// ([`crate::store::Store::last_own_group`]): a new one gets a higher one.
+    pub last_own_group: u32,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -140,6 +160,8 @@ impl Operation {
                 | Operation::UpdateSchedule { .. }
                 | Operation::DeleteSchedule { .. }
                 | Operation::OverrideBlock { .. }
+                // It may delete schedules with it.
+                | Operation::DeleteGroup { .. }
         )
     }
 
@@ -169,11 +191,81 @@ impl Operation {
                 after.devices.insert(id.clone(), spec);
                 summary
             }
+            Operation::CreateGroup { spec: patch } => {
+                let id = GroupId::own(state.next_own_group(context.last_own_group));
+                let spec = patch.created(&id)?;
+                name_free(state, &id, &spec.name)?;
+                let leases = context.ports.map(|ports| ports.leases.clone()).unwrap_or_default();
+                if let Some(refusal) = group_addressing::clash(state, &id, &spec, &leases) {
+                    return Err(refusal);
+                }
+                let summary = format!("Created access group \"{}\"", spec.name);
+                after.groups.insert(id.clone(), spec);
+                // Its subnet and VLAN, unless it was given them, are picked as for any group, here, so
+                // that they are in its revision.
+                let picked = group_addressing::pick(&after, &leases, crate::random::below);
+                if let Some(addressing) = picked.get(&id) {
+                    let spec = after.groups.get_mut(&id).expect("just made");
+                    spec.subnet = spec.subnet.or(Some(addressing.subnet));
+                    spec.vlan = spec.vlan.or(Some(addressing.vlan));
+                }
+                summary
+            }
+            Operation::DeleteGroup { id, devices_to } => {
+                let group = derive::group(state, id, None).ok_or_else(|| no_group(id))?;
+                if !id.is_own() {
+                    let message = format!("{} is built in: it can't be deleted.", group.spec.name);
+                    return Err(Refusal::invalid("built_in", message));
+                }
+                let to = match derive::group(state, devices_to, None) {
+                    Some(to) if to.id != *id => to,
+                    Some(_) => {
+                        let message =
+                            format!("Its devices can't stay in {}: pick another group for them.", group.spec.name);
+                        return Err(Refusal::invalid("same_group", message));
+                    }
+                    None => {
+                        return Err(Refusal::invalid(
+                            "no_such_group",
+                            format!("There is no access group {devices_to}."),
+                        ));
+                    }
+                };
+                after.groups.remove(id);
+                let mut moved = 0;
+                for spec in after.devices.values_mut().filter(|spec| spec.group == *id) {
+                    spec.group = devices_to.clone();
+                    moved += 1;
+                }
+                // Its schedules lose it; one that covered no other group goes, with its overrides.
+                let mut gone = Vec::new();
+                after.schedules.retain(|_, schedule| {
+                    schedule.groups.retain(|group| group != id);
+                    let keep = !schedule.groups.is_empty();
+                    if !keep {
+                        gone.push(format!("schedule \"{}\"", schedule.name));
+                    }
+                    keep
+                });
+                after.overrides = derive::lasting_overrides(&after, context.now);
+                let mut done = vec![format!("Deleted access group \"{}\"", group.spec.name)];
+                if moved > 0 {
+                    let devices = if moved == 1 { "its device".to_string() } else { format!("its {moved} devices") };
+                    done.push(format!("moved {devices} to {}", to.spec.name));
+                }
+                if !gone.is_empty() {
+                    done.push(format!("deleted {}, which covered only it", gone.join(" and ")));
+                }
+                listed(&done)
+            }
             Operation::UpdateGroup { id, spec: patch } => {
                 let current = derive::group(state, id, None).ok_or_else(|| no_group(id))?;
                 let spec = patch.apply_to(id, &current.spec)?;
                 if spec == current.spec {
                     return Ok(None);
+                }
+                if spec.name != current.spec.name {
+                    name_free(state, id, &spec.name)?;
                 }
                 let leases = context.ports.map(|ports| ports.leases.clone()).unwrap_or_default();
                 if let Some(refusal) = group_addressing::clash(state, id, &spec, &leases) {
@@ -341,7 +433,7 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
 /// Wi-Fi, the links, the anomalies.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
-    let Context { seen, ports, now, infrastructure, checks, readings, handed_over } = *context;
+    let Context { seen, ports, now, infrastructure, checks, readings, handed_over, .. } = *context;
     let handed = handed_over.cloned().unwrap_or_default();
     let readings = readings.cloned().unwrap_or_default();
     let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings);
@@ -352,11 +444,12 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
         derive::devices(after, seen, online, &wiring_after, &handed, now),
         |d| &d.id,
     );
-    let groups = changed(derive::groups(before, now), derive::groups(after, now), |g| &g.id);
+    // A group comes and goes too: one the owner created, or deleted.
+    let groups = come_and_go(derive::groups(before, now), derive::groups(after, now), |g| &g.id);
     let wans = changed(derive::wans(before, ports), derive::wans(after, ports), |w| &w.id);
     let mut diff: Vec<Difference> = devices
         .map(|(id, before, after)| Difference::Devices { id, before, after })
-        .chain(groups.map(|(before, after)| Difference::Groups { id: after.id.clone(), before, after }))
+        .chain(groups.map(|(id, before, after)| Difference::Groups { id, before, after }))
         .chain(wans.map(|(before, after)| Difference::Wans { id: after.id.clone(), before, after }))
         .collect();
     // Schedules come and go, so each id in either state is compared.
@@ -428,7 +521,8 @@ fn changed<T: PartialEq, K: PartialEq>(
 /// it at `base` (the revision they were previewed against, whose state is `previewed`) any more in
 /// `current`. What an operation touches is what it names: a device, an access group, the WAN, or a
 /// schedule with its overrides; a schedule it creates touches the ids the schedules take, so that two
-/// clients who each previewed a new schedule can't both have it made under the id they were shown.
+/// clients who each previewed a new schedule can't both have it made under the id they were shown, and
+/// the same for a new access group.
 /// Anything else may have changed meanwhile: then the changeset is applied, on what is there now.
 pub fn check_unchanged(
     operations: &[Operation],
@@ -460,6 +554,8 @@ pub fn check_unchanged(
 enum Touched {
     Device(DeviceId),
     Group(GroupId),
+    /// The ids the access groups owners create take: a new one gets the next one.
+    GroupIds,
     Wan,
     Schedule(ScheduleId),
     /// The ids the schedules take: a new schedule gets the next one.
@@ -474,7 +570,8 @@ impl Operation {
     fn touches(&self) -> Touched {
         match self {
             Operation::UpdateDevice { id, .. } | Operation::ForgetDevice { id } => Touched::Device(id.clone()),
-            Operation::UpdateGroup { id, .. } => Touched::Group(id.clone()),
+            Operation::UpdateGroup { id, .. } | Operation::DeleteGroup { id, .. } => Touched::Group(id.clone()),
+            Operation::CreateGroup { .. } => Touched::GroupIds,
             Operation::UpdateWan { .. } => Touched::Wan,
             Operation::CreateSchedule { .. } => Touched::ScheduleIds,
             Operation::UpdateSchedule { id, .. }
@@ -498,6 +595,7 @@ impl Touched {
                 a.devices.get(id) == b.devices.get(id) && a.forgotten_devices.get(id) == b.forgotten_devices.get(id)
             }
             Touched::Group(id) => a.groups.get(id) == b.groups.get(id),
+            Touched::GroupIds => a.next_own_group(0) == b.next_own_group(0),
             Touched::Wan => a.wan_port == b.wan_port,
             Touched::Schedule(id) => a.schedules.get(id) == b.schedules.get(id) && overrides(a, id) == overrides(b, id),
             Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
@@ -515,6 +613,7 @@ impl Touched {
         match self {
             Touched::Device(id) => format!("device {id}"),
             Touched::Group(id) => format!("access group {id}"),
+            Touched::GroupIds => "the access groups".into(),
             Touched::Wan => "the WAN".into(),
             Touched::Schedule(id) => format!("schedule {id}"),
             Touched::ScheduleIds => "the schedules".into(),
@@ -522,6 +621,27 @@ impl Touched {
             Touched::Wifi => "the Wi-Fi".into(),
             Touched::Anomalies => "the anomalies".into(),
         }
+    }
+}
+
+/// `parts` as one sentence: `a`, `a and b`, `a, b and c`.
+fn listed(parts: &[String]) -> String {
+    match parts.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Refused, with 422 `name_taken`, when another access group than `id` is called `name` already,
+/// whatever the case of its letters: every group's name is its own.
+fn name_free(state: &State, id: &GroupId, name: &str) -> Result<(), Refusal> {
+    let taken = derive::groups(state, None)
+        .into_iter()
+        .any(|g| g.id != *id && g.spec.name.to_lowercase() == name.to_lowercase());
+    match taken {
+        true => Err(Refusal::invalid("name_taken", format!("There is an access group called \"{name}\" already."))),
+        false => Ok(()),
     }
 }
 

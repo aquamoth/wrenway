@@ -16,7 +16,7 @@ pub struct Group {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct GroupStatus {
     /// Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it
-    /// can't be deleted.
+    /// can't be deleted. A group the owner created isn't.
     pub built_in: bool,
     /// Its name and its rules are the appliance's own (Visitors and Untrusted): it can't be renamed
     /// or given other rules.

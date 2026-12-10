@@ -98,6 +98,7 @@ impl Engine {
             checks,
             readings,
             handed_over,
+            last_own_group: store.last_own_group()?,
         })
     }
 
@@ -121,6 +122,8 @@ pub(super) struct Current {
     pub(super) checks: Checks,
     pub(super) readings: Readings,
     pub(super) handed_over: derive::HandedOver,
+    /// The highest number an access group an owner created ever had ([`Store::last_own_group`]).
+    pub(super) last_own_group: u32,
 }
 
 impl Current {
@@ -139,6 +142,7 @@ impl Current {
             checks: Some(&self.checks),
             readings: Some(&self.readings),
             handed_over: Some(&self.handed_over),
+            last_own_group: self.last_own_group,
         }
     }
 }

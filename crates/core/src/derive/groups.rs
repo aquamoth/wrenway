@@ -6,7 +6,8 @@ use crate::{
     state::{GroupId, State},
 };
 
-/// An access group as clients see it: the spec someone set, or the built-in group's default one,
+/// An access group as clients see it: the spec someone set (a group an owner created always has one),
+/// or the built-in group's default one,
 /// and what the appliance works out about it at `now` (a reading of the HAL's clock; `None` while
 /// nobody can tell the time). `None` for an id that names no group.
 ///
@@ -18,8 +19,13 @@ pub fn group(state: &State, id: &GroupId, now: Option<&Zoned>) -> Option<Group> 
         return None;
     }
     let spec = state.groups.get(id).cloned().or_else(|| id.default_spec())?;
-    let mut status =
-        GroupStatus { built_in: true, fixed: id.is_fixed(), access: Access::Free, limited_by: None, next_block: None };
+    let mut status = GroupStatus {
+        built_in: id.is_built_in(),
+        fixed: id.is_fixed(),
+        access: Access::Free,
+        limited_by: None,
+        next_block: None,
+    };
     if let Some(now) = now {
         let mine: Vec<_> = blocks(state, now).into_iter().filter(|b| covers(state, b, id)).collect();
         // Of several blocks that run at once, the one that ends last: until then its internet is off.

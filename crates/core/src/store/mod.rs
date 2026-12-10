@@ -80,6 +80,11 @@ pub trait Store: Send {
     /// The current state: everything anyone set. A fresh store has the empty state.
     fn state(&self) -> Result<State, StoreError>;
     fn save_state(&mut self, state: &State) -> Result<(), StoreError>;
+    /// The highest number an access group an owner created had in any state saved here
+    /// ([`crate::state::GroupId::own`]), 0 while none was ever made: the next one gets a higher one
+    /// ([`State::next_own_group`]), so a deleted group's id is never used again, not even after a
+    /// rollback, a revert or a restore to before it was made.
+    fn last_own_group(&self) -> Result<u32, StoreError>;
 
     /// The whole store as one SQLite database image, as its file would hold it: everything in it,
     /// the sessions included, read in one go, so it is consistent. What the configuration file holds.

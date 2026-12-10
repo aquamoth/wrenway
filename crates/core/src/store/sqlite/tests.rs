@@ -1026,3 +1026,28 @@ fn everything_is_still_there_when_the_file_is_opened_again() {
     assert_eq!(store.session_account("hash-1").unwrap(), Some(AccountId::root()));
     assert_eq!(store.seen_infrastructure().unwrap().len(), 1);
 }
+
+#[test]
+fn the_highest_number_an_owners_own_group_had_is_kept_whatever_states_come_after() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let with = |numbers: &[u32]| {
+        let mut state = activated();
+        for n in numbers {
+            let spec = crate::state::GroupSpecPatch { name: Some(format!("Group {n}")), ..Default::default() };
+            state.groups.insert(GroupId::own(*n), spec.created(&GroupId::own(*n)).unwrap());
+        }
+        state
+    };
+    assert_eq!(store.last_own_group().unwrap(), 0, "none was ever made");
+
+    store.save_state(&with(&[1])).unwrap();
+    store.save_revision(&with(&[1, 2]), &made("2030-01-01T10:00:00Z", "Created"), WindowAfter::Unchanged).unwrap();
+    // Group 2 deleted, and then a rollback to before group 1 was made.
+    store.save_revision(&with(&[1]), &made("2030-01-01T10:01:00Z", "Deleted"), WindowAfter::Unchanged).unwrap();
+    store.save_revision(&activated(), &made("2030-01-01T10:02:00Z", "Rolled back"), WindowAfter::Unchanged).unwrap();
+
+    assert_eq!(store.last_own_group().unwrap(), 2);
+    assert_eq!(store.state().unwrap().next_own_group(store.last_own_group().unwrap()), 3);
+    let reopened = SqliteStore::from_image(&store.image().unwrap()).unwrap();
+    assert_eq!(reopened.last_own_group().unwrap(), 2, "the configuration file keeps it");
+}

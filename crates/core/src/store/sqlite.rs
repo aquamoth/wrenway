@@ -8,7 +8,7 @@ use crate::{
     observations::{SeenDevice, SeenInfrastructure, Told},
     resources::{Author, Revision, RevisionId, RevisionStatus, Via},
     snmp::Found,
-    state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, State, WizardPlace},
+    state::{AccountId, DeviceId, GroupId, InfrastructureId, InfrastructureKind, State, WizardPlace},
 };
 
 /// The schema, one migration per file, applied in order. `PRAGMA user_version` says how many a
@@ -27,7 +27,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0011_infrastructure_in_no_group.sql"),
     include_str!("migrations/0012_over_wifi.sql"),
     include_str!("migrations/0013_heard_with_no_address.sql"),
-    include_str!("migrations/0014_what_a_device_told.sql"),
+    include_str!("migrations/0014_own_groups.sql"),
+    include_str!("migrations/0015_what_a_device_told.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -248,12 +249,20 @@ fn seen_device_row(r: &rusqlite::Row) -> rusqlite::Result<SeenDeviceRow> {
 }
 
 /// Makes `document` the current state.
-fn write_state(db: &Connection, document: &str) -> Result<(), StoreError> {
+fn write_state(db: &Connection, state: &State, document: &str) -> Result<(), StoreError> {
     db.execute(
         "INSERT INTO state (id, document) VALUES (1, ?1)
          ON CONFLICT (id) DO UPDATE SET document = excluded.document",
         [document],
     )?;
+    // The highest number an access group an owner created has had: raised, never lowered.
+    if let Some(last) = state.groups.keys().filter_map(GroupId::own_number).max() {
+        db.execute(
+            "INSERT INTO own_groups (id, last) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET last = max(last, excluded.last)",
+            [last],
+        )?;
+    }
     Ok(())
 }
 
@@ -305,7 +314,15 @@ impl Store for SqliteStore {
     }
 
     fn save_state(&mut self, state: &State) -> Result<(), StoreError> {
-        write_state(&self.db, &serde_json::to_string(state)?)
+        let tx = self.db.transaction()?;
+        write_state(&tx, state, &serde_json::to_string(state)?)?;
+        Ok(tx.commit()?)
+    }
+
+    fn last_own_group(&self) -> Result<u32, StoreError> {
+        let last: Option<u32> =
+            self.db.query_row("SELECT last FROM own_groups WHERE id = 1", [], |r| r.get(0)).optional()?;
+        Ok(last.unwrap_or(0))
     }
 
     fn image(&mut self) -> Result<Vec<u8>, StoreError> {
@@ -322,7 +339,7 @@ impl Store for SqliteStore {
         let tx = self.db.transaction()?;
         // The newest revision so far: the one a window that opens now reverts to.
         let before: Option<i64> = tx.query_row("SELECT max(id) FROM revisions", [], |r| r.get(0))?;
-        write_state(&tx, &document)?;
+        write_state(&tx, state, &document)?;
         tx.execute(
             "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![

@@ -257,6 +257,78 @@ async fn a_built_in_group_can_not_be_deleted() {
 }
 
 #[tokio::test]
+async fn the_owner_creates_a_group_of_their_own_which_is_listed_after_home_and_heard_live() {
+    let core = TestCore::activated().await;
+    let mut live = core.live().await;
+    live.subscribe("groups").await;
+    live.next().await;
+
+    let (status, kids) = core.post("/api/v1/groups", json!({ "spec": { "name": "Kids" } })).await;
+
+    assert_eq!(status, 201, "{kids}");
+    assert_eq!(kids["id"], "1");
+    assert_eq!(kids["spec"]["name"], "Kids");
+    assert_eq!(kids["spec"]["management"], false);
+    assert_eq!(kids["spec"]["vlan"], 50);
+    assert!(kids["spec"]["subnet"].is_string(), "{kids}");
+    assert_eq!(kids["status"]["built_in"], false);
+    // Every group, so that a client lists it in its place: after Home.
+    let (_, list) = core.get("/api/v1/groups").await;
+    assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "snapshot", "items": list["items"] }));
+    let ids: Vec<&Value> = list["items"].as_array().unwrap().iter().map(|g| &g["id"]).collect();
+    assert_eq!(ids, ["home", "1", "visitors", "untrusted", "black_hole"]);
+    assert_eq!(list["items"][1], kids);
+    assert_eq!(core.get("/api/v1/revisions").await.1["items"][0]["status"]["summary"], "Created access group \"Kids\"");
+}
+
+#[tokio::test]
+async fn a_new_group_needs_a_name_no_other_group_has() {
+    let core = TestCore::activated().await;
+
+    let (status, error) = core.post("/api/v1/groups", json!({ "spec": {} })).await;
+    assert_eq!((status, error["code"].as_str()), (422, Some("invalid_name")));
+    let (status, error) = core.post("/api/v1/groups", json!({ "spec": { "name": "visitors" } })).await;
+    assert_eq!(
+        (status, error),
+        (422, json!({ "code": "name_taken", "message": "There is an access group called \"visitors\" already." }))
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_group_moves_its_devices_to_the_group_named_or_to_untrusted() {
+    let core = TestCore::activated().await;
+    let tablet = core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let laptop = core.report_lease("02:00:00:00:00:02", "laptop").await;
+    for (name, device) in [("Kids", &tablet), ("Guests", &laptop)] {
+        let (_, group) = core.post("/api/v1/groups", json!({ "spec": { "name": name } })).await;
+        let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+        assert_eq!(core.patch(&path, json!({ "spec": { "group": group["id"] } })).await.0, 200);
+    }
+
+    assert_eq!(core.delete("/api/v1/groups/1?devices_to=1").await.1["code"], "same_group");
+    assert_eq!(core.delete("/api/v1/groups/1?devices_to=garage").await.1["code"], "no_such_group");
+    assert_eq!(core.delete("/api/v1/groups/1?devices_to=home").await, (204, Value::Null));
+    assert_eq!(core.delete("/api/v1/groups/2").await, (204, Value::Null));
+
+    for (device, group) in [(&tablet, "home"), (&laptop, "untrusted")] {
+        let (_, now) = core.get(&format!("/api/v1/devices/{}", device["id"].as_str().unwrap())).await;
+        assert_eq!(now["spec"]["group"], group, "{now}");
+    }
+    assert_eq!(core.get("/api/v1/groups/1").await.0, 404);
+    let summaries: Vec<Value> = core.get("/api/v1/revisions").await.1["items"].as_array().unwrap()[..2]
+        .iter()
+        .map(|r| r["status"]["summary"].clone())
+        .collect();
+    assert_eq!(
+        summaries,
+        [
+            "Deleted access group \"Guests\" and moved its device to Untrusted",
+            "Deleted access group \"Kids\" and moved its device to Home",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn once_activated_a_rename_by_the_signed_in_owner_is_made() {
     let core = TestCore::activated().await;
 

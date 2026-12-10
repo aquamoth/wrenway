@@ -120,7 +120,8 @@ fn locked_out(message: String) -> Refusal {
 /// (whose network may differ, so the caller's client proves it still reaches the appliance), the
 /// WAN, which may be what the owner reaches the appliance through, an access group's management
 /// access, which may be the owner's, the VLAN ID of a group with management access, which its
-/// devices behind a switch set up for the old one would lose, and a switch or an access point moved
+/// devices behind a switch set up for the old one would lose, an access group created with
+/// management access or deleted with it, and a switch or an access point moved
 /// into the Black hole, which cuts off everything behind it, perhaps the caller too (#181): the
 /// appliance can't tell who is behind it for sure, so it is always risky. Taking one out is not. So
 /// is one untrusted (#208): the port it is on loses its trunk, so what is behind it may be cut off
@@ -168,9 +169,31 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
         _ => None,
     };
     warnings.extend(wan.map(|message| warning("wan", &message)));
-    let groups_before = derive::groups(before, None);
+    let (groups_before, groups_after) = (derive::groups(before, None), derive::groups(after, None));
+    // A group made with management access gives it to whoever is moved in; one deleted with it takes
+    // it from its devices.
+    for group in groups_after.iter().filter(|g| g.spec.management && !groups_before.iter().any(|b| b.id == g.id)) {
+        warnings.push(warning(
+            "management_access",
+            &format!(
+                "Creates access group \"{}\" with management access: its devices would reach this appliance's web \
+                 UI and API.",
+                group.spec.name
+            ),
+        ));
+    }
+    for group in groups_before.iter().filter(|g| g.spec.management && !groups_after.iter().any(|a| a.id == g.id)) {
+        warnings.push(warning(
+            "management_access",
+            &format!(
+                "Deletes access group \"{}\", which has management access: its devices would no longer reach this \
+                 appliance's web UI and API, unless the group they move to has it.",
+                group.spec.name
+            ),
+        ));
+    }
     // Each group as it was, by its id: a group made or deleted with the change has nothing to compare.
-    let pairs = derive::groups(after, None).into_iter().filter_map(|changed| {
+    let pairs = groups_after.into_iter().filter_map(|changed| {
         groups_before.iter().find(|group| group.id == changed.id).map(|group| (group.clone(), changed))
     });
     for (group, changed) in pairs {

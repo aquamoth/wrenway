@@ -23,6 +23,7 @@ mod moves;
 mod networks;
 mod observations;
 mod openwrt;
+mod own_groups;
 mod port_speed;
 mod presence;
 mod radius;
