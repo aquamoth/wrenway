@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::{
     Extension,
     extract::State,
-    http::{StatusCode, header::SET_COOKIE},
+    http::{HeaderMap, StatusCode, header::SET_COOKIE},
 };
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -76,10 +76,12 @@ pub struct NewAccountSpec {
 async fn create_account(
     State(engine): State<Arc<Engine>>,
     Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
     Json(new): Json<NewAccount>,
 ) -> Result<(StatusCode, [(axum::http::HeaderName, String); 1], Json<Account>), Rejection> {
     let (account, token) =
         engine.save_password(&new.spec.password, new.spec.time_zone.as_deref(), caller.device.as_ref()).await?;
+    signed_in_with(&engine, &caller, &headers).await;
     Ok((StatusCode::CREATED, [(SET_COOKIE, session::set_cookie(&token))], Json(account)))
 }
 
@@ -124,6 +126,7 @@ async fn sign_in(
     State(engine): State<Arc<Engine>>,
     Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(sign_in): Json<SignIn>,
 ) -> Result<(StatusCode, [(axum::http::HeaderName, String); 1]), Rejection> {
     let id = AccountId(id);
@@ -136,7 +139,17 @@ async fn sign_in(
             );
         }
     };
+    signed_in_with(&engine, &caller, &headers).await;
     Ok((StatusCode::NO_CONTENT, [(SET_COOKIE, session::set_cookie(&token))]))
+}
+
+/// The browser that just signed in on the caller's device, by its User-Agent, tells the system the
+/// device likely runs (#224). The sign-in stands even when that can't be kept.
+async fn signed_in_with(engine: &Engine, caller: &Caller, headers: &HeaderMap) {
+    let agent = headers.get(axum::http::header::USER_AGENT).and_then(|v| v.to_str().ok());
+    if let Err(e) = engine.signed_in_with(caller.device.as_ref(), agent).await {
+        tracing::warn!("the browser signed in from device {:?} couldn't be kept: {e}", caller.device);
+    }
 }
 
 /// A sign-in handed over: the token, which works once, from this device, until it runs out.

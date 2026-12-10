@@ -75,8 +75,12 @@ Moving a device from Untrusted into another access group, done by a person from 
 _Avoid_: validation, approval
 
 **Icon**:
-The picture a device or an access group shows wherever it appears, picked by a person from the icon pack bundled with the web UI (Tabler Icons), and kept by name in the item's spec. Without one, a device shows the icon for any device, and a built-in group its own.
+The picture a device or an access group shows wherever it appears, picked by a person from the icon pack bundled with the web UI (Tabler Icons), and kept by name in the item's spec. Without one, a device shows the logo of its likely operating system, or the icon for any device when there is none, and a built-in group its own.
 _Avoid_: avatar, logo, emoji
+
+**Likely operating system**:
+The appliance's best guess at the system a device runs, from what the device sent: its DHCP client's vendor class and the options it asked for, the name it gave for itself, and the browser someone signed in from on it. Observed, never set, and never shown as fact: it only picks a device's default icon.
+_Avoid_: OS, platform, fingerprint (for the guess itself)
 
 ## Rules over time
 

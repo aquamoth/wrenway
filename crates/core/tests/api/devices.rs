@@ -38,6 +38,7 @@ async fn a_device_reported_after_activate_is_listed_in_untrusted() {
                 "link_speed_mbps": null,
                 "signal_dbm": null,
                 "moving": null,
+                "likely_os": null,
             },
         }]})
     );

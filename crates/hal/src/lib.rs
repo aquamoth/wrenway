@@ -78,8 +78,8 @@ pub use error::HalError;
 pub use factory::{FactoryAnswer, Relay};
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
-    Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, Lease, LldpCapability, LldpNeighbour, LldpNeighbours,
-    Observation, PortSpeed, Presence, RadiusRequest, Upstream, UpstreamLease, live_until_behind,
+    DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, Lease, LldpCapability, LldpNeighbour,
+    LldpNeighbours, Observation, PortSpeed, Presence, RadiusRequest, Upstream, UpstreamLease, live_until_behind,
 };
 pub use time::{ClockReading, Time};
 
@@ -88,7 +88,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 34;
+pub const CONTRACT_VERSION: u32 = 35;
 
 /// The factory addresses a HAL probes ([`Hal::probe_factory`]): where a fresh switch sits at its
 /// first boot, asking for no address. OpenWrt's `192.168.1.1`.

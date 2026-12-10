@@ -115,7 +115,8 @@ impl DebianHal {
     /// router that answers, for [`Self::watch_upstream`] to report. It never takes one. On the same
     /// socket it refuses each renewal on a served port with a DHCP server that isn't the box, in that
     /// server's name ([`crate::renewal`]), and hears each device that asks again for an address, so
-    /// that the lease dnsmasq grants it next is told as asked again ([`crate::renewal::asking`], #182).
+    /// that the lease dnsmasq grants it next is told as asked again ([`crate::renewal::asking`], #182),
+    /// and what every device's DHCP client sends as it asks, which its lease carries (#224).
     #[cfg(target_os = "linux")]
     pub async fn probe(&self) {
         use crate::{packet::PacketSocket, probe::Look, readback::ip};
@@ -154,12 +155,16 @@ impl DebianHal {
                             {
                                 refuse(&socket, &mut refused, received.index, port, from, &renewal).await;
                             }
-                            // A device that asks again for an address, maybe plugged in elsewhere,
-                            // has the lease dnsmasq grants it next told as such (#182).
-                            let asking = renewal::asking(&frame).filter(|r| r.asking == renewal::Asking::Again);
-                            if let Some(request) = asking {
+                            // What its DHCP client sent goes with its lease (#224); a device that
+                            // asks again for an address, maybe plugged in elsewhere, has the lease
+                            // dnsmasq grants it next told as such (#182).
+                            if let Some(request) = renewal::asking(&frame) {
                                 let now = wrenway_hal::Time(jiff::Timestamp::now());
-                                self.observations.asked_again(&request.client.to_string(), request.xid, now);
+                                let client = request.client.to_string();
+                                self.observations.client_sent(&client, request.sent, now);
+                                if request.asking == renewal::Asking::Again {
+                                    self.observations.asked_again(&client, request.xid, now);
+                                }
                             }
                         }
                         Ok(_) => {}

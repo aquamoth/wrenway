@@ -74,6 +74,7 @@ pub(super) fn lease(mac: &str, hostname: &str) -> Observation {
         hostname: Some(hostname.into()),
         granted: None,
         asked_again: false,
+        client: None,
     })
 }
 

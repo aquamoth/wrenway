@@ -269,6 +269,7 @@ mod tests {
             first_seen: LEASED.parse().unwrap(),
             last_seen: LEASED.parse().unwrap(),
             generation: 0,
+            told: Default::default(),
         }
     }
 

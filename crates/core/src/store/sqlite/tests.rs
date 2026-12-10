@@ -14,6 +14,7 @@ fn lease(mac: &str, ip: &str, hostname: Option<&str>) -> Lease {
         hostname: hostname.map(Into::into),
         granted: None,
         asked_again: false,
+        client: None,
     }
 }
 
@@ -118,6 +119,7 @@ fn a_lease_for_a_new_hardware_address_is_a_new_device_first_seen_then() {
             first_seen: at("2030-01-01T10:00:00Z"),
             last_seen: at("2030-01-01T10:00:00Z"),
             generation: 0,
+            told: Default::default(),
         }
     );
     assert_eq!(store.seen_devices().unwrap(), vec![seen.clone()]);
@@ -220,6 +222,7 @@ fn a_device_that_answered_over_snmp_is_a_new_device_at_the_address_it_answered_a
             first_seen: at("2030-01-01T10:00:00Z"),
             last_seen: at("2030-01-01T10:00:00Z"),
             generation: 0,
+            told: Default::default(),
         }
     );
     assert_eq!(store.seen_devices().unwrap(), vec![seen]);

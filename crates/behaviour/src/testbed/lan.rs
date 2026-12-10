@@ -183,11 +183,22 @@ impl Testbed {
     /// seconds. (Before it offers an address for the first time, dnsmasq pings it and waits three
     /// seconds for an answer.) It doesn't release the lease.
     pub async fn ask_for_address(&self, client: &Client) -> Option<String> {
+        self.ask_for_address_with(client, "").await
+    }
+
+    /// The same, but sending `vendor_class` as its DHCP vendor class (option 60) in place of busybox's
+    /// own (`udhcp <version>`), as another system's client does, such as Windows' `MSFT 5.0` (#224).
+    /// `vendor_class` has no single quote in it.
+    pub async fn ask_for_address_as(&self, client: &Client, vendor_class: &str) -> Option<String> {
+        self.ask_for_address_with(client, &format!("-V '{vendor_class}'")).await
+    }
+
+    async fn ask_for_address_with(&self, client: &Client, options: &str) -> Option<String> {
         let name = &client.name;
         let out = self
             .run(&format!(
                 "nsenter --net=/run/netns/{name} busybox udhcpc -i eth0 -f -q -n -t 3 -T 3 \
-                   -x hostname:{name} -s {UDHCPC_SCRIPT} || true\n"
+                   -x hostname:{name} {options} -s {UDHCPC_SCRIPT} || true\n"
             ))
             .await;
         out.lines().find_map(|line| line.strip_prefix("leased ")).map(String::from)

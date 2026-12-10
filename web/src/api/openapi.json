@@ -4221,6 +4221,17 @@
             "format": "date-time",
             "description": "When the appliance last saw it."
           },
+          "likely_os": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LikelyOs",
+                "description": "The operating system it likely runs, as the appliance guesses it from what the device sent\n(#224): its DHCP client's vendor class and the options it asked for, the name it gave for\nitself, and the browser someone last signed in from on it. A guess, never certain, and never\nset by anyone; null when nothing it sent tells. The web UI shows it only as the device's\ndefault icon, which an icon of its own (`spec.icon`) replaces."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "link_speed_mbps": {
             "type": [
               "integer",
@@ -5417,6 +5428,19 @@
             ]
           }
         }
+      },
+      "LikelyOs": {
+        "type": "string",
+        "description": "The operating system a device likely runs, as the appliance guesses it from what the device sent.\nA Linux whose distribution it can tell is that distribution.",
+        "enum": [
+          "windows",
+          "macos",
+          "ios",
+          "android",
+          "linux",
+          "ubuntu",
+          "debian"
+        ]
       },
       "Link": {
         "type": "object",

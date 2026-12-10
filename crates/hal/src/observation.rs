@@ -236,6 +236,25 @@ pub struct Lease {
     // where the device is. Absent (false) for a renewal, and for a lease reported again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked_again: bool,
+    // What the device's DHCP client sent the last time the HAL heard it ask for an address, renew
+    // or rebind (#224), which tells the core what system it likely runs. Absent while the HAL hasn't
+    // heard it ask since the HAL started, as for a lease read from the lease file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<DhcpClient>,
+}
+
+/// What a device's DHCP client sent when it asked (#224): the options that tell one client, and so
+/// one operating system, from another. The core guesses the system; the HAL only reports.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct DhcpClient {
+    // Its vendor class identifier (option 60), as it sent it, such as `MSFT 5.0`,
+    // `android-dhcp-14` or `udhcp 1.37.0`; absent when it sent none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_class: Option<String>,
+    // The options it asked for (option 55, the parameter request list), by code, in the order it
+    // asked for them; empty when it asked for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameter_request_list: Vec<u8>,
 }
 
 /// What the HAL has heard on the box's ports since it started: every hardware address a frame came

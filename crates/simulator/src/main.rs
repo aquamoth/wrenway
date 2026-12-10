@@ -103,6 +103,14 @@ enum Command {
         /// loopback so that a browser can come from it (`browse`); with it, none can.
         #[arg(long)]
         in_subnet: bool,
+        /// The vendor class its DHCP client sends (option 60), such as "MSFT 5.0" or
+        /// "android-dhcp-14", from now on (#224).
+        #[arg(long, value_name = "CLASS")]
+        vendor_class: Option<String>,
+        /// The options its DHCP client asks for (option 55), by code, in its order, comma-separated,
+        /// such as 1,121,3,6,15,119,252, from now on (#224).
+        #[arg(long, value_name = "CODES", value_delimiter = ',')]
+        asks_for: Option<Vec<u8>>,
     },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
@@ -497,7 +505,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&cycled).expect("JSON"));
             Ok(())
         }
-        Command::Lease { hardware_address, hostname, port, on, signal, in_subnet } => {
+        Command::Lease { hardware_address, hostname, port, on, signal, in_subnet, vendor_class, asks_for } => {
             let mut conn = control::connect(&cli.control).await?;
             let leased = conn
                 .lease(
@@ -508,6 +516,8 @@ async fn run(cli: Cli) -> Result<(), String> {
                     port.filter(|_| on.is_some()),
                     signal,
                     Some(in_subnet),
+                    vendor_class.as_deref(),
+                    asks_for.as_deref(),
                 )
                 .await
                 .map_err(|e| e.to_string())?

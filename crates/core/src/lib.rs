@@ -12,6 +12,7 @@
 //! - [`rules`]: whether a change may be made, and whether it is risky (pure).
 //! - [`snmp`]: reads what answers at an address over SNMP, and tells a switch, an access point and
 //!   a device apart.
+//! - [`likely_os`]: which operating system a device likely runs, from what it sent (pure, #224).
 //! - [`lldp`]: what something heard on a box port is, by its LLDP, when nothing read it over SNMP
 //!   (#207).
 //! - [`readings`]: what the appliance reads over SNMP from each switch and access point found to
@@ -58,6 +59,7 @@ pub mod factory_reset;
 pub mod group_addressing;
 pub mod hal_link;
 pub mod lan_pick;
+pub mod likely_os;
 pub mod lldp;
 pub mod moves;
 pub mod observations;

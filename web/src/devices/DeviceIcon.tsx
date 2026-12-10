@@ -1,7 +1,8 @@
-// A device's icon wherever it shows (./icon.ts): its own, or the default for a device.
+// A device's icon wherever it shows (./icon.ts): its own, or the default for its likely system
+// (`status.likely_os`, #224), or for a device.
 import { Icon } from '../icons/Icon'
-import { DEVICE_ICON } from './icon'
+import { defaultDeviceIcon } from './icon'
 
-export function DeviceIcon({ icon, size, x, y, className }: { icon?: string | null; size?: number | string; x?: number; y?: number; className?: string }) {
-  return <Icon name={icon} fallback={DEVICE_ICON} size={size} x={x} y={y} className={className} />
+export function DeviceIcon({ icon, os, size, x, y, className }: { icon?: string | null; os?: string | null; size?: number | string; x?: number; y?: number; className?: string }) {
+  return <Icon name={icon} fallback={defaultDeviceIcon(os)} size={size} x={x} y={y} className={className} />
 }

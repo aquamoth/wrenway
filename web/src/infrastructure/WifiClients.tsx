@@ -38,7 +38,7 @@ export function WifiClients({ id, follow }: { id: string; follow?: Follow }) {
         {clients.map(({ id, spec, status }) => (
           <Row
             key={`device:${id}`}
-            icon={<DeviceIcon icon={spec.icon} className="text-2xl text-slate-600" />}
+            icon={<DeviceIcon icon={spec.icon} os={status.likely_os} className="text-2xl text-slate-600" />}
             name={spec.name}
             mark={
               <>

@@ -13,8 +13,8 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{
-    ClockReading, Drift, DroppedVlans, Heard, Lease, LldpNeighbours, Observation, PortSpeed, Presence, RadiusRequest,
-    Time, Upstream, live_until_behind,
+    ClockReading, DhcpClient, Drift, DroppedVlans, Heard, Lease, LldpNeighbours, Observation, PortSpeed, Presence,
+    RadiusRequest, Time, Upstream, live_until_behind,
 };
 
 use crate::leases::{self, Held};
@@ -59,6 +59,9 @@ struct Known {
     /// The lease dnsmasq last granted each device, by its hardware address, with the transaction it
     /// answered when the device asked again.
     granted: BTreeMap<String, (Lease, Option<u32>)>,
+    /// What each device's DHCP client last sent when it asked (#224), and when, by its hardware
+    /// address: kept while the device holds a lease, and for [`ASKED_WITHIN`] before it has one.
+    clients: BTreeMap<String, (DhcpClient, Time)>,
     /// The hardware addresses on the LAN now, each as last told: with the address it answered at, and
     /// the VLAN it answered on.
     online: BTreeMap<String, Presence>,
@@ -70,6 +73,13 @@ struct Known {
     dropped_vlans: Option<DroppedVlans>,
     /// The neighbours heard by LLDP on the ports, as last reported.
     lldp: Option<LldpNeighbours>,
+}
+
+impl Known {
+    /// What the DHCP client of the device with this hardware address last sent, if the HAL heard it.
+    fn client_of(&self, hardware_address: &str) -> Option<DhcpClient> {
+        self.clients.get(&hardware_address.to_ascii_lowercase()).map(|(sent, _)| sent.clone())
+    }
 }
 
 impl Default for Observations {
@@ -129,7 +139,8 @@ impl Observations {
     /// lease again, since the device asked again; as `asked_again` when the device was heard asking
     /// again for an address within [`ASKED_WITHIN`] ([`Self::asked_again`]), rather than renewing it.
     /// One it held and only told again, as it does for every lease when it starts or reloads, is
-    /// sent, as held, only when it says something new.
+    /// sent, as held, only when it says something new. Either carries what the device's DHCP client
+    /// last sent, when the HAL heard it ask ([`Self::client_sent`]).
     pub fn leased(&self, lease: Lease, added: bool, ends: Option<i64>, now: Time) {
         let mut known = self.lock();
         let address = lease.hardware_address.to_ascii_lowercase();
@@ -137,7 +148,8 @@ impl Observations {
         if let Some(ends) = ends {
             known.ends.insert(address.clone(), ends);
         }
-        let held = Lease { granted: None, asked_again: false, ..lease };
+        let client = known.client_of(&address);
+        let held = Lease { granted: None, asked_again: false, client, ..lease };
         let changed = known.leases.get(&address) != Some(&held);
         if granted {
             let answered =
@@ -187,22 +199,55 @@ impl Observations {
         }
     }
 
+    /// The device with this hardware address asked for an address, renewed or rebound, and its DHCP
+    /// client sent `sent` (#224): the leases dnsmasq grants it from now on carry it. A lease it holds
+    /// already that doesn't carry it yet, as one read from the lease file, or one dnsmasq signalled a
+    /// moment before the HAL read the request, is sent again, as held, with it. A request that sent
+    /// neither a vendor class nor a parameter request list, as some clients renew, tells nothing,
+    /// and what the client sent before stays.
+    pub fn client_sent(&self, hardware_address: &str, sent: DhcpClient, now: Time) {
+        if sent == DhcpClient::default() {
+            return;
+        }
+        let mut known = self.lock();
+        let address = hardware_address.to_ascii_lowercase();
+        let Known { clients, leases, .. } = &mut *known;
+        clients.retain(|a, (_, at)| leases.contains_key(a) || within(*at, now, ASKED_WITHIN));
+        clients.insert(address.clone(), (sent.clone(), now));
+        if let Some((granted, _)) = known.granted.get_mut(&address) {
+            granted.client = Some(sent.clone());
+        }
+        if let Some(held) = known.leases.get_mut(&address)
+            && held.client.as_ref() != Some(&sent)
+        {
+            tracing::info!(
+                "{address} asks as {}",
+                sent.vendor_class.as_deref().map_or("a DHCP client with no vendor class".into(), |c| format!("{c:?}"))
+            );
+            held.client = Some(sent);
+            let _ = self.live.send(Observation::lease(held.clone()));
+        }
+    }
+
     /// The lease of the device with this hardware address ended. The contract has no word for it: a
     /// core that starts observing later just doesn't hear that lease.
     pub fn lease_ended(&self, hardware_address: &str) {
         let mut known = self.lock();
         known.leases.remove(hardware_address);
         known.ends.remove(hardware_address);
+        known.clients.remove(hardware_address);
     }
 
     /// The leases in the lease file now, which are the ones dnsmasq holds. Each that is new or
     /// changed is sent to every observing core, as held: the file doesn't say whether the device
-    /// just asked. One the HAL knew and the file no longer has is forgotten.
+    /// just asked. One the HAL knew and the file no longer has is forgotten. Each carries what the
+    /// device's DHCP client last sent, when the HAL heard it ask.
     pub fn leases_in_file(&self, leases: Vec<Held>) {
         let mut known = self.lock();
         let mut now = BTreeMap::new();
         let mut ends = BTreeMap::new();
         for Held { lease, ends: end } in leases {
+            let lease = Lease { client: known.client_of(&lease.hardware_address), ..lease };
             if known.leases.get(&lease.hardware_address) != Some(&lease) {
                 tracing::info!("{} has a lease of {} (in the lease file)", lease.hardware_address, lease.ip_address);
                 let _ = self.live.send(Observation::lease(lease.clone()));
@@ -446,6 +491,7 @@ mod tests {
             hostname: Some(format!("device-{n}")),
             granted: None,
             asked_again: false,
+            client: None,
         }
     }
 
@@ -552,6 +598,64 @@ mod tests {
     /// `granted`, by a device that asked again for an address.
     fn asked(n: u8, ip_address: &str, at: &str) -> Lease {
         Lease { asked_again: true, ..granted(n, ip_address, at) }
+    }
+
+    fn windows() -> DhcpClient {
+        DhcpClient {
+            vendor_class: Some("MSFT 5.0".into()),
+            parameter_request_list: vec![1, 3, 6, 15, 31, 33, 43, 44, 46, 47, 119, 121, 249, 252],
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lease_carries_what_the_devices_dhcp_client_sent_as_it_asked() {
+        let observations = looked();
+        let mut stream = observations.observe(no_clock()).await;
+
+        observations.client_sent("02:00:00:00:00:01", windows(), time("12:00:00"));
+        observations.leased(lease(1, "192.168.37.10"), true, Some(1_000), time("12:00:01"));
+        // A renewal that sends neither tells nothing new.
+        observations.client_sent("02:00:00:00:00:01", DhcpClient::default(), time("12:01:00"));
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_100), time("12:01:01"));
+
+        let with_it = |at| Lease { client: Some(windows()), ..granted(1, "192.168.37.10", at) };
+        assert_eq!(stream.next().await, Some(Observation::lease(with_it("12:00:01"))));
+        assert_eq!(stream.next().await, Some(Observation::lease(with_it("12:01:01"))));
+    }
+
+    #[tokio::test]
+    async fn a_lease_held_already_is_told_again_once_with_what_the_client_sent_when_the_hal_first_hears_it_ask() {
+        let observations = looked();
+        observations.leases_in_file(vec![held(1, "192.168.37.10", 1_000)]);
+        let mut stream = observations.observe(no_clock()).await;
+        let _known_first = stream.next().await;
+
+        // It renews: the HAL hears the request, then dnsmasq's signal.
+        observations.client_sent("02:00:00:00:00:01", windows(), time("12:00:00"));
+        observations.client_sent("02:00:00:00:00:01", windows(), time("12:00:00"));
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_100), time("12:00:01"));
+        // The lease file read again says nothing new.
+        observations.leases_in_file(vec![held(1, "192.168.37.10", 1_100)]);
+        observations.presence(presence(9, true));
+
+        let held_with_it = Lease { client: Some(windows()), ..lease(1, "192.168.37.10") };
+        assert_eq!(stream.next().await, Some(Observation::lease(held_with_it)));
+        let granted_with_it = Lease { client: Some(windows()), ..granted(1, "192.168.37.10", "12:00:01") };
+        assert_eq!(stream.next().await, Some(Observation::lease(granted_with_it)));
+        assert_eq!(stream.next().await, Some(Observation::presence(presence(9, true))), "nothing in between");
+    }
+
+    #[tokio::test]
+    async fn what_a_client_sent_is_forgotten_when_it_got_no_lease_soon_after() {
+        let observations = looked();
+        let mut stream = observations.observe(no_clock()).await;
+
+        observations.client_sent("02:00:00:00:00:01", windows(), time("12:00:00"));
+        // Another device asks a minute later, which tidies up.
+        observations.client_sent("02:00:00:00:00:02", windows(), time("12:01:00"));
+        observations.leased(lease(1, "192.168.37.10"), true, Some(1_000), time("12:01:01"));
+
+        assert_eq!(stream.next().await, Some(Observation::lease(granted(1, "192.168.37.10", "12:01:01"))));
     }
 
     #[tokio::test]

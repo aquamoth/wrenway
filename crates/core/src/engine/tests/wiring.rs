@@ -413,6 +413,7 @@ fn the_hall_switch_granted(asked_again: bool) -> Observation {
         hostname: None,
         granted: Some(wrenway_hal::Time("2030-01-07T12:00:00Z".parse().unwrap())),
         asked_again,
+        client: None,
     })
 }
 

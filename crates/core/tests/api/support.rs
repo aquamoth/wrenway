@@ -223,6 +223,7 @@ impl TestCore {
             hostname: Some(hostname.into()),
             granted: None,
             asked_again: false,
+            client: None,
         }));
         for _ in 0..500 {
             let (_, list) = self.get("/api/v1/devices").await;
@@ -352,6 +353,7 @@ impl TestCore {
                     hostname: Some("OpenWrt".into()),
                     granted: None,
                     asked_again: false,
+                    client: None,
                 }));
                 let at = Presence::online(mac.as_str(), Some(ip_address.clone())).on_vlan(Some(vlan));
                 mock.report(Observation::presence(at));
