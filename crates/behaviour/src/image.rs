@@ -4,7 +4,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 use crate::podman::podman;
@@ -65,7 +65,7 @@ impl Recipe {
         }
         let packages = format!("PACKAGES={}", self.packages.join(" "));
         // Its output goes to the terminal and the suite's log as it comes.
-        let built = Command::new("podman")
+        let built = crate::podman::command()
             .args(["build", "--tag", tag, "--build-arg", &packages])
             .arg(context.path())
             .stdin(Stdio::null())
@@ -95,7 +95,7 @@ pub(crate) fn openwrt_switch(root: &Path) -> Result<String, String> {
     if podman(&["image", "exists", &tag]).is_ok() {
         return Ok(tag);
     }
-    let built = Command::new("podman")
+    let built = crate::podman::command()
         .args(["build", "--quiet", "--tag", &tag])
         .arg(&dir)
         .stdin(Stdio::null())

@@ -132,7 +132,7 @@ impl Testbed {
     async fn ask(&self, from: &Client, to: &str, name: &str) -> Result<Vec<(Ipv4Addr, u32)>, String> {
         static QUERIES: AtomicU32 = AtomicU32::new(1);
         let id = (QUERIES.fetch_add(1, Ordering::Relaxed) & 0xffff) as u16;
-        let mut child = tokio::process::Command::new("podman")
+        let mut child = crate::podman::async_command()
             .args(["exec", "--interactive", &self.container])
             .args(["nsenter", &format!("--net=/run/netns/{}", from.name)])
             .args(["socat", "-t", "1", "-", &format!("UDP4-DATAGRAM:{to},so-bindtodevice=eth0")])
@@ -210,7 +210,7 @@ impl Testbed {
     /// against the time [`Flow::exchange`] gives the box.
     pub async fn connect(&self, client: &Client, to: &str) -> Flow {
         let name = &client.name;
-        let mut child = tokio::process::Command::new("podman")
+        let mut child = crate::podman::async_command()
             .args(["exec", "--interactive", &self.container, "sh", "-c"])
             .arg(format!("echo {CONNECTING}; exec nsenter --net=/run/netns/{name} socat - TCP:{to},connect-timeout=1"))
             .stdin(Stdio::piped())
