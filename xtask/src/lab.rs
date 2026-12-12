@@ -258,7 +258,14 @@ fn switch_number(word: &str) -> Option<&'static switch::Switch> {
 fn alive(pid_file: &Path, program: &str) -> Option<u32> {
     let pid: u32 = fs::read_to_string(pid_file).ok()?.trim().parse().ok()?;
     let comm = fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
-    comm.trim().starts_with(&program[..program.len().min(15)]).then_some(pid)
+    runs(comm.trim(), program).then_some(pid)
+}
+
+/// Whether a process named `comm` (as `/proc/<pid>/comm` has it, cut at 15 bytes) runs `program`.
+/// A process [`detach`] started in a scope of its own is `systemd-run` until the scope is made and
+/// it runs the program in its place: a moment, which counts as running it already.
+fn runs(comm: &str, program: &str) -> bool {
+    comm.starts_with(&program[..program.len().min(15)]) || comm == "systemd-run"
 }
 
 fn say(what: &str) {
@@ -949,6 +956,16 @@ mod tests {
     fn the_lab_names_the_shipped_image_and_the_image_build_the_debug_one() {
         assert_eq!((lab_flag(DEBUG), lab_flag(SHIPPED)), ("", " --shipped"));
         assert_eq!((image_flag(DEBUG), image_flag(SHIPPED)), (" --debug", ""));
+    }
+
+    #[test]
+    fn a_process_runs_its_program_from_the_moment_systemd_run_starts_it_in_its_scope() {
+        assert!(runs("pasta", "pasta"));
+        assert!(runs("qemu-system-x86", "qemu-system-x86_64"));
+        assert!(runs("systemd-run", "pasta"), "the scope isn't made yet");
+        assert!(runs("systemd-run", "remote-viewer"));
+        assert!(!runs("bash", "pasta"), "the process ID went to another program");
+        assert!(!runs("remote-viewer", "pasta"));
     }
 
     #[test]
