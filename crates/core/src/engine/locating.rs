@@ -95,7 +95,7 @@ impl Engine {
                                 d.hardware_addresses.last().is_some_and(|a| a.eq_ignore_ascii_case(&address))
                             })?;
                             let ip = device.ip_address.as_deref()?.parse().ok()?;
-                            Toward::Address(Some(ip).filter(|_| online.contains(&address))?)
+                            Toward::Address(online.contains(&address).then_some(ip)?)
                         }
                     };
                     Some(Target { hardware_address: address, toward })
