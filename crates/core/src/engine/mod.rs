@@ -109,7 +109,9 @@ use crate::{
     configuration::{self, Origin},
     credentials,
     derive::{self, Desired},
-    disks, factory_reset, group_addressing, lan_pick,
+    disks, factory_reset, group_addressing,
+    kept_password::{self, Answer, KeptPassword},
+    lan_pick,
     moves::{self, Bounce},
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     radius, random,
@@ -293,6 +295,9 @@ pub struct Engine {
     /// What sends a burst's datagrams, once something other than the core's own was named
     /// ([`Engine::sends_bursts_with`]): a test's.
     traffic: std::sync::OnceLock<Arc<dyn crate::locating::Traffic>>,
+    /// Where the admin password is kept readable, once the core said to (development only:
+    /// [`Engine::keeps_admin_password`]); an engine told nothing keeps only its hash.
+    kept: std::sync::OnceLock<kept_password::KeptPassword>,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -385,6 +390,7 @@ impl Engine {
             bursting: tokio::sync::Mutex::new(()),
             located: Mutex::new(crate::locating::Located::default()),
             traffic: std::sync::OnceLock::new(),
+            kept: std::sync::OnceLock::new(),
         })
     }
 
@@ -404,6 +410,13 @@ impl Engine {
         if self.files.set(files).is_ok() {
             *self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = notice;
         }
+    }
+
+    /// Development only: from now on the admin password is kept readable in `kept` too, each time it
+    /// is saved, changed or reset, and the channel may fetch or reset it ([`Engine::kept_password`],
+    /// ADR 0008). Only the first naming counts.
+    pub fn keeps_admin_password(&self, kept: KeptPassword) {
+        let _ = self.kept.set(kept);
     }
 
     /// Every change from now on. Subscribe before reading the current state, so nothing falls in

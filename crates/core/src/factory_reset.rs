@@ -27,8 +27,9 @@ use crate::web::certificate;
 pub const MARKER: &str = "factory-reset";
 
 /// The core's files a factory reset erases: the store, with the files SQLite keeps beside it, and
-/// the certificate and its private key, which are kept next to it too, and the revert notice
-/// ([`crate::revert_notice`]). Anything else in the directory (a log, say) is left alone.
+/// the certificate and its private key, which are kept next to it too, the revert notice
+/// ([`crate::revert_notice`]), and the admin password a debug image keeps readable
+/// ([`crate::kept_password`]). Anything else in the directory (a log, say) is left alone.
 #[derive(Debug, Clone)]
 pub struct Files {
     store: PathBuf,
@@ -71,8 +72,9 @@ impl Files {
     pub fn erase(&self) -> io::Result<()> {
         let store = self.store.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let sqlite = ["", "-wal", "-shm", "-journal"].map(|suffix| format!("{store}{suffix}"));
-        // The revert notice is of the old owner's setup too.
-        let others = certificate::FILES.into_iter().chain([crate::revert_notice::FILE]);
+        // The revert notice is of the old owner's setup too, and so is the admin password a debug
+        // image keeps readable (ADR 0008).
+        let others = certificate::FILES.into_iter().chain([crate::revert_notice::FILE, crate::kept_password::FILE]);
         for name in sqlite.iter().map(String::as_str).chain(others) {
             match std::fs::remove_file(self.dir().join(name)) {
                 Ok(()) => {}

@@ -18,6 +18,7 @@ mod groups;
 mod heard;
 mod heard_on_ports;
 mod infrastructure;
+mod kept_password;
 mod lan;
 mod logging;
 mod moves;
