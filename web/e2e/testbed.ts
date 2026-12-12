@@ -186,8 +186,17 @@ export class Testbed {
    */
   async startCore() {
     await this.corePorts.release()
-    this.core = this.spawnCore()
-    await until('the core to answer', async () => [200, 401].includes((await this.get('/api/v1/setup')).status))
+    const core = this.spawnCore()
+    this.core = core
+    let exited: number | null = null
+    await until('the core to answer', async () => {
+      if (core.exitCode !== null) {
+        exited = core.exitCode
+        return true
+      }
+      return [200, 401].includes((await this.get('/api/v1/setup')).status)
+    })
+    if (exited !== null) throw new Error(`wrenway-core exited with ${exited} before answering`)
   }
 
   /** Starts the core and resolves with its exit code, for a core that is expected to stop. */
