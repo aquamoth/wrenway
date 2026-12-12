@@ -192,8 +192,9 @@ impl Engine {
             changed.extend(before.changes(self.shown()?));
             // It may have just been plugged into another port of a switch (#182): it then asks again,
             // and gets the address it had. A renewal of the address it holds, every minute or two,
-            // says nothing of that.
-            if !(same && granted.is_some()) || lease.asked_again {
+            // says nothing of that, a switch's or an access point's either (#221).
+            let holds = same || item_at.as_ref().is_some_and(|at| at.as_deref() == Some(lease.ip_address.as_str()));
+            if !(holds && granted.is_some()) || lease.asked_again {
                 self.read_if_behind_a_switch(&address);
             }
             // A switch or an access point that asks again for its address, or gets another, has just
