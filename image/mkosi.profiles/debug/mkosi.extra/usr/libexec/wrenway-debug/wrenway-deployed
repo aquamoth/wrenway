@@ -60,9 +60,13 @@ answers() {
         code=$(curl --silent --insecure --output /dev/null --write-out '%{http_code}' --max-time 2 \
             https://127.0.0.1/api/v1/system/recovery)
         [ "$code" != 000 ] && return 0
-        systemctl --quiet is-failed wrenway-core.service && return 1
+        if systemctl --quiet is-failed wrenway-core.service; then
+            say "the core failed; \`journalctl -u wrenway-core\` on the box says why"
+            return 1
+        fi
         sleep 1
     done
+    say "the core didn't answer within 30 seconds"
     return 1
 }
 
@@ -72,12 +76,17 @@ stop_both() {
 }
 
 # The HAL first, so the core's first call finds it running; then router.local's responder, which
-# the HAL started, if it runs.
+# the HAL started, if it runs. Restarted, not started: while they were stopped, a browser's request
+# may have started the core again through its sockets, and the core the HAL, on what was bound
+# then. A core that failed over and over that way hit its start limit, and took its sockets down
+# with it: they start again.
 start_both() {
     bind_deployed || { say "can't bind $deployed"; return 1; }
-    timeout 60 systemctl start wrenway-hal.service || { say "the HAL didn't start"; return 1; }
-    timeout 60 systemctl start wrenway-core.service || { say "the core didn't start"; return 1; }
-    answers || { say "the core didn't answer within 30 seconds"; return 1; }
+    systemctl reset-failed wrenway-core.service wrenway-https.socket wrenway-http.socket 2>/dev/null
+    timeout 60 systemctl start wrenway-https.socket wrenway-http.socket || { say "the core's ports didn't open"; return 1; }
+    timeout 60 systemctl restart wrenway-hal.service || { say "the HAL didn't start"; return 1; }
+    timeout 60 systemctl restart wrenway-core.service || { say "the core didn't start"; return 1; }
+    answers || return 1
     timeout 60 systemctl try-restart wrenway-mdns.service || { say "router.local's responder didn't start"; return 1; }
 }
 
