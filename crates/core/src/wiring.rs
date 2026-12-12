@@ -165,6 +165,9 @@ pub struct Wiring {
     /// id (#199): their management isn't on the Infrastructure network's VLAN. One heard on a VLAN,
     /// or offline, isn't.
     pub untagged: BTreeSet<InfrastructureId>,
+    /// The switches and access points heard on a box port beside others that nothing places (#221):
+    /// no link reaches them, so where each hangs isn't known. Each with the box port, in its order.
+    pub unplaced: Vec<(InfrastructureId, u32)>,
 }
 
 /// A VLAN the box drops what comes in tagged with on one of its ports, since the port doesn't carry
@@ -435,6 +438,11 @@ pub fn wire(facts: Facts) -> Wiring {
                 wiring.trunks.push(port);
             }
             let tree = Tree::grow(&facts, &members, &heard_here);
+            for (id, _) in &members {
+                if !tree.reached.iter().any(|(r, _)| r == id) {
+                    wiring.unplaced.push((id.clone(), port));
+                }
+            }
             let root = tree.root.clone();
             // What both ends can do, as the box's NIC tells, or else as the switch's uplink does.
             let uplink =
@@ -1554,6 +1562,39 @@ mod tests {
         assert_eq!(chain.source, LinkSource::ForwardingTable);
         assert_eq!(wiring.attachments[&DeviceId("1".into())].point, at(&desk(), Some(3)));
         assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(5)));
+    }
+
+    /// Two switches that tell their uplink and nothing they learned of their own, as an OpenWrt read
+    /// over ubus does, with what the bursts located in its place (#221): the hall switch has the desk
+    /// switch and the tablet behind its port 2 and the laptop behind its port 1, the desk switch the
+    /// tablet behind its port 1. Its uplink is port 4.
+    fn located_chain(hall_learned: &[(&str, u32)], desk_learned: &[(&str, u32)]) -> Wiring {
+        let told = |learned: &[(&str, u32)]| ItemReading { uplink: Some(4), ..reading(4, learned, &[]) };
+        behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[(hall(), HALL_SWITCH), (desk(), DESK_SWITCH)],
+            &[(hall(), told(hall_learned)), (desk(), told(desk_learned))],
+        )
+    }
+
+    #[test]
+    fn a_chain_of_switches_with_no_forwarding_table_is_linked_by_what_the_bursts_located() {
+        let wiring = located_chain(&[(DESK_SWITCH, 2), (TABLET, 2), (LAPTOP, 1)], &[(TABLET, 1)]);
+
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(4))]);
+        assert_eq!(link(&wiring, "1:2").ends, [at(&hall(), Some(2)), at(&desk(), Some(4))]);
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].point, at(&desk(), Some(1)));
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(1)));
+        assert_eq!(wiring.unplaced, [], "everything placed");
+    }
+
+    #[test]
+    fn a_switch_nothing_located_beside_another_on_a_box_port_is_unplaced() {
+        let wiring = located_chain(&[], &[]);
+
+        assert_eq!(wiring.unplaced, [(desk(), 3)], "the hall switch, found first, hangs on the box's port");
+        assert!(!wiring.links.iter().any(|l| l.ends[1].item == desk()), "no link reaches the desk switch");
     }
 
     #[test]

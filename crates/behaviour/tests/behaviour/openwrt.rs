@@ -26,8 +26,8 @@ use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks};
 use crate::group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability};
 
 /// The box's address in the Infrastructure network's subnet, and its VLAN.
-const INFRASTRUCTURE: &str = "192.168.61.1";
-const INFRASTRUCTURE_VLAN: u16 = 99;
+pub(crate) const INFRASTRUCTURE: &str = "192.168.61.1";
+pub(crate) const INFRASTRUCTURE_VLAN: u16 = 99;
 const HOME_VLAN: u16 = 10;
 const VISITORS_VLAN: u16 = 20;
 /// A tablet in Home, plugged into the switch.
@@ -35,13 +35,20 @@ const TABLET: &str = "02:00:00:00:00:01";
 /// An access point's management, in the Infrastructure network, behind a trunk of the switch.
 const ACCESS_POINT: &str = "02:00:00:00:00:51";
 /// The root password the adoption gives it, as the core would pick one.
-const PASSWORD: &str = "k7mq2xv9pt4hn3wa";
+pub(crate) const PASSWORD: &str = "k7mq2xv9pt4hn3wa";
 /// Its ubus, reached out of band on the host's loopback.
-const AT: Ipv4Addr = Ipv4Addr::LOCALHOST;
+pub(crate) const AT: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
 /// The box with the ISP on port 1, Home and Visitors on their VLANs, the Infrastructure network,
 /// port 2 a trunk; the switch's bridge served from the Infrastructure subnet, and Home reaching it.
 async fn the_box() -> (Testbed, Core) {
+    a_box(&[TABLET], &[], &[OPENWRT_HARDWARE, ACCESS_POINT]).await
+}
+
+/// The box with the ISP on port 1, Home and Visitors on their VLANs, the Infrastructure network,
+/// port 2 a trunk: `home` and `visitors` served from their groups' subnets, `infrastructure` from the
+/// Infrastructure subnet, and Home reaching it.
+pub(crate) async fn a_box(home: &[&str], visitors: &[&str], infrastructure: &[&str]) -> (Testbed, Core) {
     let bed = Testbed::start().await;
     bed.plug_isp(1).await;
     let core = bed.core();
@@ -54,28 +61,27 @@ async fn the_box() -> (Testbed, Core) {
         vlan: Some(INFRASTRUCTURE_VLAN),
     });
     core.apply_networks(Networks { trunks: vec![2], ..networks }).await.expect("the networks area converges");
-    let mut rules = reachability(&[TABLET], &[]);
+    let infrastructure: Vec<String> = infrastructure.iter().map(|d| d.to_string()).collect();
+    let mut rules = reachability(home, visitors);
     rules.groups[0].reaches.push("infrastructure".into());
     rules.groups.push(AccessGroup {
         id: "infrastructure".into(),
-        devices: vec![OPENWRT_HARDWARE.into(), ACCESS_POINT.into()],
+        devices: infrastructure.clone(),
         reaches: vec![],
         internet: true,
         management: false,
         captive: false,
     });
     core.apply_reachability(rules).await.unwrap();
-    let mut served = dhcp(&[TABLET], &[]);
-    served
-        .groups
-        .push(DhcpGroup { id: "infrastructure".into(), devices: vec![OPENWRT_HARDWARE.into(), ACCESS_POINT.into()] });
+    let mut served = dhcp(home, visitors);
+    served.groups.push(DhcpGroup { id: "infrastructure".into(), devices: infrastructure });
     core.apply_dhcp(served).await.unwrap();
     (bed, core)
 }
 
 /// The core's OpenWrt driver for `switch`, which puts its changes back unless they are saved within
 /// `rollback`.
-fn driver(switch: &OpenWrtSwitch, rollback: Duration) -> OpenWrt {
+pub(crate) fn driver(switch: &OpenWrtSwitch, rollback: Duration) -> OpenWrt {
     // Over HTTPS alone, as the switch build serves it (`luci-ssl`): its plain HTTP isn't reached, so
     // a driver that fell back to it would fail.
     let closed = std::net::TcpListener::bind((AT, 0)).unwrap().local_addr().unwrap().port();
@@ -94,7 +100,7 @@ fn roles() -> BTreeMap<u32, PortRole> {
 
 /// Every step of the adoption up to its management, in the core's order, each one passing, its ports
 /// by `roles`.
-async fn adopt_up_to_management(session: &mut dyn Session, roles: &BTreeMap<u32, PortRole>) {
+pub(crate) async fn adopt_up_to_management(session: &mut dyn Session, roles: &BTreeMap<u32, PortRole>) {
     let vlans = [HOME_VLAN, VISITORS_VLAN, INFRASTRUCTURE_VLAN];
     let named: Vec<(u16, String)> =
         vlans.iter().map(|v| (*v, wrenway_core::adoption::vlan_name(*v, INFRASTRUCTURE_VLAN))).collect();
@@ -107,7 +113,7 @@ async fn adopt_up_to_management(session: &mut dyn Session, roles: &BTreeMap<u32,
 }
 
 /// Its address on the Infrastructure VLAN once it has one, waiting up to `within`.
-async fn infrastructure_address(switch: &OpenWrtSwitch, within: Duration) -> Option<String> {
+pub(crate) async fn infrastructure_address(switch: &OpenWrtSwitch, within: Duration) -> Option<String> {
     let deadline = Instant::now() + within;
     loop {
         if let Some(address) = switch.address_on(&format!("{OPENWRT_BRIDGE}.{INFRASTRUCTURE_VLAN}")).await {

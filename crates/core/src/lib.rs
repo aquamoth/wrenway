@@ -67,6 +67,7 @@ pub mod kept_password;
 pub mod lan_pick;
 pub mod likely_os;
 pub mod lldp;
+pub mod locating;
 pub mod moves;
 pub mod observations;
 pub mod plan;

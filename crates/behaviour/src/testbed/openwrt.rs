@@ -64,7 +64,10 @@ fn board(hardware_address: &str) -> String {
 /// An OpenWrt switch plugged into one of the box's ports. Dropped, its container is removed.
 pub struct OpenWrtSwitch {
     container: String,
-    /// The box's port its cable leads to.
+    /// What its cables for clients are named after: `ow2` for one on the box's port 2, `ow2x2` for
+    /// one behind that one's `lan2`.
+    tag: String,
+    /// The box's port its cable leads to, through the switches it is behind.
     pub port: u32,
     /// The hardware address of its bridge, and so of its management.
     pub hardware_address: String,
@@ -128,7 +131,43 @@ impl Testbed {
     /// and its ports counted up from it: another switch beside the first, at the same first-boot
     /// address.
     pub async fn plug_openwrt_at(&self, port: u32, hardware_address: &str) -> OpenWrtSwitch {
-        let container = format!("{}-openwrt{port}", self.container);
+        let tag = format!("ow{port}");
+        self.boot_openwrt(
+            &format!("{}-openwrt{port}", self.container),
+            &tag,
+            port,
+            hardware_address,
+            &format!("cable{port}"),
+        )
+        .await
+    }
+
+    /// Plugs an OpenWrt switch at its first-boot settings into `upstream`'s port `lan` (1 to 3), its
+    /// `lan4` the cable's far end, its bridge at `hardware_address` and its ports counted up from it
+    /// (#221): a chain of switches behind the box's port.
+    pub async fn plug_openwrt_behind(
+        &self,
+        upstream: &OpenWrtSwitch,
+        lan: u32,
+        hardware_address: &str,
+    ) -> OpenWrtSwitch {
+        let tag = format!("{}x{lan}", upstream.tag);
+        let container = format!("{}-openwrt-{tag}", self.container);
+        self.boot_openwrt(&container, &tag, upstream.port, hardware_address, &cable(&upstream.tag, lan)).await
+    }
+
+    /// Boots an OpenWrt switch in `container`, the cable `uplink` (in the box's container, its
+    /// namespace of unplugged cables, or the box's own cable to its port) as its `lan4`, and its
+    /// `lan1` to `lan3` cables named after `tag` waiting unplugged in the box's container.
+    async fn boot_openwrt(
+        &self,
+        container: &str,
+        tag: &str,
+        port: u32,
+        hardware_address: &str,
+        uplink: &str,
+    ) -> OpenWrtSwitch {
+        let container = container.to_string();
         let run = std::process::id();
         let label = format!("{RUN_LABEL}={run}");
         let board = format!("BOARD={}", board(hardware_address));
@@ -146,6 +185,7 @@ impl Testbed {
         podman(&create).unwrap_or_else(|e| panic!("OpenWrt's container: {e}"));
         let mut switch = OpenWrtSwitch {
             container: container.clone(),
+            tag: tag.to_string(),
             port,
             hardware_address: hardware_address.into(),
             http_port: 0,
@@ -161,19 +201,21 @@ impl Testbed {
         let (box_pid, openwrt_pid) = (pid(&self.container), pid(&container));
         // The box's cable into it as lan4, and lan1 to lan3's far ends into the box's container,
         // unplugged; from the host, the one place that sees both.
-        let mut moves = format!("set -e\nip link set cable{port} netns {openwrt_pid}\n");
+        let mut moves = format!("set -e\nip link set {uplink} netns {openwrt_pid}\n");
         for n in 1..OPENWRT_UPLINK {
-            moves.push_str(&format!("ip link add {} type veth peer name lan{n} netns {openwrt_pid}\n", cable(port, n)));
+            moves.push_str(&format!("ip link add {} type veth peer name lan{n} netns {openwrt_pid}\n", cable(tag, n)));
         }
         unshared(&format!("/proc/{box_pid}/root/run/netns/unplugged"), &moves);
         unshared(
             &format!("/proc/{openwrt_pid}/ns/net"),
-            &format!("set -e\nip link set cable{port} name lan{OPENWRT_UPLINK}\n"),
+            &format!("set -e\nip link set {uplink} name lan{OPENWRT_UPLINK}\nip link set lan{OPENWRT_UPLINK} up\n"),
         );
         exec(&container, "touch /tmp/ports").await.unwrap_or_else(|e| panic!("OpenWrt didn't boot: {e}"));
         switch.http_port = published(&container, 80);
         switch.https_port = published(&container, 443);
-        self.run(&until_forwarding(None, &format!("wp{port}"))).await;
+        if uplink.starts_with("cable") {
+            self.run(&until_forwarding(None, &format!("wp{port}"))).await;
+        }
         until_ubus_answers(switch.http_port).await;
         switch
     }
@@ -188,7 +230,7 @@ impl Testbed {
         name: &str,
         hardware_address: &str,
     ) -> Client {
-        let cable = cable(switch.port, lan);
+        let cable = cable(&switch.tag, lan);
         self.run(&format!(
             "set -e\n\
              ip netns add {name}\n\
@@ -215,7 +257,7 @@ impl Testbed {
         hardware_address: &str,
         vlan: u16,
     ) -> Client {
-        let cable = cable(switch.port, lan);
+        let cable = cable(&switch.tag, lan);
         self.run(&format!(
             "set -e\n\
              ip netns add {name}\n\
@@ -233,9 +275,9 @@ impl Testbed {
     }
 }
 
-/// The cable from port `lan` of the OpenWrt switch on the box's port `port`.
-fn cable(port: u32, lan: u32) -> String {
-    format!("ow{port}c{lan}")
+/// The cable from port `lan` of the OpenWrt switch tagged `tag`.
+fn cable(tag: &str, lan: u32) -> String {
+    format!("{tag}c{lan}")
 }
 
 /// Runs `script` in the network namespace at `namespace`, from the host, in podman's user

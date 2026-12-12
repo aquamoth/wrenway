@@ -203,3 +203,109 @@ async fn an_adopted_switch_reset_to_its_first_boot_is_offered_again() {
     let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
     assert_eq!(item["status"]["adoptable"], true);
 }
+
+/// The second switch of a chain, behind the first's lan2.
+const SECOND: &str = "02:00:00:00:00:43";
+const LAPTOP: &str = "02:00:00:00:00:01";
+const DESKTOP: &str = "02:00:00:00:00:02";
+
+/// Two OpenWrt switches at their first boot chained on the box's port 2 (#221), as the lab cables
+/// them: the first's lan4 in the box, the second's lan4 in the first's lan2, a laptop in the first's
+/// lan1 and a desktop in the second's lan1, each with a lease. Everything is heard on the box's port
+/// 2 alone. Gives the core, both switches and their ids.
+async fn a_chain() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, wrenway_fakes::openwrt::OpenWrt, String, String) {
+    let mut core = TestCore::signed_in().await;
+    let first = core.openwrt("127.0.5.42", OPENWRT, 2).await;
+    let second = core.openwrt("127.0.5.43", SECOND, 2).await;
+    second.plug_into(&first, 2);
+    // Its lease, once adopted, is behind the first's lan2 too.
+    core.behind_openwrt("127.0.5.43", &first, 2);
+    core.behind_openwrt("192.0.2.11", &first, 1);
+    core.behind_openwrt("192.0.2.12", &second, 1);
+    core.report_lease_at(LAPTOP, "laptop", "192.0.2.11").await;
+    core.report_lease_at(DESKTOP, "desktop", "192.0.2.12").await;
+    core.mock.report(heard(&[(OPENWRT, 2), (SECOND, 2), (LAPTOP, 2), (DESKTOP, 2)]));
+    for (mac, at) in [(OPENWRT, None), (SECOND, None), (LAPTOP, Some("192.0.2.11")), (DESKTOP, Some("192.0.2.12"))] {
+        core.mock.report(Observation::presence(Presence::online(mac, at.map(String::from))));
+    }
+    let list = until(&core, "/api/v1/infrastructure", |l| {
+        let items = l["items"].as_array().unwrap();
+        [OPENWRT, SECOND].iter().all(|mac| items.iter().any(|i| i["status"]["hardware_address"] == *mac))
+    })
+    .await;
+    let id = |mac: &str| {
+        let items = list["items"].as_array().unwrap();
+        items.iter().find(|i| i["status"]["hardware_address"] == mac).unwrap()["id"].as_str().unwrap().to_string()
+    };
+    let (first_id, second_id) = (id(OPENWRT), id(SECOND));
+    (core, first, second, first_id, second_id)
+}
+
+/// Whether the map is as cabled: the first switch on the box's port 2 by its lan4, the second
+/// behind its lan2 by its lan4, the laptop on the first's lan1, the desktop on the second's lan1.
+fn as_cabled(links: &Value, devices: &Value, first: &str, second: &str) -> bool {
+    let end = |item: &str, port: u32| json!({ "item": item, "port": port });
+    let linked = |near: Value, far: Value| {
+        links["items"].as_array().unwrap().iter().any(|l| l["status"]["ends"] == json!([near, far]))
+    };
+    let on =
+        |mac: &str, item: &str, port: u32| {
+            devices["items"].as_array().unwrap().iter().any(|d| {
+                d["status"]["hardware_addresses"][0] == mac && d["status"]["attachment_point"] == end(item, port)
+            })
+        };
+    linked(end("appliance", 2), end(first, 4))
+        && linked(end(first, 2), end(second, 4))
+        && on(LAPTOP, first, 1)
+        && on(DESKTOP, second, 1)
+}
+
+/// The links and the devices, once the map is as cabled, within 20 seconds.
+async fn until_as_cabled(core: &TestCore, first: &str, second: &str) {
+    for _ in 0..400 {
+        let ((_, links), (_, devices)) = (core.get("/api/v1/links").await, core.get("/api/v1/devices").await);
+        if as_cabled(&links, &devices, first, second) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the map isn't as cabled: {}\n{}", core.get("/api/v1/links").await.1, core.get("/api/v1/devices").await.1);
+}
+
+#[tokio::test]
+async fn a_chain_of_fresh_openwrt_switches_is_mapped_as_cabled_before_anything_is_adopted() {
+    let (core, _first, _second, first, second) = a_chain().await;
+    until_as_cabled(&core, &first, &second).await;
+}
+
+#[tokio::test]
+async fn in_a_chain_the_switch_farther_out_is_refused_until_the_nearer_one_is_adopted() {
+    let (core, first_switch, second_switch, first, second) = a_chain().await;
+    until_as_cabled(&core, &first, &second).await;
+    let first_path = format!("/api/v1/infrastructure/{first}");
+    let second_path = format!("/api/v1/infrastructure/{second}");
+    let item = until(&core, &first_path, |i| i["status"]["adoption"]["state"] == "offered").await;
+    let name = item["spec"]["name"].as_str().unwrap().to_string();
+    let (_, waiting) = core.get(&second_path).await;
+    assert_eq!(waiting["status"]["adoption"]["state"], "after_another", "{waiting}");
+    assert_eq!(waiting["status"]["adoption"]["why"], format!("Adopt {name} first."));
+    assert_eq!(waiting["status"]["adoptable"], false);
+    let (status, refused) = core.post(&format!("{second_path}/adopt"), json!({})).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("out_of_order")), "{refused}");
+    assert_eq!(refused["message"], format!("Adopt {name} first."), "{refused}");
+    assert_eq!(second_switch.password(), None, "nothing reached it");
+
+    // The nearer first: the second is offered once it passed its check, and the map stays as cabled.
+    assert_eq!(adopt(&core, &first).await["status"]["state"], "done");
+    until(&core, &first_path, |i| i["status"]["check"] == "passed").await;
+    let ports: Vec<_> =
+        first_switch.running("network", "lan_vlan", "ports").map(|p| p.to_string()).into_iter().collect();
+    assert!(ports.iter().any(|p| p.contains("lan2:u*")), "its lan2 carries the LAN untagged to the second: {ports:?}");
+    let item = until(&core, &second_path, |i| i["status"]["adoption"]["state"] == "offered").await;
+    assert_eq!(item["status"]["adoptable"], true);
+    until_as_cabled(&core, &first, &second).await;
+
+    assert_eq!(adopt(&core, &second).await["status"]["state"], "done");
+    until(&core, &second_path, |i| i["status"]["check"] == "passed").await;
+    until_as_cabled(&core, &first, &second).await;
+}

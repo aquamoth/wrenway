@@ -682,6 +682,7 @@ mod tests {
             cut_off: crate::wiring::CutOff::default(),
             dropped: Vec::new(),
             untagged: BTreeSet::new(),
+            unplaced: Vec::new(),
         }
     }
 
