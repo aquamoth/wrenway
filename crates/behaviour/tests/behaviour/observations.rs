@@ -44,6 +44,7 @@ async fn internet_within(core: &Core, port: u32, since: usize, seconds: u64) -> 
 #[tokio::test]
 async fn the_wan_reports_internet_once_the_check_passes_and_none_while_https_is_down_beyond_its_modem() {
     let bed = Testbed::start().await;
+    bed.internet_check_every(2, 1).await;
     bed.plug_isp(1).await;
     let core = bed.core();
     core.connect().await.unwrap();
@@ -53,7 +54,7 @@ async fn the_wan_reports_internet_once_the_check_passes_and_none_while_https_is_
     let up = heard_on(&core, 1, 0, 15, |l| l.internet).await;
     let stopped = core.heard_so_far();
     bed.stop_https().await;
-    let down = heard_on(&core, 1, stopped, 45, |l| !l.internet).await;
+    let down = heard_on(&core, 1, stopped, 15, |l| !l.internet).await;
 
     assert!(up.reached_internet.is_some(), "{up:?}");
     assert_eq!(down.reached_internet, up.reached_internet, "it first reached the internet then, and still did");
@@ -63,6 +64,7 @@ async fn the_wan_reports_internet_once_the_check_passes_and_none_while_https_is_
 #[tokio::test]
 async fn a_certificate_the_trust_store_doesnt_know_is_no_internet() {
     let bed = Testbed::start().await;
+    bed.internet_check_every(2, 1).await;
     bed.plug_isp(1).await;
     // A captive upstream: the check host resolves, and HTTPS opens with a certificate of its own.
     bed.serve_https(Https::Unknown).await;
@@ -73,7 +75,7 @@ async fn a_certificate_the_trust_store_doesnt_know_is_no_internet() {
     heard_on(&core, 1, 0, 10, |_| true).await;
 
     // Long enough for the first check and the next.
-    let while_captive = internet_within(&core, 1, 0, 8).await;
+    let while_captive = internet_within(&core, 1, 0, 3).await;
     let trusted = core.heard_so_far();
     bed.serve_https(Https::Trusted).await;
     let once_trusted = internet_within(&core, 1, trusted, 15).await;
@@ -85,6 +87,7 @@ async fn a_certificate_the_trust_store_doesnt_know_is_no_internet() {
 #[tokio::test]
 async fn each_port_is_checked_over_its_own_lease_never_through_the_default_route() {
     let bed = Testbed::start().await;
+    bed.internet_check_every(2, 1).await;
     bed.plug_isp(1).await;
     bed.plug_dead_modem(3).await;
     let core = bed.core();
@@ -100,7 +103,7 @@ async fn each_port_is_checked_over_its_own_lease_never_through_the_default_route
     // goes over the dead modem's lease, again and again.
     let moved = core.heard_so_far();
     core.apply_networks(networks(Some(1))).await.unwrap();
-    let modem_while_wan_elsewhere = internet_within(&core, 3, moved, 12).await;
+    let modem_while_wan_elsewhere = internet_within(&core, 3, moved, 4).await;
 
     assert!(isp.reached_internet.is_some());
     assert!(!modem_while_wan_elsewhere, "port 3 reached the internet, but not through its own lease");

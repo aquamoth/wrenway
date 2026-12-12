@@ -88,6 +88,12 @@ pub struct Desired {
     /// Whether the LAN bridge reaches sshd too: the debug profile's, which tells the HAL so on its
     /// command line (`--ssh`). Not the core's to say.
     pub ssh: bool,
+    /// Neighbour reachable time on the LAN side in milliseconds; `None` uses
+    /// [`crate::presence::REACHABLE_FOR_MS`]. Only overridden by the behaviour suite.
+    pub reachable_for_ms: Option<u32>,
+    /// Optional DHCP T1 renewal and T2 rebinding times in seconds; `None` leaves them to dnsmasq.
+    /// Only overridden by the behaviour suite.
+    pub dhcp_t1_t2: Option<(u32, u32)>,
 }
 
 /// The OS configuration that carries the desired state out.
@@ -340,6 +346,10 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     };
     let interfaces: Vec<&str> = ports.iter().filter_map(|p| p.interface.as_deref()).collect();
 
+    let mut leases = dnsmasq::Leases::of(&desired.dhcp)?;
+    leases.t1_t2 = desired.dhcp_t1_t2;
+    let reachable_for_ms = desired.reachable_for_ms.unwrap_or(crate::presence::REACHABLE_FOR_MS);
+
     Ok(Os {
         networkd,
         bridge: Bridge {
@@ -353,9 +363,9 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         rules,
         firewall,
         shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
-        dnsmasq: dnsmasq::config(&lan, &groups, &vlans, newcomers, dnsmasq::Leases::of(&desired.dhcp)?),
+        dnsmasq: dnsmasq::config(&lan, &groups, &vlans, newcomers, leases),
         dnsmasq_hosts: dnsmasq::hosts(&desired.dhcp, &served_groups)?,
-        sysctls: sysctls(ports, &lan_side),
+        sysctls: sysctls(ports, &lan_side, reachable_for_ms),
     })
 }
 
@@ -369,7 +379,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
 /// reaches one of its group's on the untagged LAN through the box, in the subnet they share; and it
 /// takes a device's gratuitous ARP in its subnet into the neighbour table (`arp_accept`), so a device
 /// that announces its address as it comes up is routed there before its first packet ([`crate::host_routes`]).
-fn sysctls(ports: &[Port], lan: &nftables::LanSide) -> Vec<Sysctl> {
+fn sysctls(ports: &[Port], lan: &nftables::LanSide, reachable_for_ms: u32) -> Vec<Sysctl> {
     let mut sysctls = vec![
         Sysctl::set("net/ipv4/ip_forward", "1"),
         Sysctl::set("net/ipv4/conf/all/rp_filter", "0"),
@@ -392,7 +402,7 @@ fn sysctls(ports: &[Port], lan: &nftables::LanSide) -> Vec<Sysctl> {
         Sysctl { if_missing: IfMissing::Warn, ..Sysctl::set("net/ipv4/neigh/default/gc_thresh1", "512") },
     ]);
     // Presence: a device that left is probed again soon enough to be offline within a minute.
-    let reachable_for = crate::presence::REACHABLE_FOR_MS.to_string();
+    let reachable_for = reachable_for_ms.to_string();
     sysctls.extend(lan_side.iter().map(|i| skip(format!("net/ipv4/neigh/{i}/base_reachable_time_ms"), &reachable_for)));
     sysctls
 }
@@ -428,6 +438,8 @@ pub(crate) mod tests {
             internet_off: BTreeSet::new(),
             rate_limits: None,
             ssh: false,
+            reachable_for_ms: None,
+            dhcp_t1_t2: None,
         }
     }
 

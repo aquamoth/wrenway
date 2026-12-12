@@ -179,7 +179,7 @@ impl Testbed {
             "--env", &board,
             &prepared().openwrt,
             "sh", "-c",
-            "while [ ! -e /tmp/ports ]; do sleep 1; done; printf %s \"$BOARD\" > /etc/board.json; \
+            "while [ ! -e /tmp/ports ]; do sleep 0.1; done; printf %s \"$BOARD\" > /etc/board.json; \
              /bin/config_generate > /dev/null; exec /sbin/init",
         ];
         podman(&create).unwrap_or_else(|e| panic!("OpenWrt's container: {e}"));
@@ -217,6 +217,13 @@ impl Testbed {
             self.run(&until_forwarding(None, &format!("wp{port}"))).await;
         }
         until_ubus_answers(switch.http_port).await;
+        // Wait for netifd to finish bringing up the factory LAN address on switch.1 too: uhttpd
+        // can answer on the out-of-band port slightly before switch.1 holds 192.168.1.1.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while switch.address_on(&format!("{OPENWRT_BRIDGE}.1")).await.is_none() {
+            assert!(Instant::now() < deadline, "OpenWrt's switch.1 got no factory address within 30 s");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         switch
     }
 
@@ -310,7 +317,7 @@ async fn until_ubus_answers(port: u16) {
             return;
         }
         assert!(Instant::now() < deadline, "OpenWrt's ubus didn't answer within 60 s");
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
 

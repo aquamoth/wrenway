@@ -35,9 +35,10 @@ use crate::{
 /// How long the HAL waits before it opens the neighbour table again, when it couldn't.
 const AGAIN_AFTER: Duration = Duration::from_secs(1);
 
-/// Follows the neighbour table into `observations` and the host routes, for as long as the HAL runs.
-pub async fn follow(observations: &Observations) {
-    let mut neighbours = Neighbours::default();
+/// Follows the neighbour table into `observations` and the host routes, for as long as the HAL runs,
+/// waiting `grace` after a device's last entry fails before reporting it offline.
+pub async fn follow(observations: &Observations, grace: Duration) {
+    let mut neighbours = Neighbours::with_grace(grace);
     let mut routes = HostRoutes::default();
     loop {
         if let Err(e) = follow_once(&mut neighbours, &mut routes, observations).await {

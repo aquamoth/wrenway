@@ -118,6 +118,9 @@ pub struct DebianHal {
     live: bool,
     /// The HAL's own Unix socket, beside which its relays' sockets go; none when it listens on TCP.
     socket: Option<PathBuf>,
+    /// Test-only timer overrides from the HAL's environment (never set in the shipped image).
+    reachable_for_ms: Option<u32>,
+    dhcp_t1_t2: Option<(u32, u32)>,
     /// The probe namespace and the relays, from the first probe on.
     #[cfg(target_os = "linux")]
     factory: Arc<factory::Factory>,
@@ -146,6 +149,8 @@ impl DebianHal {
             internet_off_handed: Notify::new(),
             live: false,
             socket: None,
+            reachable_for_ms: None,
+            dhcp_t1_t2: None,
             #[cfg(target_os = "linux")]
             factory: Arc::default(),
         }
@@ -170,6 +175,18 @@ impl DebianHal {
     /// The same HAL, saying in its handshake whether the box runs live ([`crate::live::of`]).
     pub fn running_live(self, live: bool) -> Self {
         DebianHal { live, ..self }
+    }
+
+    /// The same HAL, with the LAN neighbour reachable time set to `ms` milliseconds instead of
+    /// [`crate::presence::REACHABLE_FOR_MS`]. Used by the behaviour suite only.
+    pub fn with_reachable_for_ms(self, ms: u32) -> Self {
+        DebianHal { reachable_for_ms: Some(ms), ..self }
+    }
+
+    /// The same HAL, with DHCP options 58 (T1) and 59 (T2) set to `t1_t2` seconds when `Some`.
+    /// Used by the behaviour suite only.
+    pub fn with_dhcp_t1_t2(self, t1_t2: Option<(u32, u32)>) -> Self {
+        DebianHal { dhcp_t1_t2: t1_t2, ..self }
     }
 
     /// Each port with the interface that is it now, found again each time: a NIC unplugged and

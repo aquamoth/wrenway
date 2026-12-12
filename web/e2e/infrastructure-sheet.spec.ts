@@ -57,8 +57,9 @@ async function hallSwitch(testbed: Testbed) {
   return (body as { items: { id: string; spec: { name: string; black_hole: boolean; trusted: boolean } }[] }).items[0]
 }
 
-/** Where `control` sits on the page, once nothing slides any more. */
+/** Where `control` sits on the page, once it is in view and nothing slides any more. */
 const place = async (control: Locator) => {
+  await expect(control).toBeInViewport()
   await control.page().waitForFunction(() => document.getAnimations().length === 0)
   const box = await control.boundingBox()
   return box && { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width) }

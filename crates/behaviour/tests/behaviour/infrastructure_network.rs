@@ -54,7 +54,14 @@ fn with_infrastructure(activated: bool) -> Networks {
 /// which Home reaches and which reaches nobody, served from its subnet by hardware address, and the
 /// core observing it once the WAN has its lease.
 async fn the_box(activated: bool) -> (Testbed, Core) {
+    the_box_with_presence(activated, None).await
+}
+
+async fn the_box_with_presence(activated: bool, presence: Option<(u32, u64)>) -> (Testbed, Core) {
     let bed = Testbed::start().await;
+    if let Some((reachable_ms, grace_seconds)) = presence {
+        bed.presence_timing(reachable_ms, grace_seconds).await;
+    }
     bed.plug_isp(1).await;
     let core = bed.core();
     core.connect().await.unwrap();
@@ -213,7 +220,7 @@ async fn a_switch_whose_management_is_on_the_infrastructure_vlan_is_online_on_it
 /// which leaves the entry unprobed unless the HAL makes it managed again.
 #[tokio::test]
 async fn a_switch_whose_management_moves_from_the_lan_untagged_onto_the_infrastructure_vlan_is_online_on_it() {
-    let (bed, core) = the_box(true).await;
+    let (bed, core) = the_box_with_presence(true, Some((2_000, 3))).await;
     let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
     let management = bed.plug_dhcp_client_into(&switch, "management", SWITCH).await;
     let untagged = address_of(&bed, &management).await;
@@ -226,7 +233,7 @@ async fn a_switch_whose_management_moves_from_the_lan_untagged_onto_the_infrastr
     // It stays a while as it is, so the box's entry for it on the bridge settles: dnsmasq's ack, unicast
     // right after it put the switch in the ARP cache, had the kernel confirm it (`DELAY`, `PROBE`,
     // `REACHABLE`), and it is idle by the time the switch no longer answers there, as on a real box.
-    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
 
     let since = core.heard_so_far();
     bed.move_to_vlan(&switch, &management, INFRASTRUCTURE_VLAN).await;
@@ -235,9 +242,9 @@ async fn a_switch_whose_management_moves_from_the_lan_untagged_onto_the_infrastr
     let answered = bed.answered(&[(&management, Probe::Dns(INFRASTRUCTURE.into()))]).await;
     assert_eq!(answered, [true], "reached on the VLAN");
 
-    // Once the bridge's entry, probed again, fails: within a minute.
+    // Once the bridge's entry, probed again, fails.
     let on_99 = core
-        .heard(since, std::time::Duration::from_secs(60), |o| online_on(o, SWITCH, &tagged, Some(INFRASTRUCTURE_VLAN)))
+        .heard(since, std::time::Duration::from_secs(25), |o| online_on(o, SWITCH, &tagged, Some(INFRASTRUCTURE_VLAN)))
         .await;
     assert!(on_99.is_ok(), "the switch, at {tagged} on VLAN {INFRASTRUCTURE_VLAN} alone: {on_99:?}");
 }

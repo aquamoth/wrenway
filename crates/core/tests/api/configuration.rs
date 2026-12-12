@@ -54,7 +54,10 @@ fn under_way(dir: &Path) -> bool {
 /// The names of the files in the tar inside the configuration file `file`, opened with age alone, as
 /// `age -d FILE | tar t` lists them.
 fn names_in(file: &[u8]) -> Vec<String> {
-    let identity = age::scrypt::Identity::new(age::secrecy::SecretString::from(PASSWORD.to_owned()));
+    let mut identity = age::scrypt::Identity::new(age::secrecy::SecretString::from(PASSWORD.to_owned()));
+    // Under load, age's automatic calibration can pick a lower max work factor than the fixed one
+    // the core encrypts with (18), rejecting its own file with ExcessiveWork.
+    identity.set_max_work_factor(18);
     let tar = age::decrypt(&identity, file).unwrap();
     let mut archive = tar::Archive::new(tar.as_slice());
     archive.entries().unwrap().map(|entry| entry.unwrap().path().unwrap().to_string_lossy().into_owned()).collect()

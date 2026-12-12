@@ -596,8 +596,9 @@ test('a switch moved to the Black hole stays on the map with its group under its
   await expect(holed).toHaveCount(0)
 })
 
-/** Where `control` sits on the page, once nothing slides any more. */
+/** Where `control` sits on the page, once it is in view and nothing slides any more. */
 const place = async (control: ReturnType<Page['locator']>) => {
+  await expect(control).toBeInViewport()
   await control.page().waitForFunction(() => document.getAnimations().length === 0)
   const box = await control.boundingBox()
   return box && { x: Math.round(box.x), y: Math.round(box.y) }

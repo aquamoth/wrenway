@@ -108,8 +108,7 @@ impl Testbed {
         self.run(&format!(
             "set -e\n\
              mkdir -p {INTERNET_FILES}\n\
-             cat > /usr/local/share/ca-certificates/wrenway-behaviour-test-ca.crt <<'END'\n{}END\n\
-             update-ca-certificates > /dev/null\n\
+             cat >> /etc/ssl/certs/ca-certificates.crt <<'END'\n{}END\n\
              cat > {INTERNET_FILES}/trusted.pem <<'END'\n{}END\n\
              cat > {INTERNET_FILES}/unknown.pem <<'END'\n{}END\n\
              ip netns add isp\n\

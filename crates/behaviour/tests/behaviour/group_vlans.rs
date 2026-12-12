@@ -219,9 +219,15 @@ async fn the_black_hole_the_pause_and_the_rate_limits_hold_on_a_groups_vlan() {
     let paused = bed.plug_dhcp_client_on_vlan(&switch, "paused", PAUSED, HOME_VLAN).await;
     let throttled = bed.plug_dhcp_client_on_vlan(&switch, "throttled", THROTTLED, HOME_VLAN).await;
     let free = bed.plug_dhcp_client_on_vlan(&switch, "free", FREE, HOME_VLAN).await;
-    assert_eq!(bed.ask_for_address(&holed).await, None, "the black-holed one gets no address");
-    for client in [&paused, &throttled, &free] {
-        let address = address_of(&bed, client).await;
+    let (holed_addr, addresses) = tokio::join!(bed.ask_for_address(&holed), async {
+        let mut out = Vec::new();
+        for client in [&paused, &throttled, &free] {
+            out.push(address_of(&bed, client).await);
+        }
+        out
+    });
+    assert_eq!(holed_addr, None, "the black-holed one gets no address");
+    for address in addresses {
         assert!(in_subnet_of(&address, HOME), "{address}: a paused device still gets its address");
     }
 

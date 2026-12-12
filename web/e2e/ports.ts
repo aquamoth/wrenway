@@ -16,19 +16,35 @@ export interface Held {
   release: () => Promise<void>
 }
 
+function portRange(): [number, number] {
+  // Partition the range across Playwright workers so two workers in the same run never pick a port
+  // another worker just released for its child process. Outside Playwright, use the whole range.
+  const index = Number(process.env.TEST_PARALLEL_INDEX)
+  if (!Number.isInteger(index) || index < 0) return [LOWEST, HIGHEST]
+  const slices = 16
+  const size = Math.floor((HIGHEST - LOWEST + 1) / slices)
+  const start = LOWEST + (index % slices) * size
+  return [start, start + size - 1]
+}
+
 function randomPort(): number {
-  return LOWEST + Math.floor(Math.random() * (HIGHEST - LOWEST + 1))
+  const [low, high] = portRange()
+  return low + Math.floor(Math.random() * (high - low + 1))
 }
 
 /** Binds a TCP server on a random port of the range on 127.0.0.1, another until one is free. */
-async function holdTcp(): Promise<net.Server> {
+async function holdTcp(): Promise<{ server: net.Server; sockets: Set<net.Socket> }> {
   for (;;) {
-    const server = net.createServer()
+    const sockets = new Set<net.Socket>()
+    const server = net.createServer((socket) => {
+      sockets.add(socket)
+      socket.once('close', () => sockets.delete(socket))
+    })
     const bound = await new Promise<boolean>((resolve) => {
       server.once('error', () => resolve(false))
       server.listen(randomPort(), '127.0.0.1', () => resolve(true))
     })
-    if (bound) return server
+    if (bound) return { server, sockets }
   }
 }
 
@@ -46,11 +62,20 @@ async function holdUdp(): Promise<dgram.Socket> {
 
 /** `count` TCP ports that nothing listens on, each another, held until `release`. */
 export async function holdPorts(count: number): Promise<Held> {
-  const servers = await Promise.all(Array.from({ length: count }, holdTcp))
+  const held = await Promise.all(Array.from({ length: count }, holdTcp))
   let released: Promise<void> | undefined
   return {
-    ports: servers.map((s) => (s.address() as net.AddressInfo).port),
-    release: () => (released ??= Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve)))).then(() => undefined)),
+    ports: held.map(({ server }) => (server.address() as net.AddressInfo).port),
+    release: () =>
+      (released ??= Promise.all(
+        held.map(
+          ({ server, sockets }) =>
+            new Promise((resolve) => {
+              server.close(resolve)
+              for (const socket of sockets) socket.destroy()
+            }),
+        ),
+      ).then(() => undefined)),
   }
 }
 
@@ -76,7 +101,7 @@ export async function until(what: string, check: () => Promise<boolean>, ms = 15
   const end = Date.now() + ms
   while (Date.now() < end) {
     if (await check().catch(() => false)) return
-    await new Promise((r) => setTimeout(r, 100))
+    await new Promise((r) => setTimeout(r, 25))
   }
   throw new Error(`timed out after ${ms} ms waiting for ${what}`)
 }

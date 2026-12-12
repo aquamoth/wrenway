@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -96,59 +96,95 @@ impl Testbed {
         let prepared = preflight::prepared();
         // Only so many containers at once: the rest of the tests wait their turn.
         static AT_ONCE: OnceLock<Arc<Semaphore>> = OnceLock::new();
-        let turns = AT_ONCE.get_or_init(|| Arc::new(Semaphore::new(prepared.containers))).clone();
-        // More once a reserve of inotify instances is given back (`preflight::Reserve`).
-        static GROWN: AtomicBool = AtomicBool::new(false);
-        if let Some(reserve) = &prepared.reserve
-            && !reserve.while_there.exists()
-            && !GROWN.swap(true, Ordering::Relaxed)
-        {
-            turns.add_permits(reserve.containers.saturating_sub(prepared.containers));
-        }
+        let turns = AT_ONCE
+            .get_or_init(|| {
+                let semaphore = Arc::new(Semaphore::new(prepared.containers));
+                // Give back the reserved permits as soon as the marker disappears, even while all
+                // test threads are already waiting on the semaphore.
+                if let Some(reserve) = &prepared.reserve {
+                    let extra = reserve.containers.saturating_sub(prepared.containers);
+                    if extra > 0 {
+                        let while_there = reserve.while_there.clone();
+                        let grown = semaphore.clone();
+                        std::thread::spawn(move || {
+                            while while_there.exists() {
+                                std::thread::sleep(Duration::from_millis(250));
+                            }
+                            grown.add_permits(extra);
+                        });
+                    }
+                }
+                semaphore
+            })
+            .clone();
         let turn = turns.acquire_owned().await.expect("the semaphore is never closed");
+        // If another run on this host claimed inotify instances after our preflight counted, wait
+        // briefly for headroom before booting systemd so we don't hit fs.inotify.max_user_instances.
+        wait_for_inotify_headroom().await;
         static STARTED: AtomicU32 = AtomicU32::new(0);
         let run = std::process::id();
-        let container = format!("wrenway-behaviour-{run}-{}", STARTED.fetch_add(1, Ordering::Relaxed));
-        let sockets = socket_dir(&container);
-        std::fs::create_dir_all(&sockets).unwrap_or_else(|e| panic!("{}: {e}", sockets.display()));
-
-        let label = format!("{RUN_LABEL}={run}");
-        let sockets_mount = format!("{}:/run/wrenway", sockets.display());
-        let hal_mount = format!("{}:{}:ro", prepared.hal.display(), debian_hal::HAL_PROGRAM);
-        let mdns_mount = format!("{}:{}:ro", prepared.mdns.display(), debian_hal::MDNS_PROGRAM);
-        #[rustfmt::skip]
-        let run = [
-            "run", "--detach", "--name", &container, "--label", &label, "--hostname", "router",
-            // A network namespace of its own with only `lo`: no outside network, and no clash
-            // with any other test or checkout.
-            "--network", "none",
-            // The HAL's powers, SYS_ADMIN for the testbed's namespaces, and SYS_BOOT, with which the
-            // container's systemd ends it as it ends a box (`Testbed::went_down`). Each is held in the
-            // container's user namespace only, so none of them reaches the host: SYS_BOOT there ends
-            // only the container's own processes.
-            "--cap-add", "NET_ADMIN,NET_RAW,SYS_ADMIN,SYS_BOOT",
-            // Network sysctls are per namespace; podman mounts /proc/sys read-only by default.
-            "--security-opt", "unmask=/proc/sys",
-            "--systemd", "always",
-            "--volume", &sockets_mount,
-            "--volume", &hal_mount,
-            "--volume", &mdns_mount,
-        ];
-        // An empty /var in memory, for a box that runs live.
-        let var: &[&str] = if in_memory { &["--tmpfs", "/var:mode=0755"] } else { &[] };
-        let run = [&run[..], var, &[&prepared.image, debian_hal::INIT]].concat();
-        podman(&run).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
-
         let test = std::thread::current().name().unwrap_or("unnamed").to_string();
-        let bed = Testbed {
-            container,
-            test,
-            record: Record::new(),
-            isp: Mutex::default(),
-            iperf_servers: tokio::sync::Mutex::default(),
-            _turn: turn,
+        let var: &[&str] = if in_memory { &["--tmpfs", "/var:mode=0755"] } else { &[] };
+        let bed = {
+            let mut attempt = 0;
+            loop {
+                attempt += 1;
+                let container = format!("wrenway-behaviour-{run}-{}", STARTED.fetch_add(1, Ordering::Relaxed));
+                let sockets = socket_dir(&container);
+                std::fs::create_dir_all(&sockets).unwrap_or_else(|e| panic!("{}: {e}", sockets.display()));
+
+                let label = format!("{RUN_LABEL}={run}");
+                let sockets_mount = format!("{}:/run/wrenway", sockets.display());
+                let hal_mount = format!("{}:{}:ro", prepared.hal.display(), debian_hal::HAL_PROGRAM);
+                let mdns_mount = format!("{}:{}:ro", prepared.mdns.display(), debian_hal::MDNS_PROGRAM);
+                #[rustfmt::skip]
+                let base_run = [
+                    "run", "--detach", "--name", &container, "--label", &label, "--hostname", "router",
+                    // A network namespace of its own with only `lo`: no outside network, and no clash
+                    // with any other test or checkout.
+                    "--network", "none",
+                    // The HAL's powers, SYS_ADMIN for the testbed's namespaces, and SYS_BOOT, with which the
+                    // container's systemd ends it as it ends a box (`Testbed::went_down`). Each is held in the
+                    // container's user namespace only, so none of them reaches the host: SYS_BOOT there ends
+                    // only the container's own processes.
+                    "--cap-add", "NET_ADMIN,NET_RAW,SYS_ADMIN,SYS_BOOT",
+                    // Network sysctls are per namespace; podman mounts /proc/sys read-only by default.
+                    "--security-opt", "unmask=/proc/sys",
+                    "--systemd", "always",
+                    "--volume", &sockets_mount,
+                    "--volume", &hal_mount,
+                    "--volume", &mdns_mount,
+                ];
+                let args = [&base_run[..], var, &[&prepared.image, debian_hal::INIT]].concat();
+                podman(&args).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
+
+                match debian_hal::wait_booted(&container).await {
+                    Ok(()) => {
+                        break Testbed {
+                            container,
+                            test,
+                            record: Record::new(),
+                            isp: Mutex::default(),
+                            iperf_servers: tokio::sync::Mutex::default(),
+                            _turn: turn,
+                        };
+                    }
+                    Err(_) if attempt < 3 && container_exited_255(&container) => {
+                        // Systemd exits 255 when a concurrent run briefly exhausts the host's
+                        // inotify instances mid-boot; clean up, wait for headroom, and retry.
+                        let _ = podman(&["rm", "--force", "--time", "0", &container]);
+                        let _ = std::fs::remove_dir_all(&sockets);
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        wait_for_inotify_headroom().await;
+                    }
+                    Err(e) => {
+                        let _ = podman(&["rm", "--force", "--time", "0", &container]);
+                        let _ = std::fs::remove_dir_all(&sockets);
+                        panic!("the container didn't boot within 30 s: {e}");
+                    }
+                }
+            }
         };
-        bed.booted().await;
         // The box sends every ICMP error it makes, unthrottled: a probe the box refuses (a UDP
         // "port unreachable") is then always seen as refused, never as silence.
         let mut script = String::from("set -e\necho 0 > /proc/sys/net/ipv4/icmp_ratelimit\nip netns add unplugged\n");
@@ -265,6 +301,26 @@ impl Drop for Testbed {
         let _ = podman(&["rm", "--force", "--time", "0", &self.container]);
         let _ = std::fs::remove_dir_all(socket_dir(&self.container));
     }
+}
+
+/// Waits (bounded) until the host user has enough free inotify instances to start another
+/// container, so a second suite started concurrently doesn't push systemd over the limit.
+async fn wait_for_inotify_headroom() {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while Instant::now() < deadline {
+        let (max, in_use) = preflight::inotify_budget();
+        if max.saturating_sub(in_use) >= preflight::INOTIFY_PER_CONTAINER {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Whether `container` already exited with status 255 (systemd's exit code on early boot failure
+/// such as inotify exhaustion).
+fn container_exited_255(container: &str) -> bool {
+    podman(&["inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", container])
+        .is_ok_and(|s| s.trim() == "exited 255")
 }
 
 /// How the box went down ([`Testbed::went_down`]).

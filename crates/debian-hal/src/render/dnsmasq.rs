@@ -91,11 +91,25 @@ const KNOWN: &str = "known";
 const LAN_SUBNET: &str = "lan-subnet";
 
 /// How long dnsmasq's leases last, in seconds: on the LAN subnet and on a group subnet. `None`
-/// leaves it to dnsmasq (an hour).
+/// leaves it to dnsmasq (an hour). `t1_t2` optionally overrides DHCP options 58 (T1 renewal) and
+/// 59 (T2 rebinding) in seconds for the behaviour suite; the image never sets them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Leases {
     pub lan: Option<u32>,
     pub group: Option<u32>,
+    pub t1_t2: Option<(u32, u32)>,
+}
+
+/// Optional DHCP T1 renewal and T2 rebinding times, in seconds, for the behaviour suite. The image
+/// never sets them.
+pub const T1_VARIABLE: &str = "WRENWAY_HAL_DHCP_T1";
+pub const T2_VARIABLE: &str = "WRENWAY_HAL_DHCP_T2";
+
+/// Parses `t1` and `t2` as positive seconds with `t1 < t2`; `None` when either is unset or invalid.
+pub fn t1_t2(t1: Option<&str>, t2: Option<&str>) -> Option<(u32, u32)> {
+    let t1 = t1?.trim().parse::<u32>().ok()?;
+    let t2 = t2?.trim().parse::<u32>().ok()?;
+    (t1 > 0 && t1 < t2).then_some((t1, t2))
 }
 
 /// The shortest lease dnsmasq hands out, in seconds.
@@ -112,7 +126,7 @@ impl Leases {
                 return Err(format!("a lease of {seconds} s on {subnet} is shorter than {SHORTEST_LEASE} s"));
             }
         }
-        Ok(Leases { lan: dhcp.lan_lease_seconds, group: dhcp.group_lease_seconds })
+        Ok(Leases { lan: dhcp.lan_lease_seconds, group: dhcp.group_lease_seconds, t1_t2: None })
     }
 }
 
@@ -146,6 +160,9 @@ pub fn config(
     }
     // The appliance, at its address in the subnet the device is served from.
     text.push_str("dhcp-option=option:router,0.0.0.0\ndhcp-option=option:dns-server,0.0.0.0\n");
+    if let Some((t1, t2)) = leases.t1_t2 {
+        text.push_str(&format!("dhcp-option=option:T1,{t1}\ndhcp-option=option:T2,{t2}\n"));
+    }
     for (id, group) in groups {
         for range in ranges(group, leases.group) {
             text.push_str(&format!("dhcp-range=tag:{},{range}\n", tag(id)));
@@ -444,8 +461,13 @@ mod tests {
     #[test]
     fn leases_last_as_long_as_the_dhcp_area_says_on_the_lan_subnet_and_on_each_group_subnet() {
         let groups = [("home".to_string(), subnet("192.168.42.1", 24))];
-        let written =
-            config(&subnet("192.168.37.1", 24), &groups, &[], None, Leases { lan: Some(120), group: Some(600) });
+        let written = config(
+            &subnet("192.168.37.1", 24),
+            &groups,
+            &[],
+            None,
+            Leases { lan: Some(120), group: Some(600), ..Leases::default() },
+        );
 
         assert_eq!(
             handing_out(&settings(&written)),
@@ -461,7 +483,10 @@ mod tests {
     fn a_lease_shorter_than_dnsmasq_hands_out_is_refused() {
         let area = |lan, group| Dhcp { lan_lease_seconds: lan, group_lease_seconds: group, ..Dhcp::default() };
 
-        assert_eq!(Leases::of(&area(Some(120), Some(600))), Ok(Leases { lan: Some(120), group: Some(600) }));
+        assert_eq!(
+            Leases::of(&area(Some(120), Some(600))),
+            Ok(Leases { lan: Some(120), group: Some(600), ..Leases::default() })
+        );
         assert_eq!(Leases::of(&area(None, None)), Ok(Leases::default()));
         assert!(Leases::of(&area(Some(60), None)).is_err());
         assert!(Leases::of(&area(None, Some(0))).is_err());
@@ -470,12 +495,24 @@ mod tests {
     #[test]
     fn a_new_lease_time_moves_nobody() {
         let before = lan("192.168.37.1", 24);
-        let leasing = config(&subnet("192.168.37.1", 24), &[], &[], None, Leases { lan: Some(120), group: Some(600) });
+        let leasing = config(
+            &subnet("192.168.37.1", 24),
+            &[],
+            &[],
+            None,
+            Leases { lan: Some(120), group: Some(600), ..Leases::default() },
+        );
 
         assert!(!moves(Some(&before), &leasing));
         assert!(moves(
             Some(&before),
-            &config(&subnet("192.168.38.1", 24), &[], &[], None, Leases { lan: Some(120), group: None })
+            &config(
+                &subnet("192.168.38.1", 24),
+                &[],
+                &[],
+                None,
+                Leases { lan: Some(120), group: None, ..Leases::default() }
+            )
         ));
     }
 
@@ -545,7 +582,13 @@ mod tests {
     fn newcomers_in_untrusted(lan: &str) -> String {
         let untrusted = subnet("192.168.44.1", 24);
         let groups = [("visitors".to_string(), subnet("192.168.43.1", 24)), ("untrusted".to_string(), untrusted)];
-        config(&subnet(lan, 24), &groups, &[], Some(&untrusted), Leases { lan: Some(120), group: Some(240) })
+        config(
+            &subnet(lan, 24),
+            &groups,
+            &[],
+            Some(&untrusted),
+            Leases { lan: Some(120), group: Some(240), ..Leases::default() },
+        )
     }
 
     #[test]
@@ -593,5 +636,27 @@ mod tests {
         assert!(!moves(Some(&before), &before), "the same LAN");
         assert!(!moves(Some(&format!("# a note\n{before}dhcp-script=/bin/true\n")), &before), "drift, not a move");
         assert!(!moves(None, &before), "nobody was served since the box booted");
+    }
+
+    #[test]
+    fn t1_and_t2_are_emitted_only_when_both_are_valid_and_ordered() {
+        assert_eq!(t1_t2(None, None), None);
+        assert_eq!(t1_t2(Some("6"), None), None);
+        assert_eq!(t1_t2(Some("0"), Some("12")), None);
+        assert_eq!(t1_t2(Some("12"), Some("12")), None);
+        assert_eq!(t1_t2(Some("12"), Some("6")), None);
+        assert_eq!(t1_t2(Some("6"), Some("12")), Some((6, 12)));
+
+        let written = config(
+            &subnet("192.168.37.1", 24),
+            &[],
+            &[],
+            None,
+            Leases { lan: Some(120), group: None, t1_t2: Some((6, 12)) },
+        );
+        assert_eq!(
+            values(&settings(&written), "dhcp-option"),
+            ["option:router,0.0.0.0", "option:dns-server,0.0.0.0", "option:T1,6", "option:T2,12"]
+        );
     }
 }

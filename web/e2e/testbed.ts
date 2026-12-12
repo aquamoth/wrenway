@@ -10,7 +10,7 @@ import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { chromium, devices, expect, test as base, type Browser, type Page } from '@playwright/test'
+import { chromium, devices, expect, test as base, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { canConnect, holdPorts, holdUdpPort, until, type Held } from './ports'
 
 export const repo = path.resolve(import.meta.dirname, '../..')
@@ -66,6 +66,19 @@ export const PASSWORD = 'otter-maple-canyon-ember-417'
 /** The session cookie's name, as the core sets it. */
 export const SESSION_COOKIE = '__Host-wrenway-session'
 
+/**
+ * A Chromium browser and the self-signed certificate its key pin trusts, reused across tests in
+ * one Playwright worker so each test opens a fresh BrowserContext instead of launching a new
+ * browser. Tests whose core generates a different certificate (such as after a factory reset)
+ * fall back to a per-test browser automatically because the new certificate's key pin won't match.
+ */
+interface WorkerBrowser {
+  cert?: string
+  key?: string
+  pin?: string
+  browser?: Browser
+}
+
 export class Testbed {
   private simulator?: ChildProcess
   private core?: ChildProcess
@@ -74,8 +87,10 @@ export class Testbed {
   private held?: { start?: () => void }
   private simulatorStarts = 0
   private browser?: Browser
-  /** Every browser started, each trusting the certificates the core had by then (`phone`). */
+  /** Every per-test browser started, each trusting the certificates the core had by then (`phone`). */
   private browsers: Browser[] = []
+  /** Contexts opened on the worker's shared browser by this test, closed in `stop`. */
+  private sharedContexts: BrowserContext[] = []
   /** The key pins of every certificate the core has had, which the newest browser trusts. */
   private pins: string[] = []
   /** The testbed's own session, once `savePassword` gave it one. */
@@ -95,6 +110,7 @@ export class Testbed {
     private readonly snmp: Held,
     private readonly switchWeb: Held,
     readonly timeZone: string,
+    private readonly shared?: WorkerBrowser,
   ) {}
 
   get httpsPort() {
@@ -114,9 +130,9 @@ export class Testbed {
     return ['--switch-https-port', String(this.switchWeb.ports[0]), '--switch-http-port', String(this.switchWeb.ports[1])]
   }
 
-  static async create(out: string, transport: Transport = DEFAULT_TRANSPORT, timeZone = DEFAULT_TIME_ZONE) {
+  static async create(out: string, transport: Transport = DEFAULT_TRANSPORT, timeZone = DEFAULT_TIME_ZONE, shared?: WorkerBrowser) {
     fs.mkdirSync(out, { recursive: true })
-    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), await holdPorts(2), timeZone)
+    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), await holdPorts(2), timeZone, shared)
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -170,8 +186,17 @@ export class Testbed {
    */
   async startCore() {
     await this.corePorts.release()
-    this.core = this.spawnCore()
-    await until('the core to answer', async () => [200, 401].includes((await this.get('/api/v1/setup')).status))
+    const core = this.spawnCore()
+    this.core = core
+    let exited: number | null = null
+    await until('the core to answer', async () => {
+      if (core.exitCode !== null) {
+        exited = core.exitCode
+        return true
+      }
+      return [200, 401].includes((await this.get('/api/v1/setup')).status)
+    })
+    if (exited !== null) throw new Error(`wrenway-core exited with ${exited} before answering`)
   }
 
   /** Starts the core and resolves with its exit code, for a core that is expected to stop. */
@@ -277,9 +302,24 @@ export class Testbed {
   async phone({ signedIn = false, device, onlyThisCertificate = false }: { signedIn?: boolean; device?: string; onlyThisCertificate?: boolean } = {}): Promise<Page> {
     // Otherwise a browser that trusts every certificate this core has had, as an owner's browser
     // that accepted each once.
-    const pin = keyPin(this.certificate())
+    const certPem = this.certificate()
+    const pin = keyPin(certPem)
     let browser: Browser
-    if (onlyThisCertificate) {
+    let isShared = false
+    if (this.shared && !this.shared.browser && (!this.shared.pin || this.shared.pin === pin)) {
+      const keyPath = path.join(this.out, 'private-key.pem')
+      if (fs.existsSync(keyPath)) {
+        this.shared.cert = certPem
+        this.shared.key = fs.readFileSync(keyPath, 'utf8')
+        this.shared.pin = pin
+        this.shared.browser = await chromium.launch({ args: browserArgs(pin) })
+      }
+    }
+    if (this.shared?.browser && this.shared.pin === pin && (onlyThisCertificate || this.pins.every((p) => p === pin))) {
+      if (!onlyThisCertificate && !this.pins.includes(pin)) this.pins.push(pin)
+      browser = this.shared.browser
+      isShared = true
+    } else if (onlyThisCertificate) {
       browser = await chromium.launch({ args: browserArgs(pin) })
       this.browsers.push(browser)
     } else {
@@ -292,6 +332,7 @@ export class Testbed {
     }
     const url = device ? await this.browse(device) : this.url
     const context = await browser.newContext({ ...devices['Pixel 7'], baseURL: url, timezoneId: this.timeZone })
+    if (isShared) this.sharedContexts.push(context)
     if (signedIn) {
       const value = await this.newSession()
       await context.addCookies([{ name: SESSION_COOKIE, value, url, httpOnly: true, secure: true, sameSite: 'Strict' }])
@@ -536,6 +577,8 @@ export class Testbed {
 
   async stop() {
     // Each page's context first: closing one is what lets Playwright keep its trace.
+    for (const context of this.sharedContexts) await context.close()
+    this.sharedContexts = []
     for (const browser of this.browsers) {
       for (const context of browser.contexts()) await context.close()
       await browser.close()
@@ -551,7 +594,16 @@ export class Testbed {
    * box does, unless the test stopped it.
    */
   private spawnCore() {
-    const log = `core-${++this.coreStarts}.log`
+    const startNumber = ++this.coreStarts
+    if (startNumber === 1 && this.shared?.cert && this.shared?.key) {
+      const certPath = path.join(this.out, 'certificate.pem')
+      const keyPath = path.join(this.out, 'private-key.pem')
+      if (!fs.existsSync(certPath) && !fs.existsSync(keyPath)) {
+        fs.writeFileSync(keyPath, this.shared.key, { mode: 0o600 })
+        fs.writeFileSync(certPath, this.shared.cert)
+      }
+    }
+    const log = `core-${startNumber}.log`
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
     // The simulator's switches answer SNMP on a port of the testbed's own.
     const snmp = ['--snmp-port', String(this.snmpPort), ...this.switchWebPorts]
@@ -603,11 +655,20 @@ export function keyPin(certificatePem: string): string {
  * spec says), with its browsers in `timeZone` (UTC unless a spec says, such as
  * `test.use({ timeZone: 'America/New_York' })`).
  */
-export const test = base.extend<{ testbed: Testbed; transport: Transport; timeZone: string }>({
+export const test = base.extend<{ testbed: Testbed; transport: Transport; timeZone: string }, { workerBrowser: WorkerBrowser }>({
   transport: [DEFAULT_TRANSPORT, { option: true }],
   timeZone: [DEFAULT_TIME_ZONE, { option: true }],
-  testbed: async ({ transport, timeZone }, use, testInfo) => {
-    const testbed = await Testbed.create(testInfo.outputPath(), transport, timeZone)
+  workerBrowser: [
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, use) => {
+      const shared: WorkerBrowser = {}
+      await use(shared)
+      await shared.browser?.close()
+    },
+    { scope: 'worker' },
+  ],
+  testbed: async ({ transport, timeZone, workerBrowser }, use, testInfo) => {
+    const testbed = await Testbed.create(testInfo.outputPath(), transport, timeZone, workerBrowser)
     await use(testbed)
     await testbed.stop()
   },

@@ -280,6 +280,8 @@ impl DebianHal {
             internet_off,
             rate_limits: rate_limits.clone(),
             ssh: self.ssh,
+            reachable_for_ms: self.reachable_for_ms,
+            dhcp_t1_t2: self.dhcp_t1_t2,
         };
         render::render(&desired, ports).map(Some).map_err(HalError::Failed)
     }
