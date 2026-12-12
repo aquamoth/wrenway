@@ -1,4 +1,6 @@
-# The debug profile's addition to what starts at boot (10-wrenway.preset): a root login on the
-# third virtual console (Alt+F3). The first shows how to reach the box and the second the system
-# log, as on the shipped image. sshd starts with the LAN bridge (90-wrenway-debug-ssh.rules).
+# The debug profile's additions to what starts at boot (10-wrenway.preset): a root login on the
+# third virtual console (Alt+F3), and the code `cargo xtask lab deploy` last put on the box
+# (wrenway-deployed.service). The first shows how to reach the box and the second the system log,
+# as on the shipped image. sshd starts with the LAN bridge (90-wrenway-debug-ssh.rules).
 enable getty@.service tty3
+enable wrenway-deployed.service

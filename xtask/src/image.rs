@@ -50,7 +50,7 @@ const PACKAGES: [&str; 2] = ["wrenway-core", "wrenway-debian-hal"];
 
 /// The programs the image ships, installed in /usr/libexec/wrenway/: the core, the HAL, and the
 /// HAL's install program and mDNS responder.
-const PROGRAMS: [&str; 4] = ["wrenway-core", "wrenway-debian-hal", "wrenway-install", "wrenway-mdns"];
+pub(crate) const PROGRAMS: [&str; 4] = ["wrenway-core", "wrenway-debian-hal", "wrenway-install", "wrenway-mdns"];
 
 pub fn run(args: &[String]) -> ExitCode {
     let debug = match args {
@@ -123,6 +123,20 @@ fn build(debug: bool) -> Result<PathBuf, String> {
 /// The Rust programs, built for Debian 13 in a container, into the tree at /usr/libexec/wrenway.
 fn programs(root: &Path, cache: &Path, tree: &Path) -> Result<(), String> {
     step("building the Rust programs in a Debian 13 container");
+    execute(&mut programs_build(root, cache)?)?;
+    let libexec = tree.join("usr/libexec/wrenway");
+    std::fs::create_dir_all(&libexec).map_err(|e| format!("{}: {e}", libexec.display()))?;
+    for program in PROGRAMS {
+        let from = programs_dir(root).join(program);
+        std::fs::copy(&from, libexec.join(program)).map_err(|e| format!("{}: {e}", from.display()))?;
+    }
+    Ok(())
+}
+
+/// The command that builds the Rust programs the image ships, in a Debian 13 container, so they
+/// link against the image's glibc, into [`programs_dir`]. `lab deploy` builds them with it too, so
+/// its programs are the image's.
+pub(crate) fn programs_build(root: &Path, cache: &Path) -> Result<Command, String> {
     let target = root.join("target/trixie");
     let registry = cache.join("cargo-registry");
     for dir in [&target, &registry] {
@@ -142,28 +156,30 @@ fn programs(root: &Path, cache: &Path, tree: &Path) -> Result<(), String> {
     for package in PACKAGES {
         command.args(["-p", package]);
     }
-    execute(&mut command)?;
-    let libexec = tree.join("usr/libexec/wrenway");
-    std::fs::create_dir_all(&libexec).map_err(|e| format!("{}: {e}", libexec.display()))?;
-    for program in PROGRAMS {
-        let from = target.join("release").join(program);
-        std::fs::copy(&from, libexec.join(program)).map_err(|e| format!("{}: {e}", from.display()))?;
-    }
-    Ok(())
+    Ok(command)
+}
+
+/// Where [`programs_build`] leaves the programs.
+pub(crate) fn programs_dir(root: &Path) -> PathBuf {
+    root.join("target/trixie/release")
 }
 
 /// The web UI, built into static files, into the tree at /usr/share/wrenway/web.
 fn web_ui(root: &Path, tree: &Path) -> Result<(), String> {
     step("building the web UI");
-    execute(Command::new(PNPM).current_dir(root).args([
-        "--dir",
-        "web",
-        "install",
-        "--frozen-lockfile",
-        "--prefer-offline",
-    ]))?;
-    execute(Command::new(PNPM).current_dir(root).args(["--dir", "web", "build"]))?;
+    for mut command in web_ui_build(root) {
+        execute(&mut command)?;
+    }
     copy_dir(&root.join("web/dist"), &tree.join("usr/share/wrenway/web"))
+}
+
+/// The commands that build the web UI into static files, in `web/dist`, one after the other.
+pub(crate) fn web_ui_build(root: &Path) -> [Command; 2] {
+    let mut install = Command::new(PNPM);
+    install.current_dir(root).args(["--dir", "web", "install", "--frozen-lockfile", "--prefer-offline"]);
+    let mut build = Command::new(PNPM);
+    build.current_dir(root).args(["--dir", "web", "build"]);
+    [install, build]
 }
 
 /// The public SSH keys the debug image's sshd takes for root, and no others: the hands-on lab's,
@@ -375,7 +391,7 @@ pub(crate) fn remove(dir: &Path) -> Result<(), String> {
     }
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;

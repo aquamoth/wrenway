@@ -1,0 +1,16 @@
+# The debug image only: binds the code `cargo xtask lab deploy` last put on the box
+# (/var/lib/wrenway-deployed) over the image's own, before Wrenway's programs start, so an
+# installed box keeps it from boot to boot. A shipped image has neither this unit nor its script.
+[Unit]
+Description=Wrenway code deployed by the lab
+ConditionPathExists=/var/lib/wrenway-deployed/verified
+RequiresMountsFor=/var/lib/wrenway-deployed
+Before=wrenway-hal.service wrenway-core.service wrenway-mdns.service wrenway-install.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/wrenway-debug/wrenway-deployed bind
+
+[Install]
+WantedBy=multi-user.target
