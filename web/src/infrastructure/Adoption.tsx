@@ -14,6 +14,10 @@
 // - **Failed**: what failed and what to do, in the router's words. Nothing was saved on the switch.
 // - **Needs a factory reset**: one warning line, "Factory reset the switch to enable adoption."
 // - **Untested firmware**: the router's one line.
+// - **Placing** and **after another** (#221): the router's one line, in place of Adopt, while it
+//   finds where the switch, or another on its box port, is cabled ("Wait while the router finds
+//   where it is cabled."), or while a switch nearer the router is to be adopted first ("Adopt
+//   switch-03-01 first."). Switches in a chain are adopted nearest the router first.
 import { useState } from 'react'
 import type { Infrastructure, Job, Schemas } from '../api/client'
 import { api } from '../api/client'
@@ -85,6 +89,15 @@ export function Adoption({ item }: { item: Infrastructure }) {
       )
     case 'needs_factory_reset':
       return <p className="font-medium text-orange-700">⚠ Factory reset the switch to enable adoption.</p>
+    case 'placing':
+      return (
+        <p className="text-slate-600">
+          <Spinner className="mr-2" />
+          {adoption.why}
+        </p>
+      )
+    case 'after_another':
+      return <p className="font-medium text-slate-700">{adoption.why}</p>
     default:
       return <p className="text-slate-600">{adoption.why}</p>
   }

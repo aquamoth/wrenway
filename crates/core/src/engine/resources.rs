@@ -436,10 +436,17 @@ impl Engine {
         }
         // Changed and read again in two steps, which is safe under the connection lock: nothing else
         // changes the checks meanwhile.
+        let before = self.shown()?;
         self.checks().insert(id.clone(), outcome);
-        let item = self.shown()?.infrastructure.into_iter().find(|item| item.id == *id);
+        let now = self.shown()?;
+        let item = now.infrastructure.iter().find(|item| item.id == *id).cloned();
         let item = item.ok_or_else(|| no_infrastructure(id))?;
-        self.announce(Changed::Infrastructure(item.clone()));
+        // The item itself, even as it was; and every other one its check changes: the next switch
+        // of a chain is offered once the one nearer the router passed its check.
+        let mut changed = before.changes(now);
+        changed.retain(|change| !matches!(change, Changed::Infrastructure(other) if other.id == *id));
+        changed.insert(0, Changed::Infrastructure(item.clone()));
+        self.announce_all(changed);
         // A reported one is read again at once: what it tells of its wiring may have changed too.
         self.read_soon();
         Ok(item)

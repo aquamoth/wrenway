@@ -168,6 +168,32 @@ impl Driver for OpenWrt {
         let mut ubus = self.signed_in(reach, password).await?;
         read::read(&mut ubus, reach.at).await.map_err(|f| Unread::NoAnswer(f.0))
     }
+
+    async fn watch(&self, reach: &Reach, password: &str) -> Result<Box<dyn super::Watch>, Unread> {
+        Ok(Box::new(Watching { ubus: self.signed_in(reach, password).await?, at: reach.at }))
+    }
+
+    /// As the uplink's burst: [`read::BURST`] calls anyone may make, each a connection of its own.
+    async fn burst(&self, reach: &Reach) {
+        let mut ubus = self.ubus(reach);
+        for _ in 0..read::BURST {
+            // The answer doesn't matter: each call reached it, answered or not.
+            let _ = ubus.call(reach.at, "session", "access", json!({})).await;
+        }
+    }
+}
+
+/// An OpenWrt's ports' counters, read in one signed-in session.
+struct Watching {
+    ubus: Ubus,
+    at: Ipv4Addr,
+}
+
+#[async_trait::async_trait]
+impl super::Watch for Watching {
+    async fn counters(&mut self) -> Result<crate::locating::Counters, Failure> {
+        read::read_counters(&mut self.ubus, self.at).await
+    }
 }
 
 /// Its firmware as `system board` tells it: `25.12.6 (r33311-981c978eff)`, its version first, as

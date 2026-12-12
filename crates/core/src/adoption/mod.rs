@@ -192,6 +192,22 @@ pub trait Driver: Send + Sync {
     async fn read(&self, _reach: &Reach, _password: &str) -> Result<crate::readings::ItemReading, Unread> {
         Err(Unread::NoAnswer("it isn't read over its driver's channel".into()))
     }
+
+    /// For a driver that [`Driver::reads`]: a session that reads its ports' counters, signed in with
+    /// `password`, which a burst toward someone else is watched with (#221, [`crate::locating`]).
+    async fn watch(&self, _reach: &Reach, _password: &str) -> Result<Box<dyn Watch>, Unread> {
+        Err(Unread::NoAnswer("it isn't read over its driver's channel".into()))
+    }
+
+    /// A burst toward the switch `reach` reaches, signing in to nothing: at least
+    /// [`crate::locating::BURST`] frames reach it, through every switch on its way (#221).
+    async fn burst(&self, _reach: &Reach) {}
+}
+
+/// A switch's ports' counters, read again and again in one signed-in session (#221).
+#[async_trait::async_trait]
+pub trait Watch: Send {
+    async fn counters(&mut self) -> Result<crate::locating::Counters, Failure>;
 }
 
 /// An adoption under way: each step reads back what it set before it returns, and none saves but
@@ -351,11 +367,87 @@ pub struct Adoptions {
 /// Each trusted switch reached by cable whose model the appliance can adopt, with its adoption as
 /// clients see it (`status.adoption`, and `status.adoptable` while it is offered), from what the
 /// state keeps (`adopted`) and what the engine read and did (`adoptions`).
-pub fn annotate(items: &mut [Infrastructure], state: &State, adoptions: &Adoptions, tagged: &BTreeSet<String>) {
+///
+/// **The order** (#221): switches are adopted nearest the router first. One offered waits
+/// ([`AdoptionState::Placing`]) while `wiring` places it, or another switch or access point on its
+/// box port, nowhere, and comes after another ([`AdoptionState::AfterAnother`]) while a switch
+/// between it and the router hasn't passed its check, named nearest the router first. A switch
+/// farther out adopted first would move its management onto the Infrastructure VLAN behind a switch
+/// that doesn't carry it yet, and one nearer adopted before what is behind it is placed would get its
+/// ports' roles wrong.
+pub fn annotate(
+    items: &mut [Infrastructure],
+    state: &State,
+    adoptions: &Adoptions,
+    tagged: &BTreeSet<String>,
+    wiring: &crate::wiring::Wiring,
+) {
     for item in items.iter_mut() {
         item.status.adoption = adoption_of(item, state, adoptions, tagged).map(Box::new);
+    }
+    let waits: Vec<Option<(AdoptionState, String)>> = items
+        .iter()
+        .map(|item| match &item.status.adoption {
+            Some(a) if a.state == AdoptionState::Offered => in_order(item, items, wiring),
+            _ => None,
+        })
+        .collect();
+    for (item, waits) in items.iter_mut().zip(waits) {
+        if let (Some(adoption), Some((state, why))) = (item.status.adoption.as_mut(), waits) {
+            adoption.state = state;
+            adoption.why = Some(why);
+        }
         item.status.adoptable = item.status.adoption.as_ref().is_some_and(|a| a.state == AdoptionState::Offered);
     }
+}
+
+/// Whether `item`, offered, waits: while it or another on its box port isn't placed, or a switch
+/// between it and the router hasn't passed its check; `None` when it may be adopted now.
+fn in_order(
+    item: &Infrastructure,
+    items: &[Infrastructure],
+    wiring: &crate::wiring::Wiring,
+) -> Option<(AdoptionState, String)> {
+    use crate::resources::Check;
+    let named = |id: &InfrastructureId| {
+        items.iter().find(|i| i.id == *id).map_or_else(|| format!("item {id}"), |i| i.spec.name.clone())
+    };
+    let placing =
+        |what: String| Some((AdoptionState::Placing, format!("Wait while the router finds where {what} is cabled.")));
+    // Its way up, nearest it first, and the box port at its end.
+    let mut way = Vec::new();
+    let mut at = item.id.clone();
+    let port = loop {
+        let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == at) else { return placing("it".into()) };
+        let up = &link.ends[0];
+        if up.item == crate::wiring::appliance() {
+            break up.port;
+        }
+        if way.contains(&up.item) || way.len() > items.len() {
+            return placing("it".into());
+        }
+        way.push(up.item.clone());
+        at = up.item.clone();
+    };
+    if let Some((other, _)) = wiring.unplaced.iter().find(|(_, on)| Some(*on) == port) {
+        return placing(named(other));
+    }
+    let first = way.iter().rev().find_map(|id| {
+        let up = items.iter().find(|i| i.id == *id)?;
+        (up.status.check != Some(Check::Passed)).then_some(up)
+    })?;
+    let what = match first.status.adoption.as_ref().map(|a| a.state) {
+        Some(AdoptionState::Adopted) => "Check",
+        Some(
+            AdoptionState::Offered
+            | AdoptionState::Adopting
+            | AdoptionState::Failed
+            | AdoptionState::Placing
+            | AdoptionState::AfterAnother,
+        ) => "Adopt",
+        _ => "Set up",
+    };
+    Some((AdoptionState::AfterAnother, format!("{what} {} first.", first.spec.name)))
 }
 
 /// `tagged`: the hardware addresses the box drops tagged frames from now (#192), lowercase.

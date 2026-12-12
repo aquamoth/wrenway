@@ -524,7 +524,15 @@ async fn a_device_moved_to_another_port_of_a_trusted_switch_is_at_its_new_port_w
     // Its switch's table changed, and nothing else tells the router yet.
     reads_settled().await;
     attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 1 })).await;
-    core.report_lease_at(TV, "tv", "192.0.2.31").await;
+    // It asks again, as the HAL hears it (contract 30), and gets the address it had.
+    core.mock.report(Observation::lease(wrenway_hal::Lease {
+        hardware_address: TV.into(),
+        ip_address: "192.0.2.31".into(),
+        hostname: Some("tv".into()),
+        granted: Some(wrenway_hal::Time("2030-01-07T12:00:00Z".parse().unwrap())),
+        asked_again: true,
+        client: None,
+    }));
 
     attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 3 })).await;
     let (_, switch) = core.get(&format!("/api/v1/infrastructure/{hall_id}")).await;

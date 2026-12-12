@@ -533,7 +533,10 @@ impl World {
     /// HTTPS on the switch HTTPS port. Its management moving onto a VLAN, it leaves its factory
     /// address for a lease at that loopback address, heard on that VLAN; moving back (OpenWrt put its
     /// changes back, or a power cycle brought back its first boot), it is at its factory address again.
-    /// Gives where it listens, and the box's port it is heard on. Plugged in again, it moves.
+    /// Gives where it listens, and the box's port it is heard on. Plugged in again, it moves. Behind
+    /// another OpenWrt it runs, what reaches it crosses that one's port, so the core's bursts place it
+    /// there (#221); a device behind one isn't placed, since the core's datagrams toward a device's
+    /// address reach nothing of the simulator's.
     pub async fn answer_openwrt(
         self: &Arc<Self>,
         hardware_address: &str,
@@ -565,6 +568,17 @@ impl World {
             }
         };
         let mut inner = self.lock();
+        // Behind another OpenWrt it runs, what the core sends it crosses that one's port (#221), as
+        // the core's bursts that locate it watch.
+        let upstream = on.as_ref().and_then(|(item, port)| {
+            let upstream = inner.openwrt.iter().find(|o| o.hardware_address.eq_ignore_ascii_case(item))?;
+            Some((upstream.switch.clone(), (*port)?))
+        });
+        if let (Some((upstream, port)), Some(me)) =
+            (upstream, inner.openwrt.iter().find(|o| o.hardware_address == hardware_address))
+        {
+            me.switch.plug_into(&upstream, port);
+        }
         self.plug(&mut inner, hardware_address, box_port, on);
         let port = box_port_of(&inner, hardware_address);
         if !inner.management.contains_key(hardware_address) {
@@ -630,18 +644,18 @@ impl World {
     }
 
     /// Whether `hardware_address` may be plugged in at `on`: behind a switch or an access point the
-    /// simulator runs, at one of a switch's ports, or on an access point's Wi-Fi (no port), and not
+    /// simulator runs (an OpenWrt switch among them), at one of a switch's ports, or on an access point's Wi-Fi (no port), and not
     /// behind itself.
     pub fn plug_check(&self, hardware_address: &str, (item, port): &Behind) -> Result<(), PlugError> {
         let inner = self.lock();
-        let answer = inner
-            .snmp
-            .iter()
-            .find(|a| a.answering.hardware_address == *item && a.answering.ports.is_some())
-            .ok_or(PlugError::NoSuchItem)?;
-        let fits = match (answer.answering.kind.as_str(), port) {
-            ("access_point", None) => true,
-            ("switch", Some(port)) => (1..=answer.answering.ports.unwrap_or(0)).contains(port),
+        let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == *item && a.answering.ports.is_some());
+        // An OpenWrt switch it runs has its four ports (#221).
+        let openwrt = inner.openwrt.iter().any(|o| o.hardware_address == *item);
+        let fits = match (answer.map(|a| (a.answering.kind.as_str(), a.answering.ports)), port) {
+            (Some(("access_point", _)), None) => true,
+            (Some(("switch", ports)), Some(port)) => (1..=ports.unwrap_or(0)).contains(port),
+            (None, Some(port)) if openwrt => (1..=wrenway_fakes::openwrt::PORTS).contains(port),
+            (None, _) if !openwrt => return Err(PlugError::NoSuchItem),
             _ => false,
         };
         if !fits {
