@@ -122,7 +122,7 @@ pub(crate) async fn infrastructure_address(switch: &OpenWrtSwitch, within: Durat
         if Instant::now() > deadline {
             return None;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 

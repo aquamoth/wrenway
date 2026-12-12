@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -96,15 +96,27 @@ impl Testbed {
         let prepared = preflight::prepared();
         // Only so many containers at once: the rest of the tests wait their turn.
         static AT_ONCE: OnceLock<Arc<Semaphore>> = OnceLock::new();
-        let turns = AT_ONCE.get_or_init(|| Arc::new(Semaphore::new(prepared.containers))).clone();
-        // More once a reserve of inotify instances is given back (`preflight::Reserve`).
-        static GROWN: AtomicBool = AtomicBool::new(false);
-        if let Some(reserve) = &prepared.reserve
-            && !reserve.while_there.exists()
-            && !GROWN.swap(true, Ordering::Relaxed)
-        {
-            turns.add_permits(reserve.containers.saturating_sub(prepared.containers));
-        }
+        let turns = AT_ONCE
+            .get_or_init(|| {
+                let semaphore = Arc::new(Semaphore::new(prepared.containers));
+                // Give back the reserved permits as soon as the marker disappears, even while all
+                // test threads are already waiting on the semaphore.
+                if let Some(reserve) = &prepared.reserve {
+                    let extra = reserve.containers.saturating_sub(prepared.containers);
+                    if extra > 0 {
+                        let while_there = reserve.while_there.clone();
+                        let grown = semaphore.clone();
+                        std::thread::spawn(move || {
+                            while while_there.exists() {
+                                std::thread::sleep(Duration::from_millis(250));
+                            }
+                            grown.add_permits(extra);
+                        });
+                    }
+                }
+                semaphore
+            })
+            .clone();
         let turn = turns.acquire_owned().await.expect("the semaphore is never closed");
         // If another run on this host claimed inotify instances after our preflight counted, wait
         // briefly for headroom before booting systemd so we don't hit fs.inotify.max_user_instances.

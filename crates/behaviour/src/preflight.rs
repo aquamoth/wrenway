@@ -45,7 +45,7 @@ pub struct Reserve {
 /// The inotify instances one container takes at most on the host user's limit: `conmon` holds 1,
 /// systemd (with its ask-password path units masked) holds 3, and `journalctl -f` holds 1, leaving
 /// headroom for transient watches and OpenWrt switch containers.
-pub(crate) const INOTIFY_PER_CONTAINER: usize = 8;
+pub(crate) const INOTIFY_PER_CONTAINER: usize = 7;
 
 /// Reads the host's `fs.inotify.max_user_instances` and counts instances held by our UID now.
 pub(crate) fn inotify_budget() -> (usize, usize) {
@@ -300,8 +300,8 @@ mod tests {
 
     #[test]
     fn containers_run_at_once_as_far_as_the_free_inotify_instances_go_and_one_always_does() {
-        assert_eq!(containers_at_once(128, 68), 7);
-        assert_eq!(containers_at_once(8192, 68), 1015);
+        assert_eq!(containers_at_once(128, 68), 8);
+        assert_eq!(containers_at_once(8192, 68), 1160);
         assert_eq!(containers_at_once(128, 128), 1);
         assert_eq!(containers_at_once(128, 200), 1);
     }
