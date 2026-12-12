@@ -90,6 +90,12 @@ struct Inner {
     certificate: (Arc<rustls::ServerConfig>, Vec<u8>),
     /// Each port's received-packet count, as `network.device status` tells it.
     received: BTreeMap<u32, u64>,
+    /// Each port's sent-packet count, as `network.device status` tells it: what the router sends to
+    /// someone behind it crosses it there (#221).
+    sent: BTreeMap<u32, u64>,
+    /// The switch it is plugged into, and that switch's port: what the router sends it crosses that
+    /// one first ([`OpenWrt::plug_into`]).
+    behind: Option<(OpenWrt, u32)>,
     /// The ports with a link.
     carrier: BTreeSet<u32>,
     /// The port the router reaches it through: every request it serves comes in there.
@@ -172,6 +178,8 @@ impl OpenWrt {
                 saved: None,
                 certificate: crate::gs1900::web::self_signed_with_der("OpenWrt"),
                 received: (1..=PORTS).map(|p| (p, 0)).collect(),
+                sent: (1..=PORTS).map(|p| (p, 0)).collect(),
+                behind: None,
                 carrier: BTreeSet::from([UPLINK]),
                 uplink: Some(UPLINK),
                 chatter: BTreeMap::new(),
@@ -220,6 +228,30 @@ impl OpenWrt {
         let mut inner = self.inner();
         inner.uplink = port;
         inner.carrier.extend(port);
+    }
+
+    /// It is plugged into `upstream`'s port `port` (#221): what the router sends it crosses that
+    /// switch, out of that port.
+    pub fn plug_into(&self, upstream: &OpenWrt, port: u32) {
+        upstream.inner().carrier.insert(port);
+        self.inner().behind = Some((upstream.clone(), port));
+    }
+
+    /// The router sends `packets` toward someone behind its port `port`, cabled: they come in on its
+    /// uplink and go out there, and cross every switch it is plugged into on the way (#221).
+    pub fn traffic_toward(&self, port: u32, packets: u64) {
+        let behind = {
+            let mut inner = self.inner();
+            inner.carrier.insert(port);
+            *inner.sent.entry(port).or_default() += packets;
+            if let Some(uplink) = inner.uplink {
+                *inner.received.entry(uplink).or_default() += packets;
+            }
+            inner.behind.clone()
+        };
+        if let Some((upstream, at)) = behind {
+            upstream.traffic_toward(at, packets);
+        }
     }
 
     /// A busy device on port `port`, cabled, sends it `packets` for every request it serves.
@@ -376,8 +408,13 @@ impl OpenWrt {
             for (port, packets) in chatter {
                 *inner.received.entry(port).or_default() += packets;
             }
-            inner.faults.contains(&Fault::Unreached) && inner.pending.is_some()
+            (inner.faults.contains(&Fault::Unreached) && inner.pending.is_some(), inner.behind.clone())
         };
+        let (unreached, behind) = unreached;
+        // On its way, it crossed the switch it is plugged into.
+        if let Some((upstream, port)) = behind {
+            upstream.traffic_toward(port, PACKETS_PER_REQUEST);
+        }
         if unreached {
             return;
         }
@@ -558,7 +595,10 @@ impl Inner {
                     "up": true,
                     "carrier": up,
                     "speed": if up { "1000F" } else { "-1F" },
-                    "statistics": { "rx_packets": self.received.get(&port).copied().unwrap_or(0), "tx_packets": 0 },
+                    "statistics": {
+                        "rx_packets": self.received.get(&port).copied().unwrap_or(0),
+                        "tx_packets": self.sent.get(&port).copied().unwrap_or(0),
+                    },
                 }),
             );
         }

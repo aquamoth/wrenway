@@ -135,27 +135,35 @@ pub struct Located {
 impl Located {
     /// Which of `targets` to locate now, the switches watched having `carriers` now: every one when a
     /// switch's carrier changed or a switch is watched that wasn't, else those not located yet or
-    /// heard anew since.
+    /// heard anew since; and whether a carrier changed.
     pub fn due<'a>(
         &self,
         targets: &'a [Target],
         carriers: &BTreeMap<InfrastructureId, BTreeSet<u32>>,
-    ) -> Vec<&'a Target> {
+    ) -> (Vec<&'a Target>, bool) {
         let changed = carriers.iter().any(|(id, now)| self.carriers.get(id) != Some(now));
-        targets
+        let due = targets
             .iter()
             .filter(|t| {
                 changed || !self.at.contains_key(&t.hardware_address) || self.stale.contains(&t.hardware_address)
             })
-            .collect()
+            .collect();
+        (due, changed)
     }
 
     /// Keeps where `hardware_address` is on each switch watched (`None` where a switch had it behind
-    /// no port), and that it isn't stale any more.
-    pub fn record(&mut self, hardware_address: &str, on: &BTreeMap<InfrastructureId, Option<u32>>) {
+    /// no port), and that it isn't stale any more. Where no switch had it behind a port, what was
+    /// kept stays, unless `afresh`: a burst that crossed nothing, as toward a device that went quiet,
+    /// says less than one that crossed a switch, unless a cable moved since.
+    pub fn record(&mut self, hardware_address: &str, on: &BTreeMap<InfrastructureId, Option<u32>>, afresh: bool) {
         let address = hardware_address.to_ascii_lowercase();
         self.stale.remove(&address);
-        self.at.insert(address, on.iter().filter_map(|(id, port)| Some((id.clone(), (*port)?))).collect());
+        let now: BTreeMap<InfrastructureId, u32> =
+            on.iter().filter_map(|(id, port)| Some((id.clone(), (*port)?))).collect();
+        if now.is_empty() && !afresh && self.at.get(&address).is_some_and(|before| !before.is_empty()) {
+            return;
+        }
+        self.at.insert(address, now);
     }
 
     /// Keeps `carriers` as the switches' carriers everything was located under.
@@ -274,23 +282,29 @@ mod tests {
         let targets = [target("02:00:00:00:00:01"), target("02:00:00:00:00:02")];
         let carriers = BTreeMap::from([(id("1"), BTreeSet::from([1, 2, 4]))]);
         let mut located = Located::default();
-        assert_eq!(located.due(&targets, &carriers).len(), 2, "nothing located yet");
+        assert_eq!(located.due(&targets, &carriers).0.len(), 2, "nothing located yet");
 
-        located.record("02:00:00:00:00:01", &BTreeMap::from([(id("1"), Some(1))]));
-        located.record("02:00:00:00:00:02", &BTreeMap::from([(id("1"), None)]));
+        located.record("02:00:00:00:00:01", &BTreeMap::from([(id("1"), Some(1))]), true);
+        located.record("02:00:00:00:00:02", &BTreeMap::from([(id("1"), None)]), true);
         located.settle(carriers.clone());
-        assert!(located.due(&targets, &carriers).is_empty(), "kept, located nowhere too");
+        assert!(located.due(&targets, &carriers).0.is_empty(), "kept, located nowhere too");
         assert_eq!(located.learned(&id("1")), [Learned { hardware_address: "02:00:00:00:00:01".into(), port: 1 }]);
 
         located.heard_anew("02:00:00:00:00:02");
-        assert_eq!(located.due(&targets, &carriers), [&targets[1]], "heard anew");
-        located.record("02:00:00:00:00:02", &BTreeMap::from([(id("1"), Some(2))]));
-        assert!(located.due(&targets, &carriers).is_empty());
+        assert_eq!(located.due(&targets, &carriers), (vec![&targets[1]], false), "heard anew");
+        located.record("02:00:00:00:00:02", &BTreeMap::from([(id("1"), Some(2))]), false);
+        located.heard_anew("02:00:00:00:00:02");
+        located.record("02:00:00:00:00:02", &BTreeMap::from([(id("1"), None)]), false);
+        assert_eq!(located.learned(&id("1")).len(), 2, "a burst that crossed nothing keeps where it was");
+        located.record("02:00:00:00:00:02", &BTreeMap::from([(id("1"), None)]), true);
+        assert_eq!(located.learned(&id("1")).len(), 1, "unless a cable moved since");
+        located.record("02:00:00:00:00:02", &BTreeMap::from([(id("1"), Some(2))]), false);
+        assert!(located.due(&targets, &carriers).0.is_empty());
 
         let unplugged = BTreeMap::from([(id("1"), BTreeSet::from([2, 4]))]);
-        assert_eq!(located.due(&targets, &unplugged).len(), 2, "a cable pulled");
+        assert_eq!(located.due(&targets, &unplugged).0.len(), 2, "a cable pulled");
         let another = BTreeMap::from([(id("1"), BTreeSet::from([1, 2, 4])), (id("2"), BTreeSet::from([4]))]);
-        assert_eq!(located.due(&targets, &another).len(), 2, "a switch watched anew");
+        assert_eq!(located.due(&targets, &another).0.len(), 2, "a switch watched anew");
 
         located.keep_only(&BTreeSet::new());
         assert!(located.learned(&id("1")).is_empty(), "a switch no longer read locates nothing");

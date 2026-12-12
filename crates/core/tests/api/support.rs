@@ -68,7 +68,25 @@ pub struct TestCore {
     snmp_port: std::net::UdpSocket,
     /// The port the core's adoption driver reaches an OpenWrt's ubus on, once `openwrt` set one.
     openwrt_https: u16,
+    /// Where each burst's datagrams go (#221): the fake OpenWrt each device is behind, and its port.
+    bursts: Arc<Bursts>,
     engine: Arc<Engine>,
+}
+
+/// Where a burst's datagrams toward each device's address go, among the fake OpenWrt switches
+/// (#221): to the switch it is behind, out of that port, through every switch that one is plugged
+/// into.
+#[derive(Default)]
+pub struct Bursts(std::sync::Mutex<Vec<(std::net::Ipv4Addr, wrenway_fakes::openwrt::OpenWrt, u32)>>);
+
+#[async_trait::async_trait]
+impl wrenway_core::locating::Traffic for Bursts {
+    async fn send(&self, address: std::net::Ipv4Addr, _hardware_address: &str) {
+        let behind = self.0.lock().unwrap().iter().find(|(at, ..)| *at == address).map(|(_, s, p)| (s.clone(), *p));
+        if let Some((switch, port)) = behind {
+            switch.traffic_toward(port, wrenway_core::locating::POKES);
+        }
+    }
 }
 
 impl TestCore {
@@ -165,6 +183,7 @@ impl TestCore {
             answering: vec![],
             snmp_port,
             openwrt_https: 0,
+            bursts: Arc::new(Bursts::default()),
             engine,
         };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
@@ -337,16 +356,18 @@ impl TestCore {
         use wrenway_hal::{FactoryAnswer, Relay};
         const FACTORY: &str = "192.168.1.1";
         let switch = wrenway_fakes::openwrt::OpenWrt::first_boot();
-        let https = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
+        // Every OpenWrt's ubus on the one port the driver reaches them on, each at its own address.
+        let https =
+            tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), self.openwrt_https)).await.unwrap();
         let served = https.local_addr().unwrap();
         self.agents.push(tokio::spawn(switch.clone().serve_https(https)));
         let answer = FactoryAnswer { hardware_address: mac.into(), port: Some(port) };
-        self.mock.set_factory(FACTORY, vec![answer.clone()]);
+        self.mock.add_factory(FACTORY, answer.clone());
         self.mock.set_relay(mac, FACTORY, served.port(), Relay { socket: None, address: Some(served.to_string()) });
         let (mock, mac, ip_address) = (self.mock.clone(), mac.to_string(), ip_address.to_string());
         switch.on_management(move |vlan| match vlan {
             Some(vlan) => {
-                mock.set_factory(FACTORY, vec![]);
+                mock.remove_factory(FACTORY, &mac);
                 mock.report(Observation::lease(Lease {
                     hardware_address: mac.clone(),
                     ip_address: ip_address.clone(),
@@ -358,7 +379,7 @@ impl TestCore {
                 let at = Presence::online(mac.as_str(), Some(ip_address.clone())).on_vlan(Some(vlan));
                 mock.report(Observation::presence(at));
             }
-            None => mock.set_factory(FACTORY, vec![answer.clone()]),
+            None => mock.add_factory(FACTORY, answer.clone()),
         });
         let timing = Timing {
             read_back: Duration::from_secs(3),
@@ -368,8 +389,15 @@ impl TestCore {
         let web = WebPorts { http: 0, https: served.port() };
         let snmp_port = self.snmp_port.local_addr().unwrap().port();
         self.engine.adopts_with(Arc::new(Real { snmp_port, web, timing }));
+        self.engine.sends_bursts_with(self.bursts.clone());
         self.openwrt_https = served.port();
         switch
+    }
+
+    /// The device at `ip_address` is cabled to port `port` of the fake OpenWrt `switch` (#221): a
+    /// burst toward it crosses that switch there.
+    pub fn behind_openwrt(&self, ip_address: &str, switch: &wrenway_fakes::openwrt::OpenWrt, port: u32) {
+        self.bursts.0.lock().unwrap().push((ip_address.parse().unwrap(), switch.clone(), port));
     }
 
     /// Another OpenWrt at its first boot that took the hardware address `mac` of the one `openwrt`

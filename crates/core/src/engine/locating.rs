@@ -120,7 +120,11 @@ impl Engine {
                 }
             }
             watched.retain(|w| carriers.contains_key(&w.id));
-            let due: Vec<Target> = self.located().due(&targets, &carriers).into_iter().cloned().collect();
+            let (due, changed) = {
+                let located = self.located();
+                let (due, changed) = located.due(&targets, &carriers);
+                (due.into_iter().cloned().collect::<Vec<Target>>(), changed)
+            };
             if due.is_empty() || watched.is_empty() {
                 continue;
             }
@@ -150,7 +154,7 @@ impl Engine {
                         None => tracing::debug!("{} isn't behind a port of switch {id}", target.hardware_address),
                     }
                 }
-                self.located().record(&target.hardware_address, &ports);
+                self.located().record(&target.hardware_address, &ports, changed);
             }
             if complete {
                 self.located().settle(carriers);
