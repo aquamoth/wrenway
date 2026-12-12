@@ -13,8 +13,10 @@
 //! - **Its VLAN settings**: from UCI's `bridge-vlan` sections on its bridge, as set (`lan4:u*`
 //!   untagged and its PVID, `lan4:t` tagged; a port listed bare is untagged and its PVID on its one
 //!   VLAN, tagged where it is on several, as netifd takes it).
-//! - **Who is behind it**: nothing is learned, with no forwarding table to read; neither LLDP
-//!   neighbours nor Wi-Fi clients.
+//! - **Who is behind it**: no forwarding table to read, and neither LLDP neighbours nor Wi-Fi
+//!   clients. The engine locates who is behind which port by bursts of its own toward each, watching
+//!   these same counters ([`counters`], [`crate::locating`], #221), and puts that in as what it
+//!   learned.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -32,12 +34,12 @@ use crate::{
 /// How many calls the burst that finds its uplink makes. Each is a connection of its own, a TLS
 /// handshake and a request at least, so it brings the uplink's received count up by more than one
 /// packet a call, well above what a quiet home sends a switch's port in the second it takes.
-pub const BURST: u64 = 30;
+pub const BURST: u64 = crate::locating::BURST;
 
 /// How far under the burst every other port's extra rise must stay: under half of it. A port whose
 /// count rises by half the burst or more with it than without can't be told from the uplink, and
 /// then none is.
-pub const STANDS_OUT: u64 = 2;
+pub const STANDS_OUT: u64 = crate::locating::STANDS_OUT;
 
 /// How many times the burst is tried before the uplink is given up on.
 const TRIES: usize = 2;
@@ -116,25 +118,41 @@ pub fn received(status: &BTreeMap<String, Value>) -> BTreeMap<u32, u64> {
         .collect()
 }
 
-/// How much each port's received count rose from `before` to `after`: by nothing where it went back.
-pub fn rises(before: &BTreeMap<u32, u64>, after: &BTreeMap<u32, u64>) -> BTreeMap<u32, u64> {
-    after
-        .iter()
-        .map(|(port, count)| (*port, count.saturating_sub(before.get(port).copied().unwrap_or(*count))))
-        .collect()
-}
+pub use crate::locating::rises;
 
 /// The port the burst came in on, from how much each port's count rose in the window `with` it and
 /// in a quiet one as long `without` it: the one whose extra rise (with less without) is [`BURST`] at
-/// least, while every other's stays under 1/[`STANDS_OUT`] of it; `None` when no port does.
+/// least, while every other's stays under 1/[`STANDS_OUT`] of it ([`crate::locating::stands_out`]);
+/// `None` when no port does.
 pub fn uplink(with: &BTreeMap<u32, u64>, without: &BTreeMap<u32, u64>) -> Option<u32> {
-    let extra: Vec<(u32, u64)> = with
-        .iter()
-        .map(|(port, rise)| (*port, rise.saturating_sub(without.get(port).copied().unwrap_or_default())))
-        .collect();
-    let mut up = extra.iter().filter(|(_, rise)| *rise >= BURST).map(|(port, _)| *port);
-    let (port, None) = (up.next()?, up.next()) else { return None };
-    extra.iter().all(|(other, rise)| *other == port || rise * STANDS_OUT < BURST).then_some(port)
+    match crate::locating::stands_out(with, without, None) {
+        crate::locating::StoodOut::Port(port) => Some(port),
+        _ => None,
+    }
+}
+
+/// Its front ports' counters (#221): which have carrier, and how many packets each received and
+/// sent.
+pub fn counters(status: &BTreeMap<String, Value>) -> crate::locating::Counters {
+    let mut counters = crate::locating::Counters::default();
+    for (name, device) in status {
+        let Some(port) = port_number(name) else { continue };
+        if device.get("carrier").and_then(Value::as_bool) == Some(true) {
+            counters.carrier.insert(port);
+        }
+        if let Some(count) = device.pointer("/statistics/rx_packets").and_then(Value::as_u64) {
+            counters.received.insert(port, count);
+        }
+        if let Some(count) = device.pointer("/statistics/tx_packets").and_then(Value::as_u64) {
+            counters.sent.insert(port, count);
+        }
+    }
+    counters
+}
+
+/// Its front ports' counters, read now in `ubus`'s signed-in session at `at`.
+pub async fn read_counters(ubus: &mut Ubus, at: Ipv4Addr) -> Result<crate::locating::Counters, Failure> {
+    Ok(counters(&devices(ubus, at).await?))
 }
 
 /// Each of `ports`' VLAN settings, from the `bridge-vlan` sections on the bridge its interface `lan`
@@ -238,6 +256,22 @@ mod tests {
         let port = |port, speed| ReadPort { port, speed_mbps: speed, both_can_mbps: None, wifi: false };
         assert_eq!(ports(&status), [port(1, Some(100)), port(2, None), port(10, Some(1000))]);
         assert_eq!(received(&status), counts(&[(1, 9), (2, 0), (10, 5)]));
+    }
+
+    #[test]
+    fn its_counters_are_each_front_ports_carrier_and_received_and_sent_packets() {
+        let status: BTreeMap<String, Value> = [
+            ("lan1", json!({ "carrier": true, "statistics": { "rx_packets": 9, "tx_packets": 12 } })),
+            ("lan2", json!({ "carrier": false, "statistics": { "rx_packets": 0, "tx_packets": 0 } })),
+            ("switch", json!({ "carrier": true, "statistics": { "rx_packets": 99, "tx_packets": 98 } })),
+        ]
+        .into_iter()
+        .map(|(n, v)| (n.to_string(), v))
+        .collect();
+        let read = counters(&status);
+        assert_eq!(read.carrier, BTreeSet::from([1]));
+        assert_eq!(read.received, counts(&[(1, 9), (2, 0)]));
+        assert_eq!(read.sent, counts(&[(1, 12), (2, 0)]));
     }
 
     #[test]
