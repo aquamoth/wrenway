@@ -8,7 +8,8 @@
 //!   boots live from its stick, an installed one from its disk.
 //! - `lab desktop [2]` opens the client's window again, or client 2's; closing it leaves it running.
 //! - `lab screen` opens a window on the box's screen, as a display plugged into the box shows it.
-//! - `lab down` shuts both down (the power button, then QEMU's own quit) and closes the window.
+//! - `lab down` switches the switches off, shuts the box and the clients down (the power button,
+//!   then QEMU's own quit) and closes the windows.
 //! - `lab cable <port> up|down` plugs or pulls the cable of one of the box's ports, and `lab isp
 //!   <port>` moves the ISP's cable to that port and the client's to the other (see `lab/cables.rs`).
 //! - `lab stick out|in` pulls the box's USB stick or plugs it in again, while the box runs.
@@ -71,8 +72,8 @@ const USAGE: &str =
        cargo xtask lab cable 1|2 up|down   plug or pull the cable of the box's port 1 or 2
        cargo xtask lab isp 1|2             move the ISP's cable to that port, and the client's to the other
        cargo xtask lab stick out|in        pull the box's USB stick, or plug it in again
-       cargo xtask lab switch [1|2] in|out put an OpenWrt switch between the box's LAN port and the client (1), or behind it (2), or take it out
-       cargo xtask lab switch [1|2] reset  reset that OpenWrt switch: it boots at its first boot again
+       cargo xtask lab switch [N] in|out   put OpenWrt switch N in (1, the default: between the box's LAN port and the client; 2: behind 1), or take it out
+       cargo xtask lab switch [N] reset    reset OpenWrt switch N: it boots at its first boot again
        cargo xtask lab client 2 in|out     boot a second desktop behind the switches, or shut it down
        cargo xtask lab chain               both switches in, the client on switch 1 and client 2 on switch 2
        cargo xtask lab reset [--debug]     empty the box's disk and plug its stick in: it boots live, as a new box";
