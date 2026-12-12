@@ -98,6 +98,9 @@ impl Engine {
             if let Err(e) = self.read_infrastructure().await {
                 tracing::warn!("the switches and access points couldn't be read: {e}");
             }
+            if let Err(e) = self.locate().await {
+                tracing::warn!("who is behind the switches with no forwarding table couldn't be located: {e}");
+            }
             tokio::select! {
                 () = tokio::time::sleep(every) => {}
                 () = self.read_soon.notified() => {}
@@ -182,10 +185,14 @@ impl Engine {
         // meanwhile.
         let mut conn = self.connection.lock().await;
         let before = self.shown()?;
+        let located = self.located().clone();
         {
             let mut readings = self.readings();
             readings.items.retain(|id, _| known.contains(id));
             readings.items.extend(read.iter().filter_map(|(id, reading, ..)| Some((id.clone(), reading.clone()?))));
+            // What the bursts located behind a switch read over its own channel is what it learned
+            // (#221): its reading tells none of its own.
+            fill_located(&mut readings, &located);
         }
         for (id, _, noted) in read {
             if let Some((answered, survey)) = noted {
@@ -240,24 +247,23 @@ impl Engine {
 
     /// Reads `reads` one `way` of `own`'s.
     async fn read_one_way(&self, reads: &Reads, own: &Own, way: &Way) -> Read {
-        use crate::{
-            adoption::{Reach, Unread, http::Connector},
-            snmp::Community,
-        };
+        use crate::{adoption::Unread, snmp::Community};
         let nothing = (reads.id.clone(), None, None);
-        let reach = match (way.factory, reads.address) {
-            (Some(at), _) => match self.relay_to(&reads.hardware_address, at).await {
-                Ok(connector) => Reach { at, connector, pin: way.pin.clone() },
-                Err(e) => {
-                    tracing::warn!("{} {} at {at} couldn't be read: {e}", reads.kind.as_str(), reads.id);
-                    return nothing;
-                }
-            },
-            (None, Some(address)) => Reach { at: address, connector: Connector::direct(), pin: way.pin.clone() },
-            (None, None) => return nothing,
+        let reach = match self.reach_by(&reads.hardware_address, reads.address, way).await {
+            Ok(Some(reach)) => reach,
+            Ok(None) => return nothing,
+            Err(e) => {
+                tracing::warn!("{} {} couldn't be read: {e}", reads.kind.as_str(), reads.id);
+                return nothing;
+            }
         };
         let what = format!("{} {} at {}", reads.kind.as_str(), reads.id, reach.at);
-        match own.driver.read(&reach, &way.password).await {
+        // Its uplink is found by a burst: never while another burst runs (#221).
+        let read = {
+            let _burst = self.bursting.lock().await;
+            own.driver.read(&reach, &way.password).await
+        };
+        match read {
             Ok(reading) => {
                 let answered = if way.factory.is_some() { Community::Public } else { Community::Own };
                 self.log_signed_in(reads, &what, Some(answered));
@@ -282,6 +288,25 @@ impl Engine {
         }
     }
 
+    /// How a switch at `hardware_address`, at `address` if it has one, is reached `way`: through the
+    /// HAL's relay at its factory address, or directly at its address; `None` for one at neither.
+    pub(super) async fn reach_by(
+        &self,
+        hardware_address: &str,
+        address: Option<std::net::Ipv4Addr>,
+        way: &Way,
+    ) -> Result<Option<crate::adoption::Reach>, String> {
+        use crate::adoption::{Reach, http::Connector};
+        Ok(match (way.factory, address) {
+            (Some(at), _) => {
+                let connector = self.relay_to(hardware_address, at).await.map_err(|e| format!("at {at}: {e}"))?;
+                Some(Reach { at, connector, pin: way.pin.clone() })
+            }
+            (None, Some(address)) => Some(Reach { at: address, connector: Connector::direct(), pin: way.pin.clone() }),
+            (None, None) => None,
+        })
+    }
+
     /// How `seen` is read: over its driver's own channel when its model's driver reads it so and it
     /// is trusted; over SNMP for any other. One the router adopted, at its address with the password
     /// and the certificate kept for it, and at its factory address only where it doesn't sign in
@@ -289,7 +314,12 @@ impl Engine {
     /// offered in its place. One adopted with no certificate kept is sent no password, and isn't read
     /// (#218). Any other at its factory address while the latest probe recognised it there; not at
     /// all otherwise, nor while it is being adopted.
-    fn via(&self, state: &state::State, seen: &SeenInfrastructure, communities: &crate::snmp::Communities) -> Via {
+    pub(super) fn via(
+        &self,
+        state: &state::State,
+        seen: &SeenInfrastructure,
+        communities: &crate::snmp::Communities,
+    ) -> Via {
         let Some(driver) = self.driver_for(seen.model.as_deref()).filter(|d| d.reads()) else { return Via::Snmp };
         let address = seen.hardware_address.to_ascii_lowercase();
         let adoptions = self.adoptions();
@@ -379,6 +409,8 @@ impl Engine {
     /// reading, and a core that reads nothing over SNMP reads nothing. A store that can't be read
     /// is only logged: the next reading comes all the same.
     pub(super) fn read_if_behind_a_switch(&self, address: &str) {
+        // Where it is behind a switch with no forwarding table is located anew (#221).
+        self.located().heard_anew(address);
         match self.behind_a_switch(address) {
             Ok(true) => self.read_shortly.notify_one(),
             Ok(false) => {}
@@ -426,7 +458,7 @@ struct Reads {
 }
 
 /// How a switch or an access point is read.
-enum Via {
+pub(super) enum Via {
     Snmp,
     /// Over its driver's own channel (#214).
     Own(Own),
@@ -437,21 +469,21 @@ enum Via {
 
 /// How a switch read over its driver's own channel is reached and signed in to: each way in turn,
 /// until one reads.
-struct Own {
-    driver: Arc<dyn crate::adoption::Driver>,
-    ways: Vec<Way>,
+pub(super) struct Own {
+    pub(super) driver: Arc<dyn crate::adoption::Driver>,
+    pub(super) ways: Vec<Way>,
 }
 
 /// One way to reach and sign in to a switch read over its driver's own channel.
-struct Way {
+pub(super) struct Way {
     /// The factory address it was recognised at by the latest probe, reached there through the HAL's
     /// relay; `None` for one reached at its address.
-    factory: Option<std::net::Ipv4Addr>,
+    pub(super) factory: Option<std::net::Ipv4Addr>,
     /// The password it is signed in with: its first boot's empty one at its factory address, the
     /// router's after its adoption.
-    password: String,
+    pub(super) password: String,
     /// The certificate it must show: as it was found, or as its adoption kept it.
-    pin: Option<String>,
+    pub(super) pin: Option<String>,
 }
 
 /// What reading one gave: its id, its reading if it gave one, and what it answered with what it
@@ -551,5 +583,16 @@ impl Engine {
             return None;
         }
         self.driver_for(seen.model.as_deref())
+    }
+}
+
+/// Puts what the bursts located (#221) into the reading of each switch that located anything, as
+/// what it learned: a switch read over its own channel tells nothing it learned of its own.
+pub(super) fn fill_located(readings: &mut Readings, located: &crate::locating::Located) {
+    for (id, reading) in readings.items.iter_mut() {
+        let learned = located.learned(id);
+        if !learned.is_empty() || located.carriers.contains_key(id) {
+            reading.learned = learned;
+        }
     }
 }

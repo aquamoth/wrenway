@@ -330,4 +330,10 @@ pub enum AdoptionState {
     NeedsFactoryReset,
     /// Its firmware isn't one adoption was tested with, so it isn't offered: set it up by hand.
     UntestedFirmware,
+    /// It could be adopted, but where it, or another switch or access point on the same box port, is
+    /// cabled isn't known yet (#221): its ports' roles would be guessed. `why` says it waits.
+    Placing,
+    /// It could be adopted, but a switch between it and the router isn't adopted or set up yet
+    /// (#221): switches are adopted nearest the router first. `why` names the one to adopt first.
+    AfterAnother,
 }

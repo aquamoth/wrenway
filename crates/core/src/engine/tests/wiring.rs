@@ -353,6 +353,33 @@ pub(super) async fn a_device_behind_a_switch_that_renews_its_lease_has_nothing_r
     assert_eq!(reads.load(Ordering::Relaxed), before, "no reading for a renewal");
 }
 
+#[tokio::test(start_paused = true)]
+pub(super) async fn a_switch_that_renews_the_address_it_holds_has_nothing_read_or_located_again() {
+    use crate::engine::readings::SETTLE;
+    use std::sync::atomic::Ordering;
+    let (engine, reads) = tv_behind_the_hall_switch().await;
+    let before = reads.load(Ordering::Relaxed);
+    engine.located().stale.clear();
+
+    // The hall switch renews its lease on the box's port 4, as it does every minute or two (#221):
+    // nothing of where it is, or what is behind it, changed.
+    engine.observed(the_hall_switch_granted(false)).await.unwrap();
+    tokio::time::sleep(SETTLE * 3).await;
+
+    assert_eq!(reads.load(Ordering::Relaxed), before, "no reading for a switch's renewal");
+    assert!(engine.located().stale.is_empty(), "nothing to locate again: {:?}", engine.located().stale);
+
+    // Its lease told again, as the HAL tells every lease held on the Infrastructure VLAN when another
+    // switch renews there: nothing changed either.
+    let mut told_again = the_hall_switch_granted(false);
+    told_again.lease.as_mut().unwrap().granted = None;
+    engine.observed(told_again).await.unwrap();
+    tokio::time::sleep(SETTLE * 3).await;
+
+    assert_eq!(reads.load(Ordering::Relaxed), before, "no reading for a lease told again");
+    assert!(engine.located().stale.is_empty(), "nothing to locate again: {:?}", engine.located().stale);
+}
+
 #[tokio::test]
 pub(super) async fn a_switch_online_and_heard_nowhere_is_logged_as_linked_to_nothing_but_not_when_the_hal_goes_away() {
     use super::infrastructure::with_a_switch;

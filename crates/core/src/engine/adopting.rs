@@ -57,8 +57,10 @@ impl Engine {
     }
 
     /// Starts adopting switch `id` (#205): a job (`kind` `adopt`) that runs on by itself, step by
-    /// step ([`AdoptionStep`]). Refused for one that doesn't exist (404), one not offered for
-    /// adoption, with why (422 `not_adoptable`), while no HAL is connected (422 `no_hal`), and while
+    /// step ([`AdoptionStep`]). Refused for one that doesn't exist (404), one that waits while the
+    /// router finds where it, or another on its box port, is cabled (422 `placing`), one farther from
+    /// the router than a switch not adopted or set up yet, naming that one (422 `out_of_order`, #221),
+    /// one not offered for adoption, with why (422 `not_adoptable`), while no HAL is connected (422 `no_hal`), and while
     /// another adoption runs (409 `adopting`).
     pub async fn adopt(self: &Arc<Self>, id: &InfrastructureId, by: Option<Author>) -> Result<Job, Error> {
         let item = self.infrastructure_item(id)?;
@@ -67,6 +69,15 @@ impl Engine {
             Some(adoption) if adoption.state == AdoptionState::Offered => {}
             Some(adoption) if adoption.state == AdoptionState::Adopting => {
                 return Err(Refusal::conflict("adopting", "It is being adopted already.").into());
+            }
+            // Nearest the router first, once everything on its box port is placed (#221).
+            Some(adoption) if adoption.state == AdoptionState::Placing => {
+                let why = adoption.why.clone().unwrap_or_default();
+                return Err(Refusal::invalid("placing", why).into());
+            }
+            Some(adoption) if adoption.state == AdoptionState::AfterAnother => {
+                let why = adoption.why.clone().unwrap_or_default();
+                return Err(Refusal::invalid("out_of_order", why).into());
             }
             Some(adoption) => {
                 return Err(not_adoptable(adoption.why.as_deref().unwrap_or("It isn't offered for adoption.")).into());

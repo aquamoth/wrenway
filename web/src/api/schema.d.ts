@@ -1189,7 +1189,7 @@ export interface components {
          * @description Where a switch stands with adoption.
          * @enum {string}
          */
-        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "untested_firmware";
+        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "untested_firmware" | "placing" | "after_another";
         /**
          * @description How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back
          *     before the next, and nothing is saved on the switch before the last.
@@ -4407,7 +4407,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It isn't offered for adoption, with why (`not_adoptable`), or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description It isn't offered for adoption, with why (`not_adoptable`), it waits while the appliance finds where it or another switch on its port is cabled (`placing`), a switch nearer the router is to be adopted or set up first, named in the message (`out_of_order`), or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

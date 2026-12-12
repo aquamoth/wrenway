@@ -192,6 +192,21 @@ impl MockHal {
         self.lock().factory.insert(address.into(), answers);
     }
 
+    /// `answer` answers for `address` from now on too, beside those that did: one more device there.
+    pub fn add_factory(&self, address: &str, answer: FactoryAnswer) {
+        let mut inner = self.lock();
+        let answers = inner.factory.entry(address.into()).or_default();
+        answers.retain(|a| a.hardware_address != answer.hardware_address);
+        answers.push(answer);
+    }
+
+    /// The device at `hardware_address` no longer answers for `address`; the others there still do.
+    pub fn remove_factory(&self, address: &str, hardware_address: &str) {
+        if let Some(answers) = self.lock().factory.get_mut(address) {
+            answers.retain(|a| !a.hardware_address.eq_ignore_ascii_case(hardware_address));
+        }
+    }
+
     /// Where the relay to `address:port` at `hardware_address` is from now on: the address of a
     /// test's own listener, say. Until a test says, it is a socket named after them.
     pub fn set_relay(&self, hardware_address: &str, address: &str, port: u16, relay: Relay) {

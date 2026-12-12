@@ -48,6 +48,9 @@
 //! - `readings` (a plain lock) guards the latest reading over SNMP of each switch and access
 //!   point, live state kept in memory (see [`Readings`]), held only to read or change it, never with
 //!   another;
+//! - `located` (a plain lock) guards what the bursts located (#221), held only to read or change
+//!   it, never with another; `bursting` (an async lock) is held for each burst whose counters are
+//!   watched, so two never cross;
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
 //!   beside the store included, never with another.
 //!
@@ -80,6 +83,7 @@ mod hal;
 mod heard;
 mod icons;
 mod jobs;
+mod locating;
 mod log;
 mod readings;
 mod resources;
@@ -281,6 +285,16 @@ pub struct Engine {
     /// Where the HAL's socket is, once the core named it ([`Engine::reaches_hal_at`]): a relay beside
     /// it is reached from there (#213).
     hal_endpoint: std::sync::OnceLock<wrenway_hal::varlink::Endpoint>,
+    /// Held for every burst of traffic whose counters are watched (#221): an OpenWrt's uplink's, and
+    /// each burst that locates an address. One at a time, so no burst is taken for another.
+    bursting: tokio::sync::Mutex<()>,
+    /// What the bursts located, kept until something says it may have changed (#221): live state, in
+    /// memory only (see [`crate::locating::Located`]), held only to read or change it, never with
+    /// another.
+    located: Mutex<crate::locating::Located>,
+    /// What sends a burst's datagrams, once something other than the core's own was named
+    /// ([`Engine::sends_bursts_with`]): a test's.
+    traffic: std::sync::OnceLock<Arc<dyn crate::locating::Traffic>>,
     /// Where the admin password is kept readable, once the core said to (development only:
     /// [`Engine::keeps_admin_password`]); an engine told nothing keeps only its hash.
     kept: std::sync::OnceLock<kept_password::KeptPassword>,
@@ -373,6 +387,9 @@ impl Engine {
             drivers: std::sync::OnceLock::new(),
             probe_soon: tokio::sync::Notify::new(),
             hal_endpoint: std::sync::OnceLock::new(),
+            bursting: tokio::sync::Mutex::new(()),
+            located: Mutex::new(crate::locating::Located::default()),
+            traffic: std::sync::OnceLock::new(),
             kept: std::sync::OnceLock::new(),
         })
     }
@@ -614,7 +631,7 @@ impl Shown {
         let tagged: std::collections::BTreeSet<String> = ports
             .map(|p| p.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase()).collect())
             .unwrap_or_default();
-        adoption::annotate(&mut items, state, adoptions, &tagged);
+        adoption::annotate(&mut items, state, adoptions, &tagged, &wiring);
         Shown {
             devices: derive::devices(state, seen, online, &wiring, handed, now),
             infrastructure: items,
