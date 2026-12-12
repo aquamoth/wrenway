@@ -113,7 +113,7 @@ fn main() -> ExitCode {
         Some("lab") => lab::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--debug]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--debug] | password [--reset]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = if s.heavy { " (--full)" } else { "" };
