@@ -67,10 +67,17 @@ pub(crate) fn inotify_budget() -> (usize, usize) {
 }
 
 /// How many containers may run at once, when the user may hold `max` inotify instances and holds
-/// `in_use` now. Every container's systemd counts against the user's own limit
-/// (`fs.inotify.max_user_instances`, often 128), and a container that can't get one stops at boot.
-pub fn containers_at_once(max: usize, in_use: usize) -> usize {
-    (max.saturating_sub(in_use) / INOTIFY_PER_CONTAINER).max(1)
+/// `in_use` now, on a computer with `cpus` CPUs. Every container's systemd counts against the
+/// user's own limit (`fs.inotify.max_user_instances`, often 128), and a container that can't get
+/// one stops at boot. A raised limit allows dozens, more than the computer runs well: never more
+/// than one per CPU.
+pub fn containers_at_once(max: usize, in_use: usize, cpus: usize) -> usize {
+    (max.saturating_sub(in_use) / INOTIFY_PER_CONTAINER).min(cpus).max(1)
+}
+
+/// The computer's CPUs, as far as this process may use them.
+fn cpus() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
 }
 
 /// The label on every container of the suite: the process id of the run that started it.
@@ -122,28 +129,32 @@ fn prepare() -> Result<Prepared, String> {
 /// written to the run's output.
 fn container_limits() -> (usize, Option<Reserve>) {
     let (max, in_use) = inotify_budget();
+    let cpus = cpus();
     let mut out = std::io::stderr().lock();
     let reserved = std::env::var("WRENWAY_BEHAVIOUR_INOTIFY_RESERVE").ok().and_then(|n| n.parse::<usize>().ok());
     let while_there = std::env::var_os("WRENWAY_BEHAVIOUR_RESERVE_WHILE").map(PathBuf::from);
     if let (Some(reserved), Some(while_there)) = (reserved, while_there) {
-        let containers = containers_at_once(max, in_use + reserved);
-        let after = containers_at_once(max, in_use);
+        let containers = containers_at_once(max, in_use + reserved, cpus);
+        let after = containers_at_once(max, in_use, cpus);
         let _ = writeln!(
             out,
-            "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use, {reserved} left to others while {} is there), {after} once it is gone",
+            "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use, {cpus} CPUs, {reserved} left to others while {} is there), {after} once it is gone",
             while_there.display()
         );
         return (containers, Some(Reserve { while_there, containers: after }));
     }
-    let containers = containers_at_once(max, in_use);
-    let _ = writeln!(out, "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use)");
+    let containers = containers_at_once(max, in_use, cpus);
+    let _ = writeln!(
+        out,
+        "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use, {cpus} CPUs)"
+    );
     (containers, None)
 }
 
 /// Rootless podman, with `newuidmap`, a subordinate ID range and cgroup v2 delegated to the user.
 fn prerequisites() -> Result<(), String> {
     const INSTALL: &str = "install podman and uidmap once (on Debian and Ubuntu: sudo apt install podman uidmap)";
-    if Command::new("podman").arg("--version").stdout(Stdio::null()).status().is_err() {
+    if crate::podman::command().arg("--version").stdout(Stdio::null()).status().is_err() {
         return Err(format!("podman isn't installed: {INSTALL}"));
     }
     for tool in ["newuidmap", "newgidmap"] {
@@ -300,10 +311,12 @@ mod tests {
     }
 
     #[test]
-    fn containers_run_at_once_as_far_as_the_free_inotify_instances_go_and_one_always_does() {
-        assert_eq!(containers_at_once(128, 68), 7);
-        assert_eq!(containers_at_once(8192, 68), 1015);
-        assert_eq!(containers_at_once(128, 128), 1);
-        assert_eq!(containers_at_once(128, 200), 1);
+    fn containers_run_at_once_as_far_as_the_free_inotify_instances_and_the_cpus_go_and_one_always_does() {
+        assert_eq!(containers_at_once(128, 68, 32), 7);
+        assert_eq!(containers_at_once(512, 68, 32), 32);
+        assert_eq!(containers_at_once(8192, 68, 1024), 1015);
+        assert_eq!(containers_at_once(128, 128, 32), 1);
+        assert_eq!(containers_at_once(128, 200, 32), 1);
+        assert_eq!(containers_at_once(512, 68, 0), 1);
     }
 }
