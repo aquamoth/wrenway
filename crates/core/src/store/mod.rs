@@ -147,6 +147,8 @@ pub trait Store: Send {
     fn record_browser(&mut self, device: &DeviceId, user_agent: &str) -> Result<bool, StoreError>;
     /// Ends every session started on `device`: their browsers are signed out.
     fn end_sessions_on(&mut self, device: &DeviceId) -> Result<(), StoreError>;
+    /// Ends every session of `account`: their browsers are signed out.
+    fn end_sessions_of(&mut self, account: &AccountId) -> Result<(), StoreError>;
     /// The account whose session has this token hash, if there is one.
     fn session_account(&self, token_hash: &str) -> Result<Option<AccountId>, StoreError>;
 

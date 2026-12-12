@@ -24,6 +24,20 @@ impl Engine {
     /// Gives an account a new password. Every session stays signed in.
     pub async fn change_password(&self, id: &AccountId, password: &str, by: Option<Author>) -> Result<Account, Error> {
         state::check_password(password)?;
+        let account = self.set_password(id, password, format!("Changed the password of {id}"), by).await?;
+        self.keep_readable(id, password);
+        Ok(account)
+    }
+
+    /// Gives account `id` `password`, the one way a password is changed: a change people made, a
+    /// revision from Activate on, with `summary` in History.
+    async fn set_password(
+        &self,
+        id: &AccountId,
+        password: &str,
+        summary: String,
+        by: Option<Author>,
+    ) -> Result<Account, Error> {
         if !self.store().state()?.accounts.contains_key(id) {
             return Err(no_account(id).into());
         }
@@ -34,10 +48,73 @@ impl Engine {
         let saved = state.accounts.get_mut(id).ok_or_else(|| no_account(id))?;
         saved.password_hash = hash;
         let account = derive::account(id, saved);
-        let summary = format!("Changed the password of {id}");
         let change = Change { before: &before, after: &state, summary, by, caller: None, rollback: false };
         self.make(&mut conn, change, &[], None).await?;
         Ok(account)
+    }
+
+    /// Development only (ADR 0008): keeps `password` readable when it is the admin password, the root
+    /// account's, and the core was told to keep it ([`Engine::keeps_admin_password`]). The log never
+    /// holds the password.
+    fn keep_readable(&self, id: &AccountId, password: &str) {
+        if let Some(kept) = self.kept.get()
+            && *id == AccountId::root()
+            && let Err(e) = kept.keep(password)
+        {
+            tracing::warn!("the admin password couldn't be kept readable in {}: {e}", kept.file().display());
+        }
+    }
+
+    /// Development only (ADR 0008): what the channel on the box answers when asked for the admin
+    /// password, from a core told to keep it readable ([`Engine::keeps_admin_password`]).
+    ///
+    /// - **Fetch** answers the copy kept, once it checks against the admin password's hash: a
+    ///   password saved before the core kept it, or brought back by a rollback or a restore, is not
+    ///   kept, and the answer says so.
+    /// - **Reset** gives the root account a new random password, as the owner changing it would: a
+    ///   revision from Activate on, by root on the command line, refused while no HAL is connected
+    ///   then, as any change is. Unlike a change the owner makes, every session of root ends, and so
+    ///   does every sign-in handed over: whoever forgot the password signs in again with the new one.
+    ///   The copy is the new password.
+    ///
+    /// Either is refused before the admin password is saved.
+    pub async fn kept_password(&self, request: kept_password::Request) -> Answer {
+        let Some(kept) = self.kept.get() else {
+            return Answer::Refused("This core keeps no admin password.".into());
+        };
+        let root = AccountId::root();
+        let hash = match self.store().state() {
+            Ok(state) => state.accounts.get(&root).map(|account| account.password_hash.clone()),
+            Err(e) => return Answer::Refused(e.to_string()),
+        };
+        let Some(hash) = hash else {
+            return Answer::Refused("No admin password is saved yet: save one on the router's first page.".into());
+        };
+        match request {
+            kept_password::Request::Fetch => match kept.read() {
+                Ok(Some(password)) if self.password_matches(&password, &hash).await => Answer::Password(password),
+                Ok(_) => Answer::NotKept("The admin password isn't kept: reset it.".into()),
+                Err(e) => Answer::Refused(format!("{}: {e}", kept.file().display())),
+            },
+            kept_password::Request::Reset => match self.reset_password(&root).await {
+                Ok(password) => Answer::Password(password),
+                Err(e) => Answer::Refused(e.to_string()),
+            },
+        }
+    }
+
+    /// Gives `id` a new random password, ends its sessions and its sign-ins handed over, and keeps
+    /// the new one readable ([`Engine::kept_password`]).
+    async fn reset_password(&self, id: &AccountId) -> Result<String, Error> {
+        let password = adoption::admin_password(random::below);
+        let by = Author { account: id.clone(), via: Via::Cli };
+        let summary = format!("Reset the password of {id} on the box itself, for development");
+        self.set_password(id, &password, summary, Some(by)).await?;
+        self.store().end_sessions_of(id)?;
+        self.handoffs().retain(|_, handoff| handoff.account != *id);
+        self.keep_readable(id, &password);
+        tracing::warn!("the password of account {id} was reset on the box itself, for development: its sessions ended");
+        Ok(password)
     }
 
     /// Someone signed in from `device` (the device the request came from, when the core can tell)
@@ -179,6 +256,7 @@ impl Engine {
             let setup = derive::setup(&state, &store.wizard_place()?);
             (account, token, before, state, setup)
         };
+        self.keep_readable(&AccountId::root(), password);
         // Clients hear of the device that claimed setup, now in Home, and of what the time zone changed,
         // then of setup.
         self.finish(&mut conn, &before, &state, None).await?;
