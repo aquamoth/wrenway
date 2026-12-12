@@ -368,6 +368,16 @@ pub(super) async fn a_switch_that_renews_the_address_it_holds_has_nothing_read_o
 
     assert_eq!(reads.load(Ordering::Relaxed), before, "no reading for a switch's renewal");
     assert!(engine.located().stale.is_empty(), "nothing to locate again: {:?}", engine.located().stale);
+
+    // Its lease told again, as the HAL tells every lease held on the Infrastructure VLAN when another
+    // switch renews there: nothing changed either.
+    let mut told_again = the_hall_switch_granted(false);
+    told_again.lease.as_mut().unwrap().granted = None;
+    engine.observed(told_again).await.unwrap();
+    tokio::time::sleep(SETTLE * 3).await;
+
+    assert_eq!(reads.load(Ordering::Relaxed), before, "no reading for a lease told again");
+    assert!(engine.located().stale.is_empty(), "nothing to locate again: {:?}", engine.located().stale);
 }
 
 #[tokio::test]
