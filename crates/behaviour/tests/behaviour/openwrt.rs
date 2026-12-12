@@ -157,7 +157,7 @@ async fn an_openwrt_switch_at_its_first_boot_is_adopted_and_a_client_behind_it_i
 async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_settings() {
     let (bed, _core) = the_box().await;
     let switch = bed.plug_openwrt(2).await;
-    let rollback = Duration::from_secs(20);
+    let rollback = Duration::from_secs(10);
     let driver = driver(&switch, rollback);
     let mut session = driver.session(&Reach::direct(AT)).await;
     adopt_up_to_management(&mut *session, &roles()).await;
@@ -168,7 +168,7 @@ async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_sett
     let deadline = Instant::now() + rollback + Duration::from_secs(30);
     while switch.setting("network.lan.proto").await.as_deref() != Some("static") {
         assert!(Instant::now() < deadline, "its changes weren't put back");
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert_eq!(switch.setting("network.lan.device").await, Some(format!("{OPENWRT_BRIDGE}.1")), "the LAN's VLAN");
     assert_eq!(switch.setting("network.lan_vlan.ports").await.as_deref(), Some("lan1 lan2 lan3 lan4"));

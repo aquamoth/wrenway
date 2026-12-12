@@ -40,10 +40,36 @@ use wrenway_hal::Presence;
 /// How long a device whose every entry failed is still counted online.
 pub const GRACE: Duration = Duration::from_secs(15);
 
+/// What [`GRACE`] is called in the HAL's environment, in seconds, where the behaviour suite sets it
+/// shorter so presence tests don't wait a minute each. The image never sets it.
+pub const GRACE_VARIABLE: &str = "WRENWAY_HAL_PRESENCE_GRACE";
+
 /// How long an entry on the LAN bridge stays `REACHABLE` after an answer, on average (the kernel
 /// picks from half to one and a half times it). The kernel's default is 30 s; with it a device
 /// that left could still count for most of a minute before its managed entry is probed again.
 pub const REACHABLE_FOR_MS: u32 = 10_000;
+
+/// What [`REACHABLE_FOR_MS`] is called in the HAL's environment, in milliseconds, for the behaviour
+/// suite. The image never sets it.
+pub const REACHABLE_FOR_MS_VARIABLE: &str = "WRENWAY_HAL_REACHABLE_MS";
+
+/// The grace period in `value` ([`GRACE_VARIABLE`]'s), or [`GRACE`] when unset or not a positive
+/// whole number of seconds.
+pub fn grace(value: Option<&str>) -> Duration {
+    match value.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(seconds) if seconds > 0 => Duration::from_secs(seconds),
+        _ => GRACE,
+    }
+}
+
+/// The reachable time in `value` ([`REACHABLE_FOR_MS_VARIABLE`]'s), or [`REACHABLE_FOR_MS`] when
+/// unset or not a positive whole number of milliseconds.
+pub fn reachable_for_ms(value: Option<&str>) -> u32 {
+    match value.and_then(|v| v.trim().parse::<u32>().ok()) {
+        Some(ms) if ms > 0 => ms,
+        _ => REACHABLE_FOR_MS,
+    }
+}
 
 /// What one entry's state says about the device behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +140,7 @@ pub enum Action {
 }
 
 /// The neighbour table as presence remembers it, and what it told the core.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Neighbours {
     /// Each entry with a hardware address, by interface and IP.
     entries: BTreeMap<Key, Known>,
@@ -123,6 +149,14 @@ pub struct Neighbours {
     online: BTreeMap<String, Option<(Ipv4Addr, Option<u16>)>>,
     /// Those of them whose every entry failed, with when they count as offline.
     leaving: BTreeMap<String, Instant>,
+    /// How long a device whose every entry failed is still counted online ([`GRACE`] by default).
+    grace: Duration,
+}
+
+impl Default for Neighbours {
+    fn default() -> Self {
+        Self::with_grace(GRACE)
+    }
 }
 
 #[derive(Debug)]
@@ -135,6 +169,11 @@ struct Known {
 }
 
 impl Neighbours {
+    /// A neighbour table with `grace` as its offline grace period.
+    pub fn with_grace(grace: Duration) -> Self {
+        Neighbours { entries: BTreeMap::new(), online: BTreeMap::new(), leaving: BTreeMap::new(), grace }
+    }
+
     /// The kernel reported `entry`, new or changed.
     pub fn seen(&mut self, entry: Entry, now: Instant) -> Vec<Action> {
         let mut actions = Vec::new();
@@ -268,7 +307,7 @@ impl Neighbours {
                 actions.push(Action::Report(Presence::online(hardware_address, ip_address).on_vlan(vlan)));
             }
         } else if self.online.contains_key(hardware_address) && !self.leaving.contains_key(hardware_address) {
-            self.leaving.insert(hardware_address.to_string(), now + GRACE);
+            self.leaving.insert(hardware_address.to_string(), now + self.grace);
         }
     }
 }
@@ -645,5 +684,17 @@ mod tests {
         let fixed = table.seen(entry(10, State::Fixed, Some(TABLET)), Instant::now());
 
         assert_eq!(fixed, []);
+    }
+
+    #[test]
+    fn grace_and_reachable_time_keep_their_defaults_unless_the_environment_names_others() {
+        assert_eq!(grace(None), GRACE);
+        assert_eq!(grace(Some("3")), Duration::from_secs(3));
+        assert_eq!(grace(Some("0")), GRACE);
+        assert_eq!(grace(Some("soon")), GRACE);
+        assert_eq!(reachable_for_ms(None), REACHABLE_FOR_MS);
+        assert_eq!(reachable_for_ms(Some("2000")), 2000);
+        assert_eq!(reachable_for_ms(Some("0")), REACHABLE_FOR_MS);
+        assert_eq!(reachable_for_ms(Some("fast")), REACHABLE_FOR_MS);
     }
 }

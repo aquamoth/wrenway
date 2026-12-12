@@ -76,7 +76,7 @@ export async function until(what: string, check: () => Promise<boolean>, ms = 15
   const end = Date.now() + ms
   while (Date.now() < end) {
     if (await check().catch(() => false)) return
-    await new Promise((r) => setTimeout(r, 100))
+    await new Promise((r) => setTimeout(r, 25))
   }
   throw new Error(`timed out after ${ms} ms waiting for ${what}`)
 }

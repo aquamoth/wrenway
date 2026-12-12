@@ -341,7 +341,11 @@ async fn a_computer_renewing_with_the_boxs_former_address_is_refused_at_its_rene
     let bed = Testbed::start().await;
     let switch = bed.plug_switch(2).await;
     let desktop = bed.plug_dhcp_client_into(&switch, "desktop", "02:00:00:00:00:22").await;
-    bed.plug_foreign_router_into(&switch, LEASE.as_secs() as u32).await;
+    // Shorten T1 (renewal) to 5 s while keeping T2 (rebinding) at 60 s and the 2-minute lease so
+    // networkd renews unicast in seconds and we still prove it followed at renewal, well before T2.
+    const RENEW_T1: u32 = 5;
+    const REBIND_T2: u32 = 60;
+    bed.plug_foreign_router_into_with_t1_t2(&switch, LEASE.as_secs() as u32, Some((RENEW_T1, REBIND_T2))).await;
     bed.keep_lease_with_networkd(&desktop).await;
     let old = address_where(&bed, &desktop, Duration::from_secs(20), from_the_old_router)
         .await
@@ -356,7 +360,7 @@ async fn a_computer_renewing_with_the_boxs_former_address_is_refused_at_its_rene
     bed.pin_neighbour(&desktop, FOREIGN_ROUTER, &bed.lan_hardware_address().await).await;
     bed.record_dhcp_answers_from(2).await;
 
-    let rebinds = LEASE * 7 / 8;
+    let rebinds = Duration::from_secs(u64::from(REBIND_T2));
     let new = address_where(&bed, &desktop, rebinds.saturating_sub(leased.elapsed()), |a| in_the_lan(a, LAN)).await;
     let held = leased.elapsed();
     let refusals = bed.dhcp_refusals_from(2).await;

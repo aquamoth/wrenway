@@ -544,7 +544,7 @@ impl Testbed {
     /// ([`Self::foreign_router_leases`]).
     pub async fn plug_foreign_router(&self, port: u32) -> Client {
         let router = self.plug_device(port, "old-router", FOREIGN_ROUTER_HARDWARE).await;
-        self.serve_as_foreign_router(600).await;
+        self.serve_as_foreign_router(600, None).await;
         router
     }
 
@@ -553,8 +553,19 @@ impl Testbed {
     /// devices behind the switch get their addresses from until it goes
     /// ([`Self::unplug_foreign_router`]).
     pub async fn plug_foreign_router_into(&self, switch: &Switch, lease_seconds: u32) -> Client {
+        self.plug_foreign_router_into_with_t1_t2(switch, lease_seconds, None).await
+    }
+
+    /// As [`Self::plug_foreign_router_into`], optionally advertising DHCP T1 renewal and T2
+    /// rebinding times (in seconds) so tests don't wait minutes for renewal.
+    pub async fn plug_foreign_router_into_with_t1_t2(
+        &self,
+        switch: &Switch,
+        lease_seconds: u32,
+        t1_t2: Option<(u32, u32)>,
+    ) -> Client {
         let router = self.plug_dhcp_client_into(switch, "old-router", FOREIGN_ROUTER_HARDWARE).await;
-        self.serve_as_foreign_router(lease_seconds).await;
+        self.serve_as_foreign_router(lease_seconds, t1_t2).await;
         router
     }
 
@@ -565,15 +576,18 @@ impl Testbed {
     }
 
     /// Starts the foreign router's DHCP server in `old-router`, at [`FOREIGN_ROUTER`], its leases
-    /// lasting `lease_seconds`.
-    async fn serve_as_foreign_router(&self, lease_seconds: u32) {
+    /// lasting `lease_seconds` and optionally advertising `t1_t2` (T1 renewal, T2 rebinding).
+    async fn serve_as_foreign_router(&self, lease_seconds: u32, t1_t2: Option<(u32, u32)>) {
+        let timers = t1_t2
+            .map(|(t1, t2)| format!(" --dhcp-option=option:T1,{t1} --dhcp-option=option:T2,{t2}"))
+            .unwrap_or_default();
         self.run(&format!(
             "set -e\n\
              nsenter --net=/run/netns/old-router ip address add {FOREIGN_ROUTER}/24 dev eth0\n\
              touch {FOREIGN_LEASES}\n\
              systemd-run --quiet --unit=wrenway-old-router-dhcp nsenter --net=/run/netns/old-router \
                dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
-                 --dhcp-range=192.0.2.100,192.0.2.199,{lease_seconds} --dhcp-option=option:router,{FOREIGN_ROUTER} \
+                 --dhcp-range=192.0.2.100,192.0.2.199,{lease_seconds} --dhcp-option=option:router,{FOREIGN_ROUTER}{timers} \
                  --dhcp-leasefile={FOREIGN_LEASES} --pid-file= --log-dhcp\n"
         ))
         .await;

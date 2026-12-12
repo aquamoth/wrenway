@@ -140,7 +140,7 @@ impl Testbed {
             "--env", &board,
             &prepared().openwrt,
             "sh", "-c",
-            "while [ ! -e /tmp/ports ]; do sleep 1; done; printf %s \"$BOARD\" > /etc/board.json; \
+            "while [ ! -e /tmp/ports ]; do sleep 0.1; done; printf %s \"$BOARD\" > /etc/board.json; \
              /bin/config_generate > /dev/null; exec /sbin/init",
         ];
         podman(&create).unwrap_or_else(|e| panic!("OpenWrt's container: {e}"));
@@ -268,7 +268,7 @@ async fn until_ubus_answers(port: u16) {
             return;
         }
         assert!(Instant::now() < deadline, "OpenWrt's ubus didn't answer within 60 s");
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
 

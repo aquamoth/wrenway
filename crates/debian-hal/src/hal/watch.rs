@@ -30,14 +30,14 @@ impl DebianHal {
     /// as each internet check ends, for as long as the HAL runs, and reports each change. The internet check runs
     /// over each lease when [`Schedule`] says. What the HAL knows of each lease is kept in `kept` (a
     /// file in its runtime directory) when there is one, so it survives the HAL's restarts.
-    pub async fn watch_upstream(&self, kept: Option<PathBuf>) {
+    pub async fn watch_upstream(&self, kept: Option<PathBuf>, passing_every: Duration, failing_every: Duration) {
         let mut obtained: Obtained = kept
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         let mut saved = obtained.clone();
-        let mut schedule = Schedule::default();
+        let mut schedule = Schedule::with_intervals(passing_every, failing_every);
         let mut checks: FuturesUnordered<BoxFuture<'static, (Held, Result<(), String>)>> = FuturesUnordered::new();
         // Why each port's check failed last, while it fails.
         let mut failing: BTreeMap<u32, String> = BTreeMap::new();
@@ -466,8 +466,8 @@ impl DebianHal {
     /// Follows the neighbour table on the LAN, for as long as the HAL runs, and reports each
     /// hardware address that comes onto the LAN or leaves it ([`crate::presence`]).
     #[cfg(target_os = "linux")]
-    pub async fn follow_presence(&self) {
-        crate::neighbours::follow(&self.observations).await
+    pub async fn follow_presence(&self, grace: Duration) {
+        crate::neighbours::follow(&self.observations, grace).await
     }
 
     /// Points the resolver at the DNS servers the WAN lease names in `links`, when they changed.
