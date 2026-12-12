@@ -22,6 +22,8 @@
 //!   box down, empties them and starts it again. A new build does the same at the next `lab up`.
 //! - `lab deploy` builds the core, the HAL and the web UI as the image does and puts them onto the
 //!   running debug box, which restarts them and keeps its state (see `lab/deploy.rs`).
+//! - `lab password [--reset]` prints the router's admin password, which only the debug image keeps
+//!   readable, or sets a new random one and prints it (see `lab/password.rs`).
 //!
 //! Exit codes: 0 when done, 1 when it couldn't be done (it says why), 2 when the command line is
 //! wrong. Nothing waits for a keypress.
@@ -56,7 +58,11 @@ mod chain;
 mod client;
 mod deploy;
 mod namespace;
+mod password;
 mod qmp;
+// The core's own sealing, so the lab opens what the box seals with the same code (ADR 0008).
+#[path = "../../crates/core/src/sealed.rs"]
+mod sealed;
 mod switch;
 
 use std::{
@@ -81,7 +87,8 @@ const USAGE: &str =
        cargo xtask lab client 2 in|out     boot a second desktop behind the switches, or shut it down
        cargo xtask lab chain               both switches in, the client on switch 1 and client 2 on switch 2
        cargo xtask lab reset [--shipped]   empty the box's disk and plug its stick in: it boots live, as a new box
-       cargo xtask lab deploy              build the core, the HAL and the web UI, and run them on the debug box";
+       cargo xtask lab deploy              build the core, the HAL and the web UI, and run them on the debug box
+       cargo xtask lab password [--reset]  print the router's admin password (debug image only), or set a new one and print it";
 
 /// The box's images, by their profile: the debug one, which the lab boots unless told, and the
 /// shipped one, as owners run it.
@@ -196,6 +203,8 @@ pub fn run(args: &[String]) -> ExitCode {
         ["reset"] => reset(None),
         ["reset", "--shipped"] => reset(Some(SHIPPED)),
         ["deploy"] => Lab::here().and_then(|lab| deploy::deploy(&lab)),
+        ["password"] => Lab::here().and_then(|lab| password::password(&lab, false)),
+        ["password", "--reset"] => Lab::here().and_then(|lab| password::password(&lab, true)),
         // Run by `lab up`, inside the lab's namespace.
         ["namespace", plan] => return namespace::run(Path::new(plan)),
         _ => {
