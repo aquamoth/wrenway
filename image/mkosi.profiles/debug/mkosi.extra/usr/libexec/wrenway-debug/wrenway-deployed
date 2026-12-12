@@ -34,10 +34,12 @@ targets() {
     echo "$web"
 }
 
+# Lazily: a program that runs from a bound file (router.local's responder, until it restarts) keeps
+# it, and the file is gone from the path at once.
 unbind() {
     for target in $(targets); do
         while findmnt --mountpoint "$target" >/dev/null 2>&1; do
-            umount "$target" || return 1
+            umount --lazy "$target" || { say "can't unbind $target"; return 1; }
         done
     done
 }
@@ -65,8 +67,8 @@ answers() {
 }
 
 stop_both() {
-    timeout 60 systemctl stop wrenway-core.service || { say "the core didn't stop"; return 1; }
-    timeout 60 systemctl stop wrenway-hal.service 2>/dev/null || { say "the HAL didn't stop"; return 1; }
+    timeout 60 systemctl --no-warn stop wrenway-core.service || { say "the core didn't stop"; return 1; }
+    timeout 60 systemctl --no-warn stop wrenway-hal.service || { say "the HAL didn't stop"; return 1; }
 }
 
 # The HAL first, so the core's first call finds it running; then router.local's responder, which
@@ -142,7 +144,8 @@ apply() {
 case "${1:-}" in
 bind)
     [ -f "$deployed/verified" ] || exit 0
-    unbind && bind_deployed && exit 0
+    unbind || exit 1
+    bind_deployed && exit 0
     say "can't bind $deployed"
     unbind
     exit 1
