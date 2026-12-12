@@ -6,14 +6,16 @@
 //!   once both are running. The box's USB stick is the newest build of the shipped image (or the
 //!   debug one), plugged in only while the box's disk holds no install: a box with an empty disk
 //!   boots live from its stick, an installed one from its disk.
-//! - `lab desktop` opens the client's window again; closing it leaves the client running.
+//! - `lab desktop [2]` opens the client's window again, or client 2's; closing it leaves it running.
 //! - `lab screen` opens a window on the box's screen, as a display plugged into the box shows it.
 //! - `lab down` shuts both down (the power button, then QEMU's own quit) and closes the window.
 //! - `lab cable <port> up|down` plugs or pulls the cable of one of the box's ports, and `lab isp
 //!   <port>` moves the ISP's cable to that port and the client's to the other (see `lab/cables.rs`).
 //! - `lab stick out|in` pulls the box's USB stick or plugs it in again, while the box runs.
-//! - `lab switch in|out|reset` boots an OpenWrt switch at its first boot and cables it between the
-//!   box's LAN port and the client, takes it out again, or resets it (see `lab/switch.rs`).
+//! - `lab switch [1|2] in|out|reset` boots an OpenWrt switch at its first boot and cables it in:
+//!   switch 1 between the box's LAN port and the client, switch 2 behind switch 1. It takes it out
+//!   again, or resets it. `lab client 2 in|out` boots a second desktop behind them or shuts it down,
+//!   and `lab chain` cables in both switches and both clients at once (see `lab/chain.rs`).
 //! - `lab reset [--debug]` empties the box's disk and its firmware's variables and plugs its stick
 //!   in, so the box boots live from its stick, as a new box does: under a running lab it shuts the
 //!   box down, empties them and starts it again. A new build does the same at the next `lab up`.
@@ -38,12 +40,15 @@
 //! - the client, built from `lab/client/` the first time, with a fixed hardware address, its
 //!   display served over SPICE on a Unix socket, which `remote-viewer` opens;
 //! - once `lab switch in` boots it, an OpenWrt switch, its taps on bridges of their own, its uplink
-//!   in the box's LAN port and the client's cable in its `lan1`.
+//!   in the box's LAN port and the client's cable in its `lan1`; once `lab switch 2 in` boots it, a
+//!   second one, its uplink in switch 1's `lan2`; and once `lab client 2 in` boots it, a second
+//!   client, in switch 2's `lan1` or switch 1's `lan3`.
 //!
 //! What persists is in `target/lab/` (the disks, the stick, the firmware's variables, the logs);
 //! the sockets and process IDs of the running lab are in `$XDG_RUNTIME_DIR/wrenway-lab/`.
 
 mod cables;
+mod chain;
 mod client;
 mod namespace;
 mod qmp;
@@ -60,14 +65,16 @@ use std::{
 
 const USAGE: &str =
     "usage: cargo xtask lab up [--debug]        boot the box (the shipped image, or the debug one) and the client
-       cargo xtask lab desktop             open the client's window again
+       cargo xtask lab desktop [1|2]       open the client's window again, or client 2's
        cargo xtask lab screen              open a window on the box's screen
        cargo xtask lab down                stop everything
        cargo xtask lab cable 1|2 up|down   plug or pull the cable of the box's port 1 or 2
        cargo xtask lab isp 1|2             move the ISP's cable to that port, and the client's to the other
        cargo xtask lab stick out|in        pull the box's USB stick, or plug it in again
-       cargo xtask lab switch in|out       put an OpenWrt switch between the box's LAN port and the client, or take it out
-       cargo xtask lab switch reset        reset the OpenWrt switch: it boots at its first boot again
+       cargo xtask lab switch [1|2] in|out put an OpenWrt switch between the box's LAN port and the client (1), or behind it (2), or take it out
+       cargo xtask lab switch [1|2] reset  reset that OpenWrt switch: it boots at its first boot again
+       cargo xtask lab client 2 in|out     boot a second desktop behind the switches, or shut it down
+       cargo xtask lab chain               both switches in, the client on switch 1 and client 2 on switch 2
        cargo xtask lab reset [--debug]     empty the box's disk and plug its stick in: it boots live, as a new box";
 
 /// The box's ports.
@@ -77,15 +84,13 @@ const PORTS: [u8; 2] = [1, 2];
 const OVMF_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const OVMF_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
 
-/// Each machine's SMBIOS UUID, so the box's machine ID (`systemd.machine_id=firmware`) is the same
-/// on every boot.
+/// The box's SMBIOS UUID, so its machine ID (`systemd.machine_id=firmware`) is the same on every
+/// boot. The clients' and the switches' are next to it (`lab/client.rs`, `lab/switch.rs`).
 const BOX_UUID: &str = "9a3c2f4e-7d41-4b8a-a1c5-1f0e6b2d3c01";
-const CLIENT_UUID: &str = "9a3c2f4e-7d41-4b8a-a1c5-1f0e6b2d3c02";
 
-/// The hardware addresses: fixed, so the box knows the client again from run to run.
+/// The box's hardware addresses: fixed, as the clients' are.
 const BOX_PORT1_MAC: &str = "52:54:00:00:01:01";
 const BOX_PORT2_MAC: &str = "52:54:00:00:01:02";
-const CLIENT_MAC: &str = "52:54:00:00:02:01";
 
 /// The box's own disk, which the installer writes: 32 GB, room for ADR 0001's layout with `/var` at
 /// its 16 GiB cap.
@@ -100,8 +105,8 @@ const STICK_IMAGE: &str = "stick-image";
 const SHUTDOWN: Duration = Duration::from_secs(90);
 
 /// A window on a machine's display, in `remote-viewer` on the computer's desktop: its title, what
-/// it is called in messages, its machine, the machine's SPICE socket, and the files of its
-/// viewer's process ID and log.
+/// it is called in messages, its machine as messages call it, the machine's SPICE socket, and the
+/// files of its viewer's process ID and log.
 struct Window {
     title: &'static str,
     what: &'static str,
@@ -115,17 +120,27 @@ struct Window {
 const DESKTOP: Window = Window {
     title: "Wrenway lab: the client",
     what: "the client's window",
-    machine: "client",
+    machine: "the client",
     spice: "client.spice",
     pid: "viewer.pid",
     log: "viewer.log",
+};
+
+/// Client 2's desktop, which `lab client 2 in` opens.
+const DESKTOP2: Window = Window {
+    title: "Wrenway lab: client 2",
+    what: "client 2's window",
+    machine: "client 2",
+    spice: "client2.spice",
+    pid: "viewer2.pid",
+    log: "viewer2.log",
 };
 
 /// The box's screen, as a display plugged into the box shows it: only `lab screen` opens it.
 const SCREEN: Window = Window {
     title: "Wrenway lab: the box's screen",
     what: "the box's screen",
-    machine: "box",
+    machine: "the box",
     spice: "box.spice",
     pid: "screen.pid",
     log: "screen.log",
@@ -148,7 +163,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let result = match args.as_slice() {
         ["up"] => up(false),
         ["up", "--debug"] => up(true),
-        ["desktop"] => window(&DESKTOP),
+        ["desktop"] | ["desktop", "1"] => window(&DESKTOP),
+        ["desktop", "2"] => window(&DESKTOP2),
         ["screen"] => window(&SCREEN),
         ["down"] => down(),
         ["cable", port, state @ ("up" | "down")] if port_number(port).is_some() => {
@@ -158,7 +174,14 @@ pub fn run(args: &[String]) -> ExitCode {
             Lab::here().and_then(|lab| cables::isp(&lab, port_number(port).expect("checked")))
         }
         ["stick", state @ ("out" | "in")] => stick(*state == "in"),
-        ["switch", action @ ("in" | "out" | "reset")] => Lab::here().and_then(|lab| switch::run(&lab, action)),
+        ["switch", action @ ("in" | "out" | "reset")] => {
+            Lab::here().and_then(|lab| chain::switch(&lab, &switch::ONE, action))
+        }
+        ["switch", number, action @ ("in" | "out" | "reset")] if switch_number(number).is_some() => {
+            Lab::here().and_then(|lab| chain::switch(&lab, switch_number(number).expect("checked"), action))
+        }
+        ["client", "2", state @ ("in" | "out")] => Lab::here().and_then(|lab| chain::client2(&lab, *state == "in")),
+        ["chain"] => Lab::here().and_then(|lab| chain::chain(&lab)),
         ["reset"] => reset(false),
         ["reset", "--debug"] => reset(true),
         // Run by `lab up`, inside the lab's namespace.
@@ -214,6 +237,11 @@ fn port_number(word: &str) -> Option<u8> {
     word.parse().ok().filter(|port| PORTS.contains(port))
 }
 
+/// A switch named on the command line.
+fn switch_number(word: &str) -> Option<&'static switch::Switch> {
+    word.parse().ok().and_then(switch::Switch::numbered)
+}
+
 /// The process in a PID file, if it still runs the program named.
 fn alive(pid_file: &Path, program: &str) -> Option<u32> {
     let pid: u32 = fs::read_to_string(pid_file).ok()?.trim().parse().ok()?;
@@ -248,7 +276,7 @@ fn up(debug: bool) -> Result<(), String> {
     }
     let the_box = box_disks(&lab, profile, &image)?;
     let stick_in = !holds_install(&the_box.disk)?;
-    let client_disk = disk(&lab, "client", &client_image)?;
+    let client_disk = disk(&lab, client::ONE.name, &client_image)?;
 
     let machine = |name: &str, argv: Vec<String>| {
         serde_json::json!({
@@ -265,7 +293,7 @@ fn up(debug: bool) -> Result<(), String> {
         "ready": lab.socket("ready"),
         "machines": [
             machine("box", box_qemu(&lab, &the_box, stick_in)),
-            machine("client", client_qemu(&lab, &client_disk)),
+            machine("client", client::qemu_argv(&lab, &client::ONE, &client_disk)),
         ],
     });
     let plan_file = lab.run.join("plan.json");
@@ -333,18 +361,21 @@ fn window(window: &Window) -> Result<(), String> {
     if lab.running().is_none() {
         return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
     }
+    if window.spice == DESKTOP2.spice && !client::running(&lab) {
+        return Err("client 2 isn't in; `cargo xtask lab client 2 in` boots it".into());
+    }
     if lab.viewer(window).is_some() {
         say(&format!("{} is already open", window.what));
         return Ok(());
     }
     open_window(&lab, window)?;
-    say(&format!("{} is open; closing it leaves the {} running", window.what, window.machine));
+    say(&format!("{} is open; closing it leaves {} running", window.what, window.machine));
     Ok(())
 }
 
 fn down() -> Result<(), String> {
     let lab = Lab::here()?;
-    for window in [&DESKTOP, &SCREEN] {
+    for window in [&DESKTOP, &DESKTOP2, &SCREEN] {
         if let Some(viewer) = lab.viewer(window) {
             signal(viewer, rustix::process::Signal::TERM);
         }
@@ -354,14 +385,23 @@ fn down() -> Result<(), String> {
         let _ = fs::remove_dir_all(&lab.run);
         return Ok(());
     };
-    if switch::stop(&lab) {
-        say("the switch is off");
+    for switch in [&switch::TWO, &switch::ONE] {
+        if switch::stop(&lab, switch) {
+            say(&format!("{} is off", switch.what()));
+        }
     }
-    say("shutting the box and the client down");
+    let client2 = client::running(&lab);
+    say(if client2 { "shutting the box and both clients down" } else { "shutting the box and the client down" });
     for machine in ["client", "box"] {
         let _ = qmp::execute(&lab.socket(&format!("{machine}.qmp")), "system_powerdown");
     }
-    if !gone(pasta, SHUTDOWN) {
+    // Client 2 isn't one of the machines the namespace waits for: it shuts down meanwhile, before
+    // the namespace ends and takes it with it.
+    let since = Instant::now();
+    if client2 {
+        client::stop(&lab, SHUTDOWN);
+    }
+    if !gone(pasta, SHUTDOWN.saturating_sub(since.elapsed())) {
         say("they didn't shut down in time; stopping them");
         for machine in ["client", "box"] {
             let _ = qmp::execute(&lab.socket(&format!("{machine}.qmp")), "quit");
@@ -800,41 +840,6 @@ fn box_qemu(lab: &Lab, the_box: &BoxDisks, stick_in: bool) -> Vec<String> {
         // from the firmware's SMBIOS (Secure Boot is off), so the image stays as built.
         "-smbios".into(),
         "type=11,value=io.systemd.stub.kernel-cmdline-extra=plymouth.nolog".into(),
-    ]);
-    argv
-}
-
-/// The client: one NIC on `port2`, a display served over SPICE with its agent (the clipboard, the
-/// window's size), QEMU's guest agent, and a tablet, so the pointer follows the window's.
-fn client_qemu(lab: &Lab, disk: &Path) -> Vec<String> {
-    let mut argv = machine(lab, "client", CLIENT_UUID, "4096", &lab.state.join("client.vars.fd"));
-    argv.extend([
-        "-drive".into(),
-        format!("if=virtio,format=qcow2,discard=unmap,file={}", disk.display()),
-        "-netdev".into(),
-        "tap,id=lan,ifname=client,script=no,downscript=no".into(),
-        "-device".into(),
-        format!("virtio-net-pci,id=nic,netdev=lan,mac={CLIENT_MAC}"),
-        "-device".into(),
-        "virtio-vga".into(),
-        "-spice".into(),
-        format!("unix=on,addr={},disable-ticketing=on", lab.socket("client.spice").display()),
-        "-device".into(),
-        "virtio-serial-pci".into(),
-        "-chardev".into(),
-        "spicevmc,id=vdagent,name=vdagent".into(),
-        "-device".into(),
-        "virtserialport,chardev=vdagent,name=com.redhat.spice.0".into(),
-        "-chardev".into(),
-        format!("socket,id=agent,path={},server=on,wait=off", lab.socket("client.agent").display()),
-        "-device".into(),
-        "virtserialport,chardev=agent,name=org.qemu.guest_agent.0".into(),
-        "-device".into(),
-        "qemu-xhci".into(),
-        "-device".into(),
-        "usb-tablet".into(),
-        "-serial".into(),
-        format!("file:{}", lab.state.join("client-serial.log").display()),
     ]);
     argv
 }
