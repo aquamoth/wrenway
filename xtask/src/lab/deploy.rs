@@ -39,11 +39,14 @@ pub fn deploy(lab: &Lab) -> Result<(), String> {
     if lab.running().is_none() {
         return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
     }
-    let profile = fs::read_to_string(lab.run.join("profile")).unwrap_or_default();
-    if profile != "debug" {
-        return Err(format!(
-            "the box runs the {profile} image, which takes no deployed code; `cargo xtask lab down`, then `cargo xtask lab up`, boots the debug one"
-        ));
+    match fs::read_to_string(lab.run.join("profile")).unwrap_or_default().as_str() {
+        super::DEBUG => {}
+        super::SHIPPED => {
+            return Err(
+                "the box runs the shipped image, which takes no deployed code; `cargo xtask lab down`, then `cargo xtask lab up`, boots the debug one".into(),
+            );
+        }
+        _ => return Err("can't tell which image the box runs; `cargo xtask lab down` first".into()),
     }
     let agent_socket = lab.socket("client.agent");
     Agent::connect(&agent_socket).map_err(|e| format!("the client's guest agent doesn't answer ({e})"))?;
@@ -66,8 +69,10 @@ pub fn deploy(lab: &Lab) -> Result<(), String> {
 
     say("the client hands them to the box, which restarts the HAL and the core on them");
     let ran = agent.exec(&apply_script(), APPLY).map_err(|e| format!("the deploy on the box: {e}"))?;
-    for line in ran.out.lines() {
-        say(&format!("the box: {line}"));
+    if ran.code != Some(255) {
+        for line in ran.out.lines().chain(ran.err.lines()) {
+            say(&format!("the box: {line}"));
+        }
     }
     applied(&ran)?;
     let restarted = began.elapsed();
