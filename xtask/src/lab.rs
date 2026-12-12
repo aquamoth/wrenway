@@ -602,8 +602,16 @@ fn open_window(lab: &Lab, window: &Window) -> Result<(), String> {
 
 /// Starts a program that outlives this one: its own process group, no terminal, its output in `log`.
 /// Gives its process ID.
+///
+/// With a systemd user manager, the program runs in a transient scope of its own (`systemd-run
+/// --user --scope`, which runs it in the same process, so the ID is the program's). Without one, a
+/// machine the lab starts stays in the control group of whatever ran this command. A terminal, an
+/// editor's task or an agent's shell is often a scope that systemd stops as a whole when it ends,
+/// and that would stop the machine with it.
 fn detach(command: &mut Command, log: &Path) -> Result<u32, String> {
     let program = command.get_program().to_string_lossy().into_owned();
+    let mut scoped = in_own_scope(command);
+    let command = scoped.as_mut().unwrap_or(command);
     let out = fs::File::create(log).map_err(|e| format!("{}: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| format!("{}: {e}", log.display()))?;
     let child = command
@@ -614,6 +622,43 @@ fn detach(command: &mut Command, log: &Path) -> Result<u32, String> {
         .spawn()
         .map_err(|e| format!("can't run {program}: {e}"))?;
     Ok(child.id())
+}
+
+/// `command` run in a transient systemd user scope of its own, or `None` with no user manager to
+/// ask (no `systemd-run`, or no manager listening in `$XDG_RUNTIME_DIR`). Its environment and
+/// directory go with it.
+fn in_own_scope(command: &Command) -> Option<Command> {
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    if !runtime.join("systemd/private").exists() {
+        return None;
+    }
+    let systemd_run = ["/usr/bin/systemd-run", "/bin/systemd-run"].into_iter().map(Path::new).find(|p| p.exists())?;
+    let mut scoped = Command::new(systemd_run);
+    scoped.args(scope_args(command.get_program())).arg(command.get_program()).args(command.get_args());
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => scoped.env(key, value),
+            None => scoped.env_remove(key),
+        };
+    }
+    if let Some(dir) = command.get_current_dir() {
+        scoped.current_dir(dir);
+    }
+    Some(scoped)
+}
+
+/// `systemd-run`'s arguments before the program: a scope of the user manager's, gone once the
+/// program ends, whether it failed or not, and named for the lab in `systemctl --user`.
+fn scope_args(program: &std::ffi::OsStr) -> Vec<String> {
+    let name = Path::new(program).file_name().unwrap_or(program).to_string_lossy();
+    vec![
+        "--user".into(),
+        "--scope".into(),
+        "--quiet".into(),
+        "--collect".into(),
+        format!("--description=Wrenway lab: {name}"),
+        "--".into(),
+    ]
 }
 
 /// The last lines of a log.
@@ -843,4 +888,19 @@ fn box_qemu(lab: &Lab, the_box: &BoxDisks, stick_in: bool) -> Vec<String> {
         "type=11,value=io.systemd.stub.kernel-cmdline-extra=plymouth.nolog".into(),
     ]);
     argv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lab_process_runs_in_a_user_scope_of_its_own_that_goes_once_it_ends() {
+        let args = scope_args(std::ffi::OsStr::new("/usr/bin/qemu-system-x86_64"));
+
+        assert_eq!(
+            args,
+            ["--user", "--scope", "--quiet", "--collect", "--description=Wrenway lab: qemu-system-x86_64", "--"]
+        );
+    }
 }
