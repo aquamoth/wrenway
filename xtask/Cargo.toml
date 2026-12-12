@@ -9,5 +9,7 @@ publish.workspace = true
 serde_json.workspace = true
 # The SHA-256 of what `cargo xtask image` downloads.
 ring.workspace = true
+# The guest agent's files and output, for `lab deploy`.
+base64 = "0.22"
 # Signals for the hands-on lab's processes.
 rustix = { workspace = true, features = ["process"] }

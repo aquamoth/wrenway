@@ -2,9 +2,9 @@
 //! stick, and a desktop client on its LAN port, in QEMU/KVM on the developer's computer, with real
 //! internet and without root.
 //!
-//! - `lab up [--debug]` boots the box and the client, then opens the client's window. It returns
-//!   once both are running. The box's USB stick is the newest build of the shipped image (or the
-//!   debug one), plugged in only while the box's disk holds no install: a box with an empty disk
+//! - `lab up [--shipped]` boots the box and the client, then opens the client's window. It returns
+//!   once both are running. The box's USB stick is the newest build of the debug image (or the
+//!   shipped one), plugged in only while the box's disk holds no install: a box with an empty disk
 //!   boots live from its stick, an installed one from its disk.
 //! - `lab desktop [2]` opens the client's window again, or client 2's; closing it leaves it running.
 //! - `lab screen` opens a window on the box's screen, as a display plugged into the box shows it.
@@ -17,9 +17,11 @@
 //!   switch 1 between the box's LAN port and the client, switch 2 behind switch 1. It takes it out
 //!   again, or resets it. `lab client 2 in|out` boots a second desktop behind them or shuts it down,
 //!   and `lab chain` cables in both switches and both clients at once (see `lab/chain.rs`).
-//! - `lab reset [--debug]` empties the box's disk and its firmware's variables and plugs its stick
+//! - `lab reset [--shipped]` empties the box's disk and its firmware's variables and plugs its stick
 //!   in, so the box boots live from its stick, as a new box does: under a running lab it shuts the
 //!   box down, empties them and starts it again. A new build does the same at the next `lab up`.
+//! - `lab deploy` builds the core, the HAL and the web UI as the image does and puts them onto the
+//!   running debug box, which restarts them and keeps its state (see `lab/deploy.rs`).
 //!
 //! Exit codes: 0 when done, 1 when it couldn't be done (it says why), 2 when the command line is
 //! wrong. Nothing waits for a keypress.
@@ -48,9 +50,11 @@
 //! What persists is in `target/lab/` (the disks, the stick, the firmware's variables, the logs);
 //! the sockets and process IDs of the running lab are in `$XDG_RUNTIME_DIR/wrenway-lab/`.
 
+mod agent;
 mod cables;
 mod chain;
 mod client;
+mod deploy;
 mod namespace;
 mod qmp;
 mod switch;
@@ -65,7 +69,7 @@ use std::{
 };
 
 const USAGE: &str =
-    "usage: cargo xtask lab up [--debug]        boot the box (the shipped image, or the debug one) and the client
+    "usage: cargo xtask lab up [--shipped]      boot the box (the debug image, or the shipped one) and the client
        cargo xtask lab desktop [1|2]       open the client's window again, or client 2's
        cargo xtask lab screen              open a window on the box's screen
        cargo xtask lab down                stop everything
@@ -76,7 +80,13 @@ const USAGE: &str =
        cargo xtask lab switch [N] reset    reset OpenWrt switch N: it boots at its first boot again
        cargo xtask lab client 2 in|out     boot a second desktop behind the switches, or shut it down
        cargo xtask lab chain               both switches in, the client on switch 1 and client 2 on switch 2
-       cargo xtask lab reset [--debug]     empty the box's disk and plug its stick in: it boots live, as a new box";
+       cargo xtask lab reset [--shipped]   empty the box's disk and plug its stick in: it boots live, as a new box
+       cargo xtask lab deploy              build the core, the HAL and the web UI, and run them on the debug box";
+
+/// The box's images, by their profile: the debug one, which the lab boots unless told, and the
+/// shipped one, as owners run it.
+const DEBUG: &str = "debug";
+const SHIPPED: &str = "shipped";
 
 /// The box's ports.
 const PORTS: [u8; 2] = [1, 2];
@@ -162,8 +172,8 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["up"] => up(false),
-        ["up", "--debug"] => up(true),
+        ["up"] => up(DEBUG),
+        ["up", "--shipped"] => up(SHIPPED),
         ["desktop"] | ["desktop", "1"] => window(&DESKTOP),
         ["desktop", "2"] => window(&DESKTOP2),
         ["screen"] => window(&SCREEN),
@@ -183,8 +193,9 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         ["client", "2", state @ ("in" | "out")] => Lab::here().and_then(|lab| chain::client2(&lab, *state == "in")),
         ["chain"] => Lab::here().and_then(|lab| chain::chain(&lab)),
-        ["reset"] => reset(false),
-        ["reset", "--debug"] => reset(true),
+        ["reset"] => reset(None),
+        ["reset", "--shipped"] => reset(Some(SHIPPED)),
+        ["deploy"] => Lab::here().and_then(|lab| deploy::deploy(&lab)),
         // Run by `lab up`, inside the lab's namespace.
         ["namespace", plan] => return namespace::run(Path::new(plan)),
         _ => {
@@ -254,17 +265,26 @@ fn say(what: &str) {
     println!("xtask: lab: {what}");
 }
 
-fn up(debug: bool) -> Result<(), String> {
+/// `cargo xtask image`'s flag for a profile's image.
+fn image_flag(profile: &str) -> &'static str {
+    if profile == DEBUG { " --debug" } else { "" }
+}
+
+/// `lab up`'s and `lab reset`'s flag for a profile's image.
+fn lab_flag(profile: &str) -> &'static str {
+    if profile == SHIPPED { " --shipped" } else { "" }
+}
+
+fn up(profile: &'static str) -> Result<(), String> {
     let lab = Lab::here()?;
     if lab.running().is_some() {
         return Err("the lab is already up; `cargo xtask lab down` stops it".into());
     }
     needs()?;
-    let profile = if debug { "debug" } else { "shipped" };
+    let debug = profile == DEBUG;
     let image = lab.root.join(format!("target/image/wrenway-{profile}.raw"));
     if !image.exists() {
-        let flag = if debug { " --debug" } else { "" };
-        return Err(format!("there is no {profile} image yet: `cargo xtask image{flag}` builds it"));
+        return Err(format!("there is no {profile} image yet: `cargo xtask image{}` builds it", image_flag(profile)));
     }
     let client_image = client::image(&lab)?;
 
@@ -349,6 +369,7 @@ fn up(debug: bool) -> Result<(), String> {
             "the box's root console: `socat -,rawer,escape=0x1d UNIX-CONNECT:{}` (Ctrl-] leaves it); from the client's terminal: `ssh router.local`",
             console.display()
         ));
+        say("`cargo xtask lab deploy` puts new code onto the box");
     }
     say(
         "`cargo xtask lab desktop` opens the client's window again, `cargo xtask lab screen` the box's screen, `cargo xtask lab down` stops everything",
@@ -424,29 +445,20 @@ fn down() -> Result<(), String> {
     Ok(())
 }
 
-/// `lab reset [--debug]`: the box as a new box, its disk empty and its firmware's variables new,
-/// with the newest build of its image as its USB stick, plugged in: it boots live from the stick.
-/// With the lab down it empties those of the image named (the shipped one by default) for the next
-/// `lab up`. With the lab up it resets the box that runs: it shuts it down while holding it,
+/// `lab reset [--shipped]`: the box as a new box, its disk empty and its firmware's variables new,
+/// with the newest build of its image as its USB stick, plugged in: it boots live from the stick,
+/// without whatever `lab deploy` put on it. With the lab down it empties those of the image named
+/// (the debug one by default) for the next `lab up`. With the lab up it resets the box that runs: it shuts it down while holding it,
 /// empties its disk, and lets the lab start it again with its stick in and its cables as they
 /// were. The client runs on, but its carrier drops while the box is down, as a device cabled into
 /// it sees, so it asks the new box for an address (`lab/cables.rs`).
-fn reset(debug: bool) -> Result<(), String> {
+fn reset(named: Option<&'static str>) -> Result<(), String> {
     let lab = Lab::here()?;
     let running = lab.running().map(|_| fs::read_to_string(lab.run.join("profile")).unwrap_or_default());
-    let profile = match running.as_deref() {
-        Some(profile @ ("shipped" | "debug")) if debug && profile != "debug" => {
-            return Err(format!("the lab runs the {profile} image; `cargo xtask lab reset` resets it"));
-        }
-        Some(profile @ ("shipped" | "debug")) => profile,
-        Some(_) => return Err("can't tell which image the box runs; `cargo xtask lab down` first".into()),
-        None if debug => "debug",
-        None => "shipped",
-    };
-    let flag = if profile == "debug" { " --debug" } else { "" };
+    let profile = reset_profile(running.as_deref(), named)?;
     let image = lab.root.join(format!("target/image/wrenway-{profile}.raw"));
     if !image.exists() {
-        return Err(format!("there is no {profile} image: `cargo xtask image{flag}` builds it"));
+        return Err(format!("there is no {profile} image: `cargo xtask image{}` builds it", image_flag(profile)));
     }
     let name = format!("box-{profile}");
     if running.is_none() {
@@ -454,7 +466,7 @@ fn reset(debug: bool) -> Result<(), String> {
         wipe(&lab, &name);
         box_disks(&lab, profile, &image)?;
         say(&format!("the box's disk is empty, and its stick is {}", image.display()));
-        say(&format!("`cargo xtask lab up{flag}` boots it live from its stick"));
+        say(&format!("`cargo xtask lab up{}` boots it live from its stick", lab_flag(profile)));
         return Ok(());
     }
 
@@ -503,6 +515,23 @@ fn reset(debug: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Which image `lab reset` resets: the running box's, whatever it is, unless another is named; with
+/// the lab down, the one named, or the debug one.
+fn reset_profile(running: Option<&str>, named: Option<&'static str>) -> Result<&'static str, String> {
+    let running = match running {
+        None => return Ok(named.unwrap_or(DEBUG)),
+        Some(DEBUG) => DEBUG,
+        Some(SHIPPED) => SHIPPED,
+        Some(_) => return Err("can't tell which image the box runs; `cargo xtask lab down` first".into()),
+    };
+    match named {
+        Some(named) if named != running => {
+            Err(format!("the lab runs the {running} image; `cargo xtask lab reset{}` resets it", lab_flag(running)))
+        }
+        _ => Ok(running),
+    }
 }
 
 /// `lab stick out|in`: pulls the box's USB stick, or plugs it in again, as a person does while the
@@ -893,6 +922,34 @@ fn box_qemu(lab: &Lab, the_box: &BoxDisks, stick_in: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_the_lab_down_reset_empties_the_debug_box_unless_the_shipped_one_is_named() {
+        assert_eq!(reset_profile(None, None), Ok("debug"));
+        assert_eq!(reset_profile(None, Some(SHIPPED)), Ok("shipped"));
+    }
+
+    #[test]
+    fn with_the_lab_up_reset_resets_the_box_that_runs() {
+        assert_eq!(reset_profile(Some("debug"), None), Ok("debug"));
+        assert_eq!(reset_profile(Some("shipped"), None), Ok("shipped"));
+        assert_eq!(reset_profile(Some("shipped"), Some(SHIPPED)), Ok("shipped"));
+    }
+
+    #[test]
+    fn reset_refuses_to_name_another_image_than_the_one_that_runs() {
+        assert_eq!(
+            reset_profile(Some("debug"), Some(SHIPPED)),
+            Err("the lab runs the debug image; `cargo xtask lab reset` resets it".into())
+        );
+        assert!(reset_profile(Some(""), None).is_err());
+    }
+
+    #[test]
+    fn the_lab_names_the_shipped_image_and_the_image_build_the_debug_one() {
+        assert_eq!((lab_flag(DEBUG), lab_flag(SHIPPED)), ("", " --shipped"));
+        assert_eq!((image_flag(DEBUG), image_flag(SHIPPED)), (" --debug", ""));
+    }
 
     #[test]
     fn a_lab_process_runs_in_a_user_scope_of_its_own_that_goes_once_it_ends() {

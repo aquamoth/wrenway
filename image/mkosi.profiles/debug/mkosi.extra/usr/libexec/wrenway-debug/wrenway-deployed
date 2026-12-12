@@ -1,0 +1,157 @@
+#!/bin/sh
+# Code deployed onto the debug image by `cargo xtask lab deploy`: Wrenway's programs and web UI,
+# kept in /var/lib/wrenway-deployed and bound over the image's own (/usr/libexec/wrenway/<program>
+# and /usr/share/wrenway/web), so the box runs them without a new image. Only the debug image has
+# this script and wrenway-deployed.service, in its read-only, verity-checked /usr: a shipped image
+# never looks at /var/lib/wrenway-deployed, whatever it holds.
+#
+#   wrenway-deployed bind    binds the last deploy that ran, if there is one: at boot
+#                            (wrenway-deployed.service), so an installed box keeps it
+#   wrenway-deployed apply   takes a deploy on its input (a gzipped tar: libexec/<program> for each
+#                            program, and web/), and runs the HAL and the core on it. On any step
+#                            that fails it says which, and puts back what the box ran.
+#
+# Exit codes: 0 when done, 1 when not (it says why), 2 when the command line is wrong.
+set -u
+
+deployed=/var/lib/wrenway-deployed
+programs="wrenway-core wrenway-debian-hal wrenway-install wrenway-mdns"
+libexec=/usr/libexec/wrenway
+web=/usr/share/wrenway/web
+# While a deploy runs, a core that fails doesn't reboot the box (its FailureAction=): the deploy
+# puts back what ran instead.
+dropin=/run/systemd/system/wrenway-core.service.d/50-wrenway-deploying.conf
+
+say() {
+    echo "$*"
+}
+
+# What a deploy is bound over.
+targets() {
+    for program in $programs; do
+        echo "$libexec/$program"
+    done
+    echo "$web"
+}
+
+unbind() {
+    for target in $(targets); do
+        while findmnt --mountpoint "$target" >/dev/null 2>&1; do
+            umount "$target" || return 1
+        done
+    done
+}
+
+# Binds the deploy in $deployed over the image's programs and web UI, if there is one.
+bind_deployed() {
+    [ -d "$deployed" ] || return 0
+    for program in $programs; do
+        mount --bind "$deployed/libexec/$program" "$libexec/$program" || return 1
+    done
+    mount --bind "$deployed/web" "$web"
+}
+
+# Whether the core answers on its HTTPS port, within 30 seconds. It fails at once if the core does.
+answers() {
+    until=$(($(date +%s) + 30))
+    while [ "$(date +%s)" -lt "$until" ]; do
+        code=$(curl --silent --insecure --output /dev/null --write-out '%{http_code}' --max-time 2 \
+            https://127.0.0.1/api/v1/system/recovery)
+        [ "$code" != 000 ] && return 0
+        systemctl --quiet is-failed wrenway-core.service && return 1
+        sleep 1
+    done
+    return 1
+}
+
+stop_both() {
+    timeout 60 systemctl stop wrenway-core.service || { say "the core didn't stop"; return 1; }
+    timeout 60 systemctl stop wrenway-hal.service 2>/dev/null || { say "the HAL didn't stop"; return 1; }
+}
+
+# The HAL first, so the core's first call finds it running; then router.local's responder, which
+# the HAL started, if it runs.
+start_both() {
+    bind_deployed || { say "can't bind $deployed"; return 1; }
+    timeout 60 systemctl start wrenway-hal.service || { say "the HAL didn't start"; return 1; }
+    timeout 60 systemctl start wrenway-core.service || { say "the core didn't start"; return 1; }
+    answers || { say "the core didn't answer within 30 seconds"; return 1; }
+    timeout 60 systemctl try-restart wrenway-mdns.service || { say "router.local's responder didn't start"; return 1; }
+}
+
+finish() {
+    rm -f "$dropin"
+    systemctl daemon-reload
+}
+
+apply() {
+    # A dropped connection doesn't stop a deploy halfway.
+    trap '' HUP PIPE
+    exec 9>/run/wrenway-deployed.lock
+    flock --nonblock 9 || { say "another deploy runs"; exit 1; }
+    new=$deployed.new
+    old=$deployed.old
+    rm -rf "$new" "$old"
+    mkdir -p "$new"
+    if ! tar --extract --gzip --no-same-owner --directory "$new"; then
+        rm -rf "$new"
+        say "the deploy didn't arrive whole"
+        exit 1
+    fi
+    for file in $(for program in $programs; do echo "libexec/$program"; done) web/index.html; do
+        if [ ! -f "$new/$file" ]; then
+            rm -rf "$new"
+            say "the deploy has no $file"
+            exit 1
+        fi
+    done
+    chmod -R u=rwX,go=rX "$new"
+    chmod 0755 "$new"/libexec/*
+
+    mkdir -p "${dropin%/*}"
+    printf '[Unit]\nFailureAction=none\n' >"$dropin"
+    systemctl daemon-reload
+    swapped=
+    if stop_both && unbind && { [ ! -d "$deployed" ] || mv "$deployed" "$old"; } &&
+        mv "$new" "$deployed" && swapped=yes && start_both; then
+        touch "$deployed/verified"
+        rm -rf "$old"
+        finish
+        say "the box runs the deployed code"
+        exit 0
+    fi
+
+    say "putting back what the box ran"
+    stop_both
+    unbind
+    if [ -n "$swapped" ]; then
+        rm -rf "$deployed"
+        [ -d "$old" ] && mv "$old" "$deployed"
+    fi
+    rm -rf "$new"
+    if start_both; then
+        finish
+        say "the box runs what it ran"
+    else
+        finish
+        say "the box's core doesn't run; \`systemctl status wrenway-core wrenway-hal\` on the box says why"
+    fi
+    exit 1
+}
+
+case "${1:-}" in
+bind)
+    [ -f "$deployed/verified" ] || exit 0
+    unbind && bind_deployed && exit 0
+    say "can't bind $deployed"
+    unbind
+    exit 1
+    ;;
+apply)
+    apply
+    ;;
+*)
+    echo "usage: wrenway-deployed bind|apply" >&2
+    exit 2
+    ;;
+esac
