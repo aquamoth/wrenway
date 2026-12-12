@@ -1,6 +1,6 @@
 # A chain of switches is adopted nearest the router first, placed by bursts
 
-**Status: proposed** ([#221](https://github.com/aquamoth/wrenway/issues/221)), 2026-12-12.
+**Status: accepted** ([#221](https://github.com/aquamoth/wrenway/issues/221)), 2026-12-12. The owner tried it in the lab: the map showed the chain right before adoption, and accepted it.
 
 A switch may sit behind another switch: a chain on one port of the router. Before it is adopted, a factory-fresh OpenWrt switch has no forwarding table the router can read. It answers no SNMP, and at its first boot its ubus tells its ports and their counters but not who is behind each. Both switches of a chain answer at the same first-boot address. So the router can't tell from what it reads which switch is behind which, and adoption can go wrong if the owner picks the wrong one first.
 
