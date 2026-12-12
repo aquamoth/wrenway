@@ -23,6 +23,20 @@ pub(super) const MDNS_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-mdns";
 /// The box's init, which the container runs: systemd, as on the appliance.
 pub(super) const INIT: &str = "/sbin/init";
 
+/// Waits until systemd has booted `container`, failing fast if the container already exited.
+pub(super) async fn wait_booted(container: &str) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let state = exec(container, "systemctl is-system-running --wait || true").await;
+        match state.as_deref().map(str::trim) {
+            Ok("running" | "degraded") => return Ok(()),
+            Err(e) if e.contains("container state improper") => return Err(e.to_string()),
+            _ if Instant::now() > deadline => return Err(format!("{state:?}")),
+            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+
 impl Testbed {
     /// Restarts the HAL under systemd, as an update of it or `systemctl restart` would: it stops,
     /// and starts again. The core connects again by itself on its next call.
@@ -33,19 +47,6 @@ impl Testbed {
     /// Kills the HAL, as a crash would. systemd starts it again.
     pub async fn crash_hal(&self) {
         self.run("systemctl kill --signal=KILL wrenway-hal.service").await;
-    }
-
-    /// Waits until systemd has booted the container.
-    pub(super) async fn booted(&self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let state = exec(&self.container, "systemctl is-system-running --wait || true").await;
-            match state.as_deref().map(str::trim) {
-                Ok("running" | "degraded") => return,
-                _ if Instant::now() > deadline => panic!("the container didn't boot within 30 s: {state:?}"),
-                _ => tokio::time::sleep(Duration::from_millis(100)).await,
-            }
-        }
     }
 
     /// What the box's OS leaves as a failing test's evidence, as a script run in `EVIDENCE`: the

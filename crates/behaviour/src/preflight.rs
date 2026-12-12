@@ -45,7 +45,25 @@ pub struct Reserve {
 /// The inotify instances one container takes at most on the host user's limit: `conmon` holds 1,
 /// systemd (with its ask-password path units masked) holds 3, and `journalctl -f` holds 1, leaving
 /// headroom for transient watches and OpenWrt switch containers.
-const INOTIFY_PER_CONTAINER: usize = 8;
+pub(crate) const INOTIFY_PER_CONTAINER: usize = 8;
+
+/// Reads the host's `fs.inotify.max_user_instances` and counts instances held by our UID now.
+pub(crate) fn inotify_budget() -> (usize, usize) {
+    let max = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_instances")
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(128);
+    // Each process of the user's own that holds inotify instances, as far as /proc shows them.
+    let in_use = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|process| std::fs::read_dir(process.path().join("fd")).ok())
+        .flat_map(|fds| fds.flatten())
+        .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.as_os_str() == "anon_inode:inotify"))
+        .count();
+    (max, in_use)
+}
 
 /// How many containers may run at once, when the user may hold `max` inotify instances and holds
 /// `in_use` now. Every container's systemd counts against the user's own limit
@@ -102,19 +120,7 @@ fn prepare() -> Result<Prepared, String> {
 /// How many containers may run at once on this host now, and once a reserve is given back,
 /// written to the run's output.
 fn container_limits() -> (usize, Option<Reserve>) {
-    let max = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_instances")
-        .ok()
-        .and_then(|text| text.trim().parse().ok())
-        .unwrap_or(128);
-    // Each process of the user's own that holds inotify instances, as far as /proc shows them.
-    let in_use = std::fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|process| std::fs::read_dir(process.path().join("fd")).ok())
-        .flat_map(|fds| fds.flatten())
-        .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.as_os_str() == "anon_inode:inotify"))
-        .count();
+    let (max, in_use) = inotify_budget();
     let mut out = std::io::stderr().lock();
     let reserved = std::env::var("WRENWAY_BEHAVIOUR_INOTIFY_RESERVE").ok().and_then(|n| n.parse::<usize>().ok());
     let while_there = std::env::var_os("WRENWAY_BEHAVIOUR_RESERVE_WHILE").map(PathBuf::from);

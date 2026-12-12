@@ -175,6 +175,13 @@ impl Testbed {
         switch.https_port = published(&container, 443);
         self.run(&until_forwarding(None, &format!("wp{port}"))).await;
         until_ubus_answers(switch.http_port).await;
+        // Wait for netifd to finish bringing up the factory LAN address on switch.1 too: uhttpd
+        // can answer on the out-of-band port slightly before switch.1 holds 192.168.1.1.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while switch.address_on(&format!("{OPENWRT_BRIDGE}.1")).await.is_none() {
+            assert!(Instant::now() < deadline, "OpenWrt's switch.1 got no factory address within 30 s");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         switch
     }
 
