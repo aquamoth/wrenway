@@ -29,6 +29,10 @@
 //! - [`moves`]: what follows when a device moves to another access group: the bounce that has it ask
 //!   for an address at once where its attachment point allows one, and how long leases last (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
+//! - [`kept_password`]: development only: the admin password kept readable on a debug image, and
+//!   the channel on the box that fetches or resets it (ADR 0008).
+//! - [`sealed`]: a short secret sealed to a one-time key, so the lab can read the admin password off
+//!   the box's logged console without the log holding it.
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
 //! - [`configuration`]: the configuration file, the router's whole setup encrypted with the admin
@@ -59,6 +63,7 @@ pub mod engine;
 pub mod factory_reset;
 pub mod group_addressing;
 pub mod hal_link;
+pub mod kept_password;
 pub mod lan_pick;
 pub mod likely_os;
 pub mod lldp;
@@ -74,6 +79,7 @@ pub mod refusal;
 pub mod resources;
 pub mod revert_notice;
 pub mod rules;
+pub mod sealed;
 pub mod snapshot;
 pub mod snmp;
 pub mod state;
