@@ -25,11 +25,11 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
 pub fn password(lab: &Lab, reset: bool) -> Result<(), String> {
     if lab.running().is_none() {
-        return Err("the lab isn't up; `cargo xtask lab up --debug` starts it".into());
+        return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
     }
     let profile = fs::read_to_string(lab.run.join("profile")).unwrap_or_default();
     if profile.trim() != "debug" {
-        return Err("the lab's box runs the shipped image, which keeps no admin password; only the debug image does (`cargo xtask lab down`, then `cargo xtask lab up --debug`)".into());
+        return Err("the lab's box runs the shipped image, which keeps no admin password; only the debug image does (`cargo xtask lab down`, then `cargo xtask lab up`)".into());
     }
     let opener = sealed::Opener::new();
     let tag = std::process::id();

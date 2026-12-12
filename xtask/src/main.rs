@@ -10,9 +10,9 @@
 //!
 //! `cargo xtask image [--debug]` builds the alpha's image (see `image.rs`).
 //!
-//! `cargo xtask lab up [--debug]`, `lab desktop [2]`, `lab screen`, `lab down`, `lab cable <port>
+//! `cargo xtask lab up [--shipped]`, `lab desktop [2]`, `lab screen`, `lab down`, `lab cable <port>
 //! up|down`, `lab isp <port>`, `lab stick out|in`, `lab switch [1|2] in|out|reset`, `lab client 2
-//! in|out`, `lab chain` and `lab reset [--debug]` run the hands-on lab (see `lab.rs`).
+//! in|out`, `lab chain`, `lab reset [--shipped]` and `lab deploy` run the hands-on lab (see `lab.rs`).
 
 mod image;
 #[cfg(unix)]
@@ -113,7 +113,7 @@ fn main() -> ExitCode {
         Some("lab") => lab::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--debug] | password [--reset]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--shipped] | deploy | password [--reset]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = if s.heavy { " (--full)" } else { "" };
