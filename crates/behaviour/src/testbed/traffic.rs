@@ -170,6 +170,13 @@ impl Testbed {
         .await;
     }
 
+    /// The core's burst from the box toward `address` (#221): `datagrams` UDP datagrams of a byte
+    /// each to its discard port, 9, one after another, as the core's locating sends them.
+    pub async fn burst_from_the_box(&self, address: &str, datagrams: u64) {
+        self.run(&format!("for i in $(seq {datagrams}); do printf x | socat -u - UDP4-SENDTO:{address}:9; done\n"))
+            .await;
+    }
+
     /// Whether each probe is answered within a second, all of them at once: whether its client
     /// reaches what it probes. A refusal is an answer (a TCP reset, or an ICMP "port unreachable"),
     /// since only something that let the probe through can refuse it; silence is not.

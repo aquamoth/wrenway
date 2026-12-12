@@ -6,6 +6,7 @@
 
 mod black_hole;
 mod captive;
+mod chain;
 mod clock;
 mod contract;
 mod dhcp;
