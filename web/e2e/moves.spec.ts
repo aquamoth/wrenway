@@ -129,7 +129,7 @@ test('a device on its old subnet says it is moving to its group until it renews 
   await expect(row).toContainText(`Moving to Visitors · new address by ${by.split('T')[1].slice(0, 5)}`)
   await row.click()
   const sheet = page.getByRole('dialog', { name: 'laptop' })
-  await expect(sheet).toContainText(`${old} (old)`)
+  await expect(sheet).toContainText(`${old} (old · Untrusted)`)
   await page.keyboard.press('Escape')
 
   // On the map, its group's mark says so.
@@ -140,7 +140,13 @@ test('a device on its old subnet says it is moving to its group until it renews 
   await expect.poll(() => servedIn(testbed, 'visitors')).toBe(true)
   await testbed.sim('lease', LAPTOP, '--in-subnet')
   await expect.poll(async () => (await moving(testbed))?.moving ?? null).toBeNull()
-  await expect(page.getByRole('list', { name: 'Network' }).getByRole('button', { name: 'laptop Visitors', exact: true })).toBeVisible()
+  const arrived = page.getByRole('list', { name: 'Network' }).getByRole('button', { name: 'laptop Visitors', exact: true })
+  await expect(arrived).toBeVisible()
+  await arrived.click()
+  await expect(sheet).toContainText((await moving(testbed))!.ip_address!)
+  await expect(sheet).not.toContainText(old)
+  await expect(sheet).not.toContainText('(old')
+  await page.keyboard.press('Escape')
 
   // Moved to Home, it never renews: past its lease end it didn't follow.
   expect((await testbed.request('PATCH', `/api/v1/devices/${id}`, { spec: { group: 'home' } })).status).toBe(200)
@@ -151,5 +157,6 @@ test('a device on its old subnet says it is moving to its group until it renews 
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Devices' }).click()
   await expect(row).toContainText('Still on its old address')
   await row.click()
+  await expect(sheet).toContainText('(old · Visitors)')
   await expect(sheet.getByRole('alert')).toContainText("It didn't take its new address in Home")
 })

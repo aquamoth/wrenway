@@ -5755,6 +5755,17 @@
             "$ref": "#/components/schemas/Moment",
             "description": "A full lease of the subnet its address is from, with half a minute for asking again, after it\nwas handed over to the subnet it is served from, or after a renewal of its old address granted\nsince, whichever is later: the lease it holds ends by then at the latest, however long it has\nheld it, so it has its new address by then, whatever its DHCP client does with the refusal to\nrenew the old one."
           },
+          "from_group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GroupId",
+                "description": "The group whose subnet contains the address the device still holds, if that subnet\nbelongs to a group. Its current rules already follow the group in its spec."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "overdue": {
             "type": "boolean",
             "description": "Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance\nlogs a warning. Its group's rules still apply to it, but its old address no longer answers."

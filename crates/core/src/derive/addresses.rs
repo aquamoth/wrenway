@@ -103,7 +103,7 @@ pub fn subnets(state: &State) -> Vec<(Option<GroupId>, LanSubnet)> {
 /// an address from lasts: the LAN subnet's leases are the LAN's, whichever group it is ([`super::dhcp`]).
 /// An address in none of the appliance's subnets wasn't handed out by it (one set by hand, or the
 /// hardware simulator's on the loopback), so nothing can be said of it.
-fn old(state: &State, seen: &SeenDevice) -> Option<(LanSubnet, SignedDuration)> {
+fn old(state: &State, seen: &SeenDevice) -> Option<(LanSubnet, Option<GroupId>, SignedDuration)> {
     let address: Ipv4Addr = seen.ip_address.as_deref()?.parse().ok()?;
     let to = served_from(state, seen)?;
     if to.contains(address) {
@@ -114,7 +114,7 @@ fn old(state: &State, seen: &SeenDevice) -> Option<(LanSubnet, SignedDuration)> 
         Some(_) if state.lan != Some(subnet) => GROUP_LEASE_SECONDS,
         _ => LAN_LEASE_SECONDS,
     };
-    Some((to, SignedDuration::from_secs(lease.into())))
+    Some((to, group, SignedDuration::from_secs(lease.into())))
 }
 
 /// Whether `seen` holds an address from another of the appliance's subnets ([`old`]), and if so,
@@ -128,14 +128,14 @@ fn pending(
     seen: &SeenDevice,
     handed: &HandedOver,
     now: Option<Timestamp>,
-) -> Option<(LanSubnet, Timestamp)> {
-    let (to, lease) = old(state, seen)?;
+) -> Option<(LanSubnet, Option<GroupId>, Timestamp)> {
+    let (to, from_group, lease) = old(state, seen)?;
     let since = match handed.get(&seen.id) {
         Some(since) => *since,
         None => now.map_or(seen.last_seen, |now| now.max(seen.last_seen)),
     };
     let by = since.checked_add(lease).ok()?.checked_add(FOLLOW_GRACE).ok()?;
-    Some((to, by))
+    Some((to, from_group, by))
 }
 
 /// `seen` on its way to the subnet it is served from, while it is online (offline, there is nothing to
@@ -151,8 +151,9 @@ pub fn moving(
     if !seen.is_online(online) {
         return None;
     }
-    let (to, by) = pending(state, seen, handed, now.map(Zoned::timestamp))?;
+    let (to, from_group, by) = pending(state, seen, handed, now.map(Zoned::timestamp))?;
     Some(Moving {
+        from_group,
         subnet: to.to_string(),
         router_address: to.address().to_string(),
         by: Moment(by.to_zoned(state.time_zone())),
@@ -168,7 +169,7 @@ pub fn next_due(state: &State, seen: &[SeenDevice], handed: &HandedOver, now: Op
     super::known_devices(state, seen)
         .iter()
         .filter_map(|seen| pending(state, seen, handed, Some(now)))
-        .map(|(_, by)| by)
+        .map(|(_, _, by)| by)
         .filter(|by| *by > now)
         .min()
 }
@@ -235,7 +236,7 @@ pub fn group_words(state: &State, id: &GroupId) -> String {
 /// The subnet `seen` is served from, when its address is from another of the appliance's subnets:
 /// it holds an address it no longer has, until it asks again ([`moving`]).
 pub fn holds_old(state: &State, seen: &SeenDevice) -> Option<LanSubnet> {
-    old(state, seen).map(|(to, _)| to)
+    old(state, seen).map(|(to, _, _)| to)
 }
 
 #[cfg(test)]
@@ -294,6 +295,7 @@ mod tests {
         let moving =
             moving(&state, &tablet("192.168.7.23"), &online(), &handed, Some(&at("2030-01-07T12:01:00Z"))).unwrap();
 
+        assert_eq!(moving.from_group, None);
         assert_eq!((moving.subnet.as_str(), moving.router_address.as_str()), ("192.168.42.0/24", "192.168.42.1"));
         assert_eq!(moving.by.0.timestamp(), "2030-01-07T12:02:30Z".parse().unwrap(), "2 minutes and the grace");
         assert!(!moving.overdue);
@@ -336,6 +338,7 @@ mod tests {
         let moving =
             moving(&state, &tablet("192.168.42.17"), &online(), &handed_at("2030-01-07T12:00:00Z"), None).unwrap();
 
+        assert_eq!(moving.from_group, Some(GroupId::home()));
         assert_eq!(moving.subnet, "192.168.43.0/24");
         assert_eq!(moving.by.0.timestamp(), "2030-01-07T12:04:30Z".parse().unwrap(), "4 minutes and the grace");
     }
