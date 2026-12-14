@@ -3,7 +3,7 @@ use serde::Serialize;
 use super::{ItemPort, Moment, Separation};
 use crate::{
     likely_os::LikelyOs,
-    state::{DeviceId, DeviceSpec},
+    state::{DeviceId, DeviceSpec, GroupId},
 };
 
 /// A device: a phone, computer, TV or other thing of the household's that uses the network.
@@ -73,6 +73,9 @@ pub struct DeviceStatus {
 /// A device on its way to the subnet it is served from: what it waits for, and by when (#197).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Moving {
+    /// The group whose subnet contains the address the device still holds, if that subnet
+    /// belongs to a group. Its current rules already follow the group in its spec.
+    pub from_group: Option<GroupId>,
     /// The subnet it is served from now, which its next address comes from: its access group's, or the
     /// LAN subnet before Activate.
     #[schema(example = "192.168.42.0/24")]

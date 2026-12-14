@@ -2503,6 +2503,7 @@ export interface components {
              *     renew the old one.
              */
             by: components["schemas"]["Moment"];
+            from_group?: components["schemas"]["GroupId"] | null;
             /**
              * @description Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance
              *     logs a warning. Its group's rules still apply to it, but its old address no longer answers.

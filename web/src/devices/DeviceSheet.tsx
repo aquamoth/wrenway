@@ -105,13 +105,16 @@ function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) 
   const infrastructure = useLive('infrastructure')
   const signal = device.status.signal_dbm
   const { moving, ip_address } = device.status
-  const group = useGroup(device.spec.group)?.spec.name ?? device.spec.group
+  const groups = useGroups()
+  const group = groups?.find((g) => g.id === device.spec.group)?.spec.name ?? device.spec.group
+  const from = groups?.find((g) => g.id === moving?.from_group)?.spec.name
+  const old = from ? `(old · ${from})` : '(old)'
   const rows: [string, ReactNode][] = [
     ['Right now', moving ? movingLine(moving, group) : device.status.online ? 'Online' : 'Offline'],
     ['Connected to', attachment(device, infrastructure ?? [], follow)],
     ...(signal != null ? [['Signal', dbmText(signal)] as [string, ReactNode]] : []),
     ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
-    ['Address', ip_address ? <Address address={ip_address}>{moving ? `${ip_address} (old)` : ip_address}</Address> : '—'],
+    ['Address', ip_address ? <Address address={ip_address}>{moving ? <span className="whitespace-normal wrap-anywhere">{ip_address} {old}</span> : ip_address}</Address> : '—'],
     ['Hardware address', device.status.hardware_addresses.join(', ')],
   ]
   return (

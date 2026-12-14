@@ -4,11 +4,11 @@
 //! **Two tables, both named `wrenway`:**
 //!
 //! - **`inet`**: what reaches the box and what is routed through it.
-//!   - `prerouting`: the first packet of each connection from the LAN is sent by its hardware
+//!   - `prerouting`: each original-direction packet from the LAN is sent by its hardware
 //!     address (`ether saddr vmap @groups`) to its group's chain, `group_<id>`, which marks the
 //!     connection with the group's [`mark`] (`ct mark`). An address in no group gets the default
-//!     group's. Every later check keys on the connection's mark, so replies, and a device that moved
-//!     to another group since, keep the group the connection was opened in. A packet from one of
+//!     group's. Every later check keys on the connection's mark, so replies keep it while a device that moves
+//!     gets its new group on its next request, even on an open connection. A packet from one of
 //!     the box's own addresses is never marked (`fib saddr type local`): a broadcast or multicast
 //!     the box sends on the LAN comes back to it too, and marked there with the default group, as
 //!     coming in on the bridge from no known hardware address, it would be the box's own connection
@@ -17,7 +17,7 @@
 //!     bridge and each group VLAN's device), DNS, DHCP, mDNS, ping and RADIUS ([`RADIUS`]) always pass, and
 //!     management ([`MANAGEMENT`]) only for a group that has it, and sshd for every device in the debug profile only ([`Ruleset::admit_ssh`]). From
 //!     any other port nothing passes but the replies to the DHCP client there.
-//!   - `forward` (policy drop): replies pass; a new connection from the LAN goes out of the WAN port
+//!   - `forward` (policy drop): replies pass; a connection from the LAN goes out of the WAN port
 //!     only for a group that has the internet, and back out of the LAN bridge, routed from one of
 //!     the LAN's subnets to another (the group subnets), for any group: the bridge table's `output`
 //!     decides whether it reaches its destination. Nothing is opened from outside.
@@ -30,13 +30,13 @@
 //! - **`bridge`**: what passes between the served ports, which the bridge forwards without the inet
 //!   table seeing it, and the pause.
 //!   - `prerouting`: the same marking, with the same `groups` map and group chains.
-//!   - `forward` (policy drop): a new connection to a device is sent by the device's hardware
+//!   - `forward` (policy drop): a connection to a device is sent by the device's hardware
 //!     address (`ether daddr vmap @destinations`) to `to_<id>`, which lets it through when the
 //!     connection's mark is a group that reaches `<id>`. Replies and ARP pass. Broadcast and
 //!     multicast pass only within a group that reaches itself.
 //!   - `input` and `output`: a paused device (`@paused`) gets only ARP and DHCP from the box, and
 //!     reaches nobody, both ways, open connections included.
-//!   - `output` also sends a new connection the box routed between the LAN's subnets on by its
+//!   - `output` also sends a connection the box routed between the LAN's subnets on by its
 //!     destination's hardware address (`@destinations`), as `forward` does between the served
 //!     ports: so a group reaches another's devices through the box only as its rules say. The
 //!     box's own connections carry no group's mark, so they pass.
@@ -375,7 +375,7 @@ fn names(names: &[String]) -> Value {
 }
 
 /// The ruleset for `reachability` on the `lan` side, with NAT and the internet out of `wan` (the WAN
-/// port's interface now) when there is one. A connection is its group's by its first packet's
+/// port's interface now) when there is one. A connection is its group's by the initiator's
 /// hardware address on the bridge (the LAN, untagged), and by the VLAN it came in on on a group
 /// VLAN, whatever its hardware address: the switch or the access point put it there. Refuses a
 /// hardware address that isn't one, or is in two groups, and two groups whose marks are the same.
@@ -422,14 +422,14 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
             Some((*vlan, group.id.as_str()))
         })
         .collect();
-    // A connection on a group VLAN is its group's, by the VLAN; on the LAN untagged, by its first
-    // packet's hardware address. `by_vlan` matches a VLAN's packets in the table's own terms.
+    // A connection on a group VLAN is its group's, by the VLAN; on the LAN untagged, by the
+    // initiator's hardware address. `by_vlan` matches a VLAN's packets in the table's own terms.
     let marking = |by_vlan: &dyn Fn(u16) -> Value, lan: Option<Value>| {
         let mut rules: Vec<Vec<Value>> =
-            vlans.iter().map(|(vlan, id)| vec![by_vlan(*vlan), ct_state_new(), jump(&group_chain(id))]).collect();
-        let mut untagged = vec![[lan.clone(), Some(ct_state_new()), Some(vmap(ether("saddr"), "groups"))]];
+            vlans.iter().map(|(vlan, id)| vec![by_vlan(*vlan), original(), jump(&group_chain(id))]).collect();
+        let mut untagged = vec![[lan.clone(), Some(original()), Some(vmap(ether("saddr"), "groups"))]];
         if let Some(default) = default {
-            untagged.push([lan, Some(ct_state_new()), Some(jump(&group_chain(&default.id)))]);
+            untagged.push([lan, Some(original()), Some(jump(&group_chain(&default.id)))]);
         }
         rules.extend(untagged.into_iter().map(|rule| rule.into_iter().flatten().collect()));
         rules
@@ -440,7 +440,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     let from_the_lan = || lan.matches("iifname");
     let mut input = vec![
         vec![is(meta("iif"), json!("lo")), accept()],
-        vec![replies(), accept()],
+        replies(),
         vec![from_the_lan(), is(payload("udp", "dport"), set(&[DNS, DHCP_SERVER, MDNS])), accept()],
         vec![from_the_lan(), is(payload("tcp", "dport"), json!(DNS)), accept()],
         vec![from_the_lan(), is(payload("icmp", "type"), json!("echo-request")), accept()],
@@ -484,7 +484,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         is(payload("udp", "dport"), json!(DHCP_CLIENT)),
         accept(),
     ]);
-    let mut forward = vec![vec![replies(), accept()]];
+    let mut forward = vec![replies()];
     // Between the LAN's subnets: routed through the box, for a connection of any group. Whether its
     // destination's group may be reached is the bridge table's to say, as the box sends it on.
     let any_group = marks_of(&|_| true);
@@ -564,7 +564,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         vec![is(ether("saddr"), json!("@paused")), drop()],
         vec![is(ether("daddr"), json!("@paused")), drop()],
         vec![is(meta("protocol"), json!("arp")), accept()],
-        vec![replies(), accept()],
+        replies(),
     ];
     let within_itself = marks_of(&|g| g.reaches.contains(&g.id));
     if !within_itself.is_empty() {
@@ -585,7 +585,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     // group's mark.
     let mut out = paused_in("daddr", is(payload("udp", "sport"), json!(DHCP_SERVER)));
     if !any_group.is_empty() {
-        let routed = || vec![ct_state_new(), is(ct("mark"), set(&any_group))];
+        let routed = || vec![original(), is(ct("mark"), set(&any_group))];
         out.extend(vlans.iter().map(|(vlan, id)| [routed(), to_the_vlan(*vlan, id)].concat()));
         out.push([routed(), vec![vmap(ether("daddr"), "destinations")]].concat());
         if let Some(default) = default {
@@ -710,12 +710,18 @@ fn from_the_lan() -> Value {
     is(meta("iifname"), json!(BRIDGE))
 }
 
-fn replies() -> Value {
-    json!({"match": {"op": "in", "left": ct("state"), "right": ["established", "related"]}})
+/// Established traffic also includes requests on an open connection. Only the return
+/// direction may skip the current group's checks (#228).
+fn replies() -> Vec<Value> {
+    vec![
+        is(ct("direction"), json!("reply")),
+        json!({"match": {"op": "in", "left": ct("state"), "right": ["established", "related"]}}),
+        accept(),
+    ]
 }
 
-fn ct_state_new() -> Value {
-    json!({"match": {"op": "in", "left": ct("state"), "right": "new"}})
+fn original() -> Value {
+    is(ct("direction"), json!("original"))
 }
 
 /// A packet from one of the box's own addresses.
@@ -906,7 +912,7 @@ pub(crate) mod tests {
         let inet = table(&ruleset, Family::Inet);
 
         let routed = vec![from_the_lan(), is(meta("oifname"), json!("lan")), is(ct("mark"), any_group()), accept()];
-        assert_eq!(chain(inet, "forward").rules, [vec![replies(), accept()], routed]);
+        assert_eq!(chain(inet, "forward").rules, [replies(), routed]);
         assert!(chain(inet, "postrouting").rules.is_empty());
     }
 
@@ -916,7 +922,7 @@ pub(crate) mod tests {
         let bridge = table(&ruleset, Family::Bridge);
 
         let out = &chain(bridge, "output").rules;
-        let routed = || vec![ct_state_new(), is(ct("mark"), any_group())];
+        let routed = || vec![original(), is(ct("mark"), any_group())];
         assert_eq!(
             out[3..],
             [
@@ -1094,15 +1100,14 @@ pub(crate) mod tests {
         let ruleset = ruleset(Some("wp1"), &vlans(), &reachability()).unwrap();
 
         let inet = chain(table(&ruleset, Family::Inet), "prerouting");
-        let on =
-            |interface: &str, chain: &str| vec![is(meta("iifname"), json!(interface)), ct_state_new(), jump(chain)];
+        let on = |interface: &str, chain: &str| vec![is(meta("iifname"), json!(interface)), original(), jump(chain)];
         assert_eq!(
             inet.rules[1..4],
             [on("lan.10", "group_home"), on("lan.20", "group_iot"), on("lan.30", "group_iot")]
         );
         assert_eq!(inet.rules[4][0], is(meta("iifname"), json!("lan")), "on the LAN untagged, by hardware address");
         let bridge = table(&ruleset, Family::Bridge);
-        let tagged = |vlan: u16, chain: &str| vec![vlan_id(vlan), ct_state_new(), jump(chain)];
+        let tagged = |vlan: u16, chain: &str| vec![vlan_id(vlan), original(), jump(chain)];
         assert_eq!(chain(bridge, "prerouting").rules[..1], [tagged(10, "group_home")]);
         let to_vlan = vec![vlan_id(20), jump("to_iot")];
         assert!(chain(bridge, "forward").rules.contains(&to_vlan), "to a device on IoT's VLAN, IoT's rules");

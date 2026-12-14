@@ -220,7 +220,10 @@ async fn a_switch_whose_management_is_on_the_infrastructure_vlan_is_online_on_it
 /// which leaves the entry unprobed unless the HAL makes it managed again.
 #[tokio::test]
 async fn a_switch_whose_management_moves_from_the_lan_untagged_onto_the_infrastructure_vlan_is_online_on_it() {
-    let (bed, core) = the_box_with_presence(true, Some((2_000, 3))).await;
+    // Shorten reachability, but keep the appliance's 15 s grace. The bridge entry can fail
+    // while the new VLAN entry still waits for the kernel's first probe (5 s). With a 3 s
+    // grace the box can forget both entries before that probe, even after DNS answered.
+    let (bed, core) = the_box_with_presence(true, Some((2_000, 15))).await;
     let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
     let management = bed.plug_dhcp_client_into(&switch, "management", SWITCH).await;
     let untagged = address_of(&bed, &management).await;
