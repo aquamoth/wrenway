@@ -257,7 +257,9 @@ impl Engine {
                 tracing::warn!("adopting switch {id} failed at \"{}\": {why}", lowered(step.doing()));
                 // Nothing to undo before its first change.
                 let undone = !step.changes_the_switch() || session.undo(at).await;
-                let back = if step.changes_the_switch() {
+                let back = if !undone {
+                    format!("Recovery could not be verified. {}", session.way_back(false))
+                } else if step.changes_the_switch() {
                     format!("Nothing was saved on it: {}", session.way_back(undone))
                 } else {
                     "Nothing was changed on it.".to_string()
@@ -290,6 +292,7 @@ impl Engine {
                 tracing::warn!("switch {id} couldn't be checked after its adoption: {e}");
             }
         }
+        self.wifi_changed.notify_one();
         self.read_soon();
     }
 

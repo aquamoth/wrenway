@@ -172,7 +172,7 @@ pub trait Driver: Send + Sync {
     /// Whether what `reach` reaches at a factory address is a switch of this driver's kind the router
     /// records (#213): the fingerprint of the certificate it showed if so, and if not, why not, in
     /// words for the log; not for a driver that finds nothing at a factory address.
-    async fn recognise(&self, _reach: &Reach) -> Result<String, String> {
+    async fn recognise(&self, _reach: &Reach) -> Result<(String, InfrastructureKind), String> {
         Err("its driver finds nothing at a factory address".into())
     }
 
@@ -180,6 +180,16 @@ pub trait Driver: Send + Sync {
     /// (#214): a model with no SNMP agent.
     fn reads(&self) -> bool {
         false
+    }
+
+    /// Update an adopted AP over the same pinned connection used to read it.
+    async fn configure_wifi(
+        &self,
+        _reach: &Reach,
+        _password: &str,
+        _house: &openwrt::wifi::Household,
+    ) -> Result<Option<openwrt::wifi::Applied>, Failure> {
+        Err(Failure::new("this driver cannot configure Wi-Fi"))
     }
 
     /// For a driver that [`Driver::reads`]: whether `password` signs it in, as the check asks.
@@ -340,6 +350,10 @@ impl Drivers for Real {
 /// What the engine read and did for adoption since it started: live state, in memory.
 #[derive(Debug, Clone, Default)]
 pub struct Adoptions {
+    /// An AP answered but could not verify the new credentials.
+    pub moved_stations: BTreeMap<InfrastructureId, BTreeMap<String, tokio::time::Instant>>,
+    pub rejected_wifi: BTreeSet<InfrastructureId>,
+    pub radios: BTreeMap<InfrastructureId, (crate::state::WifiSpec, crate::resources::RadioStatus)>,
     /// What each switch it can adopt told when last read with `public`.
     pub surveys: BTreeMap<InfrastructureId, Survey>,
     /// The adoption under way, if any: one at a time.
@@ -457,7 +471,9 @@ fn adoption_of(
     adoptions: &Adoptions,
     tagged: &BTreeSet<String>,
 ) -> Option<Adoption> {
-    if item.spec.kind != InfrastructureKind::Switch
+    let managed_ap =
+        item.spec.kind == InfrastructureKind::AccessPoint && item.status.model.as_deref() == Some(profiles::OPENWRT_AP);
+    if (!managed_ap && item.spec.kind != InfrastructureKind::Switch)
         || item.spec.trusted != Some(true)
         || item.spec.black_hole == Some(true)
         || item.status.over_wifi
@@ -478,7 +494,21 @@ fn adoption_of(
     let ended = adoptions.ended.get(&item.id);
     let failed = ended.and_then(|(_, why)| why.clone());
     let running = adoptions.running.as_ref().filter(|(id, _)| *id == item.id).map(|(_, job)| job.clone());
+    let radio = (managed_ap && adopted.is_some() && state.activated).then(|| {
+        let last = adoptions.radios.get(&item.id);
+        let mut status = last.map(|(_, s)| s.clone()).unwrap_or(crate::resources::RadioStatus {
+            current: false,
+            group_vlans: None,
+            restored: false,
+        });
+        if last.map(|(spec, _)| spec) != state.wifi.as_ref() {
+            status.current = false;
+            status.restored = false;
+        }
+        status
+    });
     let shown = |state: AdoptionState, why: Option<String>| Adoption {
+        radio: radio.clone(),
         state,
         why,
         firmware: survey.and_then(|s| s.firmware.clone()),

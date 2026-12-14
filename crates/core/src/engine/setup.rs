@@ -99,7 +99,15 @@ impl Engine {
             state.driving_setup = None;
             let made =
                 RevisionStatus { made_at, made_by: Some(made_by), summary: "Activated".into(), same_as_now: true };
-            let revision = store.save_revision(&state, &made, WindowAfter::Unchanged)?;
+            let window = if self.setup_radio.load(std::sync::atomic::Ordering::Relaxed) {
+                WindowAfter::Activation { deadline: made_at + CONFIRM_WITHIN }
+            } else {
+                WindowAfter::Unchanged
+            };
+            let revision = store.save_revision(&state, &made, window)?;
+            if self.setup_radio.load(std::sync::atomic::Ordering::Relaxed) {
+                self.announce(Changed::ConfirmWindow(confirm_window_in(&**store, self.now().as_ref())?));
+            }
             // Announced once saved, as `commit_change` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
             self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?)));

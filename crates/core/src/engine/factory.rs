@@ -9,14 +9,14 @@
 //!   on a box port anew: a switch just plugged in is found within seconds.
 //! - **Recognising**: each device that answered is asked, through a relay, what its model's driver
 //!   asks ([`crate::adoption::Driver::recognise`]), [`RECOGNISED_AT_ONCE`] at a time: an OpenWrt is
-//!   recorded only as its switch build, at its first boot (root signs in with the empty password)
-//!   and laid out as one. The certificate it showed is pinned from then on, in memory
+//!   recorded at first boot as a switch or as a router with disabled factory radios suitable
+//!   for AP adoption. The certificate it showed is pinned from then on, in memory
 //!   ([`crate::adoption::Adoptions::pins`]), until its adoption keeps it. Anything else at that
-//!   address (many home routers' factory address, an OpenWrt access point or travel router) is
+//!   address, including a router with custom wireless settings, is
 //!   logged once and left alone.
 //! - **How long**: the probes and the recognising together, [`FIND_WITHIN`] at most, so the readings
 //!   that follow never wait longer on them.
-//! - **Recorded** as a switch found at no LAN address, of that model, as one heard on a port is
+//! - **Recorded** as a switch or access point found at no LAN address, of that model, as one heard on a port is
 //!   (#207): trusted as any switch reached by cable (ADR 0003), and read through the relay from then
 //!   on, while it is there ([`crate::adoption::Adoptions::at_factory`]).
 
@@ -42,7 +42,7 @@ pub const RECOGNISED_AT_ONCE: usize = 4;
 
 /// What was found at the factory addresses: each recognised device, by hardware address, with its
 /// factory address, the certificate it showed and its model.
-type Found = BTreeMap<String, (Ipv4Addr, String, &'static str)>;
+type Found = BTreeMap<String, (Ipv4Addr, String, &'static str, InfrastructureKind)>;
 
 impl Engine {
     /// The HAL's socket is at `endpoint`: a relay the HAL opens beside it is reached from there. Only
@@ -118,7 +118,7 @@ impl Engine {
                 })
                 .collect();
             let driver = &driver;
-            let recognised: Vec<(String, String, Result<String, String>)> = futures_util::stream::iter(answers)
+            let recognised: Vec<_> = futures_util::stream::iter(answers)
                 .map(|(address, on)| async move {
                     let what = match self.relay_to(&address, at).await {
                         Ok(connector) => driver.recognise(&Reach { at, connector, pin: None }).await,
@@ -131,8 +131,10 @@ impl Engine {
                 .await;
             for (address, on, what) in recognised {
                 match what {
-                    Ok(pin) => {
-                        found.insert(address, (at, pin, profile.model));
+                    Ok((pin, kind)) => {
+                        let model =
+                            if kind == InfrastructureKind::AccessPoint { profiles::OPENWRT_AP } else { profile.model };
+                        found.insert(address, (at, pin, model, kind));
                     }
                     Err(why) => {
                         left_alone.insert(address, format!("answers at {at}{on}, but isn't {}: {why}", profile.model));
@@ -151,7 +153,7 @@ impl Engine {
             }
             adoptions.left_alone.retain(|address, _| !found.contains_key(address));
             adoptions.left_alone.extend(left_alone);
-            for (address, (at, pin, model)) in &found {
+            for (address, (at, pin, model, _)) in &found {
                 adoptions.at_factory.insert(address.clone(), *at);
                 match adoptions.pins.insert(address.clone(), pin.clone()) {
                     None => tracing::info!("{address} at {at} is {model}: the certificate it showed is pinned"),
@@ -178,17 +180,13 @@ impl Engine {
         let mut conn = self.connection.lock().await;
         let mut changed = self.come_back_as_new(&conn, |address| found.contains_key(address)).await?;
         let before = self.shown()?;
-        for (address, (factory, _, model)) in found {
+        for (address, (factory, _, model, kind)) in found {
             let item = HeardItem { name: None, model: Some(model), ip_address: None };
-            if let Some(new) =
-                self.store().record_heard_infrastructure(address, InfrastructureKind::Switch, &item, at)?
-            {
-                tracing::info!(
-                    "{address} answered at its factory address {factory} as {model}: it is a switch, item {}",
-                    new.id
-                );
+            if let Some(new) = self.store().record_heard_infrastructure(address, *kind, &item, at)? {
+                tracing::info!("{address} answered at its factory address {factory} as {model}: item {}", new.id);
             }
         }
+        changed.extend(self.bring_in_wifi()?);
         hand_over_saved(&mut conn, self.handing()?).await;
         changed.extend(before.changes(self.shown()?));
         self.announce_all(changed);

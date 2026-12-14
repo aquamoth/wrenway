@@ -88,7 +88,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 35;
+pub const CONTRACT_VERSION: u32 = 36;
 
 /// The factory addresses a HAL probes ([`Hal::probe_factory`]): where a fresh switch sits at its
 /// first boot, asking for no address. OpenWrt's `192.168.1.1`.
@@ -101,6 +101,12 @@ pub const FACTORY_ADDRESSES: &[std::net::Ipv4Addr] = &[std::net::Ipv4Addr::new(1
 /// against an older contract still reads, and the core can refuse that HAL by its version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct Handshake {
+    // At least one local radio supports access point mode.
+    #[serde(default)]
+    pub radio: bool,
+    // The setup network needs two simultaneous access points.
+    #[serde(default)]
+    pub setup_radio: bool,
     // The version of this contract that the HAL was built against.
     pub contract_version: u32,
     // What the HAL is, for logs ("wrenway-simulator", a hardware model's HAL, …).
@@ -156,6 +162,11 @@ pub trait Hal: Send + Sync {
     /// hands any area: a core that starts again finds each switch where the HAL heard it, so the
     /// first networks area it hands keeps the trunks (#204).
     async fn heard_now(&self) -> Result<Heard, HalError>;
+
+    /// A local radio serves setup until activation (no household credentials yet).
+    async fn apply_wifi(&self, _name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
+        Ok(())
+    }
 
     /// Area: networks. Converge to this whole desired state.
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError>;

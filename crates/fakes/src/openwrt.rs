@@ -365,6 +365,27 @@ impl OpenWrt {
         self.inner().running.insert("network".into(), network);
     }
 
+    /// Router build with a single disabled first-boot radio.
+    pub fn lay_out_as_an_access_point(&self) {
+        self.lay_out_as_a_router();
+        let wireless = vec![
+            ("radio0".into(), section("wifi-device", json!({"type":"mac80211","disabled":"1"}))),
+            ("default_radio0".into(), section("wifi-iface", json!({"device":"radio0","mode":"ap","ssid":"OpenWrt"}))),
+        ];
+        let mut inner = self.inner();
+        inner.running.insert("wireless".into(), wireless);
+        inner.running.insert(
+            "dhcp".into(),
+            vec![
+                ("lan".into(), section("dhcp", json!({"interface":"lan"}))),
+                ("dns".into(), section("dnsmasq", json!({"port":"53"}))),
+            ],
+        );
+        inner
+            .running
+            .insert("firewall".into(), vec![("defaults".into(), section("defaults", json!({"forward":"ACCEPT"})))]);
+    }
+
     /// Whether an apply waits for its confirm.
     pub fn pending(&self) -> bool {
         self.inner().pending.is_some()

@@ -52,8 +52,9 @@ pub enum Driver {
     OpenWrt,
 }
 
-/// The model a switch running OpenWrt is found as (#213): it tells nothing of its make over SNMP or
-/// LLDP, having neither, so the router names it by its system.
+/// OpenWrt discovery assigns the model from the first-boot layout. Both use the same
+/// driver and supported release. Only the AP may provide per-station VLAN assignment.
+pub const OPENWRT_AP: &str = "OpenWrt access point";
 pub const OPENWRT: &str = "OpenWrt";
 
 /// Every known model, the first that matches wins.
@@ -96,6 +97,11 @@ pub fn of(model: Option<&str>) -> Option<&'static Profile> {
 /// far as the appliance knows: [`MacAuthentication::Unsupported`] for a known model that can't, and
 /// [`MacAuthentication::Unknown`] for any other.
 pub fn mac_authentication(model: Option<&str>) -> MacAuthentication {
+    // The OpenWrt switch profile also supplies the AP's adoption driver. Its
+    // wired port limitations tell us nothing about the installed wpad build.
+    if model == Some(OPENWRT_AP) {
+        return MacAuthentication::Unknown;
+    }
     match of(model) {
         Some(Profile { mac_authentication: false, .. }) => MacAuthentication::Unsupported,
         _ => MacAuthentication::Unknown,
@@ -157,5 +163,7 @@ mod tests {
         assert!(adoption.tested("25.12.6 (r33311-981c978eff)"), "as its board tells it");
         assert!(!adoption.tested("24.10.4 (r28959-29397011cc)"), "an older release");
         assert_eq!(mac_authentication(Some(OPENWRT)), MacAuthentication::Unsupported);
+        assert_eq!(mac_authentication(Some(OPENWRT_AP)), MacAuthentication::Unknown);
+        assert_eq!(adoption.driver, super::adoption(Some(OPENWRT_AP)).unwrap().driver);
     }
 }

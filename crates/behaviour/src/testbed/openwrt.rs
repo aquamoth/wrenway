@@ -77,6 +77,56 @@ pub struct OpenWrtSwitch {
 }
 
 impl OpenWrtSwitch {
+    /// Give the container a router build's initial bridge and server settings.
+    /// The radio is a disabled UCI section. Actual association runs in the VM lab.
+    pub async fn as_factory_ap(&self) {
+        exec(
+            &self.container,
+            r#"
+            set -e
+            uci delete network.lan_vlan
+            uci set network.switch.name=br-lan
+            uci add_list network.switch.ports=lan4
+            uci delete network.@device[1]
+            uci set network.lan.device=br-lan
+            uci commit network
+            printf '%s\n' 'config wifi-device radio0' ' option type mac80211' \
+                'config wifi-iface default_radio0' ' option device radio0' ' option mode ap' \
+                ' option ssid OpenWrt' ' option disabled 1' > /etc/config/wireless
+            printf '%s\n' 'config dhcp lan' ' option interface lan' 'config dnsmasq' ' option port 53' >/etc/config/dhcp
+            printf '%s\n' 'config defaults' ' option forward ACCEPT' >/etc/config/firewall
+            ubus call network reload
+        "#,
+        )
+        .await
+        .expect("router bridge and disabled radio");
+    }
+
+    /// Stand in for a radio on a guest without a wireless driver. The first
+    /// veth is the station interface and the fourth is the AP's sole uplink.
+    pub async fn attach_station(&self, vlan: u16) {
+        exec(
+            &self.container,
+            &format!(
+                r#"
+            set -e
+            uci set network.radio=device
+            uci set network.radio.name=br-station
+            uci set network.radio.type=bridge
+            uci add_list network.radio.ports=br-lan.{vlan}
+            uci add_list network.radio.ports=lan1
+            uci set network.station=interface
+            uci set network.station.device=br-station
+            uci set network.station.proto=none
+            uci commit network
+            ubus call network reload
+        "#
+            ),
+        )
+        .await
+        .expect("station bridge");
+    }
+
     /// The IPv4 address it holds on its interface `device` now (`switch.99`), if any.
     pub async fn address_on(&self, device: &str) -> Option<String> {
         let out =

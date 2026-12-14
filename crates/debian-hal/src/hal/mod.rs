@@ -74,6 +74,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod watch;
+mod wifi;
 
 pub use areas::RETRY_EVERY;
 use areas::{Areas, TRAFFIC, WITH_THE_NETWORKS};
@@ -270,7 +271,10 @@ fn failed(e: String) -> HalError {
 #[async_trait]
 impl Hal for DebianHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
+        let radios = wifi::radios(&self.sysfs).await;
         Ok(Handshake {
+            radio: !radios.is_empty(),
+            setup_radio: radios.iter().any(|r| r.pair),
             contract_version: CONTRACT_VERSION,
             product: PRODUCT.into(),
             ports: self.table.numbers(),
@@ -298,6 +302,10 @@ impl Hal for DebianHal {
     /// the areas they wait for have been handed, and the resolver. A LAN the HAL can't carry is
     /// refused, and the last networks area stands: an address that isn't an IPv4 address, a prefix
     /// length out of range, group subnets that overlap, or a group VLAN out of range or two groups'.
+    async fn apply_wifi(&self, name: Option<String>, password: Option<String>) -> Result<(), HalError> {
+        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref()).await.map_err(HalError::Failed)
+    }
+
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
         render::group_vlans(&desired).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;

@@ -27,6 +27,8 @@ impl Hal for SimHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
         println!("core connected");
         Ok(Handshake {
+            radio: false,
+            setup_radio: false,
             contract_version: self.contract_version,
             product: "wrenway-simulator".into(),
             ports: world::PORTS.collect(),

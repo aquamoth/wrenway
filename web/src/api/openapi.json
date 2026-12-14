@@ -2517,7 +2517,7 @@
         "tags": [
           "wifi"
         ],
-        "summary": "Read the household's Wi-Fi: its name and its password, to share them, and the access points that\nserve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted and isn't in the Black hole, which brings it in with a suggested name and\npassword. Once it is in, it stays.",
+        "summary": "Read the household's Wi-Fi: its name and its password, to share them, and the access points that\nserve it. A built-in radio or a trusted access point outside the Black hole brings it in\nwith a suggested name and password. Once it is in, it stays.",
         "operationId": "get_wifi",
         "responses": {
           "200": {
@@ -2545,7 +2545,7 @@
         "tags": [
           "wifi"
         ],
-        "summary": "Change the household's Wi-Fi: its name, its password, or both. It applies at once, and every live\nsubscriber hears it. The access points that serve it are set up by hand, so the router can't change\nthem: set the same name and password on each of them.",
+        "summary": "Change the household's Wi-Fi: its name, its password, or both. Live subscribers hear the saved settings.\nManaged radios start broadcasting them at activation. Later changes apply to reachable radios\nimmediately and open or join the 90-second confirm window. Offline radios catch up on return.\nA signed-in client must confirm it from management or it reverts. Update manually managed\naccess points separately.",
         "operationId": "update_wifi",
         "requestBody": {
           "content": {
@@ -2740,6 +2740,17 @@
               "null"
             ],
             "description": "The adoption under way, or the last one since the appliance started, by its job's id."
+          },
+          "radio": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RadioStatus",
+                "description": "Last check of the Wi-Fi on an adopted access point after activation."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "$ref": "#/components/schemas/AdoptionState"
@@ -4097,7 +4108,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted and isn't in the Black hole. Once it is in, it stays.",
+                  "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. A local radio or trusted access point outside the Black hole brings it in.\nOnce it is in, it stays.",
                   "required": [
                     "spec",
                     "status"
@@ -4130,7 +4141,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted and isn't in the Black hole. Once it is in, it stays.",
+                "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. A local radio or trusted access point outside the Black hole brings it in.\nOnce it is in, it stays.",
                 "required": [
                   "spec",
                   "status"
@@ -6347,6 +6358,28 @@
           }
         }
       },
+      "RadioStatus": {
+        "type": "object",
+        "description": "The last attempt to apply the shared Wi-Fi. A stale access point can still\nbe broadcasting the previous password.",
+        "required": [
+          "current",
+          "restored"
+        ],
+        "properties": {
+          "current": {
+            "type": "boolean"
+          },
+          "group_vlans": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "restored": {
+            "type": "boolean"
+          }
+        }
+      },
       "Recovery": {
         "type": "object",
         "description": "The recovery, as the device asking sees it: whether it may regain access with proof that someone\nis at the box. There is one, nobody sets anything on it, and it answers before sign-in, so it has\nonly its `status`, at its own path.",
@@ -7522,7 +7555,7 @@
       },
       "Wifi": {
         "type": "object",
-        "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted and isn't in the Black hole. Once it is in, it stays.",
+        "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. A local radio or trusted access point outside the Black hole brings it in.\nOnce it is in, it stays.",
         "required": [
           "spec",
           "status"
@@ -7590,7 +7623,7 @@
             "items": {
               "$ref": "#/components/schemas/InfrastructureId"
             },
-            "description": "The access points that serve it, by their ids, in the order they were first found: every\ntrusted access point that isn't in the Black hole. Each is set up by hand, so the router\ncan't change its Wi-Fi: the owner sets this name and password on each of them."
+            "description": "The appliance if it has a radio, followed by trusted access points outside the Black hole\nin discovery order. Check each access point's adoption status for managed radio progress."
           }
         }
       },

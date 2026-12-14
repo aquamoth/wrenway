@@ -80,7 +80,7 @@ test('the owner renames the Wi-Fi and changes its password in place, confirmed i
   const name = sheet(page).getByRole('textbox', { name: 'Wi-Fi name' })
   const password = sheet(page).getByRole('textbox', { name: 'Wi-Fi password' })
   const changeWifi = sheet(page).getByRole('button', { name: 'Change Wi-Fi', exact: true })
-  const warning = sheet(page).getByText('Every Wi-Fi device disconnects until it joins again with the new details.')
+  const warning = sheet(page).getByText('If your connection uses Wi-Fi, even through an extender, reconnect with the new details. A direct cable can stay connected. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.')
 
   // Nothing is saved while typing: the action bar offers the change, with one line on what it does.
   await expect(changeWifi).toHaveCount(0)
@@ -105,6 +105,7 @@ test('the owner renames the Wi-Fi and changes its password in place, confirmed i
   // "New password" offers a suggestion from the appliance, saved only by Change Wi-Fi.
   await sheet(page).getByRole('button', { name: 'New password' }).click()
   await expect(password).not.toHaveValue(spec.password)
+  await expect(warning).toBeVisible()
   const suggested = await password.inputValue()
   await changeWifi.click()
   await expect(changeWifi).toHaveCount(0)

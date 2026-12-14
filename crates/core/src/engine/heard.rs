@@ -245,7 +245,8 @@ impl Engine {
             (store.state()?, store.seen_infrastructure()?)
         };
         let serving = derive::wifi_access_points(&before, &infrastructure);
-        let Some(first) = infrastructure.iter().find(|seen| serving.first() == Some(&seen.id)) else {
+        let first = infrastructure.iter().find(|seen| serving.first() == Some(&seen.id));
+        if first.is_none() && !self.onboard() {
             return Ok(vec![]);
         };
         if before.wifi.is_some() {
@@ -264,8 +265,13 @@ impl Engine {
             match made_at {
                 None => store.save_state(&after)?,
                 Some(made_at) => {
-                    let name = derive::infrastructure_spec(&before, first).name;
-                    let summary = format!("Brought in the Wi-Fi for access point \"{name}\"");
+                    let summary = match first {
+                        Some(first) => format!(
+                            "Brought in the Wi-Fi for access point \"{}\"",
+                            derive::infrastructure_spec(&before, first).name
+                        ),
+                        None => "Brought in the router's Wi-Fi".into(),
+                    };
                     let made = RevisionStatus { made_at, made_by: None, summary, same_as_now: true };
                     changed.push(Changed::Revision(store.save_revision(&after, &made, WindowAfter::Unchanged)?));
                 }

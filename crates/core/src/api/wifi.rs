@@ -26,9 +26,8 @@ pub struct WifiUpdate {
 }
 
 /// Read the household's Wi-Fi: its name and its password, to share them, and the access points that
-/// serve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access
-/// point is trusted and isn't in the Black hole, which brings it in with a suggested name and
-/// password. Once it is in, it stays.
+/// serve it. A built-in radio or a trusted access point outside the Black hole brings it in
+/// with a suggested name and password. Once it is in, it stays.
 #[utoipa::path(
     get,
     path = "/wifi",
@@ -42,9 +41,11 @@ async fn get_wifi(State(engine): State<Arc<Engine>>) -> Result<Json<Wifi>, Rejec
     Ok(Json(engine.wifi()?.ok_or_else(no_wifi)?))
 }
 
-/// Change the household's Wi-Fi: its name, its password, or both. It applies at once, and every live
-/// subscriber hears it. The access points that serve it are set up by hand, so the router can't change
-/// them: set the same name and password on each of them.
+/// Change the household's Wi-Fi: its name, its password, or both. Live subscribers hear the saved settings.
+/// Managed radios start broadcasting them at activation. Later changes apply to reachable radios
+/// immediately and open or join the 90-second confirm window. Offline radios catch up on return.
+/// A signed-in client must confirm it from management or it reverts. Update manually managed
+/// access points separately.
 #[utoipa::path(
     patch,
     path = "/wifi",

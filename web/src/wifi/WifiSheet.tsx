@@ -26,6 +26,7 @@ import type { SheetProps } from '../ui/sheets'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
 import { needs, wifiChange, type WifiField } from './change'
+import { RadioStatus } from './RadioStatus'
 import { qrCode, wifiText } from './wifiCode'
 
 type Spec = Schemas['WifiSpec']
@@ -34,7 +35,9 @@ type ByField<T> = Record<WifiField, T>
 const NONE: ByField<null> = { name: null, password: null }
 
 export function WifiSheet({ open, onClose }: SheetProps) {
-  const live = useLive('wifi')?.[0]?.spec
+  const wifi = useLive('wifi')?.[0]
+  const live = wifi?.spec
+  const accessPoints = useLive('infrastructure')?.filter((item) => wifi?.status.access_points.includes(item.id))
   // What the appliance answered a change with, until the live Wi-Fi follows, so the confirm step
   // doesn't come back for a moment in between.
   const [answered, setAnswered] = useState<Spec | null>(null)
@@ -114,7 +117,13 @@ export function WifiSheet({ open, onClose }: SheetProps) {
         New password
         {pending === 'suggest' && <Spinner className="ml-2" />}
       </button>
-      {change && <p className="mt-2 px-1 text-sm text-slate-600">Every Wi-Fi device disconnects until it joins again with the new details.</p>}
+      {change && <p className="mt-2 px-1 text-sm text-slate-600">If your connection uses Wi-Fi, even through an extender, reconnect with the new details. A direct cable can stay connected. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.</p>}
+      {accessPoints?.map((item) => (
+        <div key={item.id} className="mt-2 rounded-xl bg-white p-3 shadow-sm">
+          <p className="font-semibold">{item.spec.name}</p>
+          <RadioStatus item={item} />
+        </div>
+      ))}
     </BottomSheet>
   )
 }

@@ -83,7 +83,9 @@ impl Answer {
 fn answer(transcript: &str, tag: u32) -> Option<Answer> {
     let marker = format!("WRENWAY-{}-", u64::from(tag) + 1);
     let mut lines = transcript.split('\n').map(|line| line.trim_end_matches('\r'));
-    lines.find(|line| line.trim() == format!("{marker}BEGIN"))?;
+    // Bash turns off bracketed paste and returns the cursor to column zero
+    // before printing the first marker on the serial console.
+    lines.find(|line| line.rsplit('\r').next().unwrap_or_default().trim() == format!("{marker}BEGIN"))?;
     let mut said = Vec::new();
     for line in lines {
         if let Some(code) = line.trim().strip_prefix(&format!("{marker}END-")) {
@@ -145,7 +147,7 @@ mod tests {
     fn the_answer_is_what_the_markers_frame_with_the_exit_code() {
         let line = command(41, false, "ab12");
         let transcript = format!(
-            "[  OK  ] Started something.\r\nroot@router:~# {line}\r\nWRENWAY-42-BEGIN\r\nsealed:cd34:ef56\r\nWRENWAY-42-END-0\r\nroot@router:~# "
+            "[  OK  ] Started something.\r\nroot@router:~# {line}\r\n\x1b[?2004l\rWRENWAY-42-BEGIN\r\nsealed:cd34:ef56\r\nWRENWAY-42-END-0\r\nroot@router:~# "
         );
         assert_eq!(answer(&transcript, 41), Some(Answer { lines: vec!["sealed:cd34:ef56".into()], code: 0 }));
 

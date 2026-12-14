@@ -27,9 +27,13 @@
 //! checks it over ubus ([`read`], #214), signed in as root: with the empty password of its first
 //! boot before its adoption, with the one the router kept after it.
 //!
-//! Tested on OpenWrt 25.12.6: its switch build's first boot, in the lab's container.
+//! Router builds with disabled factory radios can be adopted as access points (#215).
+//! The same management move retires their server roles. Live rollback cannot guarantee
+//! recovery across a power loss on 25.12.6. Verify the original configuration before
+//! returning the password to its factory state. See [`wifi`] for ongoing radio management.
 
 pub mod read;
+pub mod wifi;
 
 use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
@@ -40,7 +44,7 @@ use super::{
     http::Web,
     ubus::{self, Ubus},
 };
-use crate::resources::PortRole;
+use crate::{resources::PortRole, state::InfrastructureKind};
 
 /// The user every OpenWrt has, and LuCI signs in as.
 pub const ROOT: &str = "root";
@@ -122,6 +126,7 @@ impl Driver for OpenWrt {
             rollback: self.rollback,
             ubus: self.ubus(reach),
             bridge: None,
+            factory: None,
             password: None,
             applied: None,
         })
@@ -130,11 +135,9 @@ impl Driver for OpenWrt {
     /// OpenWrt's switch build at its first boot, or close to it: OpenWrt by its ubus (anything that
     /// answers a JSON-RPC call at `/ubus` without a session, `session access`, which OpenWrt answers
     /// to anyone and denies everything else to), root signing in with the empty password, its board
-    /// telling OpenWrt's release, and laid out as a switch ([`laid_out_as_a_switch`]). Anything else
-    /// is left alone: an access point or a travel router on OpenWrt at its default address is no
-    /// switch to trust, and one whose root has a password may be anyone's. The certificate it showed
-    /// is pinned from then on.
-    async fn recognise(&self, reach: &Reach) -> Result<String, String> {
+    /// telling OpenWrt's release, and either a switch layout or a router bridge with disabled
+    /// factory radios. The latter is offered only for explicit AP adoption. Pin the certificate.
+    async fn recognise(&self, reach: &Reach) -> Result<(String, InfrastructureKind), String> {
         let at = reach.at;
         let mut ubus = self.ubus(reach);
         match ubus.call(at, "session", "access", json!({})).await {
@@ -152,12 +155,33 @@ impl Driver for OpenWrt {
         if board.as_ref().and_then(firmware_of).is_none() {
             return Err("it doesn't tell OpenWrt's release".into());
         }
-        laid_out_as_a_switch(&mut ubus, at).await.map_err(|f| format!("it is OpenWrt, but {f}"))?;
-        ubus.web.pinned().ok_or_else(|| "it showed no certificate".into())
+        let kind = match laid_out_as_a_switch(&mut ubus, at).await {
+            Ok(()) => InfrastructureKind::Switch,
+            Err(_) if first_boot(&mut ubus, at).await.is_ok_and(|b| b.is_ap()) => InfrastructureKind::AccessPoint,
+            Err(f) => return Err(format!("it is OpenWrt, but {f}")),
+        };
+        ubus.web.pinned().map(|pin| (pin, kind)).ok_or_else(|| "it showed no certificate".into())
     }
 
     fn reads(&self) -> bool {
         true
+    }
+
+    async fn configure_wifi(
+        &self,
+        reach: &Reach,
+        password: &str,
+        house: &wifi::Household,
+    ) -> Result<Option<wifi::Applied>, Failure> {
+        if reach.pin.is_none() || password.is_empty() {
+            return Err(Failure::new("no pinned access point"));
+        }
+        let mut ubus = match self.signed_in(reach, password).await {
+            Ok(client) => client,
+            Err(Unread::NoAnswer(_)) => return Ok(None),
+            Err(_) => return Err(Failure::new("couldn't verify the access point")),
+        };
+        wifi::reconcile(&mut ubus, reach.at, house).await.map(Some)
     }
 
     async fn signs_in(&self, reach: &Reach, password: &str) -> Result<(), Unread> {
@@ -221,6 +245,33 @@ struct Bridge {
     ports: Vec<String>,
 }
 
+impl Bridge {
+    fn is_ap(&self) -> bool {
+        self.name == "br-lan" && self.lan == "wrenway_native"
+    }
+    fn port(&self, number: u32) -> String {
+        if self.ports == ["eth0"] && number == 1 { "eth0".into() } else { port_name(number) }
+    }
+}
+
+async fn router_settings(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Vec<Value>, Failure> {
+    let mut snapshot = Vec::new();
+    for config in ["network", "wireless", "dhcp", "firewall"] {
+        let reply = ubus
+            .call(at, "uci", "get", json!({"config":config}))
+            .await
+            .map_err(|e| e.failure("couldn't inspect router settings"))?;
+        snapshot.push(
+            reply
+                .get("values")
+                .filter(|v| v.is_object())
+                .cloned()
+                .ok_or_else(|| Failure::new("missing router settings"))?,
+        );
+    }
+    Ok(snapshot)
+}
+
 /// One adoption of an OpenWrt device.
 struct OpenWrtSession {
     /// Where it was when the adoption started.
@@ -230,6 +281,7 @@ struct OpenWrtSession {
     ubus: Ubus,
     /// Its bridge, once [`Session::inspect`] read it.
     bridge: Option<Bridge>,
+    factory: Option<Vec<Value>>,
     /// Its new root password, from the moment it was sent: it may have taken it even when no
     /// answer came back.
     password: Option<String>,
@@ -311,6 +363,40 @@ async fn first_boot(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Bridge, Failure> {
             "its interface {INTERFACE} isn't on VLAN {LAN} of a VLAN-aware bridge, as OpenWrt's switch build puts it"
         ))
     };
+    if device == "br-lan" {
+        let radios = sections(ubus, at, "wireless", "wifi-device").await.unwrap_or_default();
+        if radios.is_empty() {
+            return Err(not_a_switch());
+        }
+        let interfaces = sections(ubus, at, "wireless", "wifi-iface").await?;
+        if interfaces.len() != radios.len()
+            || !radios.iter().all(|(id, radio)| {
+                text(radio, "type") == Some("mac80211")
+                    && interfaces.get(&format!("default_{id}")).is_some_and(|ap| {
+                        text(ap, "mode") == Some("ap")
+                            && text(ap, "device") == Some(id)
+                            && text(ap, "ssid") == Some("OpenWrt")
+                            && text(ap, "key").is_none()
+                            && (text(ap, "disabled") == Some("1") || text(radio, "disabled") == Some("1"))
+                    })
+            })
+        {
+            return Err(Failure::new("its radios aren't at their first-boot settings"));
+        }
+        let devices = sections(ubus, at, "network", "device").await?;
+        let bridge = devices
+            .values()
+            .find(|d| text(d, "name") == Some(device) && text(d, "type") == Some("bridge"))
+            .ok_or_else(not_a_switch)?;
+        let ports = list(bridge, "ports");
+        if ports.is_empty()
+            || (ports != ["eth0"] && ports.iter().any(|p| read::port_number(p).is_none()))
+            || !sections(ubus, at, "network", "bridge-vlan").await?.is_empty()
+        {
+            return Err(not_a_switch());
+        }
+        return Ok(Bridge { name: device.into(), lan: "wrenway_native".into(), ports });
+    }
     let (name, vlan) = device.rsplit_once('.').ok_or_else(not_a_switch)?;
     if vlan != LAN.to_string() {
         return Err(not_a_switch());
@@ -382,7 +468,10 @@ pub fn members(ports: &[String], roles: &BTreeMap<u32, PortRole>, vlan: u16) -> 
     ports
         .iter()
         .filter_map(|port| {
-            let role = roles.iter().find(|(n, _)| port_name(**n) == *port).map(|(_, role)| *role);
+            let role = roles
+                .iter()
+                .find(|(n, _)| port_name(**n) == *port || (ports == ["eth0"] && **n == 1))
+                .map(|(_, role)| *role);
             match (role, vlan == LAN) {
                 (Some(PortRole::Disabled), _) => None,
                 (_, true) => Some(format!("{port}:u*")),
@@ -478,6 +567,9 @@ impl Session for OpenWrtSession {
             "adoption: the OpenWrt {firmware} at {at} is at its first-boot settings, its bridge's ports {}",
             bridge.ports.join(", ")
         );
+        if bridge.is_ap() {
+            self.factory = Some(router_settings(&mut self.ubus, at).await?);
+        }
         self.bridge = Some(bridge);
         Ok(())
     }
@@ -486,7 +578,8 @@ impl Session for OpenWrtSession {
         let bridge = self.bridge()?;
         let at = self.at;
         // The bridge filters VLANs from its first boot, and has the LAN's already.
-        for vlan in vlans.iter().map(|(v, _)| *v).filter(|v| *v != LAN) {
+        for vlan in bridge.is_ap().then_some(LAN).into_iter().chain(vlans.iter().map(|(v, _)| *v).filter(|v| *v != LAN))
+        {
             let name = vlan_section(&bridge, vlan);
             if section(&mut self.ubus, at, "network", &name).await?.is_none() {
                 self.ubus
@@ -508,7 +601,7 @@ impl Session for OpenWrtSession {
 
     async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<(), Failure> {
         let bridge = self.bridge()?;
-        if let Some(port) = roles.keys().find(|p| !bridge.ports.contains(&port_name(**p))) {
+        if let Some(port) = roles.keys().find(|p| !bridge.ports.contains(&bridge.port(**p))) {
             return Err(Failure::new(format!("its bridge has no port {}", port_name(*port))));
         }
         for vlan in std::iter::once(LAN).chain(vlans.iter().copied().filter(|v| *v != LAN)) {
@@ -564,6 +657,9 @@ impl Session for OpenWrtSession {
 
     async fn management(&mut self, vlan: u16) -> Result<(), Failure> {
         let at = self.at;
+        if self.bridge()?.is_ap() {
+            self.retire_router().await?;
+        }
         let interface = format!("{}.{vlan}", self.bridge()?.name);
         self.stage("network", INTERFACE, json!({ "device": interface, "proto": "dhcp" }), "its management").await?;
         self.ubus
@@ -634,6 +730,23 @@ impl Session for OpenWrtSession {
         }
         if self.password.is_none() {
             return true;
+        }
+        // An empty password is not proof of rollback. On a router build
+        // verify every affected config back at the original address before
+        // removing the new password. Never leave a managed AP passwordless.
+        if let Some(factory) = &self.factory {
+            let until = put_back.unwrap_or_else(tokio::time::Instant::now) + self.timing.read_back * 3;
+            while tokio::time::Instant::now() < until {
+                let mut check = Ubus::new(self.ubus.web.alongside());
+                if matches!(check.login(self.at, ROOT, self.password.as_deref().unwrap_or_default()).await, Ok(Some(_)))
+                    && router_settings(&mut check, self.at).await.as_ref().ok() == Some(factory)
+                {
+                    self.ubus = check;
+                    return self.reset_password(self.at).await;
+                }
+                tokio::time::sleep(self.timing.poll).await;
+            }
+            return false;
         }
         for at in [at, self.at] {
             if self.reset_password(at).await {

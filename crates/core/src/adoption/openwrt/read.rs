@@ -71,7 +71,55 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure>
         tracing::info!("the OpenWrt at {at}: no port stood out under a burst of calls, so its uplink isn't known");
     }
     let vlans = vlans(ubus, at, &ports).await?;
-    Ok(ItemReading { ports, vlans: Some(vlans), uplink, ..ItemReading::default() })
+    let stations = if status.contains_key("br-lan") { stations(ubus, at).await? } else { Vec::new() };
+    Ok(ItemReading { ports, stations, vlans: Some(vlans), uplink, ..ItemReading::default() })
+}
+
+/// Linux moves an authorized station to the per-VLAN interface when hostapd
+/// assigns it a group. The BSS itself still holds stations on basic firmware.
+fn station_interfaces(radios: &Value) -> BTreeSet<&str> {
+    let mut names = BTreeSet::new();
+    for bss in radios
+        .as_object()
+        .into_iter()
+        .flat_map(|obj| obj.values())
+        .flat_map(|radio| radio["interfaces"].as_array().into_iter().flatten())
+    {
+        if !bss["iwinfo"]["ssid"].is_string() {
+            continue;
+        }
+        names.extend(text(bss, "ifname"));
+        for vlan in bss["vlans"].as_array().into_iter().flatten() {
+            names.extend(text(vlan, "ifname"));
+        }
+    }
+    names
+}
+
+async fn stations(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Vec<crate::readings::Station>, Failure> {
+    let radios = ubus
+        .call(at, "luci-rpc", "getWirelessDevices", json!({}))
+        .await
+        .map_err(|e| e.failure("couldn't read its radios"))?;
+    let mut found = BTreeMap::new();
+    for name in station_interfaces(&radios) {
+        let clients = ubus
+            .call(at, "iwinfo", "assoclist", json!({"device":name}))
+            .await
+            .map_err(|e| e.failure("couldn't read its stations"))?;
+        for station in clients["results"].as_array().into_iter().flatten() {
+            if let Some(mac) = text(station, "mac")
+                && station["authorized"] != false
+                && let Some(signal) = station["signal"].as_i64().and_then(|v| i32::try_from(v).ok())
+            {
+                found.insert(mac.to_ascii_lowercase(), signal);
+            }
+        }
+    }
+    Ok(found
+        .into_iter()
+        .map(|(hardware_address, signal_dbm)| crate::readings::Station { hardware_address, signal_dbm })
+        .collect())
 }
 
 /// `network.device status`: every device by name.
@@ -80,7 +128,15 @@ async fn devices(ubus: &mut Ubus, at: Ipv4Addr) -> Result<BTreeMap<String, Value
         .call(at, "network.device", "status", json!({}))
         .await
         .map_err(|e| e.failure("its devices couldn't be read"))?;
-    Ok(all.as_object().map(|all| all.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default())
+    let mut status: BTreeMap<String, Value> =
+        all.as_object().map(|all| all.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    if status.contains_key("br-lan")
+        && !status.keys().any(|name| port_number(name).is_some())
+        && let Some(lan) = status.remove("eth0")
+    {
+        status.insert("lan1".into(), lan);
+    }
+    Ok(status)
 }
 
 /// The number of front port `name`: 4 for `lan4`.
@@ -166,6 +222,14 @@ async fn vlans(ubus: &mut Ubus, at: Ipv4Addr, ports: &[ReadPort]) -> Result<BTre
         .filter(|s| bridge.is_none() || text(s, "device") == bridge.as_deref())
         .filter_map(|s| Some((text(s, "vlan")?.parse().ok()?, list(s, "ports"))))
         .collect();
+    let mut on_bridge = on_bridge;
+    if bridge.as_deref() == Some("br-lan") {
+        for (_, members) in &mut on_bridge {
+            for name in members {
+                *name = name.replacen("eth0:", "lan1:", 1);
+            }
+        }
+    }
     Ok(port_vlans(&on_bridge, ports.iter().map(|p| p.port)))
 }
 
@@ -208,6 +272,15 @@ pub fn port_vlans(vlans: &[(u16, Vec<String>)], ports: impl Iterator<Item = u32>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stations_can_be_on_the_main_bss_or_on_a_dynamic_vlan() {
+        let radios = serde_json::json!({"radio0":{"interfaces":[
+            {"ifname":"ap","iwinfo":{"ssid":"Home"},"vlans":[{"ifname":"ap-home"},{"ifname":"ap-visitors"}]},
+            {"ifname":"down"}
+        ]},"radio1":{"interfaces":[{"ifname":"basic","iwinfo":{"ssid":"Home"}}]}});
+        assert_eq!(super::station_interfaces(&radios), ["ap", "ap-home", "ap-visitors", "basic"].into());
+    }
+
     use super::*;
 
     fn counts(of: &[(u32, u64)]) -> BTreeMap<u32, u64> {

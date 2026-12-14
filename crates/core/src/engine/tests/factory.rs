@@ -45,7 +45,7 @@ impl Driver for SlowDriver {
         unreachable!("nothing is adopted")
     }
 
-    async fn recognise(&self, _reach: &adoption::Reach) -> Result<String, String> {
+    async fn recognise(&self, _reach: &adoption::Reach) -> Result<(String, state::InfrastructureKind), String> {
         let now = self.0.asking.fetch_add(1, Ordering::SeqCst) + 1;
         self.0.most.fetch_max(now, Ordering::SeqCst);
         match self.0.takes {
@@ -124,8 +124,8 @@ impl Driver for SigningDriver {
         unreachable!("nothing is adopted")
     }
 
-    async fn recognise(&self, _reach: &adoption::Reach) -> Result<String, String> {
-        Ok("pinned".into())
+    async fn recognise(&self, _reach: &adoption::Reach) -> Result<(String, state::InfrastructureKind), String> {
+        Ok(("pinned".into(), state::InfrastructureKind::Switch))
     }
 
     fn reads(&self) -> bool {

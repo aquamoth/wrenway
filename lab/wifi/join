@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Join the simulated station. Only send the derived key to the guest with echo off."""
+import getpass
+import hashlib
+import pathlib
+import socket
+import sys
+import time
+
+ssid = (sys.argv[1] if len(sys.argv) > 1 else input("Wi-Fi name: ")).encode()
+password = getpass.getpass("Wi-Fi password: ").encode()
+psk = hashlib.pbkdf2_hmac("sha1", password, ssid, 4096, 32).hex()
+
+
+def command(line, timeout=5):
+    console.sendall((line + "; printf '\\nDONE-%s\\n' ok\r").encode())
+    data = b""
+    end = time.monotonic() + timeout
+    while b"\nDONE-ok" not in data:
+        if time.monotonic() > end:
+            raise TimeoutError("Station did not respond")
+        chunk = console.recv(8192)
+        if not chunk:
+            raise ConnectionError("Station disconnected")
+        data += chunk
+    return data.split(b"\nDONE-ok")[0].decode(errors="replace")
+
+
+with socket.socket(socket.AF_UNIX) as console:
+    console.settimeout(55)
+    console.connect(str(pathlib.Path.cwd() / "station.con"))
+    command("stty -echo; killall wpa_cli wpa_supplicant udhcpc 2>/dev/null; sleep 1; ip link set wlan0 up")
+    if "echo-off" not in command("stty -a | grep -qw -- -echo && echo echo-off").split():
+        raise SystemExit("Cannot disable station echo")
+    try:
+        command("ip addr flush dev wlan0; umask 077; printf 'ctrl_interface=/run/wpa_supplicant\\n"
+                f"network={{\\n ssid={ssid.hex()}\\n psk={psk}\\n"
+                " key_mgmt=WPA-PSK FT-PSK\\n}\\n' >/tmp/wpa")
+        command("printf '%s\\n' '#!/bin/sh' 'case $1 in' "
+                "'bound|renew) ip addr flush dev wlan0; ip addr add $ip/$mask dev wlan0; "
+                "ip route replace default via ${router%% *};; esac' >/tmp/lease; chmod +x /tmp/lease")
+        # Renew the lease on a new association, even after a group change.
+        command("printf '%s\\n' '#!/bin/sh' 'killall udhcpc 2>/dev/null' 'ip addr flush dev wlan0' "
+                "'if [ \"$2\" = CONNECTED ]; then busybox udhcpc -f -i wlan0 -s /tmp/lease >/tmp/dhcp 2>&1 & fi' "
+                ">/tmp/rejoin; chmod +x /tmp/rejoin")
+        command("wpa_supplicant -B -i wlan0 -c /tmp/wpa -f /tmp/auth && "
+                "wpa_cli -B -i wlan0 -a /tmp/rejoin")
+        result = command("for n in $(seq 1 45); do ip -4 addr show dev wlan0 | grep -q 'inet ' && break; "
+                         "sleep 1; done; iw dev wlan0 link; ip -4 addr show dev wlan0", 50)
+    finally:
+        command("stty echo")
+    print(result)
+    if "inet " not in result:
+        sys.exit("No wireless lease. Check the credentials and AP status.")

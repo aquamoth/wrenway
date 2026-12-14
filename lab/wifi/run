@@ -1,0 +1,50 @@
+#!/bin/bash
+# Called from the host with the assets as the working directory.
+set -euo pipefail
+if [[ $1 != internal ]]; then
+    pid=$(cat "$XDG_RUNTIME_DIR/wrenway-lab/switch.pid")
+    exec nsenter --preserve-credentials -t "$pid" -U -n "$0" internal "$@"
+fi
+shift
+case "$1" in
+    down)
+        for guest in ap1 ap2 station; do
+            if [[ -s $guest.pid ]]; then
+                pid=$(cat "$guest.pid")
+                if grep -Fq "$PWD/$guest.con" "/proc/$pid/cmdline"; then kill "$pid"; fi
+            fi
+        done
+        ip link del medium
+        exit;;
+    up) ;;
+    *) echo 'expected up or down' >&2; exit 1;;
+esac
+ip link show swport3 >/dev/null
+ip link show sw2port2 >/dev/null
+ip link add medium type bridge
+ip link set medium up
+boot() {
+    local guest=$1
+    shift
+    qemu-system-x86_64 -name "wifi-$guest" -accel kvm -cpu host -smp 2 -m 768 -nodefaults -display none -daemonize -pidfile "$guest.pid" \
+      -chardev socket,id=console,path="$PWD/$guest.con",server=on,wait=off,logfile="$PWD/$guest.log" -serial chardev:console "$@"
+    ip link set "air$guest" master medium up
+}
+boot station -kernel station.kernel -initrd station.img -append 'console=ttyS0 quiet rdinit=/init' \
+    -netdev tap,id=air,ifname=airstation,script=no,downscript=no -device virtio-net-pci,netdev=air,mac=02:00:00:00:10:00
+for n in 1 2; do
+    guest=ap$n
+    if [[ ! -s $guest.img ]]; then gzip -dc out/*-ext4-rootfs.img.gz >"$guest.img"; fi
+    boot "$guest" -kernel out/*kernel.bin -drive "file=$guest.img,format=raw,if=virtio" -append 'root=/dev/vda rw rootwait console=ttyS0' \
+      -netdev tap,id=lan,ifname="$guest",script=no,downscript=no -device virtio-net-pci,netdev=lan,mac="02:00:00:00:11:0$n" \
+      -device virtio-net-pci,mac="02:00:00:00:12:0$n" \
+      -netdev tap,id=air,ifname="air$guest",script=no,downscript=no -device virtio-net-pci,netdev=air,mac="02:00:00:00:10:0$n"
+    # Block the factory router's DHCP offers and router advertisements before plugging in.
+    tc qdisc add dev "$guest" clsact
+    tc filter add dev "$guest" ingress protocol ip flower ip_proto udp src_port 67 action drop
+    tc filter add dev "$guest" ingress protocol ipv6 flower ip_proto udp src_port 547 action drop
+    tc filter add dev "$guest" ingress protocol ipv6 flower ip_proto icmpv6 type 134 action drop
+    port=swport3
+    if [[ $n == 2 ]]; then port=sw2port2; fi
+    ip link set "$guest" master "$port" up
+done

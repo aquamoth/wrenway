@@ -1,8 +1,7 @@
 //! The household's Wi-Fi: the one network everyone joins, by its name and its password.
 //!
-//! The appliance has Wi-Fi to configure once there is something to serve it: in this build, an
-//! access point the owner trusted (the box's own radios come later). The first such access point
-//! brings the Wi-Fi in, with a suggestion ([`WifiSpec::suggested`]) worked out once by the core and
+//! A built-in radio or a trusted access point brings the Wi-Fi in,
+//! with a suggestion ([`WifiSpec::suggested`]) worked out once by the core and
 //! saved, so every browser and every reload shows the same one until the owner changes it. The
 //! router can't change an access point set up by hand: the owner sets the same name and password on
 //! each, by hand.

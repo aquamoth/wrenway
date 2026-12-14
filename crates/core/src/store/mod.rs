@@ -66,6 +66,8 @@ pub struct HeardItem<'a> {
 pub enum WindowAfter {
     /// Nothing: it stays as it is, open or not.
     Unchanged,
+    /// First activation over setup Wi-Fi keeps a private snapshot of the wizard.
+    Activation { deadline: jiff::Timestamp },
     /// The revision is pending until `deadline`. With no window open it opens one, which reverts to
     /// the revision before it. With one open it joins it: the window still reverts to the revision
     /// it did, so every change in it reverts together, and its deadline moves to `deadline`.
@@ -123,6 +125,8 @@ pub trait Store: Send {
     fn window(&self) -> Result<Option<Window>, StoreError>;
     /// Closes the window: it was confirmed, and every revision in it stays.
     fn close_window(&mut self) -> Result<(), StoreError>;
+    /// Restore the private pre-activation snapshot and drop only unconfirmed history.
+    fn undo_activation(&mut self) -> Result<State, StoreError>;
     /// Moves the open window's deadline.
     fn move_deadline(&mut self, deadline: jiff::Timestamp) -> Result<(), StoreError>;
 

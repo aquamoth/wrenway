@@ -133,5 +133,30 @@ pub(super) async fn after_activate_a_change_to_the_wifi_is_a_revision_that_never
     };
     assert_eq!((before.spec.name.as_str(), after.spec.name.as_str()), ("Attic Loft", "Cellar"));
     assert_eq!(preview.status.summary.as_deref(), Some("Renamed the Wi-Fi to \"Cellar\""));
-    assert!(!preview.status.risky);
+    assert!(preview.status.risky);
+}
+
+#[tokio::test]
+async fn unconfirmed_activation_on_the_router_radio_restores_setup_and_can_be_retried() {
+    let (engine, mock) = connected_engine().await;
+    engine.handshake_has_radio(true, true);
+    engine.connected(mock, BOX.to_vec()).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.update_wifi(&wifi_patch(Some("Attic Loft"), None), None).await.unwrap();
+    let setup = engine.setup().unwrap();
+    let wifi = engine.wifi().unwrap();
+    let first = engine.activate(root()).await.unwrap();
+    assert_eq!(first.id, RevisionId(1));
+    let pending = engine.confirm_window().unwrap().unwrap();
+    assert_eq!(pending.id, first.id);
+    assert_eq!(engine.revisions().unwrap().len(), 1);
+    engine.check_window(first.status.made_at + CONFIRM_WITHIN).unwrap();
+    assert_eq!(engine.setup().unwrap(), setup);
+    assert_eq!(engine.wifi().unwrap(), wifi);
+    assert!(engine.revisions().unwrap().is_empty());
+    let retry = engine.activate(root()).await.unwrap();
+    assert_ne!(retry.id, first.id);
+    engine.confirm(retry.id, root()).await.unwrap();
+    assert!(engine.activated().unwrap());
+    assert!(engine.confirm_window().unwrap().is_none());
 }
