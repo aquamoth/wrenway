@@ -70,8 +70,22 @@ struct Answer {
     agent: wrenway_snmp::Agent,
     /// Started once its agent answers for what it is.
     task: Option<tokio::task::JoinHandle<()>>,
-    /// A factory GS1900 (`gs1900`): the fake whose agent it is, and the tasks that serve its web UI.
-    gs1900: Option<(wrenway_fakes::gs1900::Gs1900, Vec<tokio::task::JoinHandle<()>>)>,
+    switch: Option<SimulatedSwitch>,
+}
+
+#[derive(Debug)]
+enum SimulatedSwitch {
+    Zyxel(wrenway_fakes::gs1900::Gs1900, Vec<tokio::task::JoinHandle<()>>),
+    Netgear(wrenway_fakes::gs108t::Gs108t, tokio::task::JoinHandle<()>),
+}
+
+impl SimulatedSwitch {
+    fn tasks(self) -> Vec<tokio::task::JoinHandle<()>> {
+        match self {
+            Self::Zyxel(_, tasks) => tasks,
+            Self::Netgear(_, task) => vec![task],
+        }
+    }
 }
 
 /// The signal a device on an access point's Wi-Fi is heard at until `lease --signal` says otherwise,
@@ -388,7 +402,9 @@ impl World {
         // Its socket is closed once the task has stopped, so it can answer there again at once.
         let tasks: Vec<_> = stopped
             .into_iter()
-            .flat_map(|answer| answer.gs1900.map(|(_, web)| web).unwrap_or_default().into_iter().chain(answer.task))
+            .flat_map(|answer| {
+                answer.switch.map(SimulatedSwitch::tasks).unwrap_or_default().into_iter().chain(answer.task)
+            })
             .collect();
         for task in tasks {
             task.abort();
@@ -445,7 +461,7 @@ impl World {
         mut answering: Answering,
         box_port: Option<u32>,
         agent: wrenway_snmp::Agent,
-        gs1900: Option<(wrenway_fakes::gs1900::Gs1900, Vec<tokio::task::JoinHandle<()>>)>,
+        switch: Option<SimulatedSwitch>,
     ) -> std::io::Result<Answering> {
         bytes(&answering.hardware_address).ok_or_else(|| std::io::Error::other("a hardware address of six bytes"))?;
         let socket = tokio::net::UdpSocket::bind((address, self.snmp_port)).await?;
@@ -460,8 +476,19 @@ impl World {
         if let Some((item, port)) = inner.behind.get(&hardware_address) {
             (answering.on, answering.on_port) = (Some(item.clone()), *port);
         }
-        inner.snmp.push(Answer { answering: answering.clone(), agent: agent.clone(), task: None, gs1900 });
-        self.heard_at(&mut inner, hardware_address, address.to_string());
+        if matches!(switch, Some(SimulatedSwitch::Netgear(..))) {
+            inner.management.remove(&hardware_address);
+            self.factory_device(
+                &mut inner,
+                &hardware_address,
+                address,
+                &wrenway_hal::GS108T_FALLBACK.to_string(),
+                self.switch_web.1,
+            );
+        } else {
+            self.heard_at(&mut inner, hardware_address, address.to_string());
+        }
+        inner.snmp.push(Answer { answering: answering.clone(), agent: agent.clone(), task: None, switch });
         self.settle(&mut inner);
         // It answers once its agent holds what it is.
         if let Some(answer) = inner.snmp.last_mut() {
@@ -502,10 +529,48 @@ impl World {
         });
         let agent = switch.agent();
         let kind = wrenway_snmp::Kind::Switch;
-        self.answer_as(kind, address, answering, box_port, agent, Some((switch, tasks))).await
+        self.answer_as(kind, address, answering, box_port, agent, Some(SimulatedSwitch::Zyxel(switch, tasks))).await
     }
 
-    /// The GS1900 (`gs1900`) or OpenWrt switch (`openwrt`) `item` loses power and starts again on what
+    /// A GS108T starts at its fallback address. Its HTTP listener is reached through the
+    /// factory relay until the management move gives it a lease and SNMP starts answering.
+    pub async fn answer_gs108t(
+        self: &Arc<Self>,
+        address: Ipv4Addr,
+        answering: Answering,
+        box_port: Option<u32>,
+    ) -> std::io::Result<Answering> {
+        let mac =
+            bytes(&answering.hardware_address).ok_or_else(|| std::io::Error::other("invalid hardware address"))?;
+        let switch = wrenway_fakes::gs108t::Gs108t::factory(mac, 8);
+        let listener = tokio::net::TcpListener::bind((address, self.switch_web.1)).await?;
+        let task = tokio::spawn(switch.clone().serve_http(listener));
+        let (world, item) = (Arc::downgrade(self), answering.hardware_address.clone());
+        switch.on_management(move |vlan| {
+            if let Some(world) = world.upgrade() {
+                let mut inner = world.lock();
+                world.management_lease(
+                    &mut inner,
+                    &item,
+                    address,
+                    vlan,
+                    &wrenway_hal::GS108T_FALLBACK.to_string(),
+                    None,
+                );
+            }
+        });
+        self.answer_as(
+            wrenway_snmp::Kind::Switch,
+            address,
+            answering,
+            box_port,
+            switch.agent(),
+            Some(SimulatedSwitch::Netgear(switch, task)),
+        )
+        .await
+    }
+
+    /// The simulated switch `item` loses power and starts again on what
     /// it last saved: `false` when the simulator runs no such switch. An OpenWrt whose management
     /// that moves is heard where it is then: back at its factory address, or at its lease.
     pub fn power_cycle(&self, item: &str) -> bool {
@@ -513,7 +578,14 @@ impl World {
             let inner = self.lock();
             let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == item);
             (
-                answer.and_then(|a| a.gs1900.as_ref()).map(|(switch, _)| switch.clone()),
+                match answer.and_then(|a| a.switch.as_ref()) {
+                    Some(SimulatedSwitch::Zyxel(switch, _)) => Some(switch.clone()),
+                    Some(SimulatedSwitch::Netgear(switch, _)) => {
+                        switch.power_cycle();
+                        return true;
+                    }
+                    None => None,
+                },
                 inner.openwrt.iter().find(|o| o.hardware_address == item).map(|o| o.switch.clone()),
             )
         };
@@ -600,14 +672,26 @@ impl World {
             self.at_its_factory_address(&mut inner, item, address);
             return;
         };
+        self.management_lease(&mut inner, item, address, vlan, OPENWRT_FACTORY_ADDRESS, Some("OpenWrt".into()));
+    }
+
+    fn management_lease(
+        &self,
+        inner: &mut Inner,
+        item: &str,
+        address: Ipv4Addr,
+        vlan: u16,
+        factory: &str,
+        hostname: Option<String>,
+    ) {
         inner.management.insert(item.to_string(), vlan);
-        if let Some(there) = inner.factory.get_mut(OPENWRT_FACTORY_ADDRESS) {
+        if let Some(there) = inner.factory.get_mut(factory) {
             there.retain(|(answer, _)| answer.hardware_address != item);
         }
         let lease = Lease {
             hardware_address: item.to_string(),
             ip_address: address.to_string(),
-            hostname: Some("OpenWrt".into()),
+            hostname,
             granted: None,
             asked_again: false,
             client: None,
@@ -617,16 +701,20 @@ impl World {
         let granted = Lease { granted: Some(Time(inner.now())), asked_again: true, ..lease };
         let _ = self.live.send(Observation::lease(granted));
         inner.online.insert(item.to_string(), Some(address.to_string()));
-        let _ = self.live.send(Observation::presence(presence_of(&inner, item, Some(address.to_string()))));
+        let _ = self.live.send(Observation::presence(presence_of(inner, item, Some(address.to_string()))));
     }
 
     /// The OpenWrt switch `item`, listening at `address`, is at its factory address: a probe finds it
     /// there, and the HAL hears it online at no address. Called under the lock.
     fn at_its_factory_address(&self, inner: &mut Inner, item: &str, address: Ipv4Addr) {
-        let there = inner.factory.entry(OPENWRT_FACTORY_ADDRESS.to_string()).or_default();
+        self.factory_device(inner, item, address, OPENWRT_FACTORY_ADDRESS, self.switch_web.0);
+    }
+
+    fn factory_device(&self, inner: &mut Inner, item: &str, address: Ipv4Addr, factory: &str, port: u16) {
+        let there = inner.factory.entry(factory.to_string()).or_default();
         if !there.iter().any(|(answer, _)| answer.hardware_address == item) {
             let answer = FactoryAnswer { hardware_address: item.to_string(), port: None };
-            there.push((answer, BTreeMap::from([(self.switch_web.0, SocketAddr::from((address, self.switch_web.0)))])));
+            there.push((answer, BTreeMap::from([(port, SocketAddr::from((address, port)))])));
         }
         inner.online.insert(item.to_string(), None);
         let _ = self.live.send(Observation::presence(presence_of(inner, item, None)));
@@ -1265,7 +1353,11 @@ impl World {
             let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
         }
         for answer in &inner.snmp {
-            answer.agent.replace(&agent_of(inner, &answer.answering));
+            if let Some(SimulatedSwitch::Netgear(switch, _)) = &answer.switch {
+                switch.wire(&ports_of(inner, &answer.answering));
+            } else {
+                answer.agent.replace(&agent_of(inner, &answer.answering));
+            }
         }
     }
 

@@ -1,0 +1,15 @@
+# Adopting a GS108T v1 that saves every change
+
+The original Netgear GS108T has no separate save step. Power cycling keeps a partial configuration. This changes how we apply [ADR 0005](0005-adoption-confirms-itself-and-the-router-keeps-the-credentials.md) to that model. Later hardware revisions use different interfaces and are outside this driver.
+
+## Discovery and consent
+
+A factory GS108T v1 has SNMP off. The router checks the public login form when a device heard on a served network gives no SNMP answer. At the DHCP fallback address it uses the HAL’s per-device relay. Discovery sends no password. Firmware and settings are behind the login, so the offer is provisional. The owner sees that HTTP exposes credentials on the setup network and that each change persists. Use an isolated setup network. There is no certificate to pin.
+
+## What adoption proves
+
+The existing Adopt job signs in and checks the hardware address, model, software version, forms, VLANs, PVIDs, management mode and SNMP stations before any write. The initial version supported by the web driver is 3.0.4.10. The switch’s forwarding table supplies the missing wiring information. The router computes the port roles and checks the upstream path again. A port that needs disabling stops the job before the first change.
+
+Each new VLAN and its trunk membership must read back. The web password is limited to 15 characters. The router proves the new password by signing in again and checks the read-only SNMP station table before moving management last. The job succeeds only after the router hears the same switch on the Infrastructure VLAN, reaches its new address with the new community and checks SNMP access there. The final step verifies the saved settings. Only a successful adoption adds the password to the router’s state.
+
+Failures before a write leave the switch alone. After a write, recovery can require the front-panel **Factory Defaults** button. Neither restarting nor reverting a router revision undoes these writes. The simulator preserves changes across a power cycle so that this distinction is testable.
