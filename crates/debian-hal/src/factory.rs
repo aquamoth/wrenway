@@ -345,6 +345,9 @@ mod tests {
             groups: vec![],
             trunks: vec![],
         };
+        let netgear = Ipv4Addr::new(192, 168, 0, 239);
+        assert_eq!(probable(netgear, None), Ok(()));
+        assert!(probable(netgear, Some(&lan("192.168.0.1", 24))).is_err());
         assert_eq!(probable(FACTORY, None), Ok(()));
         assert_eq!(probable(FACTORY, Some(&lan("192.168.37.1", 24))), Ok(()));
         assert!(probable(Ipv4Addr::new(192, 168, 37, 20), Some(&lan("192.168.37.1", 24))).is_err(), "off the list");
