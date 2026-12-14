@@ -199,6 +199,13 @@ impl Session for Setup {
             self.post("membership.cgi", &[("config", &format!("{id},{name},{mask}"))]).await?;
             self.verify(*id, &name, Some(&mask)).await?;
         }
+        // Each read returns the whole table. A later write must not have displaced an
+        // earlier membership, especially the path to the management VLAN.
+        if self.table.len() != vlans.len() + 1
+            || vlans.iter().any(|id| self.table.get(id).is_none_or(|(_, members)| *members != mask))
+        {
+            return Err(Failure::new("the VLAN memberships changed while its ports were being set"));
+        }
         Ok(())
     }
 

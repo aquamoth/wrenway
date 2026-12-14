@@ -119,18 +119,26 @@ pub(super) fn stations(page: &str) -> Result<Vec<[String; 4]>, Failure> {
 }
 
 pub(super) fn wiring(page: &str, own: &str) -> Result<ItemReading, Failure> {
-    let mut learned = vec![];
+    let invalid = || Failure::new("its forwarding table was incomplete or inconsistent. Check the wiring first");
+    let mut by_address = BTreeMap::new();
     let mut macs = values(page, "mac");
     for number in values(page, "port") {
-        let Some(hardware_address) = macs.next().and_then(address) else { continue };
-        let Ok(port @ 1..=8) = number.parse::<u32>() else { continue };
-        if hardware_address != own {
-            learned.push(Learned { hardware_address, port });
+        let hardware_address = macs.next().and_then(address).ok_or_else(invalid)?;
+        if hardware_address == own {
+            continue;
+        }
+        let Ok(port @ 1..=8) = number.parse::<u32>() else { return Err(invalid()) };
+        if by_address.insert(hardware_address, port).is_some_and(|earlier| earlier != port) {
+            return Err(invalid());
         }
     }
-    if learned.is_empty() {
+    if macs.next().is_some() {
+        return Err(invalid());
+    }
+    if by_address.is_empty() {
         return Err(Failure::new("its forwarding table didn't show a way back to the router"));
     }
+    let learned = by_address.into_iter().map(|(hardware_address, port)| Learned { hardware_address, port }).collect();
     let ports = (1..=8).map(|port| ReadPort { port, speed_mbps: None, both_can_mbps: None, wifi: false }).collect();
     Ok(ItemReading { ports, learned, ..Default::default() })
 }

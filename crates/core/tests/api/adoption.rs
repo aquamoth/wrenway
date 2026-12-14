@@ -266,3 +266,20 @@ async fn a_gs108t_with_a_changed_password_is_left_untouched() {
     assert_eq!(switch.sign_ins(), 1);
     assert!(before == switch.settings());
 }
+
+#[tokio::test]
+async fn a_gs108t_with_an_inconsistent_forwarding_table_stops_before_it_saves_anything() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 8).await;
+    // The router appears on two different ports. Neither is safe to select as the uplink.
+    let mut ports = vec![wrenway_snmp::Port::default(); 8];
+    let up = crate::links::switch_port(Some(1000), &[crate::links::THE_APPLIANCE], None);
+    ports[0] = up.clone();
+    ports[7] = up;
+    switch.wire(&ports);
+    let before = switch.settings();
+    let (_, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert!(status["error"].as_str().unwrap().contains("forwarding table"), "{status}");
+    assert!(before == switch.settings());
+}
