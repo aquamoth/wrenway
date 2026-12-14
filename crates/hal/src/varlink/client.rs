@@ -14,8 +14,8 @@ use zlink::Call;
 
 use super::{Connection, Endpoint, names};
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InstallProgress, InternetOff,
-    Networks, Observation, Radius, RateLimits, Reachability, Time,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InstallProgress,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, Time,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -206,6 +206,25 @@ impl Hal for VarlinkHal {
         let parameters = json!({ "client": client, "hardware_address": hardware_address });
         let _: Value = self.call(&format!("{}.Disconnect", names::RADIUS), parameters).await?;
         Ok(())
+    }
+
+    async fn probe_factory(&self, address: String) -> Result<Vec<FactoryAnswer>, HalError> {
+        #[derive(Deserialize)]
+        struct Answers {
+            answers: Vec<FactoryAnswer>,
+        }
+        let probed: Answers = self.call(&format!("{}.Probe", names::FACTORY), json!({ "address": address })).await?;
+        Ok(probed.answers)
+    }
+
+    async fn relay(&self, hardware_address: String, address: String, port: u16) -> Result<Relay, HalError> {
+        #[derive(Deserialize)]
+        struct Reply {
+            relay: Relay,
+        }
+        let parameters = json!({ "hardware_address": hardware_address, "address": address, "port": port });
+        let reply: Reply = self.call(&format!("{}.OpenRelay", names::FACTORY), parameters).await?;
+        Ok(reply.relay)
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {

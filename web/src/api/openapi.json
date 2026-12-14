@@ -780,7 +780,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, or it would pause or move the device the request comes from (`cuts_your_own_access`)",
+            "description": "The change can't be made, such as an empty name, an icon not named as one (`invalid_icon`), or it would pause or move the device the request comes from (`cuts_your_own_access`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -811,7 +811,7 @@
         "tags": [
           "groups"
         ],
-        "summary": "List the access groups, in the order they are offered: the built-in ones are Home, Visitors,\nUntrusted and the Black hole.",
+        "summary": "List the access groups, in the order they are offered: Home, the groups the owner created in the\norder they were made, Visitors, Untrusted and the Black hole.",
         "operationId": "list_groups",
         "responses": {
           "200": {
@@ -819,6 +819,45 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GroupList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in\nthe order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked\nas for any group, unless the request gives them. Its devices reach each other and the internet,\nwith no throttle, and the appliance's management only once its management access is turned on.\nIt applies at once, and every live subscriber hears it.",
+        "operationId": "create_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGroup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The access group, created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -869,17 +908,27 @@
         "tags": [
           "groups"
         ],
-        "summary": "Delete an access group. A built-in group (`status.built_in`) can't be deleted, and so far every\ngroup is built in, so this is always refused: groups of an owner's own come in a later build.",
+        "summary": "Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless\ngiven) in the same change, and its schedules lose it: a schedule that covered no other group is\ndeleted with it. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,\nwith its devices and schedules.",
         "operationId": "delete_group",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "The access group's id, such as `home`",
+            "description": "The access group's id, such as `1`",
             "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "devices_to",
+            "in": "query",
+            "description": "The access group its devices move to, by its id: Untrusted unless given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "untrusted"
           }
         ],
         "responses": {
@@ -896,7 +945,7 @@
             }
           },
           "422": {
-            "description": "A built-in group can't be deleted",
+            "description": "It can't be deleted: it is built in (`built_in`), `devices_to` names no group (`no_such_group`) or this one (`same_group`), or the device the request comes from would move where it no longer reaches the appliance (`cuts_your_own_access`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -955,7 +1004,131 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`)",
+            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/icons": {
+      "post": {
+        "tags": [
+          "icons"
+        ],
+        "summary": "Upload an image of one's own as an icon: a PNG, a JPEG or a WebP of at most 1 MB and 16\nmegapixels, as the request's body. The router decodes it, turns it upright as its Exif says,\ncrops it square about its middle and keeps a PNG of it of at most 256 pixels a side that it\nencoded itself: nothing else the upload carried (metadata, a location, text) is kept or served. It\nanswers the name a device's or an access group's `spec.icon` takes to show it, `upload:` and the\nPNG's SHA-256, which a `PATCH` then sets: the upload alone changes nothing anyone set, and is no\nrevision. An image is kept while the current state or any revision names it; one nobody names is\nremoved an hour after its upload, at the next upload, or when the core starts again.",
+        "operationId": "upload",
+        "requestBody": {
+          "description": "The image, as its bytes",
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "$ref": "#/components/schemas/Image"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "$ref": "#/components/schemas/Image"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "$ref": "#/components/schemas/Image"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The same image was kept already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedIcon"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The image, kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedIcon"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The image is larger than 1 MB (`too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It is no PNG, JPEG or WebP image (`not_an_image`), it doesn't decode (`unreadable_image`), or it has more than 16 megapixels (`too_many_pixels`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/icons/{hash}": {
+      "get": {
+        "tags": [
+          "icons"
+        ],
+        "summary": "The image the router keeps as an icon, as a PNG, by its hash. Its name is its content, so it is\ncached for good.",
+        "operationId": "get_icon",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "description": "The image's hash: the SHA-256 of its PNG, 64 lowercase hex digits",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The PNG",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/Image"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "That isn't an image's hash (`invalid_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The router keeps no such image (`no_such_icon`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1133,7 +1306,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only\nfor a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory\nsettings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and\n`status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`\ntopic), step by step (`status.step`), each read back before the next: the router's port toward\nit carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin\npassword, the router's SNMP community, read-only, and `public` removed, through its web UI; its\nmanagement on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and\nonly then has it save its settings. A step that fails stops it with why (`status.error`), nothing\nsaved on the switch, which the router restarts where it can, or asks the owner to power-cycle:\neither brings back its factory settings. Once adopted, the router keeps the admin password it gave\nit (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.",
+        "summary": "Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only\nfor a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory\nsettings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and\n`status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`\ntopic), step by step (`status.step`), each read back before the next: the router's port toward\nit carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin\npassword, the router's SNMP community, read-only, and `public` removed, through its web UI; its\nmanagement on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and\nonly then has it save its settings. A step that fails stops it with why (`status.error`), nothing\nsaved on the switch, which the router brings back to its factory settings where it can, and where\nit can't, the error says what the owner does instead (a power cycle, or a factory reset for one\nwhose password holds through a restart). Once adopted, the router keeps the admin password it gave\nit (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.",
         "operationId": "adopt",
         "parameters": [
           {
@@ -1177,7 +1350,7 @@
             }
           },
           "422": {
-            "description": "It isn't offered for adoption, with why (`not_adoptable`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "description": "It isn't offered for adoption, with why (`not_adoptable`), it waits while the appliance finds where it or another switch on its port is cabled (`placing`), a switch nearer the router is to be adopted or set up first, named in the message (`out_of_order`), or the appliance can't reach its hardware right now (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2542,7 +2715,7 @@
         "properties": {
           "admin_password": {
             "type": "string",
-            "description": "Its admin user's password, as `admin`, for its own settings page."
+            "description": "Its admin password, as its model's user (`Adoption.user`), for its own settings page."
           }
         }
       },
@@ -2571,6 +2744,14 @@
           "state": {
             "$ref": "#/components/schemas/AdoptionState"
           },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user the admin password the router gives it signs in as, on its own settings page:\n`admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.",
+            "example": "admin"
+          },
           "why": {
             "type": [
               "string",
@@ -2590,7 +2771,9 @@
           "adopted",
           "failed",
           "needs_factory_reset",
-          "untested_firmware"
+          "untested_firmware",
+          "placing",
+          "after_another"
         ]
       },
       "AdoptionStep": {
@@ -2957,7 +3140,9 @@
           "public",
           "writes",
           "ports",
-          "management_vlan"
+          "management_vlan",
+          "certificate",
+          "password"
         ]
       },
       "ClientMessage": {
@@ -4096,6 +4281,14 @@
             "$ref": "#/components/schemas/GroupId",
             "description": "The access group it is in, by its id: `untrusted` until someone moves it."
           },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:device-laptop`, or `upload:` and the hash of an image uploaded to `POST /icons`.\nLeft out, the web UI shows the default for a device.",
+            "example": "tabler:device-laptop"
+          },
           "name": {
             "type": "string",
             "description": "The name people know it by.",
@@ -4118,6 +4311,16 @@
             ],
             "description": "The access group to move it to, by its id. The built-in groups are `home`, `visitors`,\n`untrusted` and `black_hole`. Nothing is routed until Activate, so before it a move changes\nonly where the device will be once the appliance is activated.",
             "example": "home"
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase\nletters and digits, with single dashes between them), such as `tabler:device-laptop`, 64\ncharacters at most; or `upload:` and the hash `POST /icons` answered for an image uploaded\n(refused with `no_such_icon` while the router doesn't keep it). A name of another form is\nrefused (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it\ndoesn't know as a plain device. `null` takes the icon away, so the device shows the default\nagain.",
+            "example": "tabler:device-laptop",
+            "maxLength": 71,
+            "pattern": "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$"
           },
           "name": {
             "type": [
@@ -4192,6 +4395,17 @@
             "type": "string",
             "format": "date-time",
             "description": "When the appliance last saw it."
+          },
+          "likely_os": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LikelyOs",
+                "description": "The operating system it likely runs, as the appliance guesses it from what the device sent\n(#224): its DHCP client's vendor class and the options it asked for, the name it gave for\nitself, and the browser someone last signed in from on it. A guess, never certain, and never\nset by anyone; null when nothing it sent tells. The web UI shows it only as the device's\ndefault icon, which an icon of its own (`spec.icon`) replaces."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "link_speed_mbps": {
             "type": [
@@ -4299,18 +4513,31 @@
           },
           {
             "type": "object",
+            "description": "An access group: created (`before` is null), changed, or deleted (`after` is null).",
             "required": [
               "id",
-              "before",
-              "after",
               "resource"
             ],
             "properties": {
               "after": {
-                "$ref": "#/components/schemas/Group"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Group"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "before": {
-                "$ref": "#/components/schemas/Group"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Group"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "id": {
                 "type": "string"
@@ -4593,7 +4820,7 @@
       },
       "GroupId": {
         "type": "string",
-        "description": "An access group's id: a short, stable string of the appliance's own. The built-in groups are\n`home`, `visitors`, `untrusted` and `black_hole`.",
+        "description": "An access group's id: a short, stable string of the appliance's own. The built-in groups are\n`home`, `visitors`, `untrusted` and `black_hole`; a group the owner created is a number, `1`,\n`2`, … in the order they were made, never used again once its group is deleted.",
         "example": "untrusted"
       },
       "GroupList": {
@@ -4620,6 +4847,14 @@
           "management"
         ],
         "properties": {
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,\nthe web UI shows its built-in look.",
+            "example": "tabler:luggage"
+          },
           "management": {
             "type": "boolean",
             "description": "Management access: whether its devices may reach the appliance's management (the web UI,\nthe API). Home has it from the start; Visitors, Untrusted and the Black hole never do."
@@ -4657,12 +4892,22 @@
         "type": "object",
         "description": "A change to an access group's spec, as a client writes it. A field left out stays as it is.",
         "properties": {
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase\nletters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters\nat most; or `upload:` and the hash `POST /icons` answered for an image uploaded (refused with\n`no_such_icon` while the router doesn't keep it). A name of another form is refused\n(`invalid_icon`); which icons there are is the web UI's to know, and it draws one it doesn't\nknow as the group's built-in look. `null` takes the icon away, so the group shows its built-in\nlook again. Every group's icon can change, Visitors and Untrusted included.",
+            "example": "tabler:luggage",
+            "maxLength": 71,
+            "pattern": "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$"
+          },
           "management": {
             "type": [
               "boolean",
               "null"
             ],
-            "description": "`false` turns the group's management access off, `true` on. Only Home's can change so far:\nVisitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the\nvalue they have is taken. After Activate this is a risky change: it reverts in 90 seconds\nunless it is confirmed (`/changesets/pending`)."
+            "description": "`false` turns the group's management access off, `true` on: Home's, and that of a group an\nowner created, which has none when it is created. Visitors and Untrusted keep their rules, and\nthe Black hole reaches nothing; for them only the value they have is taken. After Activate\nthis is a risky change: it reverts in 90 seconds unless it is confirmed\n(`/changesets/pending`)."
           },
           "name": {
             "type": [
@@ -4714,7 +4959,7 @@
           },
           "built_in": {
             "type": "boolean",
-            "description": "Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it\ncan't be deleted."
+            "description": "Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it\ncan't be deleted. A group the owner created isn't."
           },
           "fixed": {
             "type": "boolean",
@@ -4901,6 +5146,11 @@
             "example": "6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d"
           }
         }
+      },
+      "Image": {
+        "type": "string",
+        "format": "binary",
+        "description": "An image, as uploaded: its bytes alone, which say what it is, whatever the `Content-Type`."
       },
       "Infrastructure": {
         "type": "object",
@@ -5372,6 +5622,19 @@
           }
         }
       },
+      "LikelyOs": {
+        "type": "string",
+        "description": "The operating system a device likely runs, as the appliance guesses it from what the device sent.\nA Linux whose distribution it can tell is that distribution.",
+        "enum": [
+          "windows",
+          "macos",
+          "ios",
+          "android",
+          "linux",
+          "ubuntu",
+          "debian"
+        ]
+      },
       "Link": {
         "type": "object",
         "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included, or\nan access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by\nitself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and\naccess points tell it over SNMP; nobody sets or confirms one (#160).",
@@ -5492,6 +5755,17 @@
             "$ref": "#/components/schemas/Moment",
             "description": "A full lease of the subnet its address is from, with half a minute for asking again, after it\nwas handed over to the subnet it is served from, or after a renewal of its old address granted\nsince, whichever is later: the lease it holds ends by then at the latest, however long it has\nheld it, so it has its new address by then, whatever its DHCP client does with the refusal to\nrenew the old one."
           },
+          "from_group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GroupId",
+                "description": "The group whose subnet contains the address the device still holds, if that subnet\nbelongs to a group. Its current rules already follow the group in its spec."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "overdue": {
             "type": "boolean",
             "description": "Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance\nlogs a warning. Its group's rules still apply to it, but its old address no longer answers."
@@ -5552,6 +5826,19 @@
         "properties": {
           "spec": {
             "$ref": "#/components/schemas/ChangesetSpec"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewGroup": {
+        "type": "object",
+        "description": "A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a\nchange to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out\nis a household group's: no management access, not paused, and a subnet and VLAN ID the appliance\npicks.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/GroupSpecPatch"
           }
         },
         "additionalProperties": false
@@ -5637,6 +5924,25 @@
           },
           {
             "type": "object",
+            "description": "Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and\nmay set anything else a change to a group may. It gets the next id of the appliance's own (a\nnumber never used before), and a group subnet and VLAN picked for it unless `spec` gives them.",
+            "required": [
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "create_group"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/GroupSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Change an access group, as `PATCH /groups/{id}` does.",
             "required": [
               "id",
@@ -5656,6 +5962,31 @@
               },
               "spec": {
                 "$ref": "#/components/schemas/GroupSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Delete an access group an owner created, as `DELETE /groups/{id}` does: its devices move to\n`devices_to` (Untrusted unless given), and its schedules lose it, a schedule that covered no\nother group going with it.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "devices_to": {
+                "type": "string",
+                "description": "The access group its devices move to: Untrusted unless given.",
+                "example": "untrusted"
+              },
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete_group"
+                ]
               }
             }
           },
@@ -6962,6 +7293,38 @@
           "wifi",
           "revert_notice"
         ]
+      },
+      "UploadedIcon": {
+        "type": "object",
+        "description": "An image of one's own, uploaded to be a device's or an access group's icon (#225), as the router\nkeeps it: a square PNG of at most 256 pixels a side that it encoded itself. Nobody sets it: it is\nnamed by the SHA-256 of that PNG, and kept while any revision names it.",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The SHA-256 of the PNG kept, in lowercase hex: where it is served, `GET /icons/{hash}`.",
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "status": {
+            "$ref": "#/components/schemas/UploadedIconStatus"
+          }
+        }
+      },
+      "UploadedIconStatus": {
+        "type": "object",
+        "description": "What the router keeps of an uploaded image.",
+        "required": [
+          "icon"
+        ],
+        "properties": {
+          "icon": {
+            "type": "string",
+            "description": "The name a device's or an access group's `spec.icon` takes to show it: `upload:` and its hash.",
+            "example": "upload:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          }
+        }
       },
       "Via": {
         "type": "string",

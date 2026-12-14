@@ -149,6 +149,7 @@ mod tests {
             hostname: Some("tablet".into()),
             granted: None,
             asked_again: false,
+            client: None,
         }));
 
         for _ in 0..200 {

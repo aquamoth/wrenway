@@ -663,6 +663,7 @@ mod tests {
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             generation: 0,
+            told: Default::default(),
         }
     }
 

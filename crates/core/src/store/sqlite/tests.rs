@@ -14,6 +14,7 @@ fn lease(mac: &str, ip: &str, hostname: Option<&str>) -> Lease {
         hostname: hostname.map(Into::into),
         granted: None,
         asked_again: false,
+        client: None,
     }
 }
 
@@ -35,7 +36,7 @@ fn the_state_reads_back_as_it_was_saved() {
     let mut state = State::default();
     state.devices.insert(
         DeviceId("1".into()),
-        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false },
+        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false, icon: None },
     );
 
     store.save_state(&state).unwrap();
@@ -50,7 +51,7 @@ fn a_store_opens_from_its_image_as_it_was_and_an_older_one_is_brought_up_to_date
     let mut state = State::default();
     state.devices.insert(
         DeviceId("1".into()),
-        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false },
+        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false, icon: None },
     );
     store.save_state(&state).unwrap();
     let mut older = Connection::open_in_memory().unwrap();
@@ -118,6 +119,7 @@ fn a_lease_for_a_new_hardware_address_is_a_new_device_first_seen_then() {
             first_seen: at("2030-01-01T10:00:00Z"),
             last_seen: at("2030-01-01T10:00:00Z"),
             generation: 0,
+            told: Default::default(),
         }
     );
     assert_eq!(store.seen_devices().unwrap(), vec![seen.clone()]);
@@ -220,6 +222,7 @@ fn a_device_that_answered_over_snmp_is_a_new_device_at_the_address_it_answered_a
             first_seen: at("2030-01-01T10:00:00Z"),
             last_seen: at("2030-01-01T10:00:00Z"),
             generation: 0,
+            told: Default::default(),
         }
     );
     assert_eq!(store.seen_devices().unwrap(), vec![seen]);
@@ -633,7 +636,7 @@ fn activated() -> State {
     let mut state = State { activated: true, wan_port: Some(2), ..State::default() };
     state.devices.insert(
         DeviceId("1".into()),
-        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false },
+        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None },
     );
     state
 }
@@ -743,7 +746,10 @@ fn a_revision_is_one_row_with_the_whole_state_and_no_session_or_anything_observe
         .unwrap();
     store.add_session("session-hash-5e1d", &AccountId::root(), None).unwrap();
     let mut state = activated();
-    state.devices.insert(seen.id, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false });
+    state.devices.insert(
+        seen.id,
+        DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None },
+    );
 
     store
         .save_revision(
@@ -1002,7 +1008,7 @@ fn everything_is_still_there_when_the_file_is_opened_again() {
             .unwrap();
         state.devices.insert(
             seen.id.clone(),
-            DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false },
+            DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false, icon: None },
         );
         store.save_state(&state).unwrap();
         store.save_wizard_place(&WizardPlace { step: Step::Ready, furthest_step: Step::Ready }).unwrap();
@@ -1019,4 +1025,29 @@ fn everything_is_still_there_when_the_file_is_opened_again() {
     assert_eq!(store.wizard_place().unwrap().step, Step::Ready);
     assert_eq!(store.session_account("hash-1").unwrap(), Some(AccountId::root()));
     assert_eq!(store.seen_infrastructure().unwrap().len(), 1);
+}
+
+#[test]
+fn the_highest_number_an_owners_own_group_had_is_kept_whatever_states_come_after() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let with = |numbers: &[u32]| {
+        let mut state = activated();
+        for n in numbers {
+            let spec = crate::state::GroupSpecPatch { name: Some(format!("Group {n}")), ..Default::default() };
+            state.groups.insert(GroupId::own(*n), spec.created(&GroupId::own(*n)).unwrap());
+        }
+        state
+    };
+    assert_eq!(store.last_own_group().unwrap(), 0, "none was ever made");
+
+    store.save_state(&with(&[1])).unwrap();
+    store.save_revision(&with(&[1, 2]), &made("2030-01-01T10:00:00Z", "Created"), WindowAfter::Unchanged).unwrap();
+    // Group 2 deleted, and then a rollback to before group 1 was made.
+    store.save_revision(&with(&[1]), &made("2030-01-01T10:01:00Z", "Deleted"), WindowAfter::Unchanged).unwrap();
+    store.save_revision(&activated(), &made("2030-01-01T10:02:00Z", "Rolled back"), WindowAfter::Unchanged).unwrap();
+
+    assert_eq!(store.last_own_group().unwrap(), 2);
+    assert_eq!(store.state().unwrap().next_own_group(store.last_own_group().unwrap()), 3);
+    let reopened = SqliteStore::from_image(&store.image().unwrap()).unwrap();
+    assert_eq!(reopened.last_own_group().unwrap(), 2, "the configuration file keeps it");
 }

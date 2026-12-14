@@ -11,12 +11,14 @@ mod changesets;
 mod check;
 mod community;
 mod devices;
+mod factory;
 mod forget;
 mod group_subnets;
 mod groups;
 mod heard;
 mod heard_on_ports;
 mod infrastructure;
+mod kept_password;
 mod lan;
 mod logging;
 mod moves;
@@ -73,6 +75,7 @@ pub(super) fn lease(mac: &str, hostname: &str) -> Observation {
         hostname: Some(hostname.into()),
         granted: None,
         asked_again: false,
+        client: None,
     })
 }
 

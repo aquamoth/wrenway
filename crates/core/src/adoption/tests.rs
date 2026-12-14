@@ -42,9 +42,35 @@ fn surveyed(fresh: Result<(), String>, firmware: Option<&str>) -> Adoptions {
     }
 }
 
+/// The wiring with each of `chain` linked behind the one before it, port 2 to port 4, the first on
+/// the box's port 2; and `unplaced` on the box's port 2, placed nowhere.
+fn wired(chain: &[&str], unplaced: &[&str]) -> crate::wiring::Wiring {
+    use crate::{
+        resources::{ItemPort, LinkSource},
+        wiring::Link,
+    };
+    let at = |item: InfrastructureId, port: u32| ItemPort { item, port: Some(port) };
+    let mut near = at(crate::wiring::appliance(), 2);
+    let mut links = Vec::new();
+    for id in chain {
+        let id = InfrastructureId(id.to_string());
+        let source = if links.is_empty() { LinkSource::BoxPort } else { LinkSource::ForwardingTable };
+        links.push(Link {
+            ends: [near, at(id.clone(), 4)],
+            source,
+            speed_mbps: None,
+            both_can_mbps: None,
+            signal_dbm: None,
+        });
+        near = at(id, 2);
+    }
+    let unplaced = unplaced.iter().map(|id| (InfrastructureId(id.to_string()), 2)).collect();
+    crate::wiring::Wiring { links, unplaced, ..crate::wiring::Wiring::default() }
+}
+
 fn shown(item: Infrastructure, state: &State, adoptions: &Adoptions) -> Infrastructure {
     let mut items = [item];
-    annotate(&mut items, state, adoptions, &BTreeSet::new());
+    annotate(&mut items, state, adoptions, &BTreeSet::new(), &wired(&["2"], &[]));
     let [item] = items;
     item
 }
@@ -52,7 +78,7 @@ fn shown(item: Infrastructure, state: &State, adoptions: &Adoptions) -> Infrastr
 /// As [`shown`], with the box dropping tagged frames from the switch's hardware address.
 fn shown_tagged(item: Infrastructure, state: &State, adoptions: &Adoptions) -> Infrastructure {
     let mut items = [item];
-    annotate(&mut items, state, adoptions, &BTreeSet::from(["02:00:00:00:00:21".to_string()]));
+    annotate(&mut items, state, adoptions, &BTreeSet::from(["02:00:00:00:00:21".to_string()]), &wired(&["2"], &[]));
     let [item] = items;
     item
 }
@@ -218,7 +244,7 @@ fn one_under_way_is_adopting_one_failed_says_why_and_one_adopted_shows_its_passw
     assert_eq!((failed.state, failed.why.as_deref()), (AdoptionState::Failed, Some("Setting its ports failed.")));
 
     let mut state = State::default();
-    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa");
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
     adoptions.ended.insert(InfrastructureId("2".into()), (JobId("7".into()), None));
     let adopted = shown(switch("GS1900-10HP"), &state, &adoptions).status.adoption.unwrap();
     assert_eq!(adopted.state, AdoptionState::Adopted);
@@ -240,7 +266,7 @@ fn an_admin_password_has_sixteen_characters_with_a_letter_and_a_digit() {
 #[test]
 fn a_rollback_keeps_the_admin_password_of_every_switch_adopted_since() {
     let mut current = State::default();
-    adopt(&mut current, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa");
+    adopt(&mut current, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
     let kept = kept_from(State::default(), &current);
     assert_eq!(kept.adopted, current.adopted);
 }
@@ -248,7 +274,7 @@ fn a_rollback_keeps_the_admin_password_of_every_switch_adopted_since() {
 #[test]
 fn an_admin_password_never_shows_in_a_debug_print() {
     let mut state = State::default();
-    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa");
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
     assert!(!format!("{state:?}").contains("k7mq2xv9pt4hn3wa"));
 }
 
@@ -271,4 +297,67 @@ fn a_port_s_memberships_follow_its_role_and_leave_the_rest_alone() {
     // Another VLAN: the trunk tagged, the untagged port out of it, the disabled one as it was.
     let (egress, untagged) = memberships(&all, &all, &roles, 10);
     assert_eq!((egress[0], untagged[0]), (0b1011_1111, 0b0011_1111));
+}
+
+/// Switch `id` named `name`, a fresh GS1900, at its own hardware address.
+fn named(id: &str, name: &str) -> Infrastructure {
+    let mut item = switch("GS1900-10HP");
+    item.id = InfrastructureId(id.into());
+    item.spec.name = name.into();
+    item.status.hardware_address = Some(format!("02:00:00:00:00:2{id}"));
+    item
+}
+
+/// Both surveyed fresh, on tested firmware.
+fn both_fresh() -> Adoptions {
+    let fresh = || Survey { firmware: Some(FIRMWARE.into()), fresh: Ok(()) };
+    Adoptions {
+        surveys: BTreeMap::from([(InfrastructureId("1".into()), fresh()), (InfrastructureId("2".into()), fresh())]),
+        ..Adoptions::default()
+    }
+}
+
+/// The hall switch and the desk switch, annotated in `wiring`: their adoption states and whys.
+fn in_a_chain(
+    hall: Infrastructure,
+    adoptions: &Adoptions,
+    wiring: &crate::wiring::Wiring,
+) -> [(AdoptionState, Option<String>, bool); 2] {
+    let mut items = [hall, named("2", "Desk switch")];
+    annotate(&mut items, &State::default(), adoptions, &BTreeSet::new(), wiring);
+    items.map(|i| {
+        let adoption = i.status.adoption.unwrap();
+        (adoption.state, adoption.why, i.status.adoptable)
+    })
+}
+
+#[test]
+fn in_a_chain_the_switch_nearest_the_router_is_offered_first_and_the_next_once_it_passed_its_check() {
+    let chain = wired(&["1", "2"], &[]);
+    let [hall, desk] = in_a_chain(named("1", "Hall switch"), &both_fresh(), &chain);
+    assert_eq!(hall, (AdoptionState::Offered, None, true));
+    assert_eq!(desk, (AdoptionState::AfterAnother, Some("Adopt Hall switch first.".into()), false));
+
+    let mut adopted = named("1", "Hall switch");
+    adopted.status.check = Some(crate::resources::Check::Passed);
+    let [_, desk] = in_a_chain(adopted, &both_fresh(), &chain);
+    assert_eq!(desk, (AdoptionState::Offered, None, true), "the hall switch passed its check");
+
+    // One set up by hand that hasn't passed its check yet, which the router doesn't adopt.
+    let mut by_hand = named("1", "Hall switch");
+    by_hand.status.model = Some("Example GS-8".into());
+    let mut items = [by_hand, named("2", "Desk switch")];
+    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &chain);
+    let desk = items[1].status.adoption.as_ref().unwrap();
+    assert_eq!((desk.state, desk.why.as_deref()), (AdoptionState::AfterAnother, Some("Set up Hall switch first.")));
+}
+
+#[test]
+fn while_a_switch_on_the_same_box_port_is_placed_nowhere_none_there_is_offered() {
+    let [hall, desk] = in_a_chain(named("1", "Hall switch"), &both_fresh(), &wired(&["1"], &["2"]));
+    let wait = |what: &str| {
+        (AdoptionState::Placing, Some(format!("Wait while the router finds where {what} is cabled.")), false)
+    };
+    assert_eq!(hall, wait("Desk switch"));
+    assert_eq!(desk, wait("it"));
 }

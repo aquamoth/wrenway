@@ -10,7 +10,8 @@
 //! ([`DHCP_REPLIES_AND_REQUESTS`]); for hearing, frames from someone not heard yet; for the dropped
 //! VLANs, tagged frames on a served port that doesn't carry their VLAN ([`crate::dropped_vlans`]); for
 //! LLDP, its frames that came in ([`crate::lldp::FILTER`]).
-//! The socket sends whole frames, out of one interface.
+//! The socket sends whole frames, out of one interface. The probe namespace's ARP socket is one too,
+//! opened there ([`PacketSocket::from_fd`]).
 
 use std::{
     io,
@@ -109,6 +110,14 @@ impl PacketSocket {
         Ok(PacketSocket(fd))
     }
 
+    /// A packet socket opened elsewhere, such as in the probe namespace ([`crate::probe_namespace`]),
+    /// where it stays: it reads and sends there.
+    pub fn from_fd(fd: OwnedFd) -> io::Result<Self> {
+        // SAFETY: an `OwnedFd` keeps its descriptor open, and the same, until it is dropped.
+        let fd = unsafe { AsyncFd::register(fd) }.map_err(|e| e.into_parts().1)?;
+        Ok(PacketSocket(fd))
+    }
+
     /// Replaces the socket's filter with `filter`.
     pub fn set_filter(&self, filter: &[(u16, u8, u8, u32)]) -> io::Result<()> {
         attach(self.0.get_ref(), filter)
@@ -192,7 +201,9 @@ impl PacketSocket {
         // SAFETY: an all-zero `sockaddr_ll` is valid; the fields that matter are set below.
         let mut to: libc::sockaddr_ll = unsafe { zeroed() };
         to.sll_family = libc::AF_PACKET as u16;
-        to.sll_protocol = (libc::ETH_P_IP as u16).to_be();
+        // The frame's own type: IPv4, or ARP for the probe namespace's.
+        let kind = frame.get(12..14).map_or(libc::ETH_P_IP as u16, |t| u16::from_be_bytes([t[0], t[1]]));
+        to.sll_protocol = kind.to_be();
         to.sll_ifindex = index as i32;
         to.sll_halen = 6;
         to.sll_addr[..6].copy_from_slice(&frame[..6]);

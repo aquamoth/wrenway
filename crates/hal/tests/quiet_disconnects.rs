@@ -45,6 +45,7 @@ fn lease(n: u8) -> Observation {
         hostname: None,
         granted: None,
         asked_again: false,
+        client: None,
     })
 }
 

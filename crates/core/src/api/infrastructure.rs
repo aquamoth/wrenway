@@ -26,7 +26,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
 /// The admin password the router gave a switch it adopted.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AdminPassword {
-    /// Its admin user's password, as `admin`, for its own settings page.
+    /// Its admin password, as its model's user (`Adoption.user`), for its own settings page.
     pub admin_password: String,
 }
 
@@ -150,8 +150,9 @@ async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Res
 /// password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
 /// management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
 /// only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
-/// saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
-/// either brings back its factory settings. Once adopted, the router keeps the admin password it gave
+/// saved on the switch, which the router brings back to its factory settings where it can, and where
+/// it can't, the error says what the owner does instead (a power cycle, or a factory reset for one
+/// whose password holds through a restart). Once adopted, the router keeps the admin password it gave
 /// it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
 #[utoipa::path(
     post,
@@ -162,7 +163,7 @@ async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Res
         (status = 202, description = "The adoption, running", body = Job),
         (status = 404, body = ApiError),
         (status = 409, description = "An adoption runs already (`adopting`)", body = ApiError),
-        (status = 422, description = "It isn't offered for adoption, with why (`not_adoptable`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+        (status = 422, description = "It isn't offered for adoption, with why (`not_adoptable`), it waits while the appliance finds where it or another switch on its port is cabled (`placing`), a switch nearer the router is to be adopted or set up first, named in the message (`out_of_order`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
     )
 )]
 async fn adopt(

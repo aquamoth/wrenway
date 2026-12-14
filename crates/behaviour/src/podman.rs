@@ -2,13 +2,26 @@
 
 use std::process::{Command, Stdio};
 
+/// The suite's own podman settings, `container/containers.conf`: no kernel keyring per container.
+const SETTINGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/container/containers.conf");
+
+/// `podman`, with the suite's own settings. Every podman command of the suite starts here.
+pub(crate) fn command() -> Command {
+    let mut podman = Command::new("podman");
+    podman.env("CONTAINERS_CONF_OVERRIDE", SETTINGS);
+    podman
+}
+
+/// The same, for the async runtime.
+pub(crate) fn async_command() -> tokio::process::Command {
+    let mut podman = tokio::process::Command::new("podman");
+    podman.env("CONTAINERS_CONF_OVERRIDE", SETTINGS);
+    podman
+}
+
 /// `podman ARGS`, waited for: its output, or why it failed.
 pub(crate) fn podman(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("podman")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("can't run podman: {e}"))?;
+    let out = command().args(args).stdin(Stdio::null()).output().map_err(|e| format!("can't run podman: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -24,7 +37,7 @@ pub(crate) fn podman(args: &[&str]) -> Result<String, String> {
 /// A shell script run in `container`'s own namespaces (the box's), waited for: its output, or why
 /// it failed.
 pub(crate) async fn exec(container: &str, script: &str) -> Result<String, String> {
-    let out = tokio::process::Command::new("podman")
+    let out = async_command()
         .args(["exec", container, "sh", "-c", script])
         .stdin(Stdio::null())
         .output()

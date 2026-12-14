@@ -132,7 +132,7 @@ impl Testbed {
     async fn ask(&self, from: &Client, to: &str, name: &str) -> Result<Vec<(Ipv4Addr, u32)>, String> {
         static QUERIES: AtomicU32 = AtomicU32::new(1);
         let id = (QUERIES.fetch_add(1, Ordering::Relaxed) & 0xffff) as u16;
-        let mut child = tokio::process::Command::new("podman")
+        let mut child = crate::podman::async_command()
             .args(["exec", "--interactive", &self.container])
             .args(["nsenter", &format!("--net=/run/netns/{}", from.name)])
             .args(["socat", "-t", "1", "-", &format!("UDP4-DATAGRAM:{to},so-bindtodevice=eth0")])
@@ -170,6 +170,13 @@ impl Testbed {
         .await;
     }
 
+    /// The core's burst from the box toward `address` (#221): `datagrams` UDP datagrams of a byte
+    /// each to its discard port, 9, one after another, as the core's locating sends them.
+    pub async fn burst_from_the_box(&self, address: &str, datagrams: u64) {
+        self.run(&format!("for i in $(seq {datagrams}); do printf x | socat -u - UDP4-SENDTO:{address}:9; done\n"))
+            .await;
+    }
+
     /// Whether each probe is answered within a second, all of them at once: whether its client
     /// reaches what it probes. A refusal is an answer (a TCP reset, or an ICMP "port unreachable"),
     /// since only something that let the probe through can refuse it; silence is not.
@@ -203,7 +210,7 @@ impl Testbed {
     /// against the time [`Flow::exchange`] gives the box.
     pub async fn connect(&self, client: &Client, to: &str) -> Flow {
         let name = &client.name;
-        let mut child = tokio::process::Command::new("podman")
+        let mut child = crate::podman::async_command()
             .args(["exec", "--interactive", &self.container, "sh", "-c"])
             .arg(format!("echo {CONNECTING}; exec nsenter --net=/run/netns/{name} socat - TCP:{to},connect-timeout=1"))
             .stdin(Stdio::piped())
@@ -249,6 +256,67 @@ impl Testbed {
                dev eth0 nud permanent\n"
         ))
         .await;
+    }
+
+    /// Turns IPv6 on for `client`'s `eth0`, as most devices have it, and waits until its link-local
+    /// address is its own (duplicate detection done): a [`Probe::Tcp`] to `[fe80::…%eth0]:443` then
+    /// goes out of it. Its link goes down and up for it, so this comes before it asks for an address.
+    pub async fn turn_on_link_local(&self, client: &Client) {
+        let name = &client.name;
+        self.run(&format!(
+            "nsenter --net=/run/netns/{name} sh -ec '\
+               echo 0 > /proc/sys/net/ipv6/conf/all/disable_ipv6\n\
+               echo 0 > /proc/sys/net/ipv6/conf/default/disable_ipv6\n\
+               echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6\n\
+               ip link set eth0 down\n\
+               ip link set eth0 up\n\
+               {}'\n",
+            until_link_local("eth0")
+        ))
+        .await;
+    }
+
+    /// Gives `client`, its IPv6 on ([`Testbed::turn_on_link_local`]), an interface `eth0.{vlan}` that
+    /// sends on `vlan` tagged out of its `eth0`, as a device that tries to hop onto another VLAN does,
+    /// and waits until its link-local address there is its own. Its name.
+    pub async fn tag_onto(&self, client: &Client, vlan: u16) -> String {
+        let (name, device) = (&client.name, format!("eth0.{vlan}"));
+        self.run(&format!(
+            "nsenter --net=/run/netns/{name} sh -ec '\
+               ip link add link eth0 name {device} type vlan id {vlan}\n\
+               ip link set {device} up\n\
+               {}'\n",
+            until_link_local(&device)
+        ))
+        .await;
+        device
+    }
+
+    /// The link-local addresses that answer `client`'s ping to every IPv6 node on its link
+    /// (`ff02::1`), sent out of its `eth0` twice, a second apart, but its own: whoever it reaches
+    /// over IPv6 there without a router in between. Its own answer proves the ping went out: panics
+    /// without it.
+    pub async fn answer_all_nodes(&self, client: &Client) -> Vec<String> {
+        let name = &client.name;
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{name} ip -6 -o address show dev eth0 scope link | awk '{{print \"own\", $4}}'\n\
+                 nsenter --net=/run/netns/{name} busybox ping -6 -I eth0 -c 2 -W 2 ff02::1 2>&1 | \
+                   sed -n 's/.* bytes from \\([^ %]*\\)[%:].*/\\1/p' | sort -u\n"
+            ))
+            .await;
+        let own: Vec<&str> =
+            out.lines().filter_map(|l| l.strip_prefix("own ")).filter_map(|a| a.split('/').next()).collect();
+        let answered: Vec<String> = out.lines().filter(|l| !l.starts_with("own ")).map(String::from).collect();
+        assert!(answered.iter().any(|a| own.contains(&a.as_str())), "{name}'s ping to ff02::1 never went out: {out}");
+        answered.into_iter().filter(|a| !own.contains(&a.as_str())).collect()
+    }
+
+    /// Gives `client` a route to `address` on its own link, out of `eth0`: it asks for it over ARP
+    /// there, as a device on the same subnet would, whatever its own subnet is.
+    pub async fn route_on_link(&self, client: &Client, address: &str) {
+        let name = &client.name;
+        self.run(&format!("nsenter --net=/run/netns/{name} ip route replace {address} dev eth0\n")).await;
     }
 
     /// How fast each of `clients` moves data to or from the fake internet, all of them at once, in
@@ -325,6 +393,19 @@ pub enum Direction {
     Download,
     /// From the client to the fake internet.
     Upload,
+}
+
+/// Waits, up to ten seconds, until `device`'s IPv6 link-local address is its own: there, and no
+/// longer tentative. The end of a script in the client's namespace.
+fn until_link_local(device: &str) -> String {
+    format!(
+        "for i in $(seq 100); do\n\
+           ip -6 address show dev {device} scope link | grep -q inet6 \
+             && ! ip -6 address show dev {device} tentative | grep -q inet6 && exit 0\n\
+           sleep 0.1\n\
+         done\n\
+         echo the link-local address of {device} never came; exit 1"
+    )
 }
 
 /// What a client probes, in [`Testbed::answered`].

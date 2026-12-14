@@ -31,7 +31,9 @@
 //! SNMP ([`crate::readings`]), where there is one:
 //!
 //! - a switch's **uplink**, the port towards the box, is the one where it learned addresses the box
-//!   didn't hear on this port: the box's own, and those on its other ports;
+//!   didn't hear on this port: the box's own, and those on its other ports; or the one it tells as its
+//!   uplink outright, as an OpenWrt switch read over ubus does, which has no forwarding table to read
+//!   (#214);
 //! - two items whose LLDP names one the other are linked port to port (source `lldp`); the far end's
 //!   port is the one its own reading names the near one on, or else the one its LLDP port id names;
 //! - else an item is linked to the switch that learned it on a port other than its uplink, the
@@ -163,6 +165,9 @@ pub struct Wiring {
     /// id (#199): their management isn't on the Infrastructure network's VLAN. One heard on a VLAN,
     /// or offline, isn't.
     pub untagged: BTreeSet<InfrastructureId>,
+    /// The switches and access points heard on a box port beside others that nothing places (#221):
+    /// no link reaches them, so where each hangs isn't known. Each with the box port, in its order.
+    pub unplaced: Vec<(InfrastructureId, u32)>,
 }
 
 /// A VLAN the box drops what comes in tagged with on one of its ports, since the port doesn't carry
@@ -433,6 +438,11 @@ pub fn wire(facts: Facts) -> Wiring {
                 wiring.trunks.push(port);
             }
             let tree = Tree::grow(&facts, &members, &heard_here);
+            for (id, _) in &members {
+                if !tree.reached.iter().any(|(r, _)| r == id) {
+                    wiring.unplaced.push((id.clone(), port));
+                }
+            }
             let root = tree.root.clone();
             // What both ends can do, as the box's NIC tells, or else as the switch's uplink does.
             let uplink =
@@ -547,11 +557,15 @@ impl Tree {
         };
         let member_at = |address: &str| members.iter().find(|(_, a)| a.eq_ignore_ascii_case(address)).map(|(id, _)| id);
 
-        // Each one's uplink: the port that learned the most addresses the box didn't hear here.
+        // Each one's uplink: the port it tells as its uplink (#214), else the port that learned the
+        // most addresses the box didn't hear here.
         let uplinks: BTreeMap<InfrastructureId, u32> = members
             .iter()
             .filter_map(|(id, _)| {
                 let reading = reading(id)?;
+                if let Some(uplink) = reading.uplink {
+                    return Some((id.clone(), uplink));
+                }
                 let mut away: BTreeMap<u32, usize> = BTreeMap::new();
                 for learned in reading.learned.iter().filter(|l| !heard_here.contains(&l.hardware_address)) {
                     *away.entry(learned.port).or_default() += 1;
@@ -1049,6 +1063,7 @@ mod tests {
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             generation: 0,
+            told: Default::default(),
         }
     }
 
@@ -1355,6 +1370,7 @@ mod tests {
                 .collect(),
             stations: vec![],
             vlans: None,
+            uplink: None,
         }
     }
 
@@ -1548,6 +1564,39 @@ mod tests {
         assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(5)));
     }
 
+    /// Two switches that tell their uplink and nothing they learned of their own, as an OpenWrt read
+    /// over ubus does, with what the bursts located in its place (#221): the hall switch has the desk
+    /// switch and the tablet behind its port 2 and the laptop behind its port 1, the desk switch the
+    /// tablet behind its port 1. Its uplink is port 4.
+    fn located_chain(hall_learned: &[(&str, u32)], desk_learned: &[(&str, u32)]) -> Wiring {
+        let told = |learned: &[(&str, u32)]| ItemReading { uplink: Some(4), ..reading(4, learned, &[]) };
+        behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[(hall(), HALL_SWITCH), (desk(), DESK_SWITCH)],
+            &[(hall(), told(hall_learned)), (desk(), told(desk_learned))],
+        )
+    }
+
+    #[test]
+    fn a_chain_of_switches_with_no_forwarding_table_is_linked_by_what_the_bursts_located() {
+        let wiring = located_chain(&[(DESK_SWITCH, 2), (TABLET, 2), (LAPTOP, 1)], &[(TABLET, 1)]);
+
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(4))]);
+        assert_eq!(link(&wiring, "1:2").ends, [at(&hall(), Some(2)), at(&desk(), Some(4))]);
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].point, at(&desk(), Some(1)));
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(1)));
+        assert_eq!(wiring.unplaced, [], "everything placed");
+    }
+
+    #[test]
+    fn a_switch_nothing_located_beside_another_on_a_box_port_is_unplaced() {
+        let wiring = located_chain(&[], &[]);
+
+        assert_eq!(wiring.unplaced, [(desk(), 3)], "the hall switch, found first, hangs on the box's port");
+        assert!(!wiring.links.iter().any(|l| l.ends[1].item == desk()), "no link reaches the desk switch");
+    }
+
     #[test]
     fn a_switch_further_down_a_chain_is_linked_to_the_nearest_switch_that_learned_it() {
         // The attic access point on the desk switch's port 4: the hall switch learned it too, on its
@@ -1565,6 +1614,30 @@ mod tests {
         assert_eq!(wiring.links.len(), 3, "the box to the hall switch, to the desk switch, to the access point");
     }
 
+    #[test]
+    fn a_switch_that_tells_its_uplink_hangs_by_it_though_it_learned_nothing() {
+        // An OpenWrt switch on the box's port 3 by its port 4, which it tells by a burst (#214): it
+        // tells no forwarding table, so nothing else would say which port its uplink is.
+        let mut hall_reading = reading(4, &[], &[]);
+        hall_reading.uplink = Some(4);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, TABLET],
+            &[device("1", &[TABLET])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading.clone())],
+        );
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(4))]);
+        assert_eq!(item_port(&wiring, &hall(), 4).link, Some(appliance()), "its uplink");
+
+        hall_reading.uplink = None;
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, TABLET],
+            &[device("1", &[TABLET])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), None)], "a port it can't tell");
+    }
     #[test]
     fn an_access_point_on_a_switch_port_is_linked_there_and_its_wifi_clients_are_on_it() {
         // The attic access point, which reads nothing over SNMP, on the hall switch's port 4; the

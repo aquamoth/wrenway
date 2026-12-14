@@ -183,11 +183,22 @@ impl Testbed {
     /// seconds. (Before it offers an address for the first time, dnsmasq pings it and waits three
     /// seconds for an answer.) It doesn't release the lease.
     pub async fn ask_for_address(&self, client: &Client) -> Option<String> {
+        self.ask_for_address_with(client, "").await
+    }
+
+    /// The same, but sending `vendor_class` as its DHCP vendor class (option 60) in place of busybox's
+    /// own (`udhcp <version>`), as another system's client does, such as Windows' `MSFT 5.0` (#224).
+    /// `vendor_class` has no single quote in it.
+    pub async fn ask_for_address_as(&self, client: &Client, vendor_class: &str) -> Option<String> {
+        self.ask_for_address_with(client, &format!("-V '{vendor_class}'")).await
+    }
+
+    async fn ask_for_address_with(&self, client: &Client, options: &str) -> Option<String> {
         let name = &client.name;
         let out = self
             .run(&format!(
                 "nsenter --net=/run/netns/{name} busybox udhcpc -i eth0 -f -q -n -t 3 -T 3 \
-                   -x hostname:{name} -s {UDHCPC_SCRIPT} || true\n"
+                   -x hostname:{name} {options} -s {UDHCPC_SCRIPT} || true\n"
             ))
             .await;
         out.lines().find_map(|line| line.strip_prefix("leased ")).map(String::from)
@@ -533,7 +544,7 @@ impl Testbed {
     /// ([`Self::foreign_router_leases`]).
     pub async fn plug_foreign_router(&self, port: u32) -> Client {
         let router = self.plug_device(port, "old-router", FOREIGN_ROUTER_HARDWARE).await;
-        self.serve_as_foreign_router(600).await;
+        self.serve_as_foreign_router(600, None).await;
         router
     }
 
@@ -542,8 +553,19 @@ impl Testbed {
     /// devices behind the switch get their addresses from until it goes
     /// ([`Self::unplug_foreign_router`]).
     pub async fn plug_foreign_router_into(&self, switch: &Switch, lease_seconds: u32) -> Client {
+        self.plug_foreign_router_into_with_t1_t2(switch, lease_seconds, None).await
+    }
+
+    /// As [`Self::plug_foreign_router_into`], optionally advertising DHCP T1 renewal and T2
+    /// rebinding times (in seconds) so tests don't wait minutes for renewal.
+    pub async fn plug_foreign_router_into_with_t1_t2(
+        &self,
+        switch: &Switch,
+        lease_seconds: u32,
+        t1_t2: Option<(u32, u32)>,
+    ) -> Client {
         let router = self.plug_dhcp_client_into(switch, "old-router", FOREIGN_ROUTER_HARDWARE).await;
-        self.serve_as_foreign_router(lease_seconds).await;
+        self.serve_as_foreign_router(lease_seconds, t1_t2).await;
         router
     }
 
@@ -554,15 +576,18 @@ impl Testbed {
     }
 
     /// Starts the foreign router's DHCP server in `old-router`, at [`FOREIGN_ROUTER`], its leases
-    /// lasting `lease_seconds`.
-    async fn serve_as_foreign_router(&self, lease_seconds: u32) {
+    /// lasting `lease_seconds` and optionally advertising `t1_t2` (T1 renewal, T2 rebinding).
+    async fn serve_as_foreign_router(&self, lease_seconds: u32, t1_t2: Option<(u32, u32)>) {
+        let timers = t1_t2
+            .map(|(t1, t2)| format!(" --dhcp-option=option:T1,{t1} --dhcp-option=option:T2,{t2}"))
+            .unwrap_or_default();
         self.run(&format!(
             "set -e\n\
              nsenter --net=/run/netns/old-router ip address add {FOREIGN_ROUTER}/24 dev eth0\n\
              touch {FOREIGN_LEASES}\n\
              systemd-run --quiet --unit=wrenway-old-router-dhcp nsenter --net=/run/netns/old-router \
                dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
-                 --dhcp-range=192.0.2.100,192.0.2.199,{lease_seconds} --dhcp-option=option:router,{FOREIGN_ROUTER} \
+                 --dhcp-range=192.0.2.100,192.0.2.199,{lease_seconds} --dhcp-option=option:router,{FOREIGN_ROUTER}{timers} \
                  --dhcp-leasefile={FOREIGN_LEASES} --pid-file= --log-dhcp\n"
         ))
         .await;

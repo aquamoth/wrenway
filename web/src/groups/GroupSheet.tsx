@@ -1,8 +1,9 @@
 // One access group in a bottom sheet, grown from the group page of prototype/daily-phone-ui (variant
-// A): its head (icon and name, renamed in place unless the appliance keeps the name fixed), its pause
+// A): its head (its icon, which opens the icon picker, and its name, renamed in place unless the appliance keeps the name fixed), its pause
 // button, a word on what the group is for, its devices, each opening its own sheet over this one, and
 // its technical details behind a disclosure (its subnet and VLAN ID, edited in place, to fit a network
-// or a switch already set up).
+// or a switch already set up). A group the owner created has Delete group in its action bar, which asks
+// where its devices go in a confirmation dialog before it deletes the group (./DeleteGroupDialog.tsx).
 // Each part is a component of its own, in the order the sheet shows them; a control for the group goes
 // in under the head, and a section of its own (such as its schedules) above its devices.
 import { useId, useState } from 'react'
@@ -18,15 +19,20 @@ import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
 import { refuse } from '../ui/Refusal'
 import { Section } from '../ui/Section'
+import { DeleteGroupDialog } from './DeleteGroupDialog'
 import { GroupPause } from './GroupPause'
 import { useGroup } from './live'
-import { lookOf } from './look'
+import { LIKELY_GROUP_ICONS, lookOf } from './look'
+import { IconButton } from '../icons/IconButton'
 
 export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const group = useGroup(id)
+  const [deleting, setDeleting] = useState(false)
   if (!group) return null
+  // A built-in group can't be deleted.
+  const actions = group.status.built_in ? undefined : [{ label: 'Delete group', local: true, onClick: () => setDeleting(true) }]
   return (
-    <BottomSheet open={open} onClose={onClose} label={group.spec.name}>
+    <BottomSheet open={open} onClose={onClose} label={group.spec.name} actions={actions}>
       <GroupHead group={group} />
       <div className="mt-4">
         <GroupPause group={group} wide />
@@ -35,6 +41,7 @@ export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
       <GroupSchedules group={group} />
       <GroupDevices group={group} />
       <GroupTechnical group={group} />
+      <DeleteGroupDialog id={group.id} name={group.spec.name} open={deleting} onCancel={() => setDeleting(false)} onCloseSheet={onClose} />
     </BottomSheet>
   )
 }
@@ -55,7 +62,7 @@ function GroupHead({ group }: { group: Group }) {
   const rename = async (name: string) => !(await write(api.PATCH('/api/v1/groups/{id}', { params: { path: { id: group.id } }, body: { spec: { name } } }), IN_PLACE)).refusal
   return (
     <div className="flex items-center gap-3">
-      <span className="text-4xl" aria-hidden="true">{lookOf(group.id).icon}</span>
+      <IconButton current={group.spec.icon} fallback={lookOf(group.id).icon} likely={LIKELY_GROUP_ICONS} save={(icon) => saveIcon(group.id, icon)} />
       {group.status.fixed ? (
         <h2 className="min-w-0 flex-1 truncate px-3 text-xl font-semibold">{group.spec.name}</h2>
       ) : (
@@ -64,6 +71,9 @@ function GroupHead({ group }: { group: Group }) {
     </div>
   )
 }
+
+/** Saves a group's icon, or `null` for its built-in look's; true once the appliance took it. */
+const saveIcon = async (id: string, icon: string | null) => !(await write(api.PATCH('/api/v1/groups/{id}', { params: { path: { id } }, body: { spec: { icon } } }))).refusal
 
 /** What the group is for, where the web UI has words for it, and for a fixed group, that it is. */
 function GroupAbout({ group }: { group: Group }) {

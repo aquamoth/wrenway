@@ -324,12 +324,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the access groups, in the order they are offered: the built-in ones are Home, Visitors,
-         *     Untrusted and the Black hole.
+         * List the access groups, in the order they are offered: Home, the groups the owner created in the
+         *     order they were made, Visitors, Untrusted and the Black hole.
          */
         get: operations["list_groups"];
         put?: never;
-        post?: never;
+        /**
+         * Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in
+         *     the order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked
+         *     as for any group, unless the request gives them. Its devices reach each other and the internet,
+         *     with no throttle, and the appliance's management only once its management access is turned on.
+         *     It applies at once, and every live subscriber hears it.
+         */
+        post: operations["create_group"];
         delete?: never;
         options?: never;
         head?: never;
@@ -348,8 +355,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete an access group. A built-in group (`status.built_in`) can't be deleted, and so far every
-         *     group is built in, so this is always refused: groups of an owner's own come in a later build.
+         * Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless
+         *     given) in the same change, and its schedules lose it: a schedule that covered no other group is
+         *     deleted with it. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,
+         *     with its devices and schedules.
          */
         delete: operations["delete_group"];
         options?: never;
@@ -362,6 +371,52 @@ export interface paths {
          *     renewal.
          */
         patch: operations["update_group"];
+        trace?: never;
+    };
+    "/api/v1/icons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload an image of one's own as an icon: a PNG, a JPEG or a WebP of at most 1 MB and 16
+         *     megapixels, as the request's body. The router decodes it, turns it upright as its Exif says,
+         *     crops it square about its middle and keeps a PNG of it of at most 256 pixels a side that it
+         *     encoded itself: nothing else the upload carried (metadata, a location, text) is kept or served. It
+         *     answers the name a device's or an access group's `spec.icon` takes to show it, `upload:` and the
+         *     PNG's SHA-256, which a `PATCH` then sets: the upload alone changes nothing anyone set, and is no
+         *     revision. An image is kept while the current state or any revision names it; one nobody names is
+         *     removed an hour after its upload, at the next upload, or when the core starts again.
+         */
+        post: operations["upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/icons/{hash}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The image the router keeps as an icon, as a PNG, by its hash. Its name is its content, so it is
+         *     cached for good.
+         */
+        get: operations["get_icon"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/infrastructure": {
@@ -443,8 +498,9 @@ export interface paths {
          *     password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
          *     management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
          *     only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
-         *     saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
-         *     either brings back its factory settings. Once adopted, the router keeps the admin password it gave
+         *     saved on the switch, which the router brings back to its factory settings where it can, and where
+         *     it can't, the error says what the owner does instead (a power cycle, or a factory reset for one
+         *     whose password holds through a restart). Once adopted, the router keeps the admin password it gave
          *     it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
          */
         post: operations["adopt"];
@@ -1099,7 +1155,7 @@ export interface components {
         };
         /** @description The admin password the router gave a switch it adopted. */
         AdminPassword: {
-            /** @description Its admin user's password, as `admin`, for its own settings page. */
+            /** @description Its admin password, as its model's user (`Adoption.user`), for its own settings page. */
             admin_password: string;
         };
         /**
@@ -1117,6 +1173,12 @@ export interface components {
             job?: string | null;
             state: components["schemas"]["AdoptionState"];
             /**
+             * @description The user the admin password the router gives it signs in as, on its own settings page:
+             *     `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
+             * @example admin
+             */
+            user?: string | null;
+            /**
              * @description Why it isn't offered, or why the last adoption failed and what to do, for people; null while
              *     it is offered, under way or adopted.
              * @example It isn't at its factory settings: it has another SNMP community.
@@ -1127,7 +1189,7 @@ export interface components {
          * @description Where a switch stands with adoption.
          * @enum {string}
          */
-        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "untested_firmware";
+        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "untested_firmware" | "placing" | "after_another";
         /**
          * @description How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back
          *     before the next, and nothing is saved on the switch before the last.
@@ -1303,7 +1365,7 @@ export interface components {
          *     then its ports, then its management.
          * @enum {string}
          */
-        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan";
+        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan" | "certificate" | "password";
         /** @description What a client sends on the socket. */
         ClientMessage: {
             topic: components["schemas"]["Topic"];
@@ -1686,6 +1748,13 @@ export interface components {
             /** @description The access group it is in, by its id: `untrusted` until someone moves it. */
             group: components["schemas"]["GroupId"];
             /**
+             * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
+             *     as `tabler:device-laptop`, or `upload:` and the hash of an image uploaded to `POST /icons`.
+             *     Left out, the web UI shows the default for a device.
+             * @example tabler:device-laptop
+             */
+            icon?: string | null;
+            /**
              * @description The name people know it by.
              * @example Kitchen tablet
              */
@@ -1707,6 +1776,17 @@ export interface components {
              * @example home
              */
             group?: string | null;
+            /**
+             * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
+             *     letters and digits, with single dashes between them), such as `tabler:device-laptop`, 64
+             *     characters at most; or `upload:` and the hash `POST /icons` answered for an image uploaded
+             *     (refused with `no_such_icon` while the router doesn't keep it). A name of another form is
+             *     refused (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it
+             *     doesn't know as a plain device. `null` takes the icon away, so the device shows the default
+             *     again.
+             * @example tabler:device-laptop
+             */
+            icon?: string | null;
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
             /** @description `true` pauses the device, `false` resumes it. Its access group is untouched. */
@@ -1739,6 +1819,7 @@ export interface components {
              * @description When the appliance last saw it.
              */
             last_seen: string;
+            likely_os?: components["schemas"]["LikelyOs"] | null;
             /**
              * Format: int32
              * @description The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
@@ -1780,8 +1861,8 @@ export interface components {
             /** @enum {string} */
             resource: "devices";
         } | {
-            after: components["schemas"]["Group"];
-            before: components["schemas"]["Group"];
+            after?: components["schemas"]["Group"] | null;
+            before?: components["schemas"]["Group"] | null;
             id: string;
             /** @enum {string} */
             resource: "groups";
@@ -1842,7 +1923,8 @@ export interface components {
         };
         /**
          * @description An access group's id: a short, stable string of the appliance's own. The built-in groups are
-         *     `home`, `visitors`, `untrusted` and `black_hole`.
+         *     `home`, `visitors`, `untrusted` and `black_hole`; a group the owner created is a number, `1`,
+         *     `2`, … in the order they were made, never used again once its group is deleted.
          * @example untrusted
          */
         GroupId: string;
@@ -1852,6 +1934,13 @@ export interface components {
         };
         /** @description What people set for an access group. */
         GroupSpec: {
+            /**
+             * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
+             *     as `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,
+             *     the web UI shows its built-in look.
+             * @example tabler:luggage
+             */
+            icon?: string | null;
             /**
              * @description Management access: whether its devices may reach the appliance's management (the web UI,
              *     the API). Home has it from the start; Visitors, Untrusted and the Black hole never do.
@@ -1890,10 +1979,22 @@ export interface components {
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {
             /**
-             * @description `false` turns the group's management access off, `true` on. Only Home's can change so far:
-             *     Visitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the
-             *     value they have is taken. After Activate this is a risky change: it reverts in 90 seconds
-             *     unless it is confirmed (`/changesets/pending`).
+             * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
+             *     letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
+             *     at most; or `upload:` and the hash `POST /icons` answered for an image uploaded (refused with
+             *     `no_such_icon` while the router doesn't keep it). A name of another form is refused
+             *     (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it doesn't
+             *     know as the group's built-in look. `null` takes the icon away, so the group shows its built-in
+             *     look again. Every group's icon can change, Visitors and Untrusted included.
+             * @example tabler:luggage
+             */
+            icon?: string | null;
+            /**
+             * @description `false` turns the group's management access off, `true` on: Home's, and that of a group an
+             *     owner created, which has none when it is created. Visitors and Untrusted keep their rules, and
+             *     the Black hole reaches nothing; for them only the value they have is taken. After Activate
+             *     this is a risky change: it reverts in 90 seconds unless it is confirmed
+             *     (`/changesets/pending`).
              */
             management?: boolean | null;
             /**
@@ -1929,7 +2030,7 @@ export interface components {
             access: components["schemas"]["Access"];
             /**
              * @description Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it
-             *     can't be deleted.
+             *     can't be deleted. A group the owner created isn't.
              */
             built_in: boolean;
             /**
@@ -2039,6 +2140,11 @@ export interface components {
             /** @example 6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d */
             token: string;
         };
+        /**
+         * Format: binary
+         * @description An image, as uploaded: its bytes alone, which say what it is, whatever the `Content-Type`.
+         */
+        Image: string;
         /**
          * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
          *     switch or an access point found, or an inferred switch the appliance works out from what it
@@ -2312,6 +2418,12 @@ export interface components {
             step?: components["schemas"]["AdoptionStep"] | null;
         };
         /**
+         * @description The operating system a device likely runs, as the appliance guesses it from what the device sent.
+         *     A Linux whose distribution it can tell is that distribution.
+         * @enum {string}
+         */
+        LikelyOs: "windows" | "macos" | "ios" | "android" | "linux" | "ubuntu" | "debian";
+        /**
          * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
          *     an access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by
          *     itself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and
@@ -2391,6 +2503,7 @@ export interface components {
              *     renew the old one.
              */
             by: components["schemas"]["Moment"];
+            from_group?: components["schemas"]["GroupId"] | null;
             /**
              * @description Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance
              *     logs a warning. Its group's rules still apply to it, but its old address no longer answers.
@@ -2431,6 +2544,15 @@ export interface components {
         NewChangeset: {
             spec: components["schemas"]["ChangesetSpec"];
         };
+        /**
+         * @description A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a
+         *     change to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out
+         *     is a household group's: no management access, not paused, and a subnet and VLAN ID the appliance
+         *     picks.
+         */
+        NewGroup: {
+            spec: components["schemas"]["GroupSpecPatch"];
+        };
         /** @description An override of one block of a schedule: what to do to which block. */
         NewOverride: {
             /**
@@ -2461,11 +2583,25 @@ export interface components {
             /** @enum {string} */
             op: "forget_device";
         } | {
+            /** @enum {string} */
+            op: "create_group";
+            spec: components["schemas"]["GroupSpecPatch"];
+        } | {
             /** @example home */
             id: string;
             /** @enum {string} */
             op: "update_group";
             spec: components["schemas"]["GroupSpecPatch"];
+        } | {
+            /**
+             * @description The access group its devices move to: Untrusted unless given.
+             * @example untrusted
+             */
+            devices_to?: string;
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "delete_group";
         } | {
             /** @example 1 */
             id: string;
@@ -2985,6 +3121,27 @@ export interface components {
          * @enum {string}
          */
         Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice";
+        /**
+         * @description An image of one's own, uploaded to be a device's or an access group's icon (#225), as the router
+         *     keeps it: a square PNG of at most 256 pixels a side that it encoded itself. Nobody sets it: it is
+         *     named by the SHA-256 of that PNG, and kept while any revision names it.
+         */
+        UploadedIcon: {
+            /**
+             * @description The SHA-256 of the PNG kept, in lowercase hex: where it is served, `GET /icons/{hash}`.
+             * @example 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+             */
+            id: string;
+            status: components["schemas"]["UploadedIconStatus"];
+        };
+        /** @description What the router keeps of an uploaded image. */
+        UploadedIconStatus: {
+            /**
+             * @description The name a device's or an access group's `spec.icon` takes to show it: `upload:` and its hash.
+             * @example upload:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+             */
+            icon: string;
+        };
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -3794,7 +3951,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, or it would pause or move the device the request comes from (`cuts_your_own_access`) */
+            /** @description The change can't be made, such as an empty name, an icon not named as one (`invalid_icon`), or it would pause or move the device the request comes from (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3842,6 +3999,39 @@ export interface operations {
             };
         };
     };
+    create_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewGroup"];
+            };
+        };
+        responses: {
+            /** @description The access group, created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            /** @description It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_group: {
         parameters: {
             query?: never;
@@ -3874,10 +4064,16 @@ export interface operations {
     };
     delete_group: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The access group its devices move to, by its id: Untrusted unless given.
+                 * @example untrusted
+                 */
+                devices_to?: string;
+            };
             header?: never;
             path: {
-                /** @description The access group's id, such as `home` */
+                /** @description The access group's id, such as `1` */
                 id: string;
             };
             cookie?: never;
@@ -3899,7 +4095,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description A built-in group can't be deleted */
+            /** @description It can't be deleted: it is built in (`built_in`), `devices_to` names no group (`no_such_group`) or this one (`same_group`), or the device the request comes from would move where it no longer reaches the appliance (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3943,8 +4139,103 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`) */
+            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The image, as its bytes */
+        requestBody: {
+            content: {
+                "image/jpeg": components["schemas"]["Image"];
+                "image/png": components["schemas"]["Image"];
+                "image/webp": components["schemas"]["Image"];
+            };
+        };
+        responses: {
+            /** @description The same image was kept already */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadedIcon"];
+                };
+            };
+            /** @description The image, kept */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadedIcon"];
+                };
+            };
+            /** @description The image is larger than 1 MB (`too_large`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It is no PNG, JPEG or WebP image (`not_an_image`), it doesn't decode (`unreadable_image`), or it has more than 16 megapixels (`too_many_pixels`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_icon: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The image's hash: the SHA-256 of its PNG, 64 lowercase hex digits */
+                hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The PNG */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": components["schemas"]["Image"];
+                };
+            };
+            /** @description That isn't an image's hash (`invalid_request`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router keeps no such image (`no_such_icon`) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4117,7 +4408,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It isn't offered for adoption, with why (`not_adoptable`), or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description It isn't offered for adoption, with why (`not_adoptable`), it waits while the appliance finds where it or another switch on its port is cabled (`placing`), a switch nearer the router is to be adopted or set up first, named in the message (`out_of_order`), or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

@@ -23,6 +23,20 @@ pub(super) const MDNS_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-mdns";
 /// The box's init, which the container runs: systemd, as on the appliance.
 pub(super) const INIT: &str = "/sbin/init";
 
+/// Waits until systemd has booted `container`, failing fast if the container already exited.
+pub(super) async fn wait_booted(container: &str) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let state = exec(container, "systemctl is-system-running --wait || true").await;
+        match state.as_deref().map(str::trim) {
+            Ok("running" | "degraded") => return Ok(()),
+            Err(e) if e.contains("container state improper") => return Err(e.to_string()),
+            _ if Instant::now() > deadline => return Err(format!("{state:?}")),
+            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+
 impl Testbed {
     /// Restarts the HAL under systemd, as an update of it or `systemctl restart` would: it stops,
     /// and starts again. The core connects again by itself on its next call.
@@ -33,19 +47,6 @@ impl Testbed {
     /// Kills the HAL, as a crash would. systemd starts it again.
     pub async fn crash_hal(&self) {
         self.run("systemctl kill --signal=KILL wrenway-hal.service").await;
-    }
-
-    /// Waits until systemd has booted the container.
-    pub(super) async fn booted(&self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let state = exec(&self.container, "systemctl is-system-running --wait || true").await;
-            match state.as_deref().map(str::trim) {
-                Ok("running" | "degraded") => return,
-                _ if Instant::now() > deadline => panic!("the container didn't boot within 30 s: {state:?}"),
-                _ => tokio::time::sleep(Duration::from_millis(100)).await,
-            }
-        }
     }
 
     /// What the box's OS leaves as a failing test's evidence, as a script run in `EVIDENCE`: the
@@ -72,16 +73,61 @@ impl Testbed {
              cp -r /run/wrenway-hal hal-run 2>/dev/null || true\n"
         )
     }
-    /// Has the HAL read every area back each `seconds`, not each 30 s, so a test of drift doesn't
-    /// wait so long. Before the core's first connection, which starts the HAL.
-    pub async fn read_back_every(&self, seconds: u64) {
+    /// Writes a systemd drop-in setting `vars` on `wrenway-hal.service` before the core's first
+    /// connection starts the HAL.
+    async fn hal_env(&self, name: &str, vars: &[(&str, String)]) {
+        let mut lines = String::from("[Service]\\n");
+        for (key, value) in vars {
+            lines.push_str(&format!("Environment={key}={value}\\n"));
+        }
         self.run(&format!(
             "set -e\n\
              mkdir -p /run/systemd/system/wrenway-hal.service.d\n\
-             printf '[Service]\\nEnvironment=WRENWAY_HAL_READ_BACK_EVERY={seconds}\\n' \
-               > /run/systemd/system/wrenway-hal.service.d/read-back.conf\n\
+             printf '{lines}' > /run/systemd/system/wrenway-hal.service.d/{name}.conf\n\
              systemctl daemon-reload\n"
         ))
+        .await;
+    }
+
+    /// Has the HAL read every area back each `seconds`, not each 30 s, so a test of drift doesn't
+    /// wait so long. Before the core's first connection, which starts the HAL.
+    pub async fn read_back_every(&self, seconds: u64) {
+        self.hal_env("read-back", &[("WRENWAY_HAL_READ_BACK_EVERY", seconds.to_string())]).await;
+    }
+
+    /// Shortens the HAL's presence timings (LAN neighbour reachable time in ms and offline grace
+    /// period in seconds) so presence tests don't wait a full minute. Before the HAL starts.
+    pub async fn presence_timing(&self, reachable_ms: u32, grace_seconds: u64) {
+        self.hal_env(
+            "presence",
+            &[
+                ("WRENWAY_HAL_REACHABLE_MS", reachable_ms.to_string()),
+                ("WRENWAY_HAL_PRESENCE_GRACE", grace_seconds.to_string()),
+            ],
+        )
+        .await;
+    }
+
+    /// Shortens the HAL's internet check intervals (passing and failing, in seconds) so upstream
+    /// observation tests don't wait 30 s between checks. Before the HAL starts.
+    pub async fn internet_check_every(&self, passing_seconds: u64, failing_seconds: u64) {
+        self.hal_env(
+            "internet-check",
+            &[
+                ("WRENWAY_HAL_INTERNET_PASSING_EVERY", passing_seconds.to_string()),
+                ("WRENWAY_HAL_INTERNET_FAILING_EVERY", failing_seconds.to_string()),
+            ],
+        )
+        .await;
+    }
+
+    /// Has the HAL's DHCP server advertise T1 renewal and T2 rebinding times (in seconds) so tests
+    /// exercising real `systemd-networkd` renewal/rebinding don't wait minutes. Before the HAL starts.
+    pub async fn dhcp_t1_t2(&self, t1_seconds: u32, t2_seconds: u32) {
+        self.hal_env(
+            "dhcp-t1-t2",
+            &[("WRENWAY_HAL_DHCP_T1", t1_seconds.to_string()), ("WRENWAY_HAL_DHCP_T2", t2_seconds.to_string())],
+        )
         .await;
     }
 

@@ -164,6 +164,10 @@ async fn a_laptop_moved_behind_a_plain_switch_gets_its_new_groups_address_at_its
 #[tokio::test]
 async fn a_device_with_networkds_client_moved_behind_a_plain_switch_heeds_the_refusal_and_follows_within_5_minutes() {
     let bed = Testbed::start().await;
+    // Shorten T1 (renewal) and T2 (rebinding) while keeping the real 4-minute lease so networkd
+    // goes through unicast renewal (misses broadcast NAK) then broadcast rebinding (heeds NAK)
+    // in seconds instead of waiting 210 s.
+    bed.dhcp_t1_t2(6, 12).await;
     let switch = bed.plug_switch(3).await;
     let phone = bed.plug_dhcp_client_into(&switch, "phone", PHONE).await;
     let core = the_box(&bed, &[PHONE]).await;
@@ -222,9 +226,14 @@ async fn a_tablet_alone_on_a_port_gets_its_new_address_within_seconds_and_a_port
     bed.keep_lease(&laptop).await;
     bed.keep_lease(&printer).await;
     bed.watch_uplink(&switch).await;
-    assert!(address_in(&bed, &tablet, HOME, Duration::from_secs(15)).await.is_some(), "the tablet is in Home");
-    let laptops = lease_in(&bed, &laptop, HOME, Duration::from_secs(15)).await.expect("the laptop is in Home");
-    lease_in(&bed, &printer, HOME, Duration::from_secs(15)).await.expect("the printer is in Home");
+    let (tablet_addr, laptops, printer_lease) = tokio::join!(
+        address_in(&bed, &tablet, HOME, Duration::from_secs(15)),
+        lease_in(&bed, &laptop, HOME, Duration::from_secs(15)),
+        lease_in(&bed, &printer, HOME, Duration::from_secs(15)),
+    );
+    assert!(tablet_addr.is_some(), "the tablet is in Home");
+    let laptops = laptops.expect("the laptop is in Home");
+    printer_lease.expect("the printer is in Home");
 
     // The tablet moves to Visitors: the core bounces its port, never the switch's.
     move_to_visitors(&core, &[LAPTOP, PRINTER], TABLET, &[]).await;

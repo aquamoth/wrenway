@@ -16,6 +16,8 @@ use crate::{image::Recipe, podman::podman};
 pub struct Prepared {
     /// The container image, by its tag.
     pub image: String,
+    /// The lab's OpenWrt switch's image, by its tag (#209).
+    pub openwrt: String,
     /// The HAL's program, built for this run.
     pub hal: PathBuf,
     /// The HAL's mDNS responder, built with it.
@@ -40,15 +42,42 @@ pub struct Reserve {
     pub containers: usize,
 }
 
-/// The inotify instances one container takes at most: systemd as PID 1 and its daemons take
-/// about eight.
-const INOTIFY_PER_CONTAINER: usize = 12;
+/// The inotify instances one container takes at most on the host user's limit: `conmon` holds 1,
+/// systemd (with its ask-password path units masked) holds 3, `dbus-daemon` holds 1, and
+/// `journalctl -f` holds 1 (6 steady-state), leaving headroom for transient watches and OpenWrt
+/// switch containers.
+pub(crate) const INOTIFY_PER_CONTAINER: usize = 8;
+
+/// Reads the host's `fs.inotify.max_user_instances` and counts instances held by our UID now.
+pub(crate) fn inotify_budget() -> (usize, usize) {
+    let max = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_instances")
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(128);
+    // Each process of the user's own that holds inotify instances, as far as /proc shows them.
+    let in_use = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|process| std::fs::read_dir(process.path().join("fd")).ok())
+        .flat_map(|fds| fds.flatten())
+        .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.as_os_str() == "anon_inode:inotify"))
+        .count();
+    (max, in_use)
+}
 
 /// How many containers may run at once, when the user may hold `max` inotify instances and holds
-/// `in_use` now. Every container's systemd counts against the user's own limit
-/// (`fs.inotify.max_user_instances`, often 128), and a container that can't get one stops at boot.
-pub fn containers_at_once(max: usize, in_use: usize) -> usize {
-    (max.saturating_sub(in_use) / INOTIFY_PER_CONTAINER).max(1)
+/// `in_use` now, on a computer with `cpus` CPUs. Every container's systemd counts against the
+/// user's own limit (`fs.inotify.max_user_instances`, often 128), and a container that can't get
+/// one stops at boot. A raised limit allows dozens, more than the computer runs well: never more
+/// than one per CPU.
+pub fn containers_at_once(max: usize, in_use: usize, cpus: usize) -> usize {
+    (max.saturating_sub(in_use) / INOTIFY_PER_CONTAINER).min(cpus).max(1)
+}
+
+/// The computer's CPUs, as far as this process may use them.
+fn cpus() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
 }
 
 /// The label on every container of the suite: the process id of the run that started it.
@@ -79,7 +108,7 @@ fn prepare() -> Result<Prepared, String> {
     remove_left_behind();
     // Before the builds, which take a while: what runs meanwhile, such as the e2e tests, waits for
     // the count (`WRENWAY_BEHAVIOUR_COUNTED`), so its own instances aren't counted as well as left to it.
-    let (containers, reserve) = containers();
+    let (containers, reserve) = container_limits();
     if let Some(counted) = std::env::var_os("WRENWAY_BEHAVIOUR_COUNTED") {
         std::fs::write(&counted, "").map_err(|e| format!("{}: {e}", Path::new(&counted).display()))?;
     }
@@ -88,51 +117,44 @@ fn prepare() -> Result<Prepared, String> {
     let image = recipe.tag();
     recipe.build(&image)?;
     log_versions(&image, &recipe.packages);
+    let openwrt = crate::image::openwrt_switch(&root)?;
 
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
-    Ok(Prepared { image, hal, mdns, results, containers, reserve })
+    Ok(Prepared { image, openwrt, hal, mdns, results, containers, reserve })
 }
 
 /// How many containers may run at once on this host now, and once a reserve is given back,
 /// written to the run's output.
-fn containers() -> (usize, Option<Reserve>) {
-    let max = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_instances")
-        .ok()
-        .and_then(|text| text.trim().parse().ok())
-        .unwrap_or(128);
-    // Each process of the user's own that holds inotify instances, as far as /proc shows them.
-    let in_use = std::fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|process| std::fs::read_dir(process.path().join("fd")).ok())
-        .flat_map(|fds| fds.flatten())
-        .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.as_os_str() == "anon_inode:inotify"))
-        .count();
+fn container_limits() -> (usize, Option<Reserve>) {
+    let (max, in_use) = inotify_budget();
+    let cpus = cpus();
     let mut out = std::io::stderr().lock();
     let reserved = std::env::var("WRENWAY_BEHAVIOUR_INOTIFY_RESERVE").ok().and_then(|n| n.parse::<usize>().ok());
     let while_there = std::env::var_os("WRENWAY_BEHAVIOUR_RESERVE_WHILE").map(PathBuf::from);
     if let (Some(reserved), Some(while_there)) = (reserved, while_there) {
-        let containers = containers_at_once(max, in_use + reserved);
-        let after = containers_at_once(max, in_use);
+        let containers = containers_at_once(max, in_use + reserved, cpus);
+        let after = containers_at_once(max, in_use, cpus);
         let _ = writeln!(
             out,
-            "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use, {reserved} left to others while {} is there), {after} once it is gone",
+            "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use, {cpus} CPUs, {reserved} left to others while {} is there), {after} once it is gone",
             while_there.display()
         );
         return (containers, Some(Reserve { while_there, containers: after }));
     }
-    let containers = containers_at_once(max, in_use);
-    let _ = writeln!(out, "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use)");
+    let containers = containers_at_once(max, in_use, cpus);
+    let _ = writeln!(
+        out,
+        "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use, {cpus} CPUs)"
+    );
     (containers, None)
 }
 
 /// Rootless podman, with `newuidmap`, a subordinate ID range and cgroup v2 delegated to the user.
 fn prerequisites() -> Result<(), String> {
     const INSTALL: &str = "install podman and uidmap once (on Debian and Ubuntu: sudo apt install podman uidmap)";
-    if Command::new("podman").arg("--version").stdout(Stdio::null()).status().is_err() {
+    if crate::podman::command().arg("--version").stdout(Stdio::null()).status().is_err() {
         return Err(format!("podman isn't installed: {INSTALL}"));
     }
     for tool in ["newuidmap", "newgidmap"] {
@@ -144,7 +166,7 @@ fn prerequisites() -> Result<(), String> {
     let uid = output("id", &["-u"])?;
     for file in ["/etc/subuid", "/etc/subgid"] {
         let ranges = std::fs::read_to_string(file).unwrap_or_default();
-        let has = ranges.lines().any(|l| l.split(':').next().is_some_and(|who| who == user || who == uid));
+        let has = ranges.lines().any(|l| matches!(l.split(':').next(), Some(who) if who == user || who == uid));
         if !has {
             return Err(format!(
                 "{user} has no range in {file}, which rootless podman maps the container's users to: \
@@ -206,7 +228,22 @@ fn remove_left_behind() {
 /// Builds the HAL's programs for this run, the HAL and its mDNS responder, and gives their paths.
 fn build_hal(root: &Path) -> Result<(PathBuf, PathBuf), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let out = Command::new(cargo)
+    let mut cmd = Command::new(cargo);
+    // Strip per-package env vars inherited from `cargo test -p wrenway-behaviour` so child `cargo`
+    // builds keep the same build-script fingerprints as top-level `cargo` commands.
+    for (key, _) in std::env::vars_os() {
+        let key_str = key.to_string_lossy();
+        if key_str.starts_with("CARGO_MANIFEST_")
+            || key_str.starts_with("CARGO_PKG_")
+            || matches!(
+                key_str.as_ref(),
+                "CARGO_BIN_NAME" | "CARGO_CRATE_NAME" | "CARGO_PRIMARY_PACKAGE" | "CARGO_TARGET_TMPDIR"
+            )
+        {
+            cmd.env_remove(&key);
+        }
+    }
+    let out = cmd
         .args(["build", "-p", "wrenway-debian-hal", "--bin", "wrenway-debian-hal", "--bin", "wrenway-mdns"])
         .args(["--message-format", "json-render-diagnostics"])
         .current_dir(root)
@@ -234,8 +271,7 @@ fn build_hal(root: &Path) -> Result<(PathBuf, PathBuf), String> {
 /// Writes the versions of the shipped packages in the image, and the host's kernel, straight to
 /// the run's output (not captured by the test harness), so the suite's log has them.
 fn log_versions(image: &str, packages: &[String]) {
-    let mut args =
-        vec!["run", "--rm", "--network", "none", image, "dpkg-query", "-W", "-f", "${Package} ${Version}\\n"];
+    let mut args = vec!["run", "--rm", "--network", "none", image, "dpkg-query", "-W", "-f", "${Package} ${Version}\n"];
     args.extend(packages.iter().map(String::as_str));
     let versions = podman(&args).unwrap_or_else(|e| format!("(can't list them: {e})\n"));
     let kernel = output("uname", &["-r"]).unwrap_or_default();
@@ -275,10 +311,12 @@ mod tests {
     }
 
     #[test]
-    fn containers_run_at_once_as_far_as_the_free_inotify_instances_go_and_one_always_does() {
-        assert_eq!(containers_at_once(128, 68), 5);
-        assert_eq!(containers_at_once(8192, 68), 677);
-        assert_eq!(containers_at_once(128, 128), 1);
-        assert_eq!(containers_at_once(128, 200), 1);
+    fn containers_run_at_once_as_far_as_the_free_inotify_instances_and_the_cpus_go_and_one_always_does() {
+        assert_eq!(containers_at_once(128, 68, 32), 7);
+        assert_eq!(containers_at_once(512, 68, 32), 32);
+        assert_eq!(containers_at_once(8192, 68, 1024), 1015);
+        assert_eq!(containers_at_once(128, 128, 32), 1);
+        assert_eq!(containers_at_once(128, 200, 32), 1);
+        assert_eq!(containers_at_once(512, 68, 0), 1);
     }
 }

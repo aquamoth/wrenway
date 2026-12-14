@@ -13,6 +13,7 @@ mod accounts;
 mod anomalies;
 mod devices;
 mod groups;
+pub mod icons;
 mod infrastructure;
 mod lan;
 mod schedules;
@@ -49,8 +50,9 @@ pub struct State {
     /// has no entry here, and has the default spec (see [`crate::derive::device`]).
     #[serde(default)]
     pub devices: BTreeMap<DeviceId, DeviceSpec>,
-    /// The access groups someone set something for, such as a new name. A built-in group nobody
-    /// changed has no entry here, and has its default spec (see [`GroupId::default_spec`]).
+    /// The access groups someone set something for, such as a new name, and every group an owner
+    /// created ([`GroupId::is_own`]), which is here from the moment it is made. A built-in group
+    /// nobody changed has no entry here, and has its default spec (see [`GroupId::default_spec`]).
     #[serde(default, deserialize_with = "groups::saved_groups")]
     pub groups: BTreeMap<GroupId, GroupSpec>,
     /// The accounts that can sign in. Empty until the admin password is saved, which creates the
@@ -155,10 +157,22 @@ impl State {
     }
 
     /// Every access group there is, in the order they are offered: the one place that says which
-    /// groups exist, which a device, a schedule or a switch may name and clients list. So far these
-    /// are the built-in ones, whatever the state; a group owners make of their own comes in here.
+    /// groups exist, which a device, a schedule or a switch may name and clients list. Home first,
+    /// then the groups owners created, in the order they were made, then Visitors, Untrusted and the
+    /// Black hole.
     pub fn group_ids(&self) -> Vec<GroupId> {
-        GroupId::built_in().to_vec()
+        let [home, rest @ ..] = GroupId::built_in();
+        let mut own: Vec<GroupId> = self.groups.keys().filter(|id| id.is_own()).cloned().collect();
+        own.sort_by_key(GroupId::own_number);
+        std::iter::once(home).chain(own).chain(rest).collect()
+    }
+
+    /// The number the next access group an owner creates gets ([`GroupId::own`]): one more than the
+    /// highest any group had, here or in `made_before`, the highest the store ever saw
+    /// ([`crate::store::Store::last_own_group`]), so a deleted group's id is never used again, not
+    /// even after a rollback to before it was made.
+    pub fn next_own_group(&self, made_before: u32) -> u32 {
+        self.groups.keys().filter_map(GroupId::own_number).chain([made_before]).max().unwrap_or(0) + 1
     }
 }
 
@@ -233,8 +247,13 @@ impl Done {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdoptedSwitch {
     /// The admin password the appliance gave it: the owner signs in to its own settings page with
-    /// it, as `admin`.
+    /// it, as its model's user (`admin` on a GS1900, `root` on OpenWrt).
     pub admin_password: String,
+    /// The SHA-256 fingerprint of the certificate it showed while it was adopted (#218), where it
+    /// was reached over HTTPS: every later connection must show it, or nothing is sent. None for one
+    /// adopted before it was kept, or over plain HTTP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
 }
 
 impl std::fmt::Debug for AdoptedSwitch {

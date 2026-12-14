@@ -1,5 +1,5 @@
 // One device in a bottom sheet, grown from the device page of prototype/daily-phone-ui (variant A):
-// its head (icon, and name as an inline field), its own pause button, the access group it is in, as
+// its head (its icon, which opens the icon picker, and its name as an inline field), its own pause button, the access group it is in, as
 // one choice per group, which moves it at once (promoting it, out of Untrusted), a word on what that
 // group means for it where that matters, an anomaly on its own cable (a slow one, which clears once fixed), a
 // warning when it didn't take its new address after a move (#197, ./moving.ts), and what the appliance
@@ -26,7 +26,9 @@ import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
 import { DevicePause } from './DevicePause'
-import { DEVICE_ICON } from './icon'
+import { defaultDeviceIcon, LIKELY_DEVICE_ICONS } from './icon'
+import { DeviceIcon } from './DeviceIcon'
+import { IconButton } from '../icons/IconButton'
 import { GroupChooser } from './GroupChooser'
 import { ForgetDialog } from './ForgetDialog'
 import { forgetRuledOut } from './lockout'
@@ -46,7 +48,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
   if (firstBoot) {
     return (
       <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={[{ label: 'Done', primary: true, leaves: true }]}>
-        <DeviceHead device={device} />
+        <DeviceHead device={device} firstBoot />
         <GroupChooser device={device} />
       </BottomSheet>
     )
@@ -73,12 +75,19 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
   )
 }
 
-/** The device's icon and name, renamed in place. */
-function DeviceHead({ device }: { device: Device }) {
+/** The device's icon, which opens the icon picker (not on first boot's Devices step), and its name, renamed in place. */
+function DeviceHead({ device, firstBoot = false }: { device: Device; firstBoot?: boolean }) {
   const rename = async (name: string) => !(await write(api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { name } } }), IN_PLACE)).refusal
+  const saveIcon = async (icon: string | null) => !(await write(api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { icon } } }))).refusal
   return (
     <div className="flex items-center gap-3">
-      <span className="text-4xl" aria-hidden="true">{DEVICE_ICON}</span>
+      {firstBoot ? (
+        <span className="flex size-14 shrink-0 items-center justify-center text-slate-700" aria-hidden="true">
+          <DeviceIcon icon={device.spec.icon} os={device.status.likely_os} size={34} />
+        </span>
+      ) : (
+        <IconButton current={device.spec.icon} fallback={defaultDeviceIcon(device.status.likely_os)} likely={LIKELY_DEVICE_ICONS} save={saveIcon} />
+      )}
       <InlineField label="Name" value={device.spec.name} save={rename} maxLength={MAX_NAME} className="min-w-0 flex-1" />
     </div>
   )
@@ -96,13 +105,16 @@ function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) 
   const infrastructure = useLive('infrastructure')
   const signal = device.status.signal_dbm
   const { moving, ip_address } = device.status
-  const group = useGroup(device.spec.group)?.spec.name ?? device.spec.group
+  const groups = useGroups()
+  const group = groups?.find((g) => g.id === device.spec.group)?.spec.name ?? device.spec.group
+  const from = groups?.find((g) => g.id === moving?.from_group)?.spec.name
+  const old = from ? `(old · ${from})` : '(old)'
   const rows: [string, ReactNode][] = [
     ['Right now', moving ? movingLine(moving, group) : device.status.online ? 'Online' : 'Offline'],
     ['Connected to', attachment(device, infrastructure ?? [], follow)],
     ...(signal != null ? [['Signal', dbmText(signal)] as [string, ReactNode]] : []),
     ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
-    ['Address', ip_address ? <Address address={ip_address}>{moving ? `${ip_address} (old)` : ip_address}</Address> : '—'],
+    ['Address', ip_address ? <Address address={ip_address}>{moving ? <span className="whitespace-normal wrap-anywhere">{ip_address} {old}</span> : ip_address}</Address> : '—'],
     ['Hardware address', device.status.hardware_addresses.join(', ')],
   ]
   return (

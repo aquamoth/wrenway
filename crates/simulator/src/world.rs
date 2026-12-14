@@ -12,9 +12,9 @@ use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, InternetOff, Lease,
-    LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius, RadiusRequest, RateLimits,
-    Reachability, Time, Transport, Upstream, UpstreamLease,
+    Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, Heard, HeardAddress,
+    InternetOff, Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius,
+    RadiusRequest, RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -34,6 +34,29 @@ pub const HEARD_ON: u32 = 1;
 /// The simulated box's own hardware address on the LAN: its switches learn it on their uplinks. Its
 /// HAL never hears it, as a real box never hears itself.
 pub const THE_BOX: &str = "02:00:00:00:ff:fe";
+
+/// A device at a factory address: what a probe hears of it (its hardware address and port), and
+/// where it listens on this computer's loopback for each of its TCP ports, which a relay to it points
+/// at.
+pub type AtFactory = (FactoryAnswer, BTreeMap<u16, SocketAddr>);
+
+/// The factory address a fresh OpenWrt switch sits at, on the LAN untagged.
+pub const OPENWRT_FACTORY_ADDRESS: &str = "192.168.1.1";
+
+/// Where the first OpenWrt switch `openwrt` runs listens on the computer's loopback; each next one
+/// at the next address. The relay to one at its factory address leads there, and its lease is there
+/// once its management moved onto a VLAN: the core reads it there directly, as at a real lease.
+const FIRST_OPENWRT_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 7, 10);
+
+/// An OpenWrt switch the simulator runs (`openwrt`, #213): the fake, where it listens on the
+/// loopback (its ubus over HTTPS, on the switch HTTPS port), and the task that serves it.
+#[derive(Debug)]
+struct OpenWrtSwitch {
+    hardware_address: String,
+    address: Ipv4Addr,
+    switch: wrenway_fakes::openwrt::OpenWrt,
+    task: tokio::task::JoinHandle<()>,
+}
 
 /// Where something is plugged in behind a switch or an access point the simulator runs: that one's
 /// hardware address, and its port (none: on an access point's Wi-Fi).
@@ -115,6 +138,10 @@ struct Inner {
     /// The signal each device on an access point's Wi-Fi is heard at, in dBm, where `lease --signal`
     /// set it; [`SIGNAL_DBM`] otherwise.
     signals: BTreeMap<String, i32>,
+    /// What each device's DHCP client sends as it asks (#224), by its hardware address, where `lease
+    /// --vendor-class` or `--asks-for` set it: its leases carry it from then on. A device it isn't set
+    /// for sends nothing the HAL reports.
+    clients: BTreeMap<String, DhcpClient>,
     /// How many times the box restarted since the simulator started (`reboot`).
     reboots: u32,
     /// Every port the core had the box drop the link of (`bounce_port`), in order, since the simulator
@@ -143,6 +170,14 @@ struct Inner {
     installing: Option<String>,
     /// The disk the box was installed on, once it restarted from it.
     installed_on: Option<String>,
+    /// The devices at each factory address, by the address. None yet: fake OpenWrt switches at
+    /// `192.168.1.1` go here, each with its web server's listeners (`wrenway-sim openwrt`, #213).
+    factory: BTreeMap<String, Vec<AtFactory>>,
+    /// The hardware addresses that answered the latest probe of each factory address, which a relay
+    /// goes by.
+    probed: BTreeMap<String, Vec<String>>,
+    /// The OpenWrt switches it runs (`openwrt`), in the order they started.
+    openwrt: Vec<OpenWrtSwitch>,
 }
 
 impl Default for Inner {
@@ -160,6 +195,7 @@ impl Default for Inner {
             item_speeds: BTreeMap::new(),
             item_vlans: BTreeMap::new(),
             signals: BTreeMap::new(),
+            clients: BTreeMap::new(),
             reboots: 0,
             bounced: Vec::new(),
             disconnected: Vec::new(),
@@ -172,6 +208,9 @@ impl Default for Inner {
             disks: Vec::new(),
             installing: None,
             installed_on: None,
+            factory: BTreeMap::new(),
+            probed: BTreeMap::new(),
+            openwrt: Vec::new(),
         }
     }
 }
@@ -290,6 +329,7 @@ impl World {
             hostname,
             granted: None,
             asked_again: false,
+            client: inner.clients.get(&hardware_address).cloned(),
         };
         match known {
             Some(n) => inner.leases[n] = lease.clone(),
@@ -322,8 +362,21 @@ impl World {
                 .into_iter()
                 .partition::<Vec<_>, _>(|answer| answer.answering.hardware_address == hardware_address);
             inner.snmp = answering;
-            if !leased && stopped.is_empty() {
+            // An OpenWrt switch stops serving, and is at no factory address any more.
+            let (unplugged, running) = std::mem::take(&mut inner.openwrt)
+                .into_iter()
+                .partition::<Vec<_>, _>(|o| o.hardware_address == hardware_address);
+            inner.openwrt = running;
+            for there in inner.factory.values_mut() {
+                there.retain(|(answer, _)| answer.hardware_address != hardware_address);
+            }
+            if !leased && stopped.is_empty() && unplugged.is_empty() {
                 return None;
+            }
+            for openwrt in unplugged {
+                // Plugged in again, it is another at its first boot.
+                inner.management.remove(&openwrt.hardware_address);
+                openwrt.task.abort();
             }
             let presence = Presence::offline(hardware_address);
             if inner.online.remove(&presence.hardware_address).is_some() {
@@ -452,21 +505,131 @@ impl World {
         self.answer_as(kind, address, answering, box_port, agent, Some((switch, tasks))).await
     }
 
-    /// The GS1900 `item` (`gs1900`) loses power and starts again on what it last saved: `false` when
-    /// the simulator runs no such GS1900.
+    /// The GS1900 (`gs1900`) or OpenWrt switch (`openwrt`) `item` loses power and starts again on what
+    /// it last saved: `false` when the simulator runs no such switch. An OpenWrt whose management
+    /// that moves is heard where it is then: back at its factory address, or at its lease.
     pub fn power_cycle(&self, item: &str) -> bool {
-        let switch = {
+        let (gs1900, openwrt) = {
             let inner = self.lock();
             let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == item);
-            answer.and_then(|a| a.gs1900.as_ref()).map(|(switch, _)| switch.clone())
+            (
+                answer.and_then(|a| a.gs1900.as_ref()).map(|(switch, _)| switch.clone()),
+                inner.openwrt.iter().find(|o| o.hardware_address == item).map(|o| o.switch.clone()),
+            )
         };
-        match switch {
-            Some(switch) => {
-                switch.power_cycle();
-                true
-            }
-            None => false,
+        match (gs1900, openwrt) {
+            (Some(switch), _) => switch.power_cycle(),
+            (None, Some(switch)) => switch.power_cycle(),
+            (None, None) => return false,
         }
+        true
+    }
+
+    /// An OpenWrt switch at its first boot (`wrenway-fakes`), with the hardware address
+    /// `hardware_address`, is plugged in, into `box_port` or behind a switch or an access point (`on`),
+    /// as a device is (#213). It sits at its factory address, [`OPENWRT_FACTORY_ADDRESS`], asks for no
+    /// address and answers SNMP not at all: the HAL hears it online at no address, and finds it there
+    /// when the core probes that address, relaying to it on the loopback, where it serves its ubus over
+    /// HTTPS on the switch HTTPS port. Its management moving onto a VLAN, it leaves its factory
+    /// address for a lease at that loopback address, heard on that VLAN; moving back (OpenWrt put its
+    /// changes back, or a power cycle brought back its first boot), it is at its factory address again.
+    /// Gives where it listens, and the box's port it is heard on. Plugged in again, it moves. Behind
+    /// another OpenWrt it runs, what reaches it crosses that one's port, so the core's bursts place it
+    /// there (#221); a device behind one isn't placed, since the core's datagrams toward a device's
+    /// address reach nothing of the simulator's.
+    pub async fn answer_openwrt(
+        self: &Arc<Self>,
+        hardware_address: &str,
+        box_port: Option<u32>,
+        on: Option<Behind>,
+    ) -> std::io::Result<(Ipv4Addr, u32)> {
+        let running = {
+            let inner = self.lock();
+            inner.openwrt.iter().find(|o| o.hardware_address == hardware_address).map(|o| o.address)
+        };
+        let address = match running {
+            Some(address) => address,
+            None => {
+                let n = self.lock().openwrt.len() as u32;
+                let address = Ipv4Addr::from(u32::from(FIRST_OPENWRT_ADDRESS) + n);
+                let listener = tokio::net::TcpListener::bind((address, self.switch_web.0)).await?;
+                // A real one puts its changes back within 90 seconds unless confirmed; the fake too.
+                let switch = wrenway_fakes::openwrt::OpenWrt::first_boot().keeping_time();
+                let task = tokio::spawn(switch.clone().serve_https(listener));
+                let (world, item) = (Arc::downgrade(self), hardware_address.to_string());
+                switch.on_management(move |vlan| {
+                    if let Some(world) = world.upgrade() {
+                        world.openwrt_moved(&item, vlan);
+                    }
+                });
+                let at = OpenWrtSwitch { hardware_address: hardware_address.to_string(), address, switch, task };
+                self.lock().openwrt.push(at);
+                address
+            }
+        };
+        let mut inner = self.lock();
+        // Behind another OpenWrt it runs, what the core sends it crosses that one's port (#221), as
+        // the core's bursts that locate it watch.
+        let upstream = on.as_ref().and_then(|(item, port)| {
+            let upstream = inner.openwrt.iter().find(|o| o.hardware_address.eq_ignore_ascii_case(item))?;
+            Some((upstream.switch.clone(), (*port)?))
+        });
+        if let (Some((upstream, port)), Some(me)) =
+            (upstream, inner.openwrt.iter().find(|o| o.hardware_address == hardware_address))
+        {
+            me.switch.plug_into(&upstream, port);
+        }
+        self.plug(&mut inner, hardware_address, box_port, on);
+        let port = box_port_of(&inner, hardware_address);
+        if !inner.management.contains_key(hardware_address) {
+            self.at_its_factory_address(&mut inner, hardware_address, address);
+        }
+        self.settle(&mut inner);
+        Ok((address, port))
+    }
+
+    /// The OpenWrt switch `item` moved its management onto `vlan`, or back onto the LAN untagged
+    /// (`None`), at its first boot's address again.
+    fn openwrt_moved(&self, item: &str, vlan: Option<u16>) {
+        let mut inner = self.lock();
+        let Some(address) = inner.openwrt.iter().find(|o| o.hardware_address == item).map(|o| o.address) else {
+            return;
+        };
+        let Some(vlan) = vlan else {
+            inner.management.remove(item);
+            self.at_its_factory_address(&mut inner, item, address);
+            return;
+        };
+        inner.management.insert(item.to_string(), vlan);
+        if let Some(there) = inner.factory.get_mut(OPENWRT_FACTORY_ADDRESS) {
+            there.retain(|(answer, _)| answer.hardware_address != item);
+        }
+        let lease = Lease {
+            hardware_address: item.to_string(),
+            ip_address: address.to_string(),
+            hostname: Some("OpenWrt".into()),
+            granted: None,
+            asked_again: false,
+            client: None,
+        };
+        inner.leases.retain(|l| l.hardware_address != item);
+        inner.leases.push(lease.clone());
+        let granted = Lease { granted: Some(Time(inner.now())), asked_again: true, ..lease };
+        let _ = self.live.send(Observation::lease(granted));
+        inner.online.insert(item.to_string(), Some(address.to_string()));
+        let _ = self.live.send(Observation::presence(presence_of(&inner, item, Some(address.to_string()))));
+    }
+
+    /// The OpenWrt switch `item`, listening at `address`, is at its factory address: a probe finds it
+    /// there, and the HAL hears it online at no address. Called under the lock.
+    fn at_its_factory_address(&self, inner: &mut Inner, item: &str, address: Ipv4Addr) {
+        let there = inner.factory.entry(OPENWRT_FACTORY_ADDRESS.to_string()).or_default();
+        if !there.iter().any(|(answer, _)| answer.hardware_address == item) {
+            let answer = FactoryAnswer { hardware_address: item.to_string(), port: None };
+            there.push((answer, BTreeMap::from([(self.switch_web.0, SocketAddr::from((address, self.switch_web.0)))])));
+        }
+        inner.online.insert(item.to_string(), None);
+        let _ = self.live.send(Observation::presence(presence_of(inner, item, None)));
     }
 
     /// Its GS1900s serve their web UI on these ports, HTTPS and HTTP.
@@ -481,18 +644,18 @@ impl World {
     }
 
     /// Whether `hardware_address` may be plugged in at `on`: behind a switch or an access point the
-    /// simulator runs, at one of a switch's ports, or on an access point's Wi-Fi (no port), and not
+    /// simulator runs (an OpenWrt switch among them), at one of a switch's ports, or on an access point's Wi-Fi (no port), and not
     /// behind itself.
     pub fn plug_check(&self, hardware_address: &str, (item, port): &Behind) -> Result<(), PlugError> {
         let inner = self.lock();
-        let answer = inner
-            .snmp
-            .iter()
-            .find(|a| a.answering.hardware_address == *item && a.answering.ports.is_some())
-            .ok_or(PlugError::NoSuchItem)?;
-        let fits = match (answer.answering.kind.as_str(), port) {
-            ("access_point", None) => true,
-            ("switch", Some(port)) => (1..=answer.answering.ports.unwrap_or(0)).contains(port),
+        let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == *item && a.answering.ports.is_some());
+        // An OpenWrt switch it runs has its four ports (#221).
+        let openwrt = inner.openwrt.iter().any(|o| o.hardware_address == *item);
+        let fits = match (answer.map(|a| (a.answering.kind.as_str(), a.answering.ports)), port) {
+            (Some(("access_point", _)), None) => true,
+            (Some(("switch", ports)), Some(port)) => (1..=ports.unwrap_or(0)).contains(port),
+            (None, Some(port)) if openwrt => (1..=wrenway_fakes::openwrt::PORTS).contains(port),
+            (None, _) if !openwrt => return Err(PlugError::NoSuchItem),
             _ => false,
         };
         if !fits {
@@ -508,6 +671,12 @@ impl World {
     /// its next `lease` on.
     pub fn set_signal(&self, hardware_address: &str, signal_dbm: i32) {
         self.lock().signals.insert(hardware_address.to_string(), signal_dbm);
+    }
+
+    /// The device with `hardware_address` has a DHCP client that sends `sent` as it asks (#224): its
+    /// leases carry it from now on, as the HAL reports what a real one sent.
+    pub fn set_dhcp_client(&self, hardware_address: &str, sent: DhcpClient) {
+        self.lock().clients.insert(hardware_address.to_string(), sent);
     }
 
     /// Port `port` of the switch `item` the simulator runs runs at `speed_mbps` (`None`: it has no
@@ -820,6 +989,42 @@ impl World {
         }
         inner.disconnected.push(Disconnected { client, hardware_address: hardware_address.to_ascii_lowercase() });
         Ok(())
+    }
+
+    /// The core probed the factory address `address`: every device there ([`AtFactory`]), as the HAL
+    /// heard each, kept as the latest probe of it.
+    pub fn probe_factory(&self, address: String) -> Vec<FactoryAnswer> {
+        let mut inner = self.lock();
+        // Each on the box's port it is heard on now, where nothing said which.
+        let answers: Vec<FactoryAnswer> = inner
+            .factory
+            .get(&address)
+            .into_iter()
+            .flatten()
+            .map(|(answer, _)| FactoryAnswer {
+                port: answer.port.or_else(|| Some(box_port_of(&inner, &answer.hardware_address))),
+                ..answer.clone()
+            })
+            .collect();
+        inner.probed.insert(address, answers.iter().map(|a| a.hardware_address.clone()).collect());
+        answers
+    }
+
+    /// The core asked for a relay to `address:port` at `hardware_address`: that device's own listener
+    /// for `port`, on the loopback. Refused unless the device answered the latest probe of `address`,
+    /// and when it doesn't listen on `port`.
+    pub fn relay(&self, hardware_address: &str, address: &str, port: u16) -> Result<Relay, String> {
+        let hardware_address = hardware_address.to_ascii_lowercase();
+        let inner = self.lock();
+        if !inner.probed.get(address).is_some_and(|probed| probed.contains(&hardware_address)) {
+            return Err(format!("{hardware_address} didn't answer for {address} in the latest probe of it"));
+        }
+        let device =
+            inner.factory.get(address).into_iter().flatten().find(|(a, _)| a.hardware_address == hardware_address);
+        match device.and_then(|(_, listeners)| listeners.get(&port)) {
+            Some(listener) => Ok(Relay { socket: None, address: Some(listener.to_string()) }),
+            None => Err(format!("{hardware_address} at {address} listens on no port {port}")),
+        }
     }
 
     /// Every RADIUS Disconnect the core had the box send, in order, since the simulator started.
@@ -1416,6 +1621,19 @@ mod tests {
     }
 
     #[test]
+    fn a_devices_leases_carry_what_its_dhcp_client_sends_once_set_and_anothers_carry_nothing() {
+        let world = world();
+        let windows = DhcpClient { vendor_class: Some("MSFT 5.0".into()), parameter_request_list: vec![1, 3, 6] };
+        assert_eq!(world.lease(TABLET.into(), None, None, None).client, None);
+
+        world.set_dhcp_client(TABLET, windows.clone());
+
+        assert_eq!(world.lease(TABLET.into(), None, None, None).client, Some(windows.clone()));
+        assert_eq!(world.lease(TABLET.into(), None, None, None).client, Some(windows), "and every later one");
+        assert_eq!(world.lease(LAPTOP.into(), None, None, None).client, None);
+    }
+
+    #[test]
     fn a_device_leased_in_its_subnet_gets_an_address_from_where_the_box_serves_it_now() {
         let world = world();
         assert!(world.lease_from(TABLET.into(), None, None, None, true).is_err(), "no networks handed yet");
@@ -1742,5 +1960,72 @@ mod tests {
             "moved to another port of the same switch"
         );
         assert_eq!(world.plug_check(TABLET, &(DESK.into(), Some(1))), Ok(()), "moved behind a switch further out");
+    }
+
+    #[test]
+    fn nothing_is_at_a_factory_address_yet_so_a_probe_finds_none_and_a_relay_is_refused() {
+        let world = world();
+
+        assert_eq!(world.probe_factory("192.168.1.1".into()), vec![]);
+        assert!(world.relay("02:00:00:00:00:31", "192.168.1.1", 443).is_err());
+    }
+
+    #[test]
+    fn a_relay_to_a_device_at_a_factory_address_is_its_own_listener_once_a_probe_found_it() {
+        let world = world();
+        let answer = FactoryAnswer { hardware_address: "02:00:00:00:00:31".into(), port: Some(2) };
+        let listener: SocketAddr = ([127, 0, 0, 1], 40001).into();
+        world.lock().factory.insert("192.168.1.1".into(), vec![(answer.clone(), BTreeMap::from([(443, listener)]))]);
+
+        let before = world.relay("02:00:00:00:00:31", "192.168.1.1", 443);
+        let probed = world.probe_factory("192.168.1.1".into());
+
+        assert!(before.is_err(), "not probed yet");
+        assert_eq!(probed, vec![answer]);
+        let relay = world.relay("02:00:00:00:00:31", "192.168.1.1", 443).unwrap();
+        assert_eq!(relay, Relay { socket: None, address: Some("127.0.0.1:40001".into()) });
+        assert!(world.relay("02:00:00:00:00:31", "192.168.1.1", 80).is_err(), "it listens on no port 80");
+        assert!(world.relay("02:00:00:00:00:41", "192.168.1.1", 443).is_err(), "it didn't answer");
+    }
+
+    #[tokio::test]
+    async fn an_openwrt_is_at_its_factory_address_on_its_port_until_its_management_moves_and_back_after_a_power_cycle()
+    {
+        const OPENWRT: &str = "02:00:00:00:00:31";
+        let https = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let world = Arc::new(world().with_switch_web(https, 0));
+        let (_, mut live) = world.observe();
+
+        let (address, port) = world.answer_openwrt(OPENWRT, Some(2), None).await.unwrap();
+        assert_eq!((address, port), (FIRST_OPENWRT_ADDRESS, 2));
+        let observed: Vec<Observation> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(observed.contains(&Observation::presence(Presence::online(OPENWRT, None))), "at no address");
+        assert_eq!(heard_on(&world, OPENWRT), Some(2));
+        let found = FactoryAnswer { hardware_address: OPENWRT.into(), port: Some(2) };
+        assert_eq!(world.probe_factory(OPENWRT_FACTORY_ADDRESS.into()), vec![found]);
+        let relay = world.relay(OPENWRT, OPENWRT_FACTORY_ADDRESS, https).unwrap();
+        assert_eq!(relay.address, Some(format!("{address}:{https}")), "its own listener");
+        assert!(tokio::net::TcpStream::connect((address, https)).await.is_ok(), "which serves");
+
+        // Adopted: its management on VLAN 99, it asks for an address there.
+        world.openwrt_moved(OPENWRT, Some(99));
+        assert_eq!(world.probe_factory(OPENWRT_FACTORY_ADDRESS.into()), vec![], "it left its factory address");
+        let observed: Vec<Observation> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(observed.iter().any(
+            |o| *o == Observation::presence(Presence::online(OPENWRT, Some(address.to_string())).on_vlan(Some(99)))
+        ));
+        assert!(
+            world.lock().leases.iter().any(|l| l.hardware_address == OPENWRT && l.ip_address == address.to_string())
+        );
+
+        // Nothing saved on it: a power cycle brings back its first boot, at its factory address.
+        assert!(world.power_cycle(OPENWRT));
+        assert_eq!(world.probe_factory(OPENWRT_FACTORY_ADDRESS.into()).len(), 1);
+        let observed: Vec<Observation> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert_eq!(observed, [Observation::presence(Presence::online(OPENWRT, None))]);
+
+        world.leave(OPENWRT.into()).await.unwrap();
+        assert_eq!(world.probe_factory(OPENWRT_FACTORY_ADDRESS.into()), vec![], "unplugged");
+        assert!(!world.power_cycle(OPENWRT));
     }
 }

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use wrenway_hal::{Lease, Presence};
+use wrenway_hal::{DhcpClient, Lease, Presence};
 
 use crate::world::{NoBrowser, NotServedYet, PORTS, PlugError, World};
 
@@ -40,7 +40,7 @@ pub struct Present {
     pub presence: Presence,
 }
 
-#[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, Presence, Browser])]
+#[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, DhcpClient, Presence, Browser])]
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
     /// reports to the core. The device is on the network from then on, which it reports too. With
@@ -53,7 +53,9 @@ impl DevicesInterface {
     /// Its address is on the computer's loopback, from 127.0.2.100 up, so a browser can come from it
     /// (`browse`); with `in_subnet`, it is from the subnet the box serves it from now (its group's
     /// from Activate on, Untrusted's for a device the core hasn't placed yet, the LAN's before), host
-    /// 100 up, as a real device's is, and no browser can come from it.
+    /// 100 up, as a real device's is, and no browser can come from it. With `vendor_class` or
+    /// `parameter_request_list`, its DHCP client sends that vendor class and asks for those options,
+    /// in that order (#224), and the HAL reports them with this lease and every later one.
     async fn lease(
         &self,
         hardware_address: String,
@@ -63,6 +65,8 @@ impl DevicesInterface {
         on_port: Option<u32>,
         signal_dbm: Option<i32>,
         in_subnet: Option<bool>,
+        vendor_class: Option<String>,
+        parameter_request_list: Option<Vec<u8>>,
     ) -> Result<Leased, DevicesError> {
         let hardware_address =
             normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
@@ -84,6 +88,10 @@ impl DevicesInterface {
         };
         if let Some(signal) = signal_dbm {
             self.0.set_signal(&hardware_address, signal);
+        }
+        if vendor_class.is_some() || parameter_request_list.is_some() {
+            let sent = DhcpClient { vendor_class, parameter_request_list: parameter_request_list.unwrap_or_default() };
+            self.0.set_dhcp_client(&hardware_address, sent);
         }
         let lease = self
             .0
@@ -132,6 +140,8 @@ pub trait DevicesProxy {
         on_port: Option<u32>,
         signal_dbm: Option<i32>,
         in_subnet: Option<bool>,
+        vendor_class: Option<&str>,
+        parameter_request_list: Option<&[u8]>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;

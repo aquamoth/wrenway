@@ -4,7 +4,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 use crate::podman::podman;
@@ -65,7 +65,7 @@ impl Recipe {
         }
         let packages = format!("PACKAGES={}", self.packages.join(" "));
         // Its output goes to the terminal and the suite's log as it comes.
-        let built = Command::new("podman")
+        let built = crate::podman::command()
             .args(["build", "--tag", tag, "--build-arg", &packages])
             .arg(context.path())
             .stdin(Stdio::null())
@@ -79,6 +79,34 @@ impl Recipe {
                  for the base image and the packages"
             ))
         }
+    }
+}
+
+/// The lab's OpenWrt switch's image (#209): built from `crates/behaviour/openwrt/Containerfile`,
+/// OpenWrt's x86-64 root filesystem made into its switch build, tagged by a hash of that file, so it
+/// is built once and kept, and built again only when the file changes. The first build downloads
+/// OpenWrt's image; podman keeps it.
+pub(crate) fn openwrt_switch(root: &Path) -> Result<String, String> {
+    let dir = root.join("crates/behaviour/openwrt");
+    let recipe = read(&dir.join("Containerfile"))?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, &recipe);
+    let hex: String = digest.as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let tag = format!("localhost/wrenway-openwrt-switch:{hex}");
+    if podman(&["image", "exists", &tag]).is_ok() {
+        return Ok(tag);
+    }
+    let built = crate::podman::command()
+        .args(["build", "--quiet", "--tag", &tag])
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|e| format!("can't run podman: {e}"))?;
+    if built.success() {
+        Ok(tag)
+    } else {
+        Err(format!(
+            "building the OpenWrt switch's image failed ({built}); the first build needs the internet, for OpenWrt's image"
+        ))
     }
 }
 

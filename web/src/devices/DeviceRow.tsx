@@ -10,7 +10,7 @@ import { useGroup } from '../groups/live'
 import { cx } from '../ui/cx'
 import { useOpenSheet } from '../ui/sheets'
 import { DeviceSheet } from './DeviceSheet'
-import { DEVICE_ICON } from './icon'
+import { DeviceIcon } from './DeviceIcon'
 import { movingLine } from './moving'
 import { ThisDeviceTag } from './ThisDeviceTag'
 
@@ -26,7 +26,9 @@ export function DeviceRow({ device, showGroup = false, firstBoot = false }: { de
       onClick={() => openSheet((sheet) => <DeviceSheet id={device.id} firstBoot={firstBoot} {...sheet} />)}
       className="flex min-h-14 w-full items-center gap-3 py-2 text-left active:bg-slate-50"
     >
-      <span className="w-8 text-center text-2xl" aria-hidden="true">{DEVICE_ICON}</span>
+      <span className="flex w-8 justify-center text-2xl text-slate-600" aria-hidden="true">
+        <DeviceIcon icon={device.spec.icon} os={device.status.likely_os} />
+      </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">
           {device.spec.name}{' '}

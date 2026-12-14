@@ -6,10 +6,12 @@
 
 mod black_hole;
 mod captive;
+mod chain;
 mod clock;
 mod contract;
 mod dhcp;
 mod drift;
+mod factory;
 mod first_boot;
 mod group_subnets;
 mod group_vlans;
@@ -21,6 +23,8 @@ mod lldp;
 mod moves;
 mod networks;
 mod observations;
+mod openwrt;
+mod own_groups;
 mod port_speed;
 mod presence;
 mod radius;

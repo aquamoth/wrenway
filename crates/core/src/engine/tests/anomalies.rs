@@ -27,6 +27,7 @@ fn leased_at(ip_address: &str) -> Observation {
         hostname: Some("tablet".into()),
         granted: None,
         asked_again: false,
+        client: None,
     })
 }
 

@@ -4,7 +4,8 @@
 //! [`Store`] is the trait the rest of the core uses; [`SqliteStore`] is the implementation, on
 //! SQLite with its C library built in. Inside it, the current state is one JSON document, each
 //! revision is one row holding a whole state with when, who and a summary, the wizard's place, the
-//! sessions and the confirm window are rows of their own, and observations are normal tables.
+//! sessions and the confirm window are rows of their own, observations are normal tables, and so are
+//! the uploaded icons, which a state names by their hash.
 
 mod sqlite;
 
@@ -80,6 +81,11 @@ pub trait Store: Send {
     /// The current state: everything anyone set. A fresh store has the empty state.
     fn state(&self) -> Result<State, StoreError>;
     fn save_state(&mut self, state: &State) -> Result<(), StoreError>;
+    /// The highest number an access group an owner created had in any state saved here
+    /// ([`crate::state::GroupId::own`]), 0 while none was ever made: the next one gets a higher one
+    /// ([`State::next_own_group`]), so a deleted group's id is never used again, not even after a
+    /// rollback, a revert or a restore to before it was made.
+    fn last_own_group(&self) -> Result<u32, StoreError>;
 
     /// The whole store as one SQLite database image, as its file would hold it: everything in it,
     /// the sessions included, read in one go, so it is consistent. What the configuration file holds.
@@ -136,8 +142,13 @@ pub trait Store: Send {
         account: &AccountId,
         device: Option<&DeviceId>,
     ) -> Result<(), StoreError>;
+    /// Records `user_agent` as the browser someone signed in from on `device` (#224), which tells the
+    /// system it likely runs. Answers whether that changed what the store had.
+    fn record_browser(&mut self, device: &DeviceId, user_agent: &str) -> Result<bool, StoreError>;
     /// Ends every session started on `device`: their browsers are signed out.
     fn end_sessions_on(&mut self, device: &DeviceId) -> Result<(), StoreError>;
+    /// Ends every session of `account`: their browsers are signed out.
+    fn end_sessions_of(&mut self, account: &AccountId) -> Result<(), StoreError>;
     /// The account whose session has this token hash, if there is one.
     fn session_account(&self, token_hash: &str) -> Result<Option<AccountId>, StoreError>;
 
@@ -227,4 +238,20 @@ pub trait Store: Send {
     /// point's Wi-Fi (#203): it is an extender, or behind one, so it waits for the owner's trust. It
     /// stays so, whatever the wiring has later.
     fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError>;
+
+    // ---- uploaded icons, apart from the state (#225) ----
+
+    /// Keeps the PNG `png` as the uploaded icon `hash` (its SHA-256), uploaded at `at` by the HAL's
+    /// clock (`None` when nobody could tell). Answers whether it is new: one kept already stays as
+    /// it is, uploaded at `at` from now on.
+    fn keep_icon(&mut self, hash: &str, png: &[u8], at: Option<jiff::Timestamp>) -> Result<bool, StoreError>;
+    /// The PNG of the uploaded icon `hash`, if it is kept.
+    fn icon(&self, hash: &str) -> Result<Option<Vec<u8>>, StoreError>;
+    /// The hash of every uploaded icon kept.
+    fn icons(&self) -> Result<std::collections::BTreeSet<String>, StoreError>;
+    /// Removes every uploaded icon that neither the current state nor any revision names, and answers
+    /// their hashes. With `uploaded_before`, only those uploaded before it, by the HAL's clock: one
+    /// uploaded since may be named by the next change. One whose upload time nobody could tell is
+    /// removed only without `uploaded_before`, as the core starts.
+    fn remove_unnamed_icons(&mut self, uploaded_before: Option<jiff::Timestamp>) -> Result<Vec<String>, StoreError>;
 }

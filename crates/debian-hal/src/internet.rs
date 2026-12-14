@@ -29,8 +29,24 @@ pub const CHECK_HOST: &str = "github.com";
 /// How soon a port is checked again after its check passed.
 pub const PASSING_EVERY: Duration = Duration::from_secs(30);
 
+/// What [`PASSING_EVERY`] is called in the HAL's environment, in seconds, for the behaviour suite.
+/// The image never sets it.
+pub const PASSING_EVERY_VARIABLE: &str = "WRENWAY_HAL_INTERNET_PASSING_EVERY";
+
 /// How soon a port is checked again after its check failed.
 pub const FAILING_EVERY: Duration = Duration::from_secs(5);
+
+/// What [`FAILING_EVERY`] is called in the HAL's environment, in seconds, for the behaviour suite.
+/// The image never sets it.
+pub const FAILING_EVERY_VARIABLE: &str = "WRENWAY_HAL_INTERNET_FAILING_EVERY";
+
+/// The interval in `value`, or `default` when unset or not a positive whole number of seconds.
+pub fn every(value: Option<&str>, default: Duration) -> Duration {
+    match value.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(seconds) if seconds > 0 => Duration::from_secs(seconds),
+        _ => default,
+    }
+}
 
 /// How long each DNS server has to answer.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(2);
@@ -39,8 +55,18 @@ pub const ANSWER_WITHIN: Duration = Duration::from_secs(2);
 pub const OPEN_WITHIN: Duration = Duration::from_secs(3);
 
 /// When each port's lease is checked next.
-#[derive(Debug, Default)]
-pub struct Schedule(BTreeMap<u32, Planned>);
+#[derive(Debug)]
+pub struct Schedule {
+    planned: BTreeMap<u32, Planned>,
+    passing_every: Duration,
+    failing_every: Duration,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self::with_intervals(PASSING_EVERY, FAILING_EVERY)
+    }
+}
 
 #[derive(Debug)]
 struct Planned {
@@ -50,16 +76,22 @@ struct Planned {
 }
 
 impl Schedule {
+    /// A schedule repeating passing checks every `passing_every` and failing ones every
+    /// `failing_every`.
+    pub fn with_intervals(passing_every: Duration, failing_every: Duration) -> Self {
+        Schedule { planned: BTreeMap::new(), passing_every, failing_every }
+    }
+
     /// The leases among `held` to check at `now`, each taken as running until it [`ended`]. A new
     /// lease is checked at once; a port that holds no lease is forgotten.
     ///
     /// [`ended`]: Schedule::ended
     pub fn due(&mut self, held: &[Held], now: Instant) -> Vec<Held> {
-        self.0.retain(|port, _| held.iter().any(|h| h.port == *port));
+        self.planned.retain(|port, _| held.iter().any(|h| h.port == *port));
         let mut due = Vec::new();
         for h in held {
             let lease = LeaseId::from(&h.lease);
-            let planned = self.0.entry(h.port).or_insert(Planned { lease, next: Some(now) });
+            let planned = self.planned.entry(h.port).or_insert(Planned { lease, next: Some(now) });
             if planned.lease != lease {
                 *planned = Planned { lease, next: Some(now) };
             }
@@ -74,8 +106,8 @@ impl Schedule {
     /// The check of `lease` on `port` ended at `now`, and `passed` or not. One of a lease the port
     /// no longer holds changes nothing.
     pub fn ended(&mut self, port: u32, lease: LeaseId, passed: bool, now: Instant) {
-        if let Some(planned) = self.0.get_mut(&port).filter(|p| p.lease == lease) {
-            planned.next = Some(now + if passed { PASSING_EVERY } else { FAILING_EVERY });
+        if let Some(planned) = self.planned.get_mut(&port).filter(|p| p.lease == lease) {
+            planned.next = Some(now + if passed { self.passing_every } else { self.failing_every });
         }
     }
 }
@@ -263,5 +295,20 @@ mod tests {
             ports(&schedule.due(std::slice::from_ref(&new), start + Duration::from_secs(60))),
             Vec::<u32>::new()
         );
+    }
+
+    #[test]
+    fn check_intervals_keep_their_defaults_unless_the_environment_names_others() {
+        assert_eq!(every(None, PASSING_EVERY), PASSING_EVERY);
+        assert_eq!(every(Some("2"), PASSING_EVERY), Duration::from_secs(2));
+        assert_eq!(every(Some("0"), PASSING_EVERY), PASSING_EVERY);
+        assert_eq!(every(Some("soon"), FAILING_EVERY), FAILING_EVERY);
+        let mut schedule = Schedule::with_intervals(Duration::from_secs(2), Duration::from_secs(1));
+        let start = Instant::now();
+        let leases = [held(1, "198.51.100.150")];
+        schedule.due(&leases, start);
+        schedule.ended(1, LeaseId::from(&leases[0].lease), true, start);
+        assert_eq!(ports(&schedule.due(&leases, start + Duration::from_secs(1))), Vec::<u32>::new());
+        assert_eq!(ports(&schedule.due(&leases, start + Duration::from_secs(2))), [1]);
     }
 }

@@ -48,6 +48,9 @@
 //! - `readings` (a plain lock) guards the latest reading over SNMP of each switch and access
 //!   point, live state kept in memory (see [`Readings`]), held only to read or change it, never with
 //!   another;
+//! - `located` (a plain lock) guards what the bursts located (#221), held only to read or change
+//!   it, never with another; `bursting` (an async lock) is held for each burst whose counters are
+//!   watched, so two never cross;
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
 //!   beside the store included, never with another.
 //!
@@ -75,9 +78,12 @@ use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observa
 mod accounts;
 mod adopting;
 mod changesets;
+mod factory;
 mod hal;
 mod heard;
+mod icons;
 mod jobs;
+mod locating;
 mod log;
 mod readings;
 mod resources;
@@ -89,6 +95,7 @@ mod window;
 mod write;
 
 pub use accounts::HANDOFF_LASTS;
+pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
 pub(crate) use window::not_pending;
@@ -102,7 +109,9 @@ use crate::{
     configuration::{self, Origin},
     credentials,
     derive::{self, Desired},
-    disks, factory_reset, group_addressing, lan_pick,
+    disks, factory_reset, group_addressing,
+    kept_password::{self, Answer, KeptPassword},
+    lan_pick,
     moves::{self, Bounce},
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     radius, random,
@@ -144,6 +153,9 @@ pub enum Changed {
     /// switch or an access point, which is no device).
     Devices(Vec<Device>),
     Group(Group),
+    /// Every access group, as they are now, in the order they are offered: after one was created or
+    /// deleted, so that clients list it in its place, or drop it.
+    Groups(Vec<Group>),
     Wan(Wan),
     /// A new revision: every change people make from Activate on is one (see [`Engine::make`]).
     Revision(Revision),
@@ -246,6 +258,8 @@ pub struct Engine {
     restore: tokio::sync::watch::Sender<bool>,
     /// How many files are encrypted or opened at once: one (see [`Engine::with_scrypt`]).
     scrypt: tokio::sync::Semaphore,
+    /// How many uploaded images are decoded at once: one (see [`Engine::upload_icon`]).
+    decoding: tokio::sync::Semaphore,
     /// The box the connected HAL named in its handshake, which a configuration file records.
     on_box: Mutex<Option<Origin>>,
     /// Whether the box runs live, from the install stick, its state in memory: as the HAL said at its
@@ -265,6 +279,25 @@ pub struct Engine {
     /// The adoption drivers, once the core named them ([`Engine::adopts_with`]); an engine with none
     /// adopts nothing.
     drivers: std::sync::OnceLock<Arc<dyn adoption::Drivers>>,
+    /// Told when a hardware address nobody knew was heard, so the factory addresses are probed again
+    /// shortly ([`Engine::keep_reading`], #213).
+    probe_soon: tokio::sync::Notify,
+    /// Where the HAL's socket is, once the core named it ([`Engine::reaches_hal_at`]): a relay beside
+    /// it is reached from there (#213).
+    hal_endpoint: std::sync::OnceLock<wrenway_hal::varlink::Endpoint>,
+    /// Held for every burst of traffic whose counters are watched (#221): an OpenWrt's uplink's, and
+    /// each burst that locates an address. One at a time, so no burst is taken for another.
+    bursting: tokio::sync::Mutex<()>,
+    /// What the bursts located, kept until something says it may have changed (#221): live state, in
+    /// memory only (see [`crate::locating::Located`]), held only to read or change it, never with
+    /// another.
+    located: Mutex<crate::locating::Located>,
+    /// What sends a burst's datagrams, once something other than the core's own was named
+    /// ([`Engine::sends_bursts_with`]): a test's.
+    traffic: std::sync::OnceLock<Arc<dyn crate::locating::Traffic>>,
+    /// Where the admin password is kept readable, once the core said to (development only:
+    /// [`Engine::keeps_admin_password`]); an engine told nothing keeps only its hash.
+    kept: std::sync::OnceLock<kept_password::KeptPassword>,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -311,6 +344,8 @@ impl Engine {
     }
 
     fn build(store: impl Store + 'static, snmp: Option<SnmpReader>) -> Arc<Self> {
+        let mut store = store;
+        icons::remove_unnamed_icons(&mut store);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             asked: Mutex::new(std::collections::HashMap::new()),
@@ -342,6 +377,7 @@ impl Engine {
             factory_reset: tokio::sync::watch::channel(false).0,
             restore: tokio::sync::watch::channel(false).0,
             scrypt: tokio::sync::Semaphore::new(1),
+            decoding: tokio::sync::Semaphore::new(1),
             on_box: Mutex::new(None),
             runs_live: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),
@@ -349,6 +385,12 @@ impl Engine {
             handoffs: Mutex::new(BTreeMap::new()),
             adoptions: Mutex::new(Adoptions::default()),
             drivers: std::sync::OnceLock::new(),
+            probe_soon: tokio::sync::Notify::new(),
+            hal_endpoint: std::sync::OnceLock::new(),
+            bursting: tokio::sync::Mutex::new(()),
+            located: Mutex::new(crate::locating::Located::default()),
+            traffic: std::sync::OnceLock::new(),
+            kept: std::sync::OnceLock::new(),
         })
     }
 
@@ -368,6 +410,13 @@ impl Engine {
         if self.files.set(files).is_ok() {
             *self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = notice;
         }
+    }
+
+    /// Development only: from now on the admin password is kept readable in `kept` too, each time it
+    /// is saved, changed or reset, and the channel may fetch or reset it ([`Engine::kept_password`],
+    /// ADR 0008). Only the first naming counts.
+    pub fn keeps_admin_password(&self, kept: KeptPassword) {
+        let _ = self.kept.set(kept);
     }
 
     /// Every change from now on. Subscribe before reading the current state, so nothing falls in
@@ -582,7 +631,7 @@ impl Shown {
         let tagged: std::collections::BTreeSet<String> = ports
             .map(|p| p.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase()).collect())
             .unwrap_or_default();
-        adoption::annotate(&mut items, state, adoptions, &tagged);
+        adoption::annotate(&mut items, state, adoptions, &tagged, &wiring);
         Shown {
             devices: derive::devices(state, seen, online, &wiring, handed, now),
             infrastructure: items,

@@ -117,12 +117,35 @@ impl Engine {
         .await
     }
 
-    /// Deletes an access group, or says why it can't be. A built-in group can't be deleted, and so
-    /// far every group is built in: owners create groups of their own, and delete them, in a later
-    /// build. Until then this only ever refuses.
-    pub fn delete_group(&self, id: &GroupId) -> Result<(), Error> {
-        let group = self.group(id)?;
-        Err(Refusal::invalid("built_in", format!("{} is built in: it can't be deleted.", group.spec.name)).into())
+    /// Creates an access group of the owner's own from `patch`, which needs a name, under an id of
+    /// the appliance's own, never used before, with a group subnet and VLAN picked for it unless the
+    /// patch gives them. It is saved before this returns, and the HAL is handed it at once.
+    pub async fn create_group(&self, patch: &GroupSpecPatch, by: Option<Author>) -> Result<Group, Error> {
+        let operation = Operation::CreateGroup { spec: patch.clone() };
+        self.write(operation, by, None, |engine, before, state| {
+            // The one group the state has now that it didn't have before.
+            let id = state.group_ids().into_iter().find(|id| !before.groups.contains_key(id) && id.is_own());
+            let id =
+                id.ok_or_else(|| Error::from(Refusal::invalid("not_created", "The access group wasn't created.")))?;
+            Ok(derive::group(state, &id, engine.now().as_ref()).ok_or_else(|| no_group(&id))?)
+        })
+        .await
+    }
+
+    /// Deletes an access group an owner created, or says why it can't be: a built-in group can't be
+    /// deleted. Its devices move to `devices_to` in the same change, and its schedules lose it, one
+    /// that covered no other group going with it. `caller` is the device the request comes from, when
+    /// the core can tell: the lockout rules keep it from being moved where it would be cut off
+    /// ([`rules::check`]).
+    pub async fn delete_group(
+        &self,
+        id: &GroupId,
+        devices_to: &GroupId,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<(), Error> {
+        let operation = Operation::DeleteGroup { id: id.clone(), devices_to: devices_to.clone() };
+        self.write(operation, by, caller, |_, _, _| Ok(())).await
     }
 
     // ---- schedules ----
@@ -338,6 +361,21 @@ impl Engine {
             }
             seen
         };
+        // One whose model's driver reads it over its own channel (an OpenWrt switch, #214) is that
+        // switch when the password the router kept signs it in, over the certificate kept with it.
+        if let Some(driver) = self.driver_for(seen.model.as_deref()).filter(|d| d.reads()) {
+            let signed_in = self.signs_in(&seen, driver.as_ref());
+            let (signed_in, read) = tokio::join!(signed_in, self.read_item(id));
+            if let Err(e) = read {
+                tracing::warn!("{} {id} couldn't be read for its check: {e}", seen.kind.as_str());
+            }
+            let _conn = self.connection.lock().await;
+            let outcome = match signed_in? {
+                Ok(()) => self.plan_verdict(id)?,
+                failed => failed,
+            };
+            return self.checked(id, &seen, outcome);
+        }
         let own = self.store().state()?.snmp_community;
         if own.is_none() {
             tracing::warn!(
@@ -365,31 +403,93 @@ impl Engine {
         // What SNMP answers first, then every step the router can read back: its ports, then its
         // management (#199), as the plan has them now.
         let outcome = match snmp::verdict(&checked, seen.ip_address.as_deref(), held_by_another) {
-            Ok(()) => {
-                let (state, devices, infrastructure) = {
-                    let store = self.store();
-                    (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
-                };
-                let wiring = self.wiring_in(&state, &devices, &infrastructure);
-                crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring), id)
-            }
+            Ok(()) => self.plan_verdict(id)?,
             failed => failed,
         };
+        self.checked(id, &seen, outcome)
+    }
+
+    /// How the check of `id` goes on what the plan tells of it, as it is now: every step the router
+    /// can read back (#199).
+    fn plan_verdict(&self, id: &InfrastructureId) -> Result<Result<(), crate::resources::CheckFailure>, Error> {
+        let (state, devices, infrastructure) = {
+            let store = self.store();
+            (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let wiring = self.wiring_in(&state, &devices, &infrastructure);
+        Ok(crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring), id))
+    }
+
+    /// Keeps how the check of `seen` went, logs it, and tells clients: the item as it is now. Under
+    /// the connection lock.
+    fn checked(
+        &self,
+        id: &InfrastructureId,
+        seen: &SeenInfrastructure,
+        outcome: Result<(), crate::resources::CheckFailure>,
+    ) -> Result<Infrastructure, Error> {
         match &outcome {
-            Ok(()) => tracing::info!("{} {id} at {} passed its check", seen.kind.as_str(), at(&seen)),
+            Ok(()) => tracing::info!("{} {id} at {} passed its check", seen.kind.as_str(), at(seen)),
             Err(failed) => {
-                tracing::warn!("{} {id} at {} failed its check: {}", seen.kind.as_str(), at(&seen), failed.why)
+                tracing::warn!("{} {id} at {} failed its check: {}", seen.kind.as_str(), at(seen), failed.why)
             }
         }
         // Changed and read again in two steps, which is safe under the connection lock: nothing else
         // changes the checks meanwhile.
+        let before = self.shown()?;
         self.checks().insert(id.clone(), outcome);
-        let item = self.shown()?.infrastructure.into_iter().find(|item| item.id == *id);
+        let now = self.shown()?;
+        let item = now.infrastructure.iter().find(|item| item.id == *id).cloned();
         let item = item.ok_or_else(|| no_infrastructure(id))?;
-        self.announce(Changed::Infrastructure(item.clone()));
+        // The item itself, even as it was; and every other one its check changes: the next switch
+        // of a chain is offered once the one nearer the router passed its check.
+        let mut changed = before.changes(now);
+        changed.retain(|change| !matches!(change, Changed::Infrastructure(other) if other.id == *id));
+        changed.insert(0, Changed::Infrastructure(item.clone()));
+        self.announce_all(changed);
         // A reported one is read again at once: what it tells of its wiring may have changed too.
         self.read_soon();
         Ok(item)
+    }
+
+    /// Whether the switch `seen`, read over `driver`'s own channel (#214), is the one the router
+    /// adopted: the password the router kept for it signs it in at its address, over the certificate
+    /// kept with it, so one that shows another is sent nothing.
+    async fn signs_in(
+        &self,
+        seen: &SeenInfrastructure,
+        driver: &dyn crate::adoption::Driver,
+    ) -> Result<Result<(), crate::resources::CheckFailure>, Error> {
+        use crate::{
+            adoption::{Reach, Unread, http::Connector},
+            resources::{CheckFailure, CheckReason},
+        };
+        let fail = |reason, why: &str| Ok(Err(CheckFailure::new(reason, why.to_string())));
+        let kept = self.store().state()?.adopted.get(&seen.hardware_address.to_ascii_lowercase()).cloned();
+        let Some(kept) = kept else {
+            return fail(CheckReason::NoAnswer, "The router can't sign in to it: adopt it first.");
+        };
+        // Its password goes only to the certificate its adoption kept: one kept with none is sent nothing.
+        let Some(certificate) = kept.certificate.clone() else {
+            return fail(
+                CheckReason::Certificate,
+                "No certificate is kept for it: factory reset it, and adopt it again.",
+            );
+        };
+        let Some(address) = seen.address() else { return fail(CheckReason::NoAnswer, "It has no address.") };
+        let reach = Reach { at: address, connector: Connector::direct(), pin: Some(certificate) };
+        match driver.signs_in(&reach, &kept.admin_password).await {
+            Ok(()) => Ok(Ok(())),
+            Err(Unread::OtherCertificate) => fail(
+                CheckReason::Certificate,
+                "It shows another certificate than the switch that was adopted: replaced or reset?",
+            ),
+            Err(Unread::Password) => fail(
+                CheckReason::Password,
+                "It refuses the password the router gave it: factory reset it, and adopt it again.",
+            ),
+            Err(Unread::NoAnswer(_)) => fail(CheckReason::NoAnswer, &format!("Nothing answers at {address}.")),
+        }
     }
 }
 

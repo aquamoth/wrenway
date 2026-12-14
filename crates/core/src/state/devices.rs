@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Done, GroupId, checked_name};
+use super::{
+    Done, GroupId, checked_name,
+    icons::{changed_icon, icon_done},
+};
 use crate::refusal::Refusal;
 
 /// A device's id: the appliance's own, never a hardware address. It never changes.
@@ -31,6 +34,12 @@ pub struct DeviceSpec {
     #[serde(default)]
     #[schema(required)]
     pub paused: bool,
+    /// The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
+    /// as `tabler:device-laptop`, or `upload:` and the hash of an image uploaded to `POST /icons`.
+    /// Left out, the web UI shows the default for a device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "tabler:device-laptop")]
+    pub icon: Option<String>,
 }
 
 /// A change to a device's spec, as a client writes it. A field left out stays as it is.
@@ -52,6 +61,16 @@ pub struct DeviceSpecPatch {
     /// `true` pauses the device, `false` resumes it. Its access group is untouched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
+    /// A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
+    /// letters and digits, with single dashes between them), such as `tabler:device-laptop`, 64
+    /// characters at most; or `upload:` and the hash `POST /icons` answered for an image uploaded
+    /// (refused with `no_such_icon` while the router doesn't keep it). A name of another form is
+    /// refused (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it
+    /// doesn't know as a plain device. `null` takes the icon away, so the device shows the default
+    /// again.
+    #[serde(default, deserialize_with = "super::icons::clearable", skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, example = "tabler:device-laptop", pattern = "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$", max_length = 71)]
+    pub icon: Option<Option<String>>,
 }
 
 impl DeviceSpec {
@@ -69,6 +88,7 @@ impl DeviceSpec {
         if self.paused != before.paused {
             done.push(Done::paused(&item, self.paused));
         }
+        done.extend(icon_done(&item, &before.icon, &self.icon));
         // With nothing else: the name it showed, given to it for good, so it stays when its
         // hostname changes.
         Done::summary(&done).unwrap_or_else(|| format!("Named device \"{}\"", self.name))
@@ -91,6 +111,7 @@ impl DeviceSpecPatch {
         if let Some(paused) = self.paused {
             spec.paused = paused;
         }
+        spec.icon = changed_icon(&spec.icon, &self.icon)?;
         Ok(spec)
     }
 }
@@ -101,7 +122,7 @@ mod tests {
     use crate::state::MAX_NAME;
 
     fn spec() -> DeviceSpec {
-        DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false }
+        DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false, icon: None }
     }
 
     fn rename(name: &str) -> DeviceSpecPatch {
@@ -136,7 +157,7 @@ mod tests {
     fn a_device_can_be_moved_to_any_built_in_access_group_and_keeps_its_name() {
         for group in [GroupId::home(), GroupId::visitors(), GroupId::untrusted(), GroupId::black_hole()] {
             let moved = move_to(group.clone()).apply_to(&spec(), &GroupId::built_in()).unwrap();
-            assert_eq!(moved, DeviceSpec { name: "tablet".into(), group, paused: false });
+            assert_eq!(moved, DeviceSpec { name: "tablet".into(), group, paused: false, icon: None });
         }
     }
 
@@ -155,7 +176,10 @@ mod tests {
 
         let changed = patch.apply_to(&spec(), &GroupId::built_in()).unwrap();
 
-        assert_eq!(changed, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false });
+        assert_eq!(
+            changed,
+            DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None }
+        );
     }
 
     fn pause(paused: bool) -> DeviceSpecPatch {
@@ -175,7 +199,7 @@ mod tests {
     #[test]
     fn a_revision_says_which_device_was_paused_or_resumed_and_what_else_changed_with_it() {
         let paused = DeviceSpec { paused: true, ..spec() };
-        let everything = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: true };
+        let everything = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: true, icon: None };
 
         assert_eq!(paused.summary_since(&spec(), "Untrusted"), "Paused device \"tablet\"");
         assert_eq!(spec().summary_since(&paused, "Untrusted"), "Resumed device \"tablet\"");

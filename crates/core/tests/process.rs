@@ -427,3 +427,131 @@ async fn a_restore_exits_with_4_and_the_core_starts_again_on_the_restored_store_
     let page = core.eventually(|| client.get(format!("https://router.local:{}/", args.https.port())).send()).await;
     assert_eq!(page.status(), 200, "a client that trusts only the certificate from before the restore reaches it");
 }
+
+// ---- development only: the admin password kept readable (ADR 0008) ----
+
+/// A client that trusts only the core's certificate in `place`, reaching it as `router.local`.
+fn client_of(place: &Place, https: SocketAddr) -> reqwest::Client {
+    let pem = std::fs::read_to_string(place.path().join("certificate.pem")).unwrap();
+    reqwest::Client::builder()
+        .use_preconfigured_tls(trusting(Some(&pem)))
+        .resolve("router.local", https)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
+}
+
+/// Saves the admin password `password` through the API, and gives the new session's cookie.
+async fn save_password(client: &reqwest::Client, https: SocketAddr, password: &str) -> String {
+    let saved = client
+        .post(format!("https://router.local:{}/api/v1/accounts", https.port()))
+        .header("Wrenway-Anti-Forgery", "1")
+        .json(&serde_json::json!({ "spec": { "password": password } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 201);
+    saved.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string()
+}
+
+/// `wrenway-core --db <db> debug-admin-password <more>`: its exit code, standard output and error.
+fn debug_admin_password(db: &Path, more: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(CORE)
+        .arg("--db")
+        .arg(db)
+        .arg("debug-admin-password")
+        .args(more)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    (output.status.code(), text(output.stdout), text(output.stderr))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_core_not_told_to_keeps_no_admin_password_readable_and_answers_nothing() {
+    let place = Place::new();
+    let args = place.args();
+    let core = place.start(CORE, &args.to_vec());
+    core.doorway(args.http).await;
+
+    save_password(&client_of(&place, args.https), args.https, "otter-maple-canyon-ember-417").await;
+
+    assert!(!place.path().join("debug").exists(), "nothing beside the store");
+    let (code, out, err) = debug_admin_password(&args.db, &[]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(err.contains("keeps no admin password"), "{err}");
+    assert!(!core.log().contains("keeps the admin password readable"), "{}", core.log());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_core_told_to_keeps_the_admin_password_readable_fetches_it_and_resets_it_on_its_channel() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new();
+    let hal = MockHal::new();
+    let served = hal.serve(Endpoint::loopback(0)).unwrap();
+    let mut args = place.args();
+    args.hal = served.endpoint().clone();
+    let mut argv = args.to_vec();
+    argv.push("--keep-admin-password".into());
+    let mut core = place.start(CORE, &argv);
+    core.doorway(args.http).await;
+    assert!(core.log().contains("for development, this core keeps the admin password readable"), "{}", core.log());
+    let (code, _, err) = debug_admin_password(&args.db, &[]);
+    assert_eq!(code, Some(1), "nothing is saved yet: {err}");
+    let client = client_of(&place, args.https);
+
+    let cookie = save_password(&client, args.https, "otter-maple-canyon-ember-417").await;
+
+    let file = place.path().join("debug").join("admin-password");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "otter-maple-canyon-ember-417");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let dir = std::fs::metadata(place.path().join("debug")).unwrap();
+    assert_eq!(dir.permissions().mode() & 0o777, 0o700);
+    assert_eq!(debug_admin_password(&args.db, &[]).1, "otter-maple-canyon-ember-417\n");
+    // Sealed, the password isn't in what is printed, and only the key it was sealed to opens it.
+    let opener = wrenway_core::sealed::Opener::new();
+    let (code, out, err) = debug_admin_password(&args.db, &["--sealed-to", opener.public()]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!out.contains("otter"), "{out}");
+    assert_eq!(opener.open(out.trim().strip_prefix("sealed:").unwrap()).unwrap(), "otter-maple-canyon-ember-417");
+    assert!(!core.log().contains("otter"), "the log never holds the password");
+
+    let (code, out, err) = debug_admin_password(&args.db, &["--reset"]);
+
+    assert_eq!(code, Some(0), "{err}");
+    let new = out.trim();
+    assert_eq!(new.len(), 16, "{new:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+    assert_eq!(debug_admin_password(&args.db, &[]).1.trim(), new);
+    let url = |path: &str| format!("https://router.local:{}{path}", args.https.port());
+    let signed_out = client.get(url("/api/v1/accounts")).header("Cookie", &cookie).send().await.unwrap();
+    assert_eq!(signed_out.status(), 401, "the session from before the reset ended");
+    let sign_in = |password: &str| {
+        client
+            .post(url("/api/v1/accounts/root/sessions"))
+            .header("Wrenway-Anti-Forgery", "1")
+            .json(&serde_json::json!({ "password": password }))
+            .send()
+    };
+    assert_eq!(sign_in("otter-maple-canyon-ember-417").await.unwrap().status(), 401);
+    let signed_in = sign_in(new).await.unwrap();
+    assert_eq!(signed_in.status(), 204);
+    assert!(!core.log().contains(new), "the log never holds the password");
+
+    // A factory reset erases the copy with the store.
+    let cookie = signed_in.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let answer = client
+        .post(url("/api/v1/system/factory-reset"))
+        .header("Wrenway-Anti-Forgery", "1")
+        .header("Cookie", cookie)
+        .json(&serde_json::json!({ "password": new }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 202);
+    assert_eq!(core.exited().code(), Some(0), "{}", core.log());
+    assert!(!file.exists());
+}

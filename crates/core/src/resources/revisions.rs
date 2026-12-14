@@ -68,7 +68,8 @@ pub enum Via {
     Web,
     /// An AI agent, through the MCP server. (Agents link with map 2; none can yet.)
     Agent,
-    /// The command line, with a bearer token. (None can yet.)
+    /// The command line: with a bearer token (none can yet), or on the box itself, the debug image's
+    /// reset of the admin password (ADR 0008).
     Cli,
 }
 

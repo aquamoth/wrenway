@@ -26,7 +26,6 @@ import { useLive, useReachable } from '../../api/live'
 import { DeviceSheet } from '../../devices/DeviceSheet'
 import type { TabProps } from '../../daily/tab'
 import { useGroups } from '../../groups/live'
-import { lookOf } from '../../groups/look'
 import { movingMark } from '../../devices/moving'
 import type { Target } from '../../infrastructure/follow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
@@ -56,8 +55,8 @@ export function NetworkTab({ go }: TabProps) {
   const mark = (node: Node) => {
     const id = node.kind === 'device' ? node.group : node.apart
     if (!id) return undefined
-    const name = `${lookOf(id).icon} ${groups?.find((g) => g.id === id)?.spec.name ?? id}`
-    return node.moving ? `${name} · ${movingMark(node.moving)}` : name
+    const name = groups?.find((g) => g.id === id)?.spec.name ?? id
+    return { group: id, text: node.moving ? `${name} · ${movingMark(node.moving)}` : name }
   }
   /** The sheet of a device or an item of infrastructure, which follows from itself to another item. */
   const draw = ({ kind, id, port }: Target, sheet: SheetProps) => {

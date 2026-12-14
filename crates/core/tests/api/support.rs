@@ -66,7 +66,27 @@ pub struct TestCore {
     /// The port it reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs, so that
     /// tests running at once, each answering on `127.0.5.x`, never meet.
     snmp_port: std::net::UdpSocket,
+    /// The port the core's adoption driver reaches an OpenWrt's ubus on, once `openwrt` set one.
+    openwrt_https: u16,
+    /// Where each burst's datagrams go (#221): the fake OpenWrt each device is behind, and its port.
+    bursts: Arc<Bursts>,
     engine: Arc<Engine>,
+}
+
+/// Where a burst's datagrams toward each device's address go, among the fake OpenWrt switches
+/// (#221): to the switch it is behind, out of that port, through every switch that one is plugged
+/// into.
+#[derive(Default)]
+pub struct Bursts(std::sync::Mutex<Vec<(std::net::Ipv4Addr, wrenway_fakes::openwrt::OpenWrt, u32)>>);
+
+#[async_trait::async_trait]
+impl wrenway_core::locating::Traffic for Bursts {
+    async fn send(&self, address: std::net::Ipv4Addr, _hardware_address: &str) {
+        let behind = self.0.lock().unwrap().iter().find(|(at, ..)| *at == address).map(|(_, s, p)| (s.clone(), *p));
+        if let Some((switch, port)) = behind {
+            switch.traffic_toward(port, wrenway_core::locating::POKES);
+        }
+    }
 }
 
 impl TestCore {
@@ -162,6 +182,8 @@ impl TestCore {
             served: vec![],
             answering: vec![],
             snmp_port,
+            openwrt_https: 0,
+            bursts: Arc::new(Bursts::default()),
             engine,
         };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
@@ -220,6 +242,7 @@ impl TestCore {
             hostname: Some(hostname.into()),
             granted: None,
             asked_again: false,
+            client: None,
         }));
         for _ in 0..500 {
             let (_, list) = self.get("/api/v1/devices").await;
@@ -320,6 +343,77 @@ impl TestCore {
         };
         self.engine.adopts_with(Arc::new(Real { snmp_port: port, web, timing }));
         switch
+    }
+
+    /// An OpenWrt switch at its first boot (`wrenway-fakes`), plugged into the box's port `port`: at
+    /// its factory address, `192.168.1.1`, which the mock HAL finds it at and relays to, its ubus
+    /// served over HTTPS at `ip_address` (`127.0.5.x`) on a port of its own, which the core's
+    /// adoption driver is told of. Its management moving to a VLAN takes a lease at `ip_address`
+    /// there, which the HAL hears; moving back off it, it is at its factory address alone again.
+    /// Nothing is heard yet. Gives the switch.
+    pub async fn openwrt(&mut self, ip_address: &str, mac: &str, port: u32) -> wrenway_fakes::openwrt::OpenWrt {
+        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_hal::{FactoryAnswer, Relay};
+        const FACTORY: &str = "192.168.1.1";
+        let switch = wrenway_fakes::openwrt::OpenWrt::first_boot();
+        // Every OpenWrt's ubus on the one port the driver reaches them on, each at its own address.
+        let https =
+            tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), self.openwrt_https)).await.unwrap();
+        let served = https.local_addr().unwrap();
+        self.agents.push(tokio::spawn(switch.clone().serve_https(https)));
+        let answer = FactoryAnswer { hardware_address: mac.into(), port: Some(port) };
+        self.mock.add_factory(FACTORY, answer.clone());
+        self.mock.set_relay(mac, FACTORY, served.port(), Relay { socket: None, address: Some(served.to_string()) });
+        let (mock, mac, ip_address) = (self.mock.clone(), mac.to_string(), ip_address.to_string());
+        switch.on_management(move |vlan| match vlan {
+            Some(vlan) => {
+                mock.remove_factory(FACTORY, &mac);
+                mock.report(Observation::lease(Lease {
+                    hardware_address: mac.clone(),
+                    ip_address: ip_address.clone(),
+                    hostname: Some("OpenWrt".into()),
+                    granted: None,
+                    asked_again: false,
+                    client: None,
+                }));
+                let at = Presence::online(mac.as_str(), Some(ip_address.clone())).on_vlan(Some(vlan));
+                mock.report(Observation::presence(at));
+            }
+            None => mock.add_factory(FACTORY, answer.clone()),
+        });
+        let timing = Timing {
+            read_back: Duration::from_secs(3),
+            poll: Duration::from_millis(25),
+            answer: Duration::from_millis(500),
+        };
+        let web = WebPorts { http: 0, https: served.port() };
+        let snmp_port = self.snmp_port.local_addr().unwrap().port();
+        self.engine.adopts_with(Arc::new(Real { snmp_port, web, timing }));
+        self.engine.sends_bursts_with(self.bursts.clone());
+        self.openwrt_https = served.port();
+        switch
+    }
+
+    /// The device at `ip_address` is cabled to port `port` of the fake OpenWrt `switch` (#221): a
+    /// burst toward it crosses that switch there.
+    pub fn behind_openwrt(&self, ip_address: &str, switch: &wrenway_fakes::openwrt::OpenWrt, port: u32) {
+        self.bursts.0.lock().unwrap().push((ip_address.parse().unwrap(), switch.clone(), port));
+    }
+
+    /// Another OpenWrt at its first boot that took the hardware address `mac` of the one `openwrt`
+    /// plugged in, at the factory address on the box's port `port` from now on, its ubus served at
+    /// `ip_address` (`127.0.5.x`), where the relay to `mac` leads: a device spoofing it. Gives it.
+    pub async fn impostor(&mut self, ip_address: &str, mac: &str, port: u32) -> wrenway_fakes::openwrt::OpenWrt {
+        use wrenway_hal::{FactoryAnswer, Relay};
+        let impostor = wrenway_fakes::openwrt::OpenWrt::first_boot();
+        let https = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
+        let served = https.local_addr().unwrap();
+        self.agents.push(tokio::spawn(impostor.clone().serve_https(https)));
+        let answer = FactoryAnswer { hardware_address: mac.into(), port: Some(port) };
+        self.mock.set_factory("192.168.1.1", vec![answer]);
+        let relay = Relay { socket: None, address: Some(served.to_string()) };
+        self.mock.set_relay(mac, "192.168.1.1", self.openwrt_https, relay);
+        impostor
     }
 
     /// Everything `answering` put on the network stops answering, as a switch does that was unplugged

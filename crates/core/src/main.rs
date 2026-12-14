@@ -29,6 +29,7 @@ use wrenway_core::{
     engine::{Engine, READ_EVERY},
     factory_reset::{self, Files},
     hal_link,
+    kept_password::{self, KeptPassword},
     snapshot::{self, Placed},
     snmp::SnmpReader,
     store::SqliteStore,
@@ -85,12 +86,31 @@ struct Cli {
     /// HTTPS: 80 on real hardware, the simulator's unless given.
     #[arg(long, value_name = "PORT", default_value_t = wrenway_core::adoption::WebPorts::DEVELOPMENT.http)]
     switch_http_port: u16,
+
+    /// Development only: keep the admin password readable too, beside the store, and serve the
+    /// channel that fetches or resets it (`debug-admin-password`). A debug image's core does so
+    /// without it, from the marker in its `/usr`; the shipped image's never does (ADR 0008).
+    #[arg(long)]
+    keep_admin_password: bool,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Print the OpenAPI document of the REST API, and exit.
     Openapi,
+    /// Development only: print the admin password that the running core (its store at --db) keeps
+    /// readable, or reset it to a new random one and print that. Only a debug image's core, or one
+    /// started with --keep-admin-password, answers. Exit codes: 0 printed; 1 when it can't be done;
+    /// 3 when no password is kept that is the admin password now, so only a reset helps.
+    DebugAdminPassword {
+        /// Set a new random admin password, as the owner changing it would, and end every session.
+        #[arg(long)]
+        reset: bool,
+        /// Print it sealed to this X25519 public key (hex), for a reader whose channel is logged,
+        /// such as the hands-on lab's serial console.
+        #[arg(long, value_name = "KEY")]
+        sealed_to: Option<String>,
+    },
 }
 
 /// `$XDG_STATE_HOME/wrenway/store.sqlite`, or `~/.local/state/wrenway/store.sqlite`; on Windows
@@ -114,9 +134,15 @@ fn default_ui() -> PathBuf {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Some(Command::Openapi) = cli.command {
-        print!("{}", api::openapi_json());
-        return ExitCode::SUCCESS;
+    match &cli.command {
+        Some(Command::Openapi) => {
+            print!("{}", api::openapi_json());
+            return ExitCode::SUCCESS;
+        }
+        Some(Command::DebugAdminPassword { reset, sealed_to }) => {
+            return debug_admin_password(&cli.db, *reset, sealed_to.as_deref());
+        }
+        None => {}
     }
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -207,12 +233,17 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::with_snmp(store, SnmpReader::snmp(cli.snmp_port));
     engine.erases(files);
+    if cli.keep_admin_password || Path::new(kept_password::MARKER).exists() {
+        keep_admin_password(&engine, &cli.db);
+    }
     tracing::info!("SNMP: port {}", cli.snmp_port);
     engine.adopts_with(std::sync::Arc::new(wrenway_core::adoption::Real {
         snmp_port: cli.snmp_port,
         web: wrenway_core::adoption::WebPorts { https: cli.switch_https_port, http: cli.switch_http_port },
         timing: wrenway_core::adoption::Timing::REAL,
     }));
+    // The HAL's relays to a switch at its factory address are beside its socket (#213).
+    engine.reaches_hal_at(cli.hal.clone());
 
     let store_dir = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let certificate = Certificate::load_or_create(store_dir)?;
@@ -274,6 +305,63 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
             tracing::info!("stopping");
             Ok(Stop::Exit(ExitCode::SUCCESS))
         }
+    }
+}
+
+/// Development only (ADR 0008): the engine keeps the admin password readable beside the store
+/// `db`, and the channel that fetches or resets it is served, said once in the log.
+fn keep_admin_password(engine: &std::sync::Arc<Engine>, db: &Path) {
+    let kept = KeptPassword::beside(db);
+    tracing::warn!(
+        "for development, this core keeps the admin password readable in {}, and fetches or resets it on {}",
+        kept.file().display(),
+        kept.socket().display()
+    );
+    engine.keeps_admin_password(kept.clone());
+    #[cfg(unix)]
+    tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            if let Err(e) = kept_password::serve(engine, kept).await {
+                tracing::error!("the channel that fetches or resets the admin password stopped: {e}");
+            }
+        }
+    });
+}
+
+/// `debug-admin-password`: asks the running core whose store is `db` for the admin password, or to
+/// reset it, and prints it, sealed to `sealed_to` when given (`sealed:` and the seal).
+fn debug_admin_password(db: &Path, reset: bool, sealed_to: Option<&str>) -> ExitCode {
+    #[cfg(unix)]
+    {
+        use kept_password::{Answer, Request};
+        let request = if reset { Request::Reset } else { Request::Fetch };
+        let password = match kept_password::ask(db, request, Duration::from_secs(30)) {
+            Answer::Password(password) => password,
+            Answer::NotKept(why) => {
+                eprintln!("{why}");
+                return ExitCode::from(3);
+            }
+            Answer::Refused(why) => {
+                eprintln!("{why}");
+                return ExitCode::from(1);
+            }
+        };
+        match sealed_to.map(|key| wrenway_core::sealed::seal(&password, key)) {
+            None => println!("{password}"),
+            Some(Ok(sealed)) => println!("sealed:{sealed}"),
+            Some(Err(e)) => {
+                eprintln!("{e}");
+                return ExitCode::from(1);
+            }
+        }
+        ExitCode::SUCCESS
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (db, reset, sealed_to);
+        eprintln!("the admin password is kept readable on Linux only");
+        ExitCode::from(1)
     }
 }
 

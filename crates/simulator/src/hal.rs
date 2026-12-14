@@ -6,8 +6,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation,
-    Radius, RateLimits, Reachability,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
+    Networks, Observation, Radius, RateLimits, Reachability, Relay,
 };
 
 use crate::world::{self, Power, World};
@@ -96,6 +96,23 @@ impl Hal for SimHal {
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
         println!("core sent a RADIUS Disconnect for {hardware_address} to {client}");
         self.world.radius_disconnect(client, hardware_address).map_err(HalError::Failed)
+    }
+
+    /// The devices the simulated world puts at `address` ([`World::probe_factory`]): none yet.
+    async fn probe_factory(&self, address: String) -> Result<Vec<FactoryAnswer>, HalError> {
+        address
+            .parse::<std::net::Ipv4Addr>()
+            .map_err(|_| HalError::Failed(format!("{address:?} isn't an IPv4 address")))?;
+        let answers = self.world.probe_factory(address.clone());
+        println!("core probed {address}: {} answered", answers.len());
+        Ok(answers)
+    }
+
+    /// The device's own listener on the loopback ([`World::relay`]).
+    async fn relay(&self, hardware_address: String, address: String, port: u16) -> Result<Relay, HalError> {
+        let relay = self.world.relay(&hardware_address, &address, port).map_err(HalError::Failed)?;
+        println!("core opened a relay to {address}:{port} at {hardware_address}");
+        Ok(relay)
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {

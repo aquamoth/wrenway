@@ -144,14 +144,14 @@ pub(super) async fn a_preview_answers_what_would_change_and_the_revision_it_was_
     assert_eq!((status.warnings, status.risky), (vec![], false));
     let [
         Difference::Devices { id: device_id, before: Some(device_before), after: Some(device_after) },
-        Difference::Groups { id: group_id, before: group_before, after: group_after },
+        Difference::Groups { id: group_id, before: Some(group_before), after: Some(group_after) },
         Difference::Schedules { id: schedule_id, before: None, after: Some(schedule) },
     ] = &status.diff[..]
     else {
         panic!("not the diff: {:?}", status.diff)
     };
     assert_eq!((device_id, device_before), (&tablet, &device));
-    let renamed = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false };
+    let renamed = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None };
     assert_eq!(device_after, &Device { spec: renamed, ..device.clone() });
     // Home is no different as people set it, but the schedule covers it now: its next block.
     assert_eq!((group_id, group_before), (&GroupId::home(), &home));

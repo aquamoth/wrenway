@@ -4,7 +4,8 @@
 // password the router gave it, masked until asked for, and the check that follows says "Settings OK
 // ✓". One set up already isn't offered: its Adoption tab warns to factory reset it, and a reset brings
 // Adopt back. One the box hears only on its port, at no address, by its LLDP or its tagged frames
-// (#207), is on the map, and its Adoption tab warns the same.
+// (#207), is on the map, and its Adoption tab warns the same. A fresh OpenWrt switch, at its factory
+// address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -130,4 +131,51 @@ test('a switch the box hears only by its tagged frames is on the map too, named 
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:44/ }).click()
 
   await expect(page.getByRole('dialog').getByRole('tabpanel')).toHaveText('⚠ Factory reset the switch to enable adoption.')
+})
+
+test('a fresh OpenWrt switch is found at its factory address, adopted from its sheet, shows its user root, and its check passes', async ({ testbed }) => {
+  await testbed.start()
+  // It sits at 192.168.1.1 and asks for no address: the core finds it there through the HAL (#213).
+  await testbed.openwrt('02:00:00:00:00:31', 2)
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:31/ }).click()
+  const sheet = page.getByRole('dialog')
+
+  await button(page, 'Adopt').click()
+
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await expect(sheet.getByLabel('User', { exact: true })).toHaveText('root')
+  await expect(sheet.getByRole('button', { name: 'Show admin password' })).toBeVisible()
+  // Checked over its ubus at its lease, signed in as root over the certificate it showed when found.
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
+  await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
+})
+
+test('in a chain of fresh OpenWrt switches the one farther out says which to adopt first, and is offered once that one is adopted', async ({ testbed }) => {
+  // Two finds, a burst toward each, an adoption and its check.
+  await testbed.start()
+  // The second behind the first's lan2 (#221): the core's bursts toward it cross that port.
+  await testbed.openwrt('02:00:00:00:00:31', 2)
+  await testbed.sim('openwrt', '02:00:00:00:00:32', '--on', '02:00:00:00:00:31', '--port', '2')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  const sheet = page.getByRole('dialog')
+
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:32/ }).click()
+  await expect(sheet.getByRole('tabpanel')).toHaveText('Adopt Switch 00:31 first.', { timeout: 30_000 })
+  await expect(sheet.getByRole('button', { name: 'Adopt' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:31/ }).click()
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await page.keyboard.press('Escape')
+
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:32/ }).click()
+  await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
 })

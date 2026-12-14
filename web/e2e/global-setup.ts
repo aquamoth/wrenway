@@ -9,8 +9,11 @@ export default function globalSetup() {
     stdio: 'inherit',
   })
   // Into web/dist, where the core finds it: the same files an image ships.
-  execFileSync(process.execPath, [vite, 'build', '--logLevel', 'warn'], {
-    cwd: path.join(repo, 'web'),
-    stdio: 'inherit',
-  })
+  // `cargo xtask test --full` builds it in the `web` suite right before `e2e`.
+  if (process.env.WRENWAY_E2E_UI_BUILT !== '1') {
+    execFileSync(process.execPath, [vite, 'build', '--logLevel', 'warn'], {
+      cwd: path.join(repo, 'web'),
+      stdio: 'inherit',
+    })
+  }
 }

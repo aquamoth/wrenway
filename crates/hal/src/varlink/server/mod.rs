@@ -7,6 +7,7 @@
 mod clock;
 mod contract;
 mod dhcp;
+mod factory;
 mod guarded;
 mod install;
 mod internet_off;
@@ -35,6 +36,7 @@ struct HalService {
     dhcp: dhcp::DhcpInterface,
     internet_off: internet_off::InternetOffInterface,
     radius: radius::RadiusInterface,
+    factory: factory::FactoryInterface,
     system: system::SystemInterface,
     install: install::InstallInterface,
 }
@@ -72,6 +74,7 @@ impl HalServer {
             dhcp: dhcp::DhcpInterface(hal.clone()),
             internet_off: internet_off::InternetOffInterface(hal.clone()),
             radius: radius::RadiusInterface(hal.clone()),
+            factory: factory::FactoryInterface(hal.clone()),
             system: system::SystemInterface(hal.clone()),
             install: install::InstallInterface(hal),
         };

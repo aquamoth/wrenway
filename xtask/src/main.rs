@@ -2,16 +2,17 @@
 //!
 //! `cargo xtask test [--full] [SUITE ...]` runs the test suites: the quick ones (lint, rust, web)
 //! when none is named, every one with `--full`, which a branch passes before it is merged into
-//! `development`, or the ones named. The quick ones run first, one after another, in that order;
-//! then, only when they all passed, the heavy ones (behaviour, on Linux only, and e2e) at the same
-//! time. Each suite's output goes to the terminal (each line under the suite's name while two run at
-//! once) and to `test-results/<suite>.log`, and `test-results/summary.json` says which passed. It
-//! exits 0 only when every suite passed.
+//! `development`, or the ones named. The quick ones run first (`lint` then `rust`, with `web` at
+//! the same time); then, only when they all passed, the heavy ones (behaviour, on Linux only, and
+//! e2e) at the same time. Each suite's output goes to the terminal (each line under the suite's
+//! name while two run at once) and to `test-results/<suite>.log`, and `test-results/summary.json`
+//! says which passed. It exits 0 only when every suite passed.
 //!
 //! `cargo xtask image [--debug]` builds the alpha's image (see `image.rs`).
 //!
-//! `cargo xtask lab up [--debug]`, `lab desktop`, `lab screen`, `lab down`, `lab cable <port>
-//! up|down`, `lab isp <port>` and `lab reset [--debug]` run the hands-on lab (see `lab.rs`).
+//! `cargo xtask lab up [--shipped]`, `lab desktop [2]`, `lab screen`, `lab down`, `lab cable <port>
+//! up|down`, `lab isp <port>`, `lab stick out|in`, `lab switch [1|2] in|out|reset`, `lab client 2
+//! in|out`, `lab chain`, `lab reset [--shipped]` and `lab deploy` run the hands-on lab (see `lab.rs`).
 
 mod image;
 #[cfg(unix)]
@@ -46,9 +47,9 @@ struct Suite {
 const PNPM: &str = if cfg!(windows) { "pnpm.cmd" } else { "pnpm" };
 
 /// The inotify instances the e2e tests hold at most while they run, which the behaviour suite leaves
-/// them when the two run at once: two for each browser of theirs, 15 to 17 measured on 8 workers
-/// (`workers` in `web/playwright.config.ts`; see `docs/design/testing.md`).
-const E2E_INOTIFY: &str = "18";
+/// them when the two run at once: measured at 20 on 8 workers (`workers` in
+/// `web/playwright.config.ts`; see `docs/design/testing.md`).
+const E2E_INOTIFY: &str = "20";
 
 const SUITES: &[Suite] = &[
     Suite {
@@ -77,7 +78,7 @@ const SUITES: &[Suite] = &[
             &[PNPM, "--dir", "web", "typecheck"],
             &[PNPM, "--dir", "web", "lint"],
             &[PNPM, "--dir", "web", "test"],
-            &[PNPM, "--dir", "web", "build"],
+            &[PNPM, "--dir", "web", "exec", "vite", "build"],
         ],
         here: true,
         heavy: false,
@@ -112,7 +113,7 @@ fn main() -> ExitCode {
         Some("lab") => lab::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop | screen | down | cable 1|2 up|down | isp 1|2 | reset [--debug]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--shipped] | deploy | password [--reset]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = if s.heavy { " (--full)" } else { "" };
@@ -146,9 +147,10 @@ fn test(args: &[String]) -> ExitCode {
             false => names.iter().any(|n| *n == s.name),
         })
         .partition(|s| !s.heavy);
-    let mut outcomes: Vec<Outcome> = quick.iter().map(|suite| run_suite(&root, suite, &[], false)).collect();
+    let mut outcomes = run_quick(&root, &quick);
+    let web_built = outcomes.iter().any(|o| o.suite == "web" && o.passed);
     if outcomes.iter().all(|o| o.passed) {
-        outcomes.extend(run_heavy(&root, &heavy));
+        outcomes.extend(run_heavy(&root, &heavy, web_built));
     } else {
         for suite in heavy {
             println!("xtask: {} not run: a quick suite failed", suite.name);
@@ -178,13 +180,32 @@ fn test(args: &[String]) -> ExitCode {
     if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// Runs the quick suites: the Rust ones (`lint`, `rust`) in order so they don't contend on Cargo's
+/// build lock, and `web` at the same time since it touches only `web/`. Outcomes come back in the
+/// suites' own order.
+fn run_quick(root: &Path, quick: &[&Suite]) -> Vec<Outcome> {
+    let (web, cargo): (Vec<&Suite>, Vec<&Suite>) = quick.iter().copied().partition(|s| s.name == "web");
+    if web.is_empty() || cargo.is_empty() {
+        return quick.iter().map(|suite| run_suite(root, suite, &[], false)).collect();
+    }
+    let (cargo_outcomes, web_outcomes) = thread::scope(|scope| {
+        let web_run = scope.spawn(|| web.iter().map(|suite| run_suite(root, suite, &[], true)).collect::<Vec<_>>());
+        let cargo_outcomes: Vec<_> = cargo.iter().map(|suite| run_suite(root, suite, &[], true)).collect();
+        (cargo_outcomes, web_run.join().expect("the web suite's thread ran"))
+    });
+    let mut all = cargo_outcomes;
+    all.extend(web_outcomes);
+    quick.iter().map(|s| all.remove(all.iter().position(|o| o.suite == s.name).expect("outcome"))).collect()
+}
+
 /// Runs the heavy suites at once, each with its own log, their lines on the terminal under their
 /// names. The e2e tests' browsers take inotify instances from the user's limit, which the behaviour
 /// suite shares out among its containers: with both, the behaviour suite leaves them
 /// `E2E_INOTIFY` while the marker `e2e.running` is there, which goes once the e2e tests are done;
 /// and the e2e tests start once it has counted the instances in use (it makes `behaviour.counted`),
-/// so it doesn't count theirs as well as leave them.
-fn run_heavy(root: &Path, heavy: &[&Suite]) -> Vec<Outcome> {
+/// so it doesn't count theirs as well as leave them. When `web_built`, `web/dist` was just built
+/// by the `web` suite so `e2e` skips rebuilding it.
+fn run_heavy(root: &Path, heavy: &[&Suite], web_built: bool) -> Vec<Outcome> {
     let results = root.join("test-results");
     let running = results.join("e2e.running");
     let counted = results.join("behaviour.counted");
@@ -200,6 +221,7 @@ fn run_heavy(root: &Path, heavy: &[&Suite]) -> Vec<Outcome> {
         ("WRENWAY_BEHAVIOUR_RESERVE_WHILE", &running_path),
         ("WRENWAY_BEHAVIOUR_COUNTED", &counted_path),
     ];
+    let e2e_env: &[(&str, &str)] = if web_built { &[("WRENWAY_E2E_UI_BUILT", "1")] } else { &[] };
     let behaviour_done = AtomicBool::new(false);
     let outcomes = thread::scope(|scope| {
         let runs: Vec<_> = heavy
@@ -216,12 +238,13 @@ fn run_heavy(root: &Path, heavy: &[&Suite]) -> Vec<Outcome> {
                     ("e2e", true) => {
                         // Until the behaviour suite has counted, or ended without.
                         while !counted.exists() && !behaviour_done.load(Ordering::Relaxed) {
-                            thread::sleep(Duration::from_millis(200));
+                            thread::sleep(Duration::from_millis(50));
                         }
-                        let outcome = run_suite(root, suite, &[], together);
+                        let outcome = run_suite(root, suite, e2e_env, together);
                         let _ = std::fs::remove_file(running);
                         outcome
                     }
+                    ("e2e", false) => run_suite(root, suite, e2e_env, together),
                     _ => run_suite(root, suite, &[], together),
                 })
             })
@@ -268,8 +291,25 @@ fn run_suite(root: &Path, suite: &Suite, env: &[(&str, &str)], named: bool) -> O
 
 /// Runs one command in `root`, with `env` added to its environment, copying its output to the terminal
 /// (each line after `prefix`) and to the log as it comes.
+///
+/// Clears Cargo's per-package variables (`CARGO_MANIFEST_*`, `CARGO_PKG_*`, etc.) that `cargo run
+/// --package xtask` sets for `xtask` itself; otherwise child `cargo` commands inherit them and
+/// invalidate build-script fingerprints (such as `ring`'s) on every run.
 fn tee(root: &Path, command: &[&str], env: &[(&str, &str)], log: &Arc<Mutex<File>>, prefix: &str) -> bool {
-    let child = Command::new(command[0])
+    let mut cmd = Command::new(command[0]);
+    for (key, _) in std::env::vars_os() {
+        let key_str = key.to_string_lossy();
+        if key_str.starts_with("CARGO_MANIFEST_")
+            || key_str.starts_with("CARGO_PKG_")
+            || matches!(
+                key_str.as_ref(),
+                "CARGO_BIN_NAME" | "CARGO_CRATE_NAME" | "CARGO_PRIMARY_PACKAGE" | "CARGO_TARGET_TMPDIR"
+            )
+        {
+            cmd.env_remove(&key);
+        }
+    }
+    let child = cmd
         .args(&command[1..])
         .current_dir(root)
         .envs(env.iter().copied())

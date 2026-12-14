@@ -188,6 +188,7 @@ mod tests {
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             generation: 0,
+            told: Default::default(),
         }
     }
 
@@ -199,7 +200,7 @@ mod tests {
             let subnet = LanSubnet::slash_24(192, 168, 40 + n as u8);
             state.groups.insert(id.clone(), GroupSpec { subnet: Some(subnet), ..id.default_spec().unwrap() });
         }
-        let tablet = DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false };
+        let tablet = DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false, icon: None };
         state.devices.insert(DeviceId("1".into()), tablet);
         (state, vec![seen("1", "02:00:00:00:00:01"), seen("2", "02:00:00:00:00:02")])
     }

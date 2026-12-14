@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation,
-    Radius, RateLimits, Reachability,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
+    Networks, Observation, Radius, RateLimits, Reachability, Relay,
 };
 
 /// `Arc<dyn Hal>`, each call of which fails when the HAL panics in it. The observation stream ends
@@ -81,6 +81,14 @@ impl Hal for Guarded {
 
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
         guarded("the RADIUS Disconnect", self.0.radius_disconnect(client, hardware_address)).await
+    }
+
+    async fn probe_factory(&self, address: String) -> Result<Vec<FactoryAnswer>, HalError> {
+        guarded("the factory probe", self.0.probe_factory(address)).await
+    }
+
+    async fn relay(&self, hardware_address: String, address: String, port: u16) -> Result<Relay, HalError> {
+        guarded("the relay", self.0.relay(hardware_address, address, port)).await
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {

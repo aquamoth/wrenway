@@ -103,6 +103,14 @@ enum Command {
         /// loopback so that a browser can come from it (`browse`); with it, none can.
         #[arg(long)]
         in_subnet: bool,
+        /// The vendor class its DHCP client sends (option 60), such as "MSFT 5.0" or
+        /// "android-dhcp-14", from now on (#224).
+        #[arg(long, value_name = "CLASS")]
+        vendor_class: Option<String>,
+        /// The options its DHCP client asks for (option 55), by code, in its order, comma-separated,
+        /// such as 1,121,3,6,15,119,252, from now on (#224).
+        #[arg(long, value_name = "CODES", value_delimiter = ',')]
+        asks_for: Option<Vec<u8>>,
     },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
@@ -200,10 +208,28 @@ enum Command {
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },
-    /// A GS1900 (one `gs1900` runs) loses power and starts again on what it last saved: as it came
-    /// from the factory, until an adoption saved it. The way back from an adoption that failed.
+    /// An OpenWrt switch at its first boot is plugged in: at its factory address, 192.168.1.1, it asks
+    /// for no address and answers no SNMP, but the core finds it there through the simulator's HAL
+    /// (with every reading of the switches, and soon after it is first heard), relays to it, and offers
+    /// to adopt it over its ubus, which it serves over HTTPS on --switch-https-port at an address of
+    /// the computer's loopback of its own (4 ports, lan4 its uplink). Adopted, it is at its lease
+    /// there. It prints where it is as JSON.
+    Openwrt {
+        /// Its hardware address, such as 02:00:00:00:00:31.
+        hardware_address: String,
+        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        #[arg(long)]
+        port: Option<u32>,
+        /// The switch it is plugged into instead, by its hardware address: --port is then that
+        /// switch's port.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+    },
+    /// A GS1900 (one `gs1900` runs) or an OpenWrt switch (one `openwrt` runs) loses power and starts
+    /// again on what it last saved: as it came, until an adoption saved it. The way back from an
+    /// adoption that failed.
     PowerCycle {
-        /// The GS1900, by its hardware address.
+        /// The switch, by its hardware address.
         hardware_address: String,
     },
     /// A port runs at a speed, as its NIC tells: the core hears it at once. It prints what the port
@@ -462,6 +488,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
+        Command::Openwrt { hardware_address, port, on } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let plugged = conn
+                .openwrt(&hardware_address, port.filter(|_| on.is_none()), on.as_deref(), port.filter(|_| on.is_some()))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&plugged).expect("JSON"));
+            Ok(())
+        }
         Command::PowerCycle { hardware_address } => {
             let mut conn = control::connect(&cli.control).await?;
             let cycled =
@@ -469,7 +505,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&cycled).expect("JSON"));
             Ok(())
         }
-        Command::Lease { hardware_address, hostname, port, on, signal, in_subnet } => {
+        Command::Lease { hardware_address, hostname, port, on, signal, in_subnet, vendor_class, asks_for } => {
             let mut conn = control::connect(&cli.control).await?;
             let leased = conn
                 .lease(
@@ -480,6 +516,8 @@ async fn run(cli: Cli) -> Result<(), String> {
                     port.filter(|_| on.is_some()),
                     signal,
                     Some(in_subnet),
+                    vendor_class.as_deref(),
+                    asks_for.as_deref(),
                 )
                 .await
                 .map_err(|e| e.to_string())?

@@ -1,7 +1,10 @@
 use serde::Serialize;
 
 use super::{ItemPort, Moment, Separation};
-use crate::state::{DeviceId, DeviceSpec};
+use crate::{
+    likely_os::LikelyOs,
+    state::{DeviceId, DeviceSpec, GroupId},
+};
 
 /// A device: a phone, computer, TV or other thing of the household's that uses the network.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -59,11 +62,20 @@ pub struct DeviceStatus {
     /// address is in that subnet, while it is offline, and for an address in none of the appliance's
     /// subnets, which the appliance didn't hand out (one set by hand).
     pub moving: Option<Moving>,
+    /// The operating system it likely runs, as the appliance guesses it from what the device sent
+    /// (#224): its DHCP client's vendor class and the options it asked for, the name it gave for
+    /// itself, and the browser someone last signed in from on it. A guess, never certain, and never
+    /// set by anyone; null when nothing it sent tells. The web UI shows it only as the device's
+    /// default icon, which an icon of its own (`spec.icon`) replaces.
+    pub likely_os: Option<LikelyOs>,
 }
 
 /// A device on its way to the subnet it is served from: what it waits for, and by when (#197).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Moving {
+    /// The group whose subnet contains the address the device still holds, if that subnet
+    /// belongs to a group. Its current rules already follow the group in its spec.
+    pub from_group: Option<GroupId>,
     /// The subnet it is served from now, which its next address comes from: its access group's, or the
     /// LAN subnet before Activate.
     #[schema(example = "192.168.42.0/24")]

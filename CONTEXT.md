@@ -31,7 +31,7 @@ A phone, computer, TV or other thing of the household's that uses the network, a
 _Avoid_: client, host, station, endpoint
 
 **Access group**:
-A named set of devices that share the same network rules: which other groups they may reach, whether they may reach the appliance's management, internet schedules, filtering and speed. Every known device belongs to exactly one access group. Each has a group subnet of its own and, behind a reported or adopted switch or access point, a group VLAN.
+A named set of devices that share the same network rules: which other groups they may reach, whether they may reach the appliance's management, internet schedules, filtering and speed. Every known device belongs to exactly one access group. Each has a group subnet of its own and, behind a reported or adopted switch or access point, a group VLAN. Four are built in (Home, Visitors, Untrusted and the Black hole); the owner creates others, each with a name no other group has and an id the appliance never gives again, and deletes them. A new one has a household group's rules, as Home has: its devices reach each other and the internet, with no throttle, but not the management until the owner turns that on. Deleting one moves its devices to a group the owner picks (Untrusted unless changed) in the same change, and its schedules lose it; a schedule left with no group goes with it.
 _Avoid_: zone, profile, network (as a synonym)
 
 **Untrusted**:
@@ -73,6 +73,14 @@ _Avoid_: unknown device, stranger
 **Promotion**:
 Moving a device from Untrusted into another access group, done by a person from a phone.
 _Avoid_: validation, approval
+
+**Icon**:
+The picture a device or an access group shows wherever it appears, picked by a person from the icon pack bundled with the web UI (Tabler Icons), or an image of their own they uploaded, and kept by name in the item's spec. Without one, a device shows the logo of its likely operating system, or the icon for any device when there is none, and a built-in group its own.
+_Avoid_: avatar, logo, emoji
+
+**Likely operating system**:
+The appliance's best guess at the system a device runs, from what the device sent: its DHCP client's vendor class and the options it asked for, the name it gave for itself, and the browser someone signed in from on it. Observed, never set, and never shown as fact: it only picks a device's default icon.
+_Avoid_: OS, platform, fingerprint (for the guess itself)
 
 ## Rules over time
 

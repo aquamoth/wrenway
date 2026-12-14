@@ -104,6 +104,7 @@ async fn a_switch_reset_to_its_factory_settings_is_offered_as_soon_as_it_asks_ag
         hostname: None,
         granted: Some(wrenway_hal::Time("2030-01-07T12:00:00Z".parse().unwrap())),
         asked_again: true,
+        client: None,
     }));
     let item = until(&core, &path, |i| i["status"]["adoption"]["state"] != "needs_factory_reset").await;
     assert_eq!(item["status"]["adoption"]["state"], "offered", "{item}");

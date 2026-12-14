@@ -8,7 +8,7 @@ use wrenway_fakes::gs1900::{FACTORY_PASSWORD, Fault, Gs1900 as Fake, TESTED_FIRM
 use wrenway_snmp::{Access, in_list};
 
 use super::*;
-use crate::adoption::{Driver, Timing, WebPorts};
+use crate::adoption::{Driver, Reach, Timing, WebPorts};
 
 const AT: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const OWN: &str = "own-community-for-tests";
@@ -54,7 +54,7 @@ fn roles() -> BTreeMap<u32, PortRole> {
 #[tokio::test]
 async fn a_factory_switch_is_surveyed_fresh_on_its_firmware() {
     let bench = bench(true).await;
-    let survey = bench.driver.survey(AT).await.expect("it answers public");
+    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("it answers public");
     assert_eq!(survey.firmware.as_deref(), Some(TESTED_FIRMWARE));
     assert_eq!(survey.fresh, Ok(()));
     assert!(bench.switch.log().is_empty(), "a survey sets nothing: {:?}", bench.switch.log());
@@ -63,12 +63,12 @@ async fn a_factory_switch_is_surveyed_fresh_on_its_firmware() {
 #[tokio::test]
 async fn a_switch_with_another_vlan_or_community_is_not_fresh() {
     let bench = bench(true).await;
-    bench.driver.session(AT).await.vlans(&vlans()).await.unwrap();
-    let survey = bench.driver.survey(AT).await.unwrap();
+    bench.driver.session(&Reach::direct(AT)).await.vlans(&vlans()).await.unwrap();
+    let survey = bench.driver.survey(&Reach::direct(AT)).await.unwrap();
     assert!(survey.fresh.unwrap_err().contains("VLANs besides VLAN 1"));
 
     let bench = bench_with_community().await;
-    let survey = bench.driver.survey(AT).await.unwrap();
+    let survey = bench.driver.survey(&Reach::direct(AT)).await.unwrap();
     assert!(survey.fresh.unwrap_err().contains("another SNMP community"));
 }
 
@@ -81,7 +81,7 @@ async fn bench_with_community() -> Bench {
 #[tokio::test]
 async fn a_whole_adoption_sets_it_up_in_order_and_saves_it_at_its_end() {
     let bench = bench(true).await;
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     session.inspect().await.unwrap();
     session.vlans(&vlans()).await.unwrap();
     session.ports(&roles(), &[10, 99]).await.unwrap();
@@ -154,7 +154,7 @@ async fn its_web_ui_is_reached_over_https_where_it_serves_it_and_plain_http_wher
 #[tokio::test]
 async fn an_undo_before_public_is_gone_restarts_it_over_snmp_back_at_its_factory_settings() {
     let bench = bench(true).await;
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     session.vlans(&vlans()).await.unwrap();
     assert!(session.undo(AT).await);
     assert!(bench.switch.log().contains(&"snmp: restart".to_string()));
@@ -164,7 +164,7 @@ async fn an_undo_before_public_is_gone_restarts_it_over_snmp_back_at_its_factory
 #[tokio::test]
 async fn an_undo_after_public_is_gone_restarts_it_by_its_web_ui_with_the_new_password() {
     let bench = bench(true).await;
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     session.admin_password(PASSWORD).await.unwrap();
     session.community(OWN).await.unwrap();
     assert!(session.undo(AT).await);
@@ -186,7 +186,7 @@ async fn each_step_the_switch_fails_at_is_a_failure_that_says_what() {
     ] {
         let bench = bench(true).await;
         bench.switch.fail(fault);
-        let mut session = bench.driver.session(AT).await;
+        let mut session = bench.driver.session(&Reach::direct(AT)).await;
         let failure = async {
             session.vlans(&vlans()).await?;
             session.ports(&roles(), &[10, 99]).await?;
@@ -205,7 +205,7 @@ async fn each_step_the_switch_fails_at_is_a_failure_that_says_what() {
 #[tokio::test]
 async fn an_inspection_signs_in_with_the_factory_password_and_changes_nothing() {
     let bench = bench(true).await;
-    bench.driver.session(AT).await.inspect().await.unwrap();
+    bench.driver.session(&Reach::direct(AT)).await.inspect().await.unwrap();
     assert_eq!(bench.switch.log(), ["web: login"]);
     assert_eq!(bench.switch.running(), bench.switch.saved(), "nothing changed");
     assert_eq!(bench.switch.running().password, FACTORY_PASSWORD);
@@ -214,8 +214,8 @@ async fn an_inspection_signs_in_with_the_factory_password_and_changes_nothing() 
 #[tokio::test]
 async fn one_whose_admin_password_isnt_the_factory_one_fails_its_inspection() {
     let bench = bench(true).await;
-    bench.driver.session(AT).await.admin_password(PASSWORD).await.unwrap();
-    let failure = bench.driver.session(AT).await.inspect().await.unwrap_err();
+    bench.driver.session(&Reach::direct(AT)).await.admin_password(PASSWORD).await.unwrap();
+    let failure = bench.driver.session(&Reach::direct(AT)).await.inspect().await.unwrap_err();
     assert!(failure.0.contains("refused the factory admin password"), "{failure}");
 }
 
@@ -223,7 +223,7 @@ async fn one_whose_admin_password_isnt_the_factory_one_fails_its_inspection() {
 async fn one_that_encodes_passwords_another_way_is_sent_no_password() {
     let bench = bench(true).await;
     bench.switch.fail(Fault::OtherEncoding);
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     let failure = session.inspect().await.unwrap_err();
     assert!(failure.0.contains("encodes passwords another way"), "{failure}");
     let failure = session.admin_password(PASSWORD).await.unwrap_err();
@@ -236,7 +236,7 @@ async fn one_that_encodes_passwords_another_way_is_sent_no_password() {
 async fn a_page_whose_form_lacks_a_field_the_driver_sets_is_sent_nothing() {
     let bench = bench(true).await;
     bench.switch.fail(Fault::OtherIpPage);
-    let mut session = bench.driver.session(AT).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
     session.admin_password(PASSWORD).await.unwrap();
     session.community(OWN).await.unwrap();
     let failure = session.management(99).await.unwrap_err();

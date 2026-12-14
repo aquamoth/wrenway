@@ -34,9 +34,9 @@ mod linux {
     use wrenway_debian_hal::{
         box_id, drift,
         hal::DebianHal,
-        interfaces, live,
+        interfaces, internet, live,
         ports::{Nic, Port, PortTable},
-        systemd,
+        presence, render, systemd,
         timerfd::Timerfd,
     };
     use wrenway_hal::{
@@ -110,15 +110,29 @@ mod linux {
         let internet_off_timer =
             Timerfd::new().map_err(|e| format!("can't make the internet off area's timer: {e}"))?;
         let hal = if cli.ssh { hal.admitting_ssh() } else { hal };
+        // The relays' sockets go beside the HAL's own.
+        let hal = match listener.endpoint() {
+            Endpoint::Unix(path) => hal.on_socket(path.clone()),
+            Endpoint::Tcp(_) => hal,
+        };
         // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick.
         let live = live::of(Path::new(live::VAR));
         if live {
             tracing::info!("the box runs live, from the install stick: /var is in memory");
         }
-        let hal = Arc::new(hal.running_live(live));
+        // The behaviour suite overrides these timers via drop-ins; the image never sets them.
+        let env = |name: &str| std::env::var(name).ok();
+        let every = drift::read_back_every(env(drift::READ_BACK_EVERY_VARIABLE).as_deref());
+        let presence_grace = presence::grace(env(presence::GRACE_VARIABLE).as_deref());
+        let reachable_ms = presence::reachable_for_ms(env(presence::REACHABLE_FOR_MS_VARIABLE).as_deref());
+        let passing_every = internet::every(env(internet::PASSING_EVERY_VARIABLE).as_deref(), internet::PASSING_EVERY);
+        let failing_every = internet::every(env(internet::FAILING_EVERY_VARIABLE).as_deref(), internet::FAILING_EVERY);
+        let dhcp_t1_t2 = render::dnsmasq::t1_t2(
+            env(render::dnsmasq::T1_VARIABLE).as_deref(),
+            env(render::dnsmasq::T2_VARIABLE).as_deref(),
+        );
+        let hal = Arc::new(hal.running_live(live).with_reachable_for_ms(reachable_ms).with_dhcp_t1_t2(dhcp_t1_t2));
         let kept = runtime.map(|dir| dir.join("upstream.json"));
-        // The behaviour suite reads back sooner; the image never sets it.
-        let every = drift::read_back_every(std::env::var(drift::READ_BACK_EVERY_VARIABLE).ok().as_deref());
         let server = HalServer::listen(hal.clone(), listener);
         if let Err(e) = systemd::ready() {
             tracing::warn!("can't tell systemd the HAL is ready: {e}");
@@ -138,10 +152,10 @@ mod linux {
                 let timer = internet_off_timer.take().map_or_else(Timerfd::new, Ok);
                 async { hal.keep_internet_off(timer?).await }
             }) => r.map_err(|e| format!("the internet off area's timer failed: {e}")),
-            () = restarting("the upstream watch", || hal.watch_upstream(kept.clone())) => Ok(()),
+            () = restarting("the upstream watch", || hal.watch_upstream(kept.clone(), passing_every, failing_every)) => Ok(()),
             () = restarting("the leases", || hal.follow_leases()) => Ok(()),
             () = restarting("the probe", || hal.probe()) => Ok(()),
-            () = restarting("presence", || hal.follow_presence()) => Ok(()),
+            () = restarting("presence", || hal.follow_presence(presence_grace)) => Ok(()),
             () = restarting("hearing", || hal.hear()) => Ok(()),
             () = restarting("the dropped VLANs", || hal.hear_dropped_vlans()) => Ok(()),
             () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),

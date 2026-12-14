@@ -1,14 +1,18 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Done, LanSubnet, checked_name};
+use super::{
+    Done, LanSubnet, MAX_NAME, checked_name,
+    icons::{changed_icon, icon_done},
+};
 use crate::refusal::Refusal;
 
 /// An access group's id: a short, stable string of the appliance's own. The built-in groups are
-/// `home`, `visitors`, `untrusted` and `black_hole`.
+/// `home`, `visitors`, `untrusted` and `black_hole`; a group the owner created is a number, `1`,
+/// `2`, … in the order they were made, never used again once its group is deleted.
 //
 // (A `//` comment, so it stays out of the OpenAPI document.) It is a string, not a fixed list,
-// because owners will create access groups of their own, with ids of their own. A device points at
-// its access group by this id (`DeviceSpec::group`), so renaming a group never touches its devices.
+// because owners create access groups of their own, with ids of their own. A device points at its
+// access group by this id (`DeviceSpec::group`), so renaming a group never touches its devices.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(transparent)]
 #[schema(value_type = String, example = "untrusted")]
@@ -66,8 +70,8 @@ impl GroupId {
         GroupId("infrastructure".into())
     }
 
-    /// The access groups every appliance has from the start, in the order they are offered. So
-    /// far they are the only ones; groups that owners create join them later.
+    /// The access groups every appliance has from the start, in the order they are offered. The
+    /// groups owners create join them ([`crate::state::State::group_ids`]).
     pub fn built_in() -> [GroupId; 4] {
         [GroupId::home(), GroupId::visitors(), GroupId::untrusted(), GroupId::black_hole()]
     }
@@ -75,6 +79,25 @@ impl GroupId {
     /// Whether every appliance has this group from the start. A built-in group can't be deleted.
     pub fn is_built_in(&self) -> bool {
         GroupId::built_in().contains(self)
+    }
+
+    /// The id of the `n`th access group an owner created: `1`, `2`, …
+    pub fn own(n: u32) -> Self {
+        GroupId(n.to_string())
+    }
+
+    /// Which access group an owner created this id names, by the order they were made: `Some(2)`
+    /// for `2`; `None` for a built-in group's id, and for any id that isn't such a number. Only
+    /// digits make one, so it never meets an id of the appliance's own (`home`, `setup`, …).
+    pub fn own_number(&self) -> Option<u32> {
+        let digits = !self.0.is_empty() && self.0.bytes().all(|b| b.is_ascii_digit()) && !self.0.starts_with('0');
+        digits.then(|| self.0.parse().ok()).flatten()
+    }
+
+    /// Whether this is the id of an access group an owner created ([`GroupId::own`]): one that can be
+    /// deleted, with a household group's rules.
+    pub fn is_own(&self) -> bool {
+        self.own_number().is_some()
     }
 
     /// Whether this group's name and rules are the appliance's own: Visitors and Untrusted, which
@@ -100,6 +123,7 @@ impl GroupId {
             management: self.has_management_by_default(),
             subnet: None,
             vlan: None,
+            icon: None,
         })
     }
 
@@ -111,7 +135,9 @@ impl GroupId {
 
     /// What this group's devices may reach once the appliance is activated. `None` for the Black
     /// hole, whose devices reach nothing (all they send is logged and dropped), and for an id that
-    /// names no group, so that a device the appliance can't place is never routed.
+    /// names no group, so that a device the appliance can't place is never routed. Whether a group
+    /// exists is the state's to say ([`crate::state::State::group_ids`]): this is only what its
+    /// devices reach if it does.
     ///
     /// These are the rules of the built-in groups, from what each one is (`CONTEXT.md`):
     ///
@@ -121,6 +147,10 @@ impl GroupId {
     /// - **Untrusted** reaches the internet only: isolated from every other device, itself
     ///   included, and from the management. (Its throttle is [`GroupId::rate_limit`]; the logging of
     ///   its DNS lookups is the DNS area, which comes later.)
+    /// - **A group an owner created** ([`GroupId::is_own`]) has a household group's rules, as Home
+    ///   has: its own devices and the internet, no throttle, and management access only once the
+    ///   owner turns it on in its spec ([`GroupSpec::management`], off when it is created). Which
+    ///   other groups it may reach comes later.
     ///
     /// Visitors, Untrusted and the Black hole can never be given other rules. Home's are its
     /// defaults, which the owner's configuration may change once it exists; its management access
@@ -131,6 +161,7 @@ impl GroupId {
         match self.0.as_str() {
             "home" => Some(reach(vec![GroupId::home()], true)),
             "visitors" | "untrusted" => Some(reach(vec![], false)),
+            _ if self.is_own() => Some(reach(vec![self.clone()], false)),
             _ => None,
         }
     }
@@ -182,6 +213,12 @@ pub struct GroupSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = 10)]
     pub vlan: Option<u16>,
+    /// The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
+    /// as `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,
+    /// the web UI shows its built-in look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "tabler:luggage")]
+    pub icon: Option<String>,
 }
 
 /// The access groups as a saved state document holds them. A document saved before management
@@ -200,13 +237,15 @@ pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
         subnet: Option<LanSubnet>,
         #[serde(default)]
         vlan: Option<u16>,
+        #[serde(default)]
+        icon: Option<String>,
     }
     let groups = std::collections::BTreeMap::<GroupId, Saved>::deserialize(saved)?;
     Ok(groups
         .into_iter()
-        .map(|(id, Saved { name, paused, management, subnet, vlan })| {
+        .map(|(id, Saved { name, paused, management, subnet, vlan, icon })| {
             let management = management.unwrap_or_else(|| id.has_management_by_default());
-            (id, GroupSpec { name, paused, management, subnet, vlan })
+            (id, GroupSpec { name, paused, management, subnet, vlan, icon })
         })
         .collect())
 }
@@ -225,10 +264,11 @@ pub struct GroupSpecPatch {
     /// Untrusted included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
-    /// `false` turns the group's management access off, `true` on. Only Home's can change so far:
-    /// Visitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the
-    /// value they have is taken. After Activate this is a risky change: it reverts in 90 seconds
-    /// unless it is confirmed (`/changesets/pending`).
+    /// `false` turns the group's management access off, `true` on: Home's, and that of a group an
+    /// owner created, which has none when it is created. Visitors and Untrusted keep their rules, and
+    /// the Black hole reaches nothing; for them only the value they have is taken. After Activate
+    /// this is a risky change: it reverts in 90 seconds unless it is confirmed
+    /// (`/changesets/pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<bool>,
     /// A new group subnet, technical, written as `192.168.42.0/24`: a private subnet (in
@@ -244,6 +284,16 @@ pub struct GroupSpecPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = 70)]
     pub vlan: Option<u64>,
+    /// A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
+    /// letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
+    /// at most; or `upload:` and the hash `POST /icons` answered for an image uploaded (refused with
+    /// `no_such_icon` while the router doesn't keep it). A name of another form is refused
+    /// (`invalid_icon`); which icons there are is the web UI's to know, and it draws one it doesn't
+    /// know as the group's built-in look. `null` takes the icon away, so the group shows its built-in
+    /// look again. Every group's icon can change, Visitors and Untrusted included.
+    #[serde(default, deserialize_with = "super::icons::clearable", skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, example = "tabler:luggage", pattern = "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$", max_length = 71)]
+    pub icon: Option<Option<String>>,
 }
 
 impl GroupSpec {
@@ -266,12 +316,29 @@ impl GroupSpec {
         if let Some(vlan) = self.vlan.filter(|vlan| before.vlan != Some(*vlan)) {
             done.push(Done::set(&item, "VLAN ID", &vlan.to_string()));
         }
+        done.extend(icon_done(&item, &before.icon, &self.icon));
         // The engine saves no change that changes nothing, so this fallback is never a revision's.
         Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
     }
 }
 
 impl GroupSpecPatch {
+    /// The spec of a new access group an owner creates, `id`, from what this says: its name, which
+    /// it needs, and anything else it gives (a subnet, a VLAN, management access, a pause, an icon). What it
+    /// leaves out is a household group's: no management access, not paused, and the subnet and VLAN
+    /// still to be picked (`None`).
+    pub fn created(&self, id: &GroupId) -> Result<GroupSpec, Refusal> {
+        if self.name.is_none() {
+            return Err(Refusal::invalid(
+                "invalid_name",
+                format!("An access group's name needs 1 to {MAX_NAME} characters."),
+            ));
+        }
+        let fresh =
+            GroupSpec { name: String::new(), paused: false, management: false, subnet: None, vlan: None, icon: None };
+        self.apply_to(id, &fresh)
+    }
+
     /// The spec of group `id` with this change made, or why it can't be.
     pub fn apply_to(&self, id: &GroupId, spec: &GroupSpec) -> Result<GroupSpec, Refusal> {
         let mut spec = spec.clone();
@@ -305,6 +372,7 @@ impl GroupSpecPatch {
         if let Some(vlan) = self.vlan {
             spec.vlan = Some(group_vlan(vlan)?);
         }
+        spec.icon = changed_icon(&spec.icon, &self.icon)?;
         Ok(spec)
     }
 }
@@ -384,6 +452,40 @@ mod tests {
     }
 
     #[test]
+    fn a_group_an_owner_created_is_a_number_and_reaches_its_own_devices_and_the_internet() {
+        let kids = GroupId::own(3);
+
+        assert_eq!(kids.0, "3");
+        assert_eq!(kids.own_number(), Some(3));
+        assert_eq!(kids.reach(), Some(Reach { groups: vec![kids.clone()], internet: true, management: false }));
+        assert_eq!(kids.rate_limit(), None, "no throttle");
+        assert!(!kids.is_built_in() && !kids.is_fixed());
+        for id in ["home", "setup", "recovery", "infrastructure", "", "07", "1a"] {
+            assert_eq!(GroupId(id.into()).own_number(), None, "for {id:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_group_needs_a_name_and_starts_as_a_household_groups_spec() {
+        let id = GroupId::own(1);
+
+        let kids = GroupSpecPatch { name: Some(" Kids ".into()), ..Default::default() }.created(&id).unwrap();
+        let refusal = GroupSpecPatch::default().created(&id).unwrap_err();
+        let managed =
+            GroupSpecPatch { name: Some("Office".into()), management: Some(true), ..Default::default() }.created(&id);
+
+        assert_eq!(
+            kids,
+            GroupSpec { name: "Kids".into(), paused: false, management: false, subnet: None, vlan: None, icon: None }
+        );
+        assert_eq!(
+            (refusal.code(), refusal.message()),
+            ("invalid_name", "An access group's name needs 1 to 64 characters.")
+        );
+        assert!(managed.unwrap().management, "an owner's own group may have management access");
+    }
+
+    #[test]
     fn only_untrusted_is_throttled_to_a_megabit_each_way() {
         let throttle = RateLimit { download_kbps: 1000, upload_kbps: 1000 };
 
@@ -398,7 +500,7 @@ mod tests {
     }
 
     fn home() -> GroupSpec {
-        GroupSpec { name: "Home".into(), paused: false, management: true, subnet: None, vlan: None }
+        GroupSpec { name: "Home".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
     }
 
     #[test]
@@ -407,7 +509,7 @@ mod tests {
 
         assert_eq!(
             renamed,
-            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None }
+            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
         );
     }
 
@@ -445,7 +547,14 @@ mod tests {
 
         assert_eq!(
             renamed,
-            Ok(GroupSpec { name: "Banned".into(), paused: false, management: false, subnet: None, vlan: None })
+            Ok(GroupSpec {
+                name: "Banned".into(),
+                paused: false,
+                management: false,
+                subnet: None,
+                vlan: None,
+                icon: None
+            })
         );
     }
 
@@ -517,7 +626,7 @@ mod tests {
 
         assert_eq!(
             state.groups[&GroupId::home()],
-            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None }
+            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
         );
         assert!(!state.groups[&GroupId::untrusted()].management);
     }
@@ -526,7 +635,7 @@ mod tests {
     fn a_revision_says_which_group_was_paused_resumed_or_renamed() {
         let paused = GroupSpec { paused: true, ..home() };
         let renamed_and_paused =
-            GroupSpec { name: "Family".into(), paused: true, management: true, subnet: None, vlan: None };
+            GroupSpec { name: "Family".into(), paused: true, management: true, subnet: None, vlan: None, icon: None };
 
         assert_eq!(paused.summary_since(&home()), "Paused access group \"Home\"");
         assert_eq!(home().summary_since(&paused), "Resumed access group \"Home\"");

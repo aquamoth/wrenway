@@ -30,14 +30,14 @@ impl DebianHal {
     /// as each internet check ends, for as long as the HAL runs, and reports each change. The internet check runs
     /// over each lease when [`Schedule`] says. What the HAL knows of each lease is kept in `kept` (a
     /// file in its runtime directory) when there is one, so it survives the HAL's restarts.
-    pub async fn watch_upstream(&self, kept: Option<PathBuf>) {
+    pub async fn watch_upstream(&self, kept: Option<PathBuf>, passing_every: Duration, failing_every: Duration) {
         let mut obtained: Obtained = kept
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         let mut saved = obtained.clone();
-        let mut schedule = Schedule::default();
+        let mut schedule = Schedule::with_intervals(passing_every, failing_every);
         let mut checks: FuturesUnordered<BoxFuture<'static, (Held, Result<(), String>)>> = FuturesUnordered::new();
         // Why each port's check failed last, while it fails.
         let mut failing: BTreeMap<u32, String> = BTreeMap::new();
@@ -115,7 +115,8 @@ impl DebianHal {
     /// router that answers, for [`Self::watch_upstream`] to report. It never takes one. On the same
     /// socket it refuses each renewal on a served port with a DHCP server that isn't the box, in that
     /// server's name ([`crate::renewal`]), and hears each device that asks again for an address, so
-    /// that the lease dnsmasq grants it next is told as asked again ([`crate::renewal::asking`], #182).
+    /// that the lease dnsmasq grants it next is told as asked again ([`crate::renewal::asking`], #182),
+    /// and what every device's DHCP client sends as it asks, which its lease carries (#224).
     #[cfg(target_os = "linux")]
     pub async fn probe(&self) {
         use crate::{packet::PacketSocket, probe::Look, readback::ip};
@@ -154,12 +155,16 @@ impl DebianHal {
                             {
                                 refuse(&socket, &mut refused, received.index, port, from, &renewal).await;
                             }
-                            // A device that asks again for an address, maybe plugged in elsewhere,
-                            // has the lease dnsmasq grants it next told as such (#182).
-                            let asking = renewal::asking(&frame).filter(|r| r.asking == renewal::Asking::Again);
-                            if let Some(request) = asking {
+                            // What its DHCP client sent goes with its lease (#224); a device that
+                            // asks again for an address, maybe plugged in elsewhere, has the lease
+                            // dnsmasq grants it next told as such (#182).
+                            if let Some(request) = renewal::asking(&frame) {
                                 let now = wrenway_hal::Time(jiff::Timestamp::now());
-                                self.observations.asked_again(&request.client.to_string(), request.xid, now);
+                                let client = request.client.to_string();
+                                self.observations.client_sent(&client, request.sent, now);
+                                if request.asking == renewal::Asking::Again {
+                                    self.observations.asked_again(&client, request.xid, now);
+                                }
                             }
                         }
                         Ok(_) => {}
@@ -461,8 +466,8 @@ impl DebianHal {
     /// Follows the neighbour table on the LAN, for as long as the HAL runs, and reports each
     /// hardware address that comes onto the LAN or leaves it ([`crate::presence`]).
     #[cfg(target_os = "linux")]
-    pub async fn follow_presence(&self) {
-        crate::neighbours::follow(&self.observations).await
+    pub async fn follow_presence(&self, grace: Duration) {
+        crate::neighbours::follow(&self.observations, grace).await
     }
 
     /// Points the resolver at the DNS servers the WAN lease names in `links`, when they changed.
