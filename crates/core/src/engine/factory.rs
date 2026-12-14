@@ -2,7 +2,8 @@
 //! LAN untagged, asks for no address and sends nothing of its own, so the router can't hear it as it
 //! hears anything else. The HAL finds every device at that address (`Hal::probe_factory`, from a
 //! network namespace of its own, never the LAN's stack), and relays the core's TCP to one of them
-//! alone (`Hal::relay`). The core does the TLS through the relay, so it checks the certificate itself.
+//! alone (`Hal::relay`). The core checks OpenWrt's certificate through that relay. A GS108T v1
+//! at its DHCP fallback uses the same mechanism on port 80 for its HTTP-only web UI.
 //!
 //! - **When**: with every reading of the switches ([`super::READ_EVERY`]) and as the engine starts
 //!   reading, and [`super::SETTLE`] after a hardware address nobody knew is heard, or one is heard
@@ -42,7 +43,7 @@ pub const RECOGNISED_AT_ONCE: usize = 4;
 
 /// What was found at the factory addresses: each recognised device, by hardware address, with its
 /// factory address, the certificate it showed and its model.
-type Found = BTreeMap<String, (Ipv4Addr, String, &'static str)>;
+type Found = BTreeMap<String, (Ipv4Addr, Option<String>, &'static str)>;
 
 impl Engine {
     /// The HAL's socket is at `endpoint`: a relay the HAL opens beside it is reached from there. Only
@@ -60,10 +61,11 @@ impl Engine {
     }
 
     /// A connector to `address` that reaches the device at `hardware_address` there alone, through
-    /// the HAL's relay to its HTTPS port.
+    /// the HAL's relay to its web port.
     pub(super) async fn relay_to(&self, hardware_address: &str, address: Ipv4Addr) -> Result<Connector, String> {
         let hal = self.connection.lock().await.hal.clone().ok_or_else(|| "no HAL is connected".to_string())?;
-        let port = self.drivers.get().map_or(adoption::WebPorts::STANDARD.https, |d| d.web().https);
+        let web = self.drivers.get().map_or(adoption::WebPorts::STANDARD, |d| d.web());
+        let port = if address == wrenway_hal::GS108T_FALLBACK { web.http } else { web.https };
         let relay = hal
             .relay(hardware_address.to_string(), address.to_string(), port)
             .await
@@ -118,7 +120,7 @@ impl Engine {
                 })
                 .collect();
             let driver = &driver;
-            let recognised: Vec<(String, String, Result<String, String>)> = futures_util::stream::iter(answers)
+            let recognised: Vec<_> = futures_util::stream::iter(answers)
                 .map(|(address, on)| async move {
                     let what = match self.relay_to(&address, at).await {
                         Ok(connector) => driver.recognise(&Reach { at, connector, pin: None }).await,
@@ -153,6 +155,10 @@ impl Engine {
             adoptions.left_alone.extend(left_alone);
             for (address, (at, pin, model)) in &found {
                 adoptions.at_factory.insert(address.clone(), *at);
+                let Some(pin) = pin else {
+                    adoptions.pins.remove(address);
+                    continue;
+                };
                 match adoptions.pins.insert(address.clone(), pin.clone()) {
                     None => tracing::info!("{address} at {at} is {model}: the certificate it showed is pinned"),
                     // Reset to its first boot, it made a new one; nothing the router keeps went to it yet.

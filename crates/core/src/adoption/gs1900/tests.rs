@@ -82,7 +82,7 @@ async fn bench_with_community() -> Bench {
 async fn a_whole_adoption_sets_it_up_in_order_and_saves_it_at_its_end() {
     let bench = bench(true).await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.inspect().await.unwrap();
+    session.inspect(&crate::adoption::Inspection::example()).await.unwrap();
     session.vlans(&vlans()).await.unwrap();
     session.ports(&roles(), &[10, 99]).await.unwrap();
     session.admin_password(PASSWORD).await.unwrap();
@@ -205,7 +205,7 @@ async fn each_step_the_switch_fails_at_is_a_failure_that_says_what() {
 #[tokio::test]
 async fn an_inspection_signs_in_with_the_factory_password_and_changes_nothing() {
     let bench = bench(true).await;
-    bench.driver.session(&Reach::direct(AT)).await.inspect().await.unwrap();
+    bench.driver.session(&Reach::direct(AT)).await.inspect(&crate::adoption::Inspection::example()).await.unwrap();
     assert_eq!(bench.switch.log(), ["web: login"]);
     assert_eq!(bench.switch.running(), bench.switch.saved(), "nothing changed");
     assert_eq!(bench.switch.running().password, FACTORY_PASSWORD);
@@ -215,7 +215,13 @@ async fn an_inspection_signs_in_with_the_factory_password_and_changes_nothing() 
 async fn one_whose_admin_password_isnt_the_factory_one_fails_its_inspection() {
     let bench = bench(true).await;
     bench.driver.session(&Reach::direct(AT)).await.admin_password(PASSWORD).await.unwrap();
-    let failure = bench.driver.session(&Reach::direct(AT)).await.inspect().await.unwrap_err();
+    let failure = bench
+        .driver
+        .session(&Reach::direct(AT))
+        .await
+        .inspect(&crate::adoption::Inspection::example())
+        .await
+        .unwrap_err();
     assert!(failure.0.contains("refused the factory admin password"), "{failure}");
 }
 
@@ -224,7 +230,7 @@ async fn one_that_encodes_passwords_another_way_is_sent_no_password() {
     let bench = bench(true).await;
     bench.switch.fail(Fault::OtherEncoding);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    let failure = session.inspect().await.unwrap_err();
+    let failure = session.inspect(&crate::adoption::Inspection::example()).await.unwrap_err();
     assert!(failure.0.contains("encodes passwords another way"), "{failure}");
     let failure = session.admin_password(PASSWORD).await.unwrap_err();
     assert!(failure.0.contains("encodes passwords another way"), "{failure}");

@@ -18,7 +18,7 @@ use std::{
 
 use wrenway_behaviour::{Core, OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Probe, Testbed};
 use wrenway_core::{
-    adoption::{Driver, Reach, Session, Timing, WebPorts, openwrt::OpenWrt},
+    adoption::{Driver, Inspection, Reach, Session, Timing, WebPorts, openwrt::OpenWrt},
     resources::PortRole,
 };
 use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks};
@@ -104,7 +104,12 @@ pub(crate) async fn adopt_up_to_management(session: &mut dyn Session, roles: &BT
     let vlans = [HOME_VLAN, VISITORS_VLAN, INFRASTRUCTURE_VLAN];
     let named: Vec<(u16, String)> =
         vlans.iter().map(|v| (*v, wrenway_core::adoption::vlan_name(*v, INFRASTRUCTURE_VLAN))).collect();
-    session.inspect().await.expect("it is at its first-boot settings");
+    let context = Inspection {
+        hardware_address: OPENWRT_HARDWARE.into(),
+        station: INFRASTRUCTURE.parse().unwrap(),
+        started: jiff::Timestamp::UNIX_EPOCH,
+    };
+    session.inspect(&context).await.expect("it is at its first-boot settings");
     session.vlans(&named).await.expect("its VLANs");
     session.ports(roles, &vlans).await.expect("its ports");
     session.admin_password(PASSWORD).await.expect("its root password");

@@ -123,8 +123,11 @@ struct FakeSession(Arc<Bench>);
 
 #[async_trait::async_trait]
 impl Session for FakeSession {
-    async fn inspect(&mut self) -> Result<(), Failure> {
-        self.0.call(Some(AdoptionStep::Inspect), "inspect".into())
+    async fn inspect(
+        &mut self,
+        _context: &crate::adoption::Inspection,
+    ) -> Result<Option<crate::readings::ItemReading>, Failure> {
+        self.0.call(Some(AdoptionStep::Inspect), "inspect".into()).map(|_| None)
     }
 
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {

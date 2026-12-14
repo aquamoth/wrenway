@@ -114,6 +114,11 @@ impl Web {
         Web { ports, answer, scheme: None, connector: Connector::direct(), pinned: Arc::default(), cookies: Vec::new() }
     }
 
+    /// Only for a model whose factory web interface has no TLS listener. Its relay carries HTTP.
+    pub(super) fn plain(ports: WebPorts, answer: Duration) -> Web {
+        Web { scheme: Some(Scheme::Http), ..Web::new(ports, answer) }
+    }
+
     /// A client that reaches the web UI over HTTPS alone, and never over plain HTTP: for a model
     /// that always serves HTTPS, so that a failed handshake fails rather than sends in the clear.
     pub fn https_only(ports: WebPorts, answer: Duration) -> Web {
@@ -251,7 +256,12 @@ async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &str
     let mut bytes = Vec::new();
     // A connection closed without a word is no answer; a TLS connection closed without its notice
     // after a whole answer is still the answer.
-    let _ = stream.read_to_end(&mut bytes).await;
+    // Bound a reply from an unknown device, including a login page during discovery.
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let _ = stream.take(LIMIT + 1).read_to_end(&mut bytes).await;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Failure::new("its web page is too large"));
+    }
     Ok(bytes)
 }
 

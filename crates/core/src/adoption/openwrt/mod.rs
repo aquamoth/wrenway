@@ -134,7 +134,7 @@ impl Driver for OpenWrt {
     /// is left alone: an access point or a travel router on OpenWrt at its default address is no
     /// switch to trust, and one whose root has a password may be anyone's. The certificate it showed
     /// is pinned from then on.
-    async fn recognise(&self, reach: &Reach) -> Result<String, String> {
+    async fn recognise(&self, reach: &Reach) -> Result<Option<String>, String> {
         let at = reach.at;
         let mut ubus = self.ubus(reach);
         match ubus.call(at, "session", "access", json!({})).await {
@@ -153,7 +153,7 @@ impl Driver for OpenWrt {
             return Err("it doesn't tell OpenWrt's release".into());
         }
         laid_out_as_a_switch(&mut ubus, at).await.map_err(|f| format!("it is OpenWrt, but {f}"))?;
-        ubus.web.pinned().ok_or_else(|| "it showed no certificate".into())
+        ubus.web.pinned().map(Some).ok_or_else(|| "it showed no certificate".into())
     }
 
     fn reads(&self) -> bool {
@@ -463,7 +463,10 @@ impl OpenWrtSession {
 
 #[async_trait::async_trait]
 impl Session for OpenWrtSession {
-    async fn inspect(&mut self) -> Result<(), Failure> {
+    async fn inspect(
+        &mut self,
+        _context: &crate::adoption::Inspection,
+    ) -> Result<Option<crate::readings::ItemReading>, Failure> {
         let at = self.at;
         let acls = self.sign_in(at).await?;
         granted(&acls)?;
@@ -479,7 +482,7 @@ impl Session for OpenWrtSession {
             bridge.ports.join(", ")
         );
         self.bridge = Some(bridge);
-        Ok(())
+        Ok(None)
     }
 
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {

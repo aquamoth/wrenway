@@ -161,3 +161,108 @@ async fn a_switch_heard_on_a_port_by_its_lldp_is_on_the_map_at_no_address_and_ne
     let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
     until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
 }
+
+const NETGEAR: &str = "02:00:00:00:00:48";
+
+#[tokio::test]
+async fn a_gs108t_with_no_snmp_is_found_before_activate_without_trying_a_password() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 6).await;
+    let list = until(&core, "/api/v1/infrastructure", |list| {
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["status"]["hardware_address"] == NETGEAR && i["status"]["adoptable"] == true)
+    })
+    .await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == NETGEAR).unwrap();
+    assert_eq!(item["status"]["model"], "GS108T v1");
+    assert_eq!(item["status"]["ip_address"], Value::Null);
+    assert_eq!(item["status"]["adoption"]["firmware"], Value::Null);
+    assert_eq!(switch.sign_ins(), 0);
+}
+
+async fn adopt_netgear(core: &TestCore) -> (String, Value) {
+    let list = until(core, "/api/v1/infrastructure", |list| {
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["status"]["hardware_address"] == NETGEAR && i["status"]["adoptable"] == true)
+    })
+    .await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == NETGEAR).unwrap();
+    let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(status, 202, "{job}");
+    let job =
+        until(core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    (path, job["status"].clone())
+}
+
+#[tokio::test]
+async fn the_gs108t_is_adopted_from_its_fallback_address_or_a_lease_using_its_actual_uplink() {
+    for (fallback, uplink, mask) in [(true, 8, "00000002"), (false, 3, "00200000")] {
+        let mut core = TestCore::signed_in().await;
+        let switch = core.gs108t(NETGEAR, fallback, uplink).await;
+        let (path, status) = adopt_netgear(&core).await;
+        assert_eq!(status["state"], "done", "{status}");
+        switch.power_cycle();
+        let settings = switch.settings();
+        assert_eq!(settings.management, INFRASTRUCTURE_VLAN);
+        assert_eq!(settings.vlans[&1].1, "11111111");
+        assert_eq!(settings.vlans[&99].1, mask);
+        assert_eq!(settings.vlans[&10].1, mask);
+        assert!(settings.station.is_some());
+        assert_eq!(switch.sign_ins(), 2);
+        let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+        assert_eq!(item["status"]["adoption"]["state"], "adopted");
+        assert!(item["status"]["adoption"]["user"].is_null());
+        assert_eq!(item["status"]["ip_address"], "127.0.5.49");
+        let (_, kept) = core.get(&format!("{path}/admin-password")).await;
+        assert!(kept["admin_password"] == settings.password && settings.password.len() == 15);
+        assert!(!item.to_string().contains(&settings.password));
+    }
+}
+
+#[tokio::test]
+async fn an_unrecognised_gs108t_firmware_is_refused_before_any_changes() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 8).await;
+    switch.set_firmware("1.2.3.4");
+    let before = switch.settings();
+    let (_, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert!(status["error"].as_str().unwrap().contains("firmware"), "{status}");
+    assert!(before == switch.settings());
+}
+
+#[tokio::test]
+async fn a_gs108t_that_ignores_a_membership_change_needs_a_factory_reset_not_a_restart() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 8).await;
+    switch.ignore_membership();
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    let message = status["error"].as_str().unwrap();
+    assert!(message.contains("Factory Defaults") && !message.contains("Nothing was saved"), "{status}");
+    switch.power_cycle();
+    let settings = switch.settings();
+    assert!(settings.vlans.len() > 1 && settings.station.is_none() && settings.management == 0);
+    assert_eq!(core.get(&format!("{path}/admin-password")).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_gs108t_with_a_changed_password_is_left_untouched() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 8).await;
+    switch.change_password();
+    let before = switch.settings();
+    let (_, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert!(status["error"].as_str().unwrap().contains("refused the password"), "{status}");
+    assert_eq!(switch.sign_ins(), 1);
+    assert!(before == switch.settings());
+}
