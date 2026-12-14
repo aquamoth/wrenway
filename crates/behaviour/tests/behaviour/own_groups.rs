@@ -139,3 +139,40 @@ async fn a_new_groups_devices_get_its_subnet_reach_each_other_and_the_internet_n
         bed.answered(&[(&tablet, tcp(format!("{INTERNET}:7"))), (&tablet, tcp(format!("{laptops}:22")))]).await;
     assert_eq!(answered, [true, false], "Visitors reach the internet, and nobody else");
 }
+
+#[tokio::test]
+async fn moving_to_untrusted_cuts_management_before_renewal_behind_a_plain_switch() {
+    let seen = [seen("1", PHONE), seen("2", TABLET)];
+    let place = |state: &State, id: &str, group| {
+        let spec = DeviceSpecPatch { group: Some(group), ..Default::default() };
+        made(state, &seen, Operation::UpdateDevice { id: DeviceId(id.into()), spec })
+    };
+    let home = place(&activated(), "1", GroupId::home());
+    let home = place(&home, "2", GroupId::home());
+    let bed = Testbed::start().await;
+    bed.plug_isp(1).await;
+    let switch = bed.plug_switch(3).await;
+    let phone = bed.plug_dhcp_client_into(&switch, "phone", PHONE).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    hand(&core, &home, &seen).await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", TABLET).await;
+    let peer = address_of(&bed, &tablet).await;
+    let address = address_of(&bed, &phone).await;
+    assert!(in_subnet_of(&address, LAN));
+    bed.serve_as_core().await;
+    let mut session = bed.connect(&phone, &format!("{LAN}:443")).await;
+    assert_eq!(session.exchange("before").await, Ok("before".into()));
+    let probes = [
+        (&phone, tcp(format!("{LAN}:443"))),
+        (&phone, Probe::Dns(LAN.into())),
+        (&phone, tcp(format!("{peer}:22"))),
+        (&tablet, tcp(format!("{address}:22"))),
+    ];
+    assert_eq!(bed.answered(&probes).await, [true, true, true, true]);
+
+    hand(&core, &place(&home, "1", GroupId::untrusted()), &seen).await;
+    assert_eq!(bed.address(&phone).await, Some(address));
+    assert_eq!(bed.answered(&probes).await, [false, true, false, false], "only DNS remains reachable");
+    assert!(session.exchange("after").await.is_err(), "the open management session is cut");
+}

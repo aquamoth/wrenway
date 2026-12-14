@@ -2,7 +2,7 @@
 //! side and the box. Each access group reaches the groups it names, between served ports too, and
 //! the internet and the appliance's management when it has them; every device reaches the
 //! appliance's DNS; the WAN side reaches none of it; a paused device reaches nothing and is back at
-//! once when resumed; and a device moved to another group takes it to its new connections only.
+//! once when resumed; and a move takes effect even on open connections.
 //!
 //! Peers are probed on a port nobody listens on: a reset is an answer, so a refusal means the probe
 //! got through, and silence that it didn't. The DHCP server's side (a paused device keeps its lease,
@@ -231,13 +231,15 @@ async fn a_paused_device_reaches_nothing_dns_included_and_is_back_within_a_secon
 }
 
 #[tokio::test]
-async fn a_device_moved_to_another_group_takes_it_to_its_new_connections_and_disturbs_nobody_else() {
+async fn a_device_moved_to_another_group_loses_only_the_access_its_new_group_denies() {
     let bed = Testbed::start().await;
     let core = bed.core();
     let (tablet_address, laptop_address) = ("02:00:00:00:00:01", "02:00:00:00:00:02");
     the_box(&bed, &core, household(&[tablet_address, laptop_address], &[], &[], &[])).await;
     let tablet = bed.plug_client(2, "tablet", tablet_address, &format!("{}/24", at(10)), LAN).await;
     let laptop = bed.plug_client(3, "laptop", laptop_address, &format!("{}/24", at(11)), LAN).await;
+    let mut tablets_download = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
+    assert!(tablets_download.exchange("before").await.is_ok());
     let mut laptops_download = bed.connect(&laptop, &format!("{INTERNET}:7")).await;
     let mut laptops_session = bed.connect(&laptop, &format!("{LAN}:443")).await;
     assert!(laptops_download.exchange("before").await.is_ok());
@@ -245,6 +247,7 @@ async fn a_device_moved_to_another_group_takes_it_to_its_new_connections_and_dis
 
     core.apply_reachability(household(&[laptop_address], &[], &[tablet_address], &[])).await.expect("the move");
 
+    assert!(tablets_download.exchange("after").await.is_ok(), "Visitors keep the internet");
     assert!(laptops_download.exchange("after").await.is_ok());
     assert_eq!(laptops_session.exchange("after").await, Ok("after".into()));
     expect(
