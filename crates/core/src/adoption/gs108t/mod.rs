@@ -115,11 +115,14 @@ impl Setup {
         if reply.contains("id=\"loginwrong\"") || reply.to_ascii_lowercase().contains("wrong password") {
             return Err(Failure::new("the GS108T refused the password. Factory reset it first"));
         }
+        if reply.contains("Maximal number of logined user reached") {
+            return Err(Failure::new("the GS108T has another web session. Sign out or wait for it to expire"));
+        }
         let page = self.get("/sysInfo.html").await?;
         self.signed_in = page.contains("Software Version");
         let (mac, version) = pages::identity(&page)?;
         if !profiles::adoption(Some(profiles::GS108T)).is_some_and(|p| p.tested(&version)) {
-            return Err(Failure::new("the GS108T firmware isn't supported. This driver requires 3.0.4.10"));
+            return Err(Failure::new("the GS108T firmware isn't supported. This driver requires 3.0.4.7"));
         }
         if !self.mac.is_empty() && self.mac != mac {
             return Err(Failure::new("another switch answered"));
@@ -129,7 +132,7 @@ impl Setup {
     }
 
     async fn table(&mut self) -> Result<pages::Vlans, Failure> {
-        pages::vlans(&self.get(VLANS).await?)
+        pages::vlans(&self.get(VLANS).await?, pages::Mode::Dot1q)
     }
 
     async fn verify(&mut self, id: u16, name: &str, mask: Option<&str>) -> Result<(), Failure> {
@@ -156,7 +159,8 @@ impl Session for Setup {
         tracing::warn!("the GS108T v1 only serves HTTP, so its settings travel in the clear");
         self.sign_in(DEFAULT).await?;
         let vlans = self.get(VLANS).await?;
-        self.table = pages::vlans(&vlans)?;
+        self.table = pages::vlans(&vlans, pages::Mode::Factory)?;
+        pages::form(&vlans, "switchpage.cgi", &["vlanmode"])?;
         if self.table.len() != 1 {
             return Err(Failure::new("it has extra VLANs. Factory reset it first"));
         }
@@ -179,10 +183,17 @@ impl Session for Setup {
         if vlans.len() > 255 {
             return Err(Failure::new("a GS108T has room for only 256 VLANs including the LAN"));
         }
+        // The v1 factory mode is port-based. Switching modes replaces the VLAN table.
+        // Only do this after inspecting the entire factory configuration and the wiring.
+        self.changed = true;
+        self.post("switchpage.cgi", &[("vlanmode", "0")]).await?;
+        self.table = self.table().await?;
+        if self.table.len() != 1 {
+            return Err(Failure::new("the switch didn't return to VLAN 1 alone in 802.1Q mode"));
+        }
         for (id, _) in vlans {
             // The name field takes at most eight characters.
             let name = format!("ww{id}");
-            self.changed = true;
             self.post("vlanconfig.cgi", &[("action", "1"), ("config", &format!("{id},{name},"))]).await?;
             self.verify(*id, &name, None).await?;
         }
@@ -221,6 +232,7 @@ impl Session for Setup {
         )
         .await?;
         self.close().await;
+        self.web = self.web.alongside();
         self.sign_in(password).await
     }
 
@@ -231,7 +243,9 @@ impl Session for Setup {
         let table = format!("\\{station}\\{own}\\0\\0\\0\\1");
         self.post("snmpset.cgi", &[("input1", &table), ("input2", "0")]).await?;
         let rows = pages::stations(&self.get(STATIONS).await?)?;
-        if rows != [[station.to_string(), own.to_string(), "0".into(), "1".into()]] {
+        // The CGI accepts 1 for enabled. Its page uses the opposite convention
+        // for the two trap flags and admin status (ValueToEnable in UseCookies.js).
+        if rows != [[station.to_string(), own.to_string(), "0".into(), "1".into(), "1".into(), "0".into()]] {
             return Err(Failure::new("it didn't keep the router as its only read-only SNMP station"));
         }
         Ok(())
@@ -272,7 +286,7 @@ impl Session for Setup {
     }
     async fn close(&mut self) {
         if self.signed_in {
-            let _ = self.get("/leave_page.cgi?confirm=yes").await;
+            let _ = self.get("/logout.cgi").await;
             self.signed_in = false;
         }
     }

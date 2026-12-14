@@ -1,6 +1,6 @@
 //! A GS108T v1 for the simulator and API tests. It starts with no SNMP, takes just one
 //! web session, and keeps each Apply immediately. The small pages follow the fields and
-//! JavaScript tables in the 3.0.4.10 web interface. No vendor pages or firmware are shipped.
+//! JavaScript tables in the 3.0.4.7 web interface. No vendor pages or firmware are shipped.
 
 use std::{
     collections::BTreeMap,
@@ -39,6 +39,7 @@ struct Switch {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Settings {
     pub firmware: String,
+    pub dot1q: bool,
     pub password: String,
     pub vlans: BTreeMap<u16, (String, String)>,
     pub station: Option<(Ipv4Addr, String)>,
@@ -50,9 +51,10 @@ impl Gs108t {
         let agent = Agent::default();
         agent.communities([]);
         let settings = Settings {
-            firmware: "3.0.4.10".into(),
+            firmware: "3.0.4.7".into(),
+            dot1q: false,
             password: "password".into(),
-            vlans: BTreeMap::from([(1, ("Default".into(), "11111111".into()))]),
+            vlans: BTreeMap::from([(1, ("Default".into(), "22222222".into()))]),
             station: None,
             management: 0,
         };
@@ -83,6 +85,9 @@ impl Gs108t {
     pub fn change_password(&self) {
         self.inner.lock().unwrap().settings.password = "changed".into();
     }
+    pub fn add_port_based_vlan(&self) {
+        self.inner.lock().unwrap().settings.vlans.insert(2, ("Office".into(), "22000000".into()));
+    }
     pub fn ignore_membership(&self) {
         self.inner.lock().unwrap().ignore_membership = true;
     }
@@ -96,8 +101,19 @@ impl Gs108t {
             tokio::spawn(async move {
                 let Some(request) = read_request(&mut stream).await else { return };
                 let Some(body) = switch.answer(&request) else { return };
+                let headers = if request.target == "/login.cgi" && body.starts_with("<form id='IndexInfo'") {
+                    // Login returns a redirect and two session cookies. As on hardware, the
+                    // next request can go straight to the protected system page.
+                    concat!(
+                        "302 Found\r\nLocation: /index.html\r\n",
+                        "Set-Cookie: Broadcom-WebSuperSmart=simulator; Path=/\r\n",
+                        "Set-Cookie: WSSHID=active; Path=/login.cgi\r\n"
+                    )
+                } else {
+                    "200 OK\r\n"
+                };
                 let response =
-                    format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    format!("HTTP/1.0 {headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = stream.write_all(response.as_bytes()).await;
             });
         }
@@ -108,7 +124,7 @@ impl Gs108t {
         let field = |key| request.field(key).unwrap_or_default();
         let done = Some("OK".into());
         match (request.method.as_str(), request.target.as_str()) {
-            ("GET", "/" | "/leave_page.cgi?confirm=yes") => {
+            ("GET", "/" | "/logout.cgi") => {
                 if request.target != "/" {
                     s.signed_in = false;
                 }
@@ -122,7 +138,7 @@ impl Gs108t {
             ("POST", "/login.cgi") => {
                 s.sign_ins += 1;
                 if s.signed_in {
-                    return Some("already logged in".into());
+                    return Some("Maximal number of logined user reached!".into());
                 }
                 if field("password") != s.settings.password || field("rtime").parse::<f64>().is_err() {
                     return Some("wrong password".into());
@@ -130,7 +146,12 @@ impl Gs108t {
                 s.signed_in = true;
                 Some("<form id='IndexInfo'><a href='login.html'>Logout</a></form>".into())
             }
-            _ if !s.signed_in => Some(r#"top.location.href = "login.html";"#.into()),
+            _ if !s.signed_in
+                || request.cookie("Broadcom-WebSuperSmart").as_deref() != Some("simulator")
+                || request.cookie("WSSHID").is_some() =>
+            {
+                Some(r#"top.location.href = "login.html";"#.into())
+            }
             ("GET", "/sysInfo.html") => Some(format!(
                 r#"<form id="sysInfo">
                 inputBox_SystemName = "";
@@ -143,7 +164,12 @@ impl Gs108t {
             )),
             ("GET", "/dynamic_addr.html") => Some(s.forwarding_table()),
             ("GET", "/vlanConfiguration.html" | "/membership.html") => Some(s.vlans(&request.target)),
-            ("POST", "/vlanconfig.cgi") if field("action") == "1" => {
+            ("POST", "/switchpage.cgi") if field("vlanmode") == "0" => {
+                s.settings.dot1q = true;
+                s.settings.vlans = BTreeMap::from([(1, (String::new(), "11111111".into()))]);
+                done
+            }
+            ("POST", "/vlanconfig.cgi") if s.settings.dot1q && field("action") == "1" => {
                 let value = field("config");
                 let (v, name) = value.strip_suffix(',')?.split_once(',')?;
                 if name.len() <= 8 {
@@ -197,11 +223,11 @@ impl Gs108t {
             ("GET", "/managementIp.html") => Some(format!(
                 r#"var old_dhcp = "checked";
                 var old_mng_vid = "{}";
-                <form method=post action=dhcp.cgi><input name=ifname value=eth0 type=hidden>
+                <form method=post action=dhcp.cgi><input name=ifname value=eth1 type=hidden>
                 <input name=management_vlan type=hidden></form>"#,
                 s.settings.management
             )),
-            ("POST", "/dhcp.cgi") if field("ifname") == "eth0" => {
+            ("POST", "/dhcp.cgi") if field("ifname") == "eth1" => {
                 let vlan = field("management_vlan").parse().ok()?;
                 let up = self.uplink.checked_sub(1)?;
                 if s.settings.vlans.get(&vlan)?.1.as_bytes().get(up) != Some(&b'2') {
@@ -237,7 +263,9 @@ impl Switch {
     }
 
     fn vlans(&self, target: &str) -> String {
-        let mut page = String::from("var VlanType = \"8021q\";\n");
+        let mode = if self.settings.dot1q { "8021q" } else { "port-based" };
+        let mut page = format!("var VlanType = \"{mode}\";\n");
+        page.push_str("<form method=post action=switchpage.cgi><input type=hidden name=vlanmode></form>\n");
         for (v, (name, ports)) in &self.settings.vlans {
             page.push_str(&format!(
                 "Vlan_Vid[i] = \"{v}\";\nVlan_Name[i] = \"{name}\";\nVlan_Member[i] = \"{ports}\";\n"
@@ -260,7 +288,7 @@ impl Switch {
         let mut page = String::from("var TrapT1 = 0;\n");
         if let Some((ip, name)) = &self.settings.station {
             page.push_str(&format!(
-                "ip[i] = \"{ip}\";\ncommunity[i] = \"{name}\";\naccess[i] = \"0\";\nadmin[i] = \"1\";\n"
+                "ip[i] = \"{ip}\";\ncommunity[i] = \"{name}\";\naccess[i] = \"0\";\ntrap2[i] = \"1\";\ntrap3[i] = \"1\";\nadmin[i] = \"0\";\n"
             ));
         }
         page.push_str(&format!("for(i = 1; i <= {n}; i++) {{}}\n"));

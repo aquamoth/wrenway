@@ -67,9 +67,18 @@ pub(super) fn identity(page: &str) -> Result<(String, String), Failure> {
 
 pub(super) type Vlans = BTreeMap<u16, (String, String)>;
 
-pub(super) fn vlans(page: &str) -> Result<Vlans, Failure> {
-    let wrong = || Failure::new("its 802.1Q VLANs or port defaults differ from the supported settings");
-    if values(page, "VlanType").next() != Some("8021q") || !values(page, "PVid[i]").eq(["1"; 8]) {
+pub(super) enum Mode {
+    Factory,
+    Dot1q,
+}
+
+pub(super) fn vlans(page: &str, mode: Mode) -> Result<Vlans, Failure> {
+    let wrong = || Failure::new("its VLAN mode, memberships or port defaults differ from the expected settings");
+    let (kind, lan, mask) = match mode {
+        Mode::Factory => ("port-based", "Default", "22222222"),
+        Mode::Dot1q => ("8021q", "", "11111111"),
+    };
+    if values(page, "VlanType").next() != Some(kind) || !values(page, "PVid[i]").eq(["1"; 8]) {
         return Err(wrong());
     }
     let ids = values(page, "Vlan_Vid[i]");
@@ -87,7 +96,8 @@ pub(super) fn vlans(page: &str) -> Result<Vlans, Failure> {
             return Err(wrong());
         }
     }
-    if names.next().is_some() || members.next().is_some() || !table.get(&1).is_some_and(|(_, m)| m == "11111111") {
+    if names.next().is_some() || members.next().is_some() || !table.get(&1).is_some_and(|(n, m)| n == lan && m == mask)
+    {
         return Err(wrong());
     }
     Ok(table)
@@ -104,8 +114,8 @@ pub(super) fn management(page: &str) -> Result<Form, Failure> {
     Ok(f)
 }
 
-pub(super) fn stations(page: &str) -> Result<Vec<[String; 4]>, Failure> {
-    let keys = ["ip[i]", "community[i]", "access[i]", "admin[i]"];
+pub(super) fn stations(page: &str) -> Result<Vec<[String; 6]>, Failure> {
+    let keys = ["ip[i]", "community[i]", "access[i]", "trap2[i]", "trap3[i]", "admin[i]"];
     let cols = keys.map(|key| values(page, key).collect::<Vec<_>>());
     // The form renders one row per configured station (up to four). Verify the
     // loop bound so a page we no longer parse can't look like an empty table.

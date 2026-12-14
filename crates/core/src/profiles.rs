@@ -68,7 +68,7 @@ pub const PROFILES: &[Profile] = &[
         mac_authentication: false,
         adoption: Some(Adoption {
             driver: Driver::Gs108t,
-            tested_firmware: &["3.0.4.10"],
+            tested_firmware: &["3.0.4.7"],
             user: "",
             found_at: Some(wrenway_hal::GS108T_FALLBACK),
         }),

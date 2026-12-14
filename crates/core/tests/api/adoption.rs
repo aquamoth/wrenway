@@ -211,6 +211,7 @@ async fn the_gs108t_is_adopted_from_its_fallback_address_or_a_lease_using_its_ac
         assert_eq!(status["state"], "done", "{status}");
         switch.power_cycle();
         let settings = switch.settings();
+        assert!(settings.dot1q);
         assert_eq!(settings.management, INFRASTRUCTURE_VLAN);
         assert_eq!(settings.vlans[&1].1, "11111111");
         assert_eq!(settings.vlans[&99].1, mask);
@@ -281,5 +282,17 @@ async fn a_gs108t_with_an_inconsistent_forwarding_table_stops_before_it_saves_an
     let (_, status) = adopt_netgear(&core).await;
     assert_eq!(status["state"], "failed", "{status}");
     assert!(status["error"].as_str().unwrap().contains("forwarding table"), "{status}");
+    assert!(before == switch.settings());
+}
+
+#[tokio::test]
+async fn existing_port_based_vlans_are_never_replaced_by_a_gs108t_mode_change() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 8).await;
+    switch.add_port_based_vlan();
+    let before = switch.settings();
+    let (_, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert!(status["error"].as_str().unwrap().contains("extra VLANs"), "{status}");
     assert!(before == switch.settings());
 }
