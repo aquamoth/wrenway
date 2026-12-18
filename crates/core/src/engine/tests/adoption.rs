@@ -10,9 +10,9 @@ use std::{
 };
 
 use crate::{
-    adoption::{self, Driver, Drivers, Failure, Session, Survey},
+    adoption::{self, DeviceKind, Driver, DriverManifest, Failure, ModelPattern, ModelSpec, Registry, Session, Survey},
     readings::{ItemReading, Learned, ReadPort},
-    resources::{AdoptionState, AdoptionStep, JobState, PortRole},
+    resources::{AdoptionState, AdoptionStep, JobState},
     state::State,
 };
 
@@ -88,22 +88,24 @@ impl crate::snmp::Reader for Bench {
     }
 }
 
-struct FakeDrivers(Arc<Bench>);
-
-impl Drivers for FakeDrivers {
-    fn driver(&self, _: crate::profiles::Driver) -> Option<Arc<dyn Driver>> {
-        Some(Arc::new(FakeDriver(self.0.clone())))
-    }
-
-    fn reached_within(&self) -> Duration {
-        Duration::from_secs(2)
-    }
+fn fake_drivers(bench: Arc<Bench>) -> Arc<Registry> {
+    Arc::new(Registry::new().with_driver(Arc::new(FakeDriver(bench))).with_reached_within(Duration::from_secs(2)))
 }
 
 struct FakeDriver(Arc<Bench>);
 
 #[async_trait::async_trait]
 impl Driver for FakeDriver {
+    fn manifest(&self) -> DriverManifest {
+        let mut model =
+            ModelSpec::confirmed(ModelPattern::exact("GS1900-10HP"), DeviceKind::Switch, &["V2.90(AAZI.3)"]);
+        model.mac_authentication = adoption::MacAuthSupport::Unsupported;
+        model.lldp_numeric_ports = Some(10);
+        let mut manifest = DriverManifest::new("fake-switch", vec![model]);
+        manifest.admin_user = Some("admin".into());
+        manifest
+    }
+
     async fn survey(&self, reach: &adoption::Reach) -> Option<Survey> {
         let at = reach.at;
         let fresh = *self.0.fresh.lock().unwrap();
@@ -135,7 +137,7 @@ impl Session for FakeSession {
         self.0.call(Some(AdoptionStep::Vlans), format!("vlans {}", named.join(", ")))
     }
 
-    async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<(), Failure> {
+    async fn ports(&mut self, roles: &BTreeMap<u32, wrenway_adoption::PortRole>, vlans: &[u16]) -> Result<(), Failure> {
         let roles: Vec<String> = roles.iter().map(|(p, r)| format!("{p} {r:?}")).collect();
         self.0.call(Some(AdoptionStep::Ports), format!("ports {} on {vlans:?}", roles.join(", ")))
     }
@@ -181,7 +183,7 @@ impl Session for FakeSession {
 async fn a_factory_gs1900(fresh: bool) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
     let bench = Arc::new(Bench { fresh: Mutex::new(fresh), ..Bench::default() });
     let engine = Engine::with_snmp(SqliteStore::open_in_memory().unwrap(), SnmpReader { reader: bench.clone() });
-    engine.adopts_with(Arc::new(FakeDrivers(bench.clone())));
+    engine.adopts_with(fake_drivers(bench.clone()));
     let _ = bench.engine.set(Arc::downgrade(&engine));
     engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
     engine.observed(online_at(SWITCH, "192.0.2.21")).await.unwrap();

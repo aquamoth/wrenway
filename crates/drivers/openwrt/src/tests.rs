@@ -4,22 +4,31 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use serde_json::json;
 use tokio::net::TcpListener;
+use wrenway_adoption::{
+    Catalog, Driver, Inspection, MacAuthSupport, ModelSupport, PortVlans, Reach, ReadPort, Timing, WebPorts,
+};
 use wrenway_fakes::openwrt::{Fault, OpenWrt as Fake, REVISION, VERSION};
 
 use super::*;
-use crate::adoption::{Driver, Reach, Timing, WebPorts};
 
 const AT: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const OWN: &str = "own-community-for-tests";
 const PASSWORD: &str = "k7mq2xv9pt4hn3wa";
 const INFRASTRUCTURE: u16 = 99;
 
+fn inspection() -> Inspection {
+    Inspection {
+        hardware_address: "02:00:00:00:00:01".into(),
+        station: Ipv4Addr::LOCALHOST,
+        started: wrenway_adoption::Timestamp::UNIX_EPOCH,
+    }
+}
+
 struct Bench {
     device: Fake,
     driver: OpenWrt,
 }
 
-/// An OpenWrt at its first boot on the loopback, its ubus over HTTPS alone, and the driver for it.
 async fn bench() -> Bench {
     let device = Fake::first_boot();
     let https = TcpListener::bind((AT, 0)).await.unwrap();
@@ -43,18 +52,15 @@ fn roles() -> BTreeMap<u32, PortRole> {
     BTreeMap::from([(1, PortRole::Untagged), (2, PortRole::Mab), (3, PortRole::Disabled), (4, PortRole::Trunk)])
 }
 
-/// The changes it logged: everything but its sign-ins.
 fn changes(device: &Fake) -> Vec<String> {
     device.log().into_iter().filter(|l| !l.starts_with("login")).collect()
 }
 
-/// Runs the adoption's steps in order through `through` (its index in [`AdoptionStep::ALL`] minus the way
-/// up), stopping at the first that fails: which one, and why.
 async fn adopt(session: &mut dyn Session, through: usize) -> Result<(), (usize, Failure)> {
     let vlan_numbers: Vec<u16> = vlans().iter().map(|(v, _)| *v).collect();
     for step in 0..=through {
         let done = match step {
-            0 => session.inspect(&crate::adoption::Inspection::example()).await.map(|_| ()),
+            0 => session.inspect(&inspection()).await.map(|_| ()),
             1 => session.vlans(&vlans()).await,
             2 => session.ports(&roles(), &vlan_numbers).await,
             3 => session.admin_password(PASSWORD).await,
@@ -72,6 +78,24 @@ async fn adopt(session: &mut dyn Session, through: usize) -> Result<(), (usize, 
 }
 
 const ALL: usize = 7;
+
+#[test]
+fn manifest_declares_switch_and_ap_profiles_with_wifi_capabilities() {
+    let driver = OpenWrt { web: WebPorts::STANDARD, timing: Timing::REAL, rollback: OpenWrt::ROLLBACK };
+    let catalog = Catalog::from_manifests(vec![driver.manifest()]);
+    let (manifest, switch) = catalog.lookup_for_kind(DeviceKind::Switch, Some(MODEL_SWITCH)).unwrap();
+    assert_eq!(manifest.admin_user.as_deref(), Some("root"));
+    assert_eq!(switch.support(Some("25.12.6 (r33311-981c978eff)")), ModelSupport::Confirmed);
+    assert_eq!(switch.support(Some("24.10.4 (r28959-29397011cc)")), ModelSupport::UntestedFirmware);
+    assert_eq!(catalog.mac_authentication(Some(MODEL_SWITCH)), MacAuthSupport::Unsupported);
+    assert_eq!(catalog.mac_authentication(Some(MODEL_AP)), MacAuthSupport::Unknown);
+    assert!(catalog.wifi_capabilities(Some(MODEL_SWITCH)).is_none());
+    let (_, wifi) = catalog.wifi_capabilities(Some(MODEL_AP)).unwrap();
+    assert_eq!(wifi.group_vlans, FeatureSupport::DependsOnDevice);
+    assert_eq!(wifi.fast_handover, FeatureSupport::DependsOnDevice);
+    assert!(wifi.restores_hand_edits);
+    assert!(wifi.reads_clients);
+}
 
 #[tokio::test]
 async fn one_at_its_first_boot_is_surveyed_fresh_on_its_release_and_nothing_is_staged() {
@@ -91,7 +115,7 @@ async fn one_whose_root_has_a_password_is_not_fresh_and_fails_its_inspection() {
     assert!(survey.fresh.unwrap_err().contains("root has a password"));
 
     let mut again = bench.driver.session(&Reach::direct(AT)).await;
-    let refused = again.inspect(&crate::adoption::Inspection::example()).await.unwrap_err();
+    let refused = again.inspect(&inspection()).await.unwrap_err();
     assert!(refused.0.contains("refused root without a password"), "{refused}");
 }
 
@@ -100,7 +124,6 @@ async fn an_adoption_stages_vlans_and_ports_applies_them_with_its_management_and
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, 4).await.unwrap();
-    // Up to its management, nothing it runs changed but its root password.
     assert!(!bench.device.runs("network", "wrenway_vlan10"), "staged alone");
     assert_eq!(bench.device.password().as_deref(), Some(PASSWORD));
 
@@ -140,7 +163,6 @@ async fn a_failure_at_any_step_leaves_it_at_its_first_boot_settings() {
         let (failed, why) = adopt(&mut *session, ALL).await.expect_err("it fails");
         assert_eq!(failed, step, "{fault:?}: {why}");
         assert!(session.undo(AT).await, "{fault:?}: undone");
-        // What was applied OpenWrt puts back by itself unless it is confirmed.
         bench.device.time_out();
         let device = &bench.device;
         assert!(device.password().is_none_or(|p| p.is_empty()), "{fault:?}: no password");
@@ -161,7 +183,7 @@ async fn one_whose_root_session_may_not_apply_is_refused_before_any_change() {
     let bench = bench().await;
     bench.device.fail_at(Fault::NoApply);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    let refused = session.inspect(&crate::adoption::Inspection::example()).await.unwrap_err();
+    let refused = session.inspect(&inspection()).await.unwrap_err();
     assert_eq!(refused.0, "its root session may not call uci apply");
     assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
 }
@@ -181,7 +203,7 @@ async fn a_save_after_it_put_its_changes_back_fails_and_says_so() {
 async fn a_port_its_bridge_lacks_is_refused_before_it_is_staged() {
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.inspect(&crate::adoption::Inspection::example()).await.unwrap();
+    session.inspect(&inspection()).await.unwrap();
     session.vlans(&vlans()).await.unwrap();
     let refused = session.ports(&BTreeMap::from([(9, PortRole::Trunk)]), &[10]).await.unwrap_err();
     assert_eq!(refused.0, "its bridge has no port lan9");
@@ -209,7 +231,7 @@ fn its_firmware_is_its_release_and_revision_and_none_for_another_system() {
 async fn a_vlan_no_port_carries_is_staged_without_ports_as_uci_takes_no_empty_list() {
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.inspect(&crate::adoption::Inspection::example()).await.unwrap();
+    session.inspect(&inspection()).await.unwrap();
     session.vlans(&vlans()).await.unwrap();
     session.ports(&BTreeMap::from([(1, PortRole::Untagged)]), &[10]).await.expect("VLAN 10 without ports");
     session.management(INFRASTRUCTURE).await.unwrap();
@@ -222,7 +244,6 @@ async fn a_vlan_no_port_carries_is_staged_without_ports_as_uci_takes_no_empty_li
 
 #[tokio::test]
 async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
-    // OpenWrt's router builds bridge the ports as `br-lan`, with no bridge VLAN, the LAN on it.
     let bench = bench().await;
     bench.device.lay_out_as_a_router();
     let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("it answers");
@@ -233,7 +254,7 @@ async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
             .to_string())
     );
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    assert!(session.inspect(&crate::adoption::Inspection::example()).await.is_err());
+    assert!(session.inspect(&inspection()).await.is_err());
     assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
 }
 
@@ -274,16 +295,23 @@ async fn one_its_management_moved_out_of_reach_gets_its_password_back_once_it_pu
     assert_eq!(bench.device.running("network", "lan", "device"), Some(json!("switch.1")));
 }
 
-/// The fingerprint of the certificate `device` shows now.
 fn pin_of(device: &Fake) -> String {
-    crate::adoption::http::fingerprint(&device.certificate())
+    wrenway_adoption::http::fingerprint(&device.certificate())
 }
 
 #[tokio::test]
 async fn one_at_its_first_boot_is_recognised_and_its_certificate_is_pinned_changing_nothing() {
     let bench = bench().await;
-    let pin = bench.driver.recognise(&Reach::direct(AT)).await.expect("OpenWrt's switch build");
-    assert_eq!(pin, (Some(pin_of(&bench.device)), InfrastructureKind::Switch));
+    let recognised = bench.driver.recognise(&Reach::direct(AT)).await.expect("OpenWrt's switch build");
+    assert_eq!(
+        recognised,
+        Recognised {
+            model: MODEL_SWITCH.into(),
+            kind: DeviceKind::Switch,
+            pin: Some(pin_of(&bench.device)),
+            name_prefix: None,
+        }
+    );
     assert_eq!(bench.device.log(), ["login taken"], "signed in with the empty password alone");
 }
 
@@ -294,7 +322,12 @@ async fn disabled_factory_radios_identify_a_router_build_for_ap_adoption_only() 
     let reach = Reach::direct(AT);
     assert_eq!(
         bench.driver.recognise(&reach).await.unwrap(),
-        (Some(pin_of(&bench.device)), InfrastructureKind::AccessPoint)
+        Recognised {
+            model: MODEL_AP.into(),
+            kind: DeviceKind::AccessPoint,
+            pin: Some(pin_of(&bench.device)),
+            name_prefix: None,
+        }
     );
     bench.device.set_running("wireless", "radio0", "disabled", json!("0"));
     assert!(bench.driver.recognise(&reach).await.is_err());
@@ -353,7 +386,6 @@ async fn an_openwrt_whose_root_has_a_password_or_laid_out_as_a_router_is_not_rec
 
 #[tokio::test]
 async fn something_else_at_its_address_is_not_recognised() {
-    // A web server that answers anything but JSON-RPC, as a home router's own page does.
     let other = TcpListener::bind((AT, 0)).await.unwrap();
     let port = other.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -376,7 +408,6 @@ async fn something_else_at_its_address_is_not_recognised() {
     assert!(driver.recognise(&Reach::direct(AT)).await.is_err());
 }
 
-/// A TLS configuration with a certificate of its own.
 fn self_signed() -> std::sync::Arc<rustls::ServerConfig> {
     let key = rcgen::KeyPair::generate().unwrap();
     let certificate = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap().self_signed(&key).unwrap();
@@ -405,7 +436,7 @@ async fn one_that_shows_another_certificate_than_its_pin_is_sent_nothing() {
     assert_eq!(bench.driver.read(&pinned, PASSWORD).await, Err(Unread::OtherCertificate));
     assert!(bench.driver.survey(&pinned).await.is_none());
     let mut session = bench.driver.session(&pinned).await;
-    let refused = session.inspect(&crate::adoption::Inspection::example()).await.unwrap_err();
+    let refused = session.inspect(&inspection()).await.unwrap_err();
     assert!(refused.0.contains("another certificate"), "{refused}");
     assert_eq!(bench.device.log(), before, "not even a sign-in reached it");
 }
@@ -424,11 +455,11 @@ async fn a_reading_has_its_ports_their_links_its_uplink_by_a_burst_and_its_vlans
     let bench = bench().await;
     bench.device.busy(1, 3);
     let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
-    let port = |port, speed| crate::readings::ReadPort { port, speed_mbps: speed, both_can_mbps: None, wifi: false };
+    let port = |port, speed| ReadPort { port, speed_mbps: speed, both_can_mbps: None, wifi: false };
     assert_eq!(reading.ports, [port(1, Some(1000)), port(2, None), port(3, None), port(4, Some(1000))]);
     assert_eq!(reading.uplink, Some(4), "the burst came in on lan4, a little traffic on lan1");
     let vlans = reading.vlans.expect("its VLAN settings");
-    let lan_alone = crate::readings::PortVlans { pvid: Some(1), tagged: Default::default(), untagged: [1].into() };
+    let lan_alone = PortVlans { pvid: Some(1), tagged: Default::default(), untagged: [1].into() };
     assert!((1..=4).all(|p| vlans[&p] == lan_alone), "as its first boot lays them out: {vlans:?}");
     assert!(reading.learned.is_empty() && reading.neighbours.is_empty(), "no forwarding table, no LLDP");
 }
@@ -459,8 +490,6 @@ async fn no_uplink_is_told_when_another_port_is_as_busy_as_the_burst() {
 #[tokio::test]
 async fn a_busy_client_port_isnt_taken_for_the_uplink() {
     let bench = bench().await;
-    // Two devices copying files through lan1: far more than the burst brings in on lan4, as much
-    // without it.
     bench.device.busy(1, 4000);
     let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
     assert_eq!(reading.uplink, Some(4));
@@ -482,8 +511,6 @@ async fn one_whose_password_was_set_back_goes_back_by_itself_and_one_whose_wasnt
     assert!(session.undo(AT).await);
     assert_eq!(session.way_back(true), "it goes back to its first-boot settings.");
 
-    // Out of reach, and it never put its changes back meanwhile: its password holds through a power
-    // cycle, so the owner resets it.
     let mut out = bench().await;
     out.driver.rollback = Duration::from_secs(1);
     out.device.fail_at(Fault::Unreached);

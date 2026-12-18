@@ -2487,8 +2487,8 @@ export interface components {
         };
         /**
          * @description Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
-         *     appliance knows. No standard MIB tells it, so it comes from a short list of known models
-         *     ([`crate::profiles`]).
+         *     appliance knows. No standard MIB tells it, so it comes from the registered adoption drivers'
+         *     declared model profiles ([`crate::adoption::Catalog`]).
          * @enum {string}
          */
         MacAuthentication: "unknown" | "unsupported";

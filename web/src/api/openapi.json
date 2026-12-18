@@ -5744,7 +5744,7 @@
       },
       "MacAuthentication": {
         "type": "string",
-        "description": "Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the\nappliance knows. No standard MIB tells it, so it comes from a short list of known models\n([`crate::profiles`]).",
+        "description": "Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the\nappliance knows. No standard MIB tells it, so it comes from the registered adoption drivers'\ndeclared model profiles ([`crate::adoption::Catalog`]).",
         "enum": [
           "unknown",
           "unsupported"

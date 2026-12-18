@@ -17,12 +17,24 @@
 
 pub mod web;
 
-use std::{collections::BTreeMap, future::Future, net::Ipv4Addr, net::SocketAddr};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    net::{Ipv4Addr, SocketAddr},
+};
 
+use wrenway_adoption::{
+    DeviceKind, Driver, DriverManifest, Factory, FactorySigns, Failure, Inspection, ItemReading, MacAuthSupport,
+    ModelPattern, ModelSpec, PortRole, Reach, Session, Survey, Timing, WebPorts, http::Web,
+};
 use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
 
-use super::{Driver, Factory, FactorySigns, Failure, Reach, Session, Survey, Timing, WebPorts, http::Web};
-use crate::resources::PortRole;
+/// The GS1900 model confirmed on a real unit.
+pub const CONFIRMED_MODEL: &str = "GS1900-10HP";
+/// Family prefix covering untested GS1900 siblings (e.g. `GS1900-8`, `GS1900-24E`, `GS1900-48`).
+pub const FAMILY_PREFIX: &str = "GS1900";
+/// Firmware versions proven on a real `GS1900-10HP` unit (`pages/`).
+pub const CONFIRMED_FIRMWARE: &[&str] = &["V2.90(AAZI.3)"];
 
 /// Its system group as it comes from the factory.
 pub const FACTORY: Factory = Factory { name: "GS1900", location: "Location", contact: "Contact" };
@@ -50,6 +62,20 @@ pub struct Gs1900 {
 
 #[async_trait::async_trait]
 impl Driver for Gs1900 {
+    fn manifest(&self) -> DriverManifest {
+        // Zyxel's GS1900 family (factory firmware): 802.1X on its ports, but no MAC authentication,
+        // as found on the box (#193). Adoption was tested on a GS1900-10HP on V2.90(AAZI.3).
+        let mut confirmed =
+            ModelSpec::confirmed(ModelPattern::exact(CONFIRMED_MODEL), DeviceKind::Switch, CONFIRMED_FIRMWARE);
+        confirmed.mac_authentication = MacAuthSupport::Unsupported;
+        confirmed.lldp_numeric_ports = Some(10);
+
+        let mut siblings = ModelSpec::untested_sibling(ModelPattern::prefix(FAMILY_PREFIX), DeviceKind::Switch);
+        siblings.mac_authentication = MacAuthSupport::Unsupported;
+
+        DriverManifest { admin_user: Some("admin".into()), ..DriverManifest::new("gs1900", vec![confirmed, siblings]) }
+    }
+
     async fn survey(&self, reach: &Reach) -> Option<Survey> {
         let at = reach.at;
         let client = Client::connect(SocketAddr::from((at, self.snmp_port)), PUBLIC, self.timing.answer).await.ok()?;
@@ -186,10 +212,7 @@ fn password_form(page: &str) -> Result<web::Form, Failure> {
 
 #[async_trait::async_trait]
 impl Session for Gs1900Session {
-    async fn inspect(
-        &mut self,
-        _context: &crate::adoption::Inspection,
-    ) -> Result<Option<crate::readings::ItemReading>, Failure> {
+    async fn inspect(&mut self, _context: &Inspection) -> Result<Option<ItemReading>, Failure> {
         let at = self.at;
         self.factory_login().await?;
         // Every page is the forced change while the password is the factory one: the one page there
@@ -335,7 +358,7 @@ impl Session for Gs1900Session {
         let (page, _) = self.ui.page(at, 30).await?;
         let form = password_form(&page)?;
         // Each obfuscated on its own, as its page's script does, which then submits the form.
-        let hidden = |text: &str| web::obfuscated(text, crate::random::below);
+        let hidden = |text: &str| web::obfuscated(text, wrenway_adoption::random::below);
         let (old, new, again, encoded) =
             (hidden(FACTORY_PASSWORD), hidden(password), hidden(password), hidden(password));
         let set = [("usrOldPass", &*old), ("usrPass", &new), ("usrPass2", &again), ("usrPassEncode", &encoded)];

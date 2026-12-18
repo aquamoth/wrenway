@@ -1,22 +1,15 @@
 //! Reading an OpenWrt switch over ubus (#214), signed in as root, into the same reading the SNMP
-//! reader gives ([`crate::readings::ItemReading`]): it has no SNMP agent and no LLDP.
+//! reader gives ([`ItemReading`]): it has no SNMP agent and no LLDP.
 //!
 //! - **Its ports**: each `lanN` device, as OpenWrt's DSA names a switch's front ports, is port N, its
 //!   link and speed as `network.device status` tells them (`carrier`, and `speed` as `1000F`).
 //! - **Its uplink** ([`uplink`]): root's LuCI session can't read the bridge's forwarding table, so the
 //!   port the box is learned on can't be read. Its ports' received-packet counters can: they are read
 //!   before and after a burst of [`BURST`] calls from the router, each a connection of its own, and
-//!   again after a quiet window as long as the burst took. A port busy with its own traffic rises by
-//!   as much in both; the one that rose by the burst more with it than without, with no other near
-//!   that, is the one the router reaches it through. Once more if none stands out, and else none:
-//!   the wiring then can't tell its way up.
-//! - **Its VLAN settings**: from UCI's `bridge-vlan` sections on its bridge, as set (`lan4:u*`
-//!   untagged and its PVID, `lan4:t` tagged; a port listed bare is untagged and its PVID on its one
-//!   VLAN, tagged where it is on several, as netifd takes it).
+//!   again after a quiet window as long as the burst took.
+//! - **Its VLAN settings**: from UCI's `bridge-vlan` sections on its bridge.
 //! - **Who is behind it**: no forwarding table to read, and neither LLDP neighbours nor Wi-Fi
-//!   clients. The engine locates who is behind which port by bursts of its own toward each, watching
-//!   these same counters ([`counters`], [`crate::locating`], #221), and puts that in as what it
-//!   learned.
+//!   clients on switches; access points report Wi-Fi clients via `iwinfo`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,27 +17,23 @@ use std::{
 };
 
 use serde_json::{Value, json};
-
-use super::{INTERFACE, list, sections, text};
-use crate::{
-    adoption::{Failure, ubus::Ubus},
-    readings::{ItemReading, PortVlans, ReadPort},
+use wrenway_adoption::{
+    BURST as BASE_BURST, Counters, Failure, ItemReading, PortVlans, ReadPort, STANDS_OUT as BASE_STANDS_OUT, Station,
+    StoodOut, rises, stands_out,
 };
 
-/// How many calls the burst that finds its uplink makes. Each is a connection of its own, a TLS
-/// handshake and a request at least, so it brings the uplink's received count up by more than one
-/// packet a call, well above what a quiet home sends a switch's port in the second it takes.
-pub const BURST: u64 = crate::locating::BURST;
+use crate::{INTERFACE, list, sections, text, ubus::Ubus};
 
-/// How far under the burst every other port's extra rise must stay: under half of it. A port whose
-/// count rises by half the burst or more with it than without can't be told from the uplink, and
-/// then none is.
-pub const STANDS_OUT: u64 = crate::locating::STANDS_OUT;
+/// How many calls the burst that finds its uplink makes.
+pub const BURST: u64 = BASE_BURST;
+
+/// How far under the burst every other port's extra rise must stay: under half of it.
+pub const STANDS_OUT: u64 = BASE_STANDS_OUT;
 
 /// How many times the burst is tried before the uplink is given up on.
 const TRIES: usize = 2;
 
-/// Reads the switch at `at` in `ubus`'s signed-in session.
+/// Reads the switch or access point at `at` in `ubus`'s signed-in session.
 pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure> {
     let mut status = devices(ubus, at).await?;
     let ports = ports(&status);
@@ -96,7 +85,7 @@ fn station_interfaces(radios: &Value) -> BTreeSet<&str> {
     names
 }
 
-async fn stations(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Vec<crate::readings::Station>, Failure> {
+async fn stations(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Vec<Station>, Failure> {
     let radios = ubus
         .call(at, "luci-rpc", "getWirelessDevices", json!({}))
         .await
@@ -116,10 +105,7 @@ async fn stations(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Vec<crate::readings::
             }
         }
     }
-    Ok(found
-        .into_iter()
-        .map(|(hardware_address, signal_dbm)| crate::readings::Station { hardware_address, signal_dbm })
-        .collect())
+    Ok(found.into_iter().map(|(hardware_address, signal_dbm)| Station { hardware_address, signal_dbm }).collect())
 }
 
 /// `network.device status`: every device by name.
@@ -174,23 +160,19 @@ pub fn received(status: &BTreeMap<String, Value>) -> BTreeMap<u32, u64> {
         .collect()
 }
 
-pub use crate::locating::rises;
-
 /// The port the burst came in on, from how much each port's count rose in the window `with` it and
-/// in a quiet one as long `without` it: the one whose extra rise (with less without) is [`BURST`] at
-/// least, while every other's stays under 1/[`STANDS_OUT`] of it ([`crate::locating::stands_out`]);
-/// `None` when no port does.
+/// in a quiet one as long `without` it.
 pub fn uplink(with: &BTreeMap<u32, u64>, without: &BTreeMap<u32, u64>) -> Option<u32> {
-    match crate::locating::stands_out(with, without, None) {
-        crate::locating::StoodOut::Port(port) => Some(port),
+    match stands_out(with, without, None) {
+        StoodOut::Port(port) => Some(port),
         _ => None,
     }
 }
 
 /// Its front ports' counters (#221): which have carrier, and how many packets each received and
 /// sent.
-pub fn counters(status: &BTreeMap<String, Value>) -> crate::locating::Counters {
-    let mut counters = crate::locating::Counters::default();
+pub fn counters(status: &BTreeMap<String, Value>) -> Counters {
+    let mut counters = Counters::default();
     for (name, device) in status {
         let Some(port) = port_number(name) else { continue };
         if device.get("carrier").and_then(Value::as_bool) == Some(true) {
@@ -207,22 +189,21 @@ pub fn counters(status: &BTreeMap<String, Value>) -> crate::locating::Counters {
 }
 
 /// Its front ports' counters, read now in `ubus`'s signed-in session at `at`.
-pub async fn read_counters(ubus: &mut Ubus, at: Ipv4Addr) -> Result<crate::locating::Counters, Failure> {
+pub async fn read_counters(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Counters, Failure> {
     Ok(counters(&devices(ubus, at).await?))
 }
 
 /// Each of `ports`' VLAN settings, from the `bridge-vlan` sections on the bridge its interface `lan`
 /// is on, as staged in the session (what runs, in a session that staged nothing).
 async fn vlans(ubus: &mut Ubus, at: Ipv4Addr, ports: &[ReadPort]) -> Result<BTreeMap<u32, PortVlans>, Failure> {
-    let lan = super::section(ubus, at, "network", INTERFACE).await?.unwrap_or(Value::Null);
+    let lan = crate::section(ubus, at, "network", INTERFACE).await?.unwrap_or(Value::Null);
     let bridge = text(&lan, "device").and_then(|d| d.rsplit_once('.')).map(|(bridge, _)| bridge.to_string());
     let sections = sections(ubus, at, "network", "bridge-vlan").await?;
-    let on_bridge: Vec<(u16, Vec<String>)> = sections
+    let mut on_bridge: Vec<(u16, Vec<String>)> = sections
         .values()
         .filter(|s| bridge.is_none() || text(s, "device") == bridge.as_deref())
         .filter_map(|s| Some((text(s, "vlan")?.parse().ok()?, list(s, "ports"))))
         .collect();
-    let mut on_bridge = on_bridge;
     if bridge.as_deref() == Some("br-lan") {
         for (_, members) in &mut on_bridge {
             for name in members {
@@ -233,10 +214,7 @@ async fn vlans(ubus: &mut Ubus, at: Ipv4Addr, ports: &[ReadPort]) -> Result<BTre
     Ok(port_vlans(&on_bridge, ports.iter().map(|p| p.port)))
 }
 
-/// Each port's VLAN settings from each VLAN's `ports` as `bridge-vlan` lists them: `lan4:u*` untagged
-/// and its PVID, `lan4:t` tagged; a port listed bare is untagged and its PVID where it is on one VLAN
-/// alone, and tagged where it is on several. Every port of `ports` has settings, none for one on no
-/// VLAN.
+/// Each port's VLAN settings from each VLAN's `ports` as `bridge-vlan` lists them.
 pub fn port_vlans(vlans: &[(u16, Vec<String>)], ports: impl Iterator<Item = u32>) -> BTreeMap<u32, PortVlans> {
     let mut set: BTreeMap<u32, PortVlans> = ports.map(|p| (p, PortVlans::default())).collect();
     let mut on: BTreeMap<u32, BTreeSet<u16>> = BTreeMap::new();
@@ -272,16 +250,16 @@ pub fn port_vlans(vlans: &[(u16, Vec<String>)], ports: impl Iterator<Item = u32>
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn stations_can_be_on_the_main_bss_or_on_a_dynamic_vlan() {
         let radios = serde_json::json!({"radio0":{"interfaces":[
             {"ifname":"ap","iwinfo":{"ssid":"Home"},"vlans":[{"ifname":"ap-home"},{"ifname":"ap-visitors"}]},
             {"ifname":"down"}
         ]},"radio1":{"interfaces":[{"ifname":"basic","iwinfo":{"ssid":"Home"}}]}});
-        assert_eq!(super::station_interfaces(&radios), ["ap", "ap-home", "ap-visitors", "basic"].into());
+        assert_eq!(station_interfaces(&radios), ["ap", "ap-home", "ap-visitors", "basic"].into());
     }
-
-    use super::*;
 
     fn counts(of: &[(u32, u64)]) -> BTreeMap<u32, u64> {
         of.iter().copied().collect()

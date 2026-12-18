@@ -1,12 +1,13 @@
 //! Reconcile adopted radios independently of the slower wiring survey. Never
-//! send household credentials to a factory address or to an unpinned endpoint.
+//! send household credentials to a factory address or to an unpinned endpoint
+//! when the driver requires pinning.
+use std::time::Duration;
+
 use super::*;
 use crate::{
-    adoption::{Reach, openwrt::wifi::Household},
-    profiles,
+    adoption::{MovedStation, Reach, household_wifi},
     resources::RadioStatus,
 };
-use std::time::Duration;
 
 impl Engine {
     pub(super) fn wifi_in(&self, state: &state::State, seen: &[SeenInfrastructure]) -> Option<Wifi> {
@@ -23,13 +24,17 @@ impl Engine {
             (store.state()?, store.seen_infrastructure()?)
         };
         let Some(wifi) = state.wifi.as_ref() else { return Ok(false) };
+        let catalog = self.catalog();
         let trusted = derive::wifi_access_points(&state, &seen);
         let live = self.adoptions();
         Ok(seen.iter().any(|ap| {
+            let Some((manifest, _)) = catalog.wifi_capabilities(ap.model.as_deref()) else { return false };
             trusted.contains(&ap.id)
                 && !ap.over_wifi
-                && ap.model.as_deref() == Some(profiles::OPENWRT_AP)
-                && state.adopted.get(&ap.hardware_address.to_ascii_lowercase()).is_some_and(|a| a.certificate.is_some())
+                && state
+                    .adopted
+                    .get(&ap.hardware_address.to_ascii_lowercase())
+                    .is_some_and(|a| !manifest.requires_pin || a.certificate.is_some())
                 && (live.rejected_wifi.contains(&ap.id) || live.radios.get(&ap.id).is_none_or(|(spec, _)| spec != wifi))
         }))
     }
@@ -57,9 +62,10 @@ impl Engine {
         if moved.is_empty() {
             return Ok(());
         }
+        let catalog = self.catalog();
         let mut live = self.adoptions();
         for ap in aps.iter().filter(|ap| {
-            ap.model.as_deref() == Some(profiles::OPENWRT_AP)
+            catalog.wifi_capabilities(ap.model.as_deref()).is_some()
                 && after.adopted.contains_key(&ap.hardware_address.to_ascii_lowercase())
         }) {
             live.moved_stations.entry(ap.id.clone()).or_default().extend(moved.clone());
@@ -81,38 +87,47 @@ impl Engine {
     }
 
     async fn sync_wifi(&self) -> Result<(), Error> {
+        let Some(registry) = self.drivers.get() else { return Ok(()) };
         let (state, seen) = {
             let store = self.store();
             (store.state()?, store.seen_infrastructure()?)
         };
-        let Some(house) = Household::from_state(&state) else { return Ok(()) };
-        let Some(driver) = self.driver_for(Some(profiles::OPENWRT_AP)) else { return Ok(()) };
+        let Some(wifi_spec) = state.wifi.clone() else { return Ok(()) };
+        let Some(base_house) = household_wifi(&state, Vec::new()) else { return Ok(()) };
         let trusted = derive::wifi_access_points(&state, &seen);
-        let aps = seen.iter().filter(|ap| {
-            trusted.contains(&ap.id) && !ap.over_wifi && ap.model.as_deref() == Some(profiles::OPENWRT_AP)
-        });
-        let work = aps.filter_map(|ap| {
+        let now = tokio::time::Instant::now();
+        let work = seen.iter().filter(|ap| trusted.contains(&ap.id) && !ap.over_wifi).filter_map(|ap| {
+            let (manifest, _, driver) = registry.wifi_driver(ap.model.as_deref())?;
             let adopted = state.adopted.get(&ap.hardware_address.to_ascii_lowercase())?;
-            let pin = adopted.certificate.clone()?;
-            let driver = &driver;
-            let mut house = house.clone();
-            house.moved = self.adoptions().moved_stations.get(&ap.id).cloned().unwrap_or_default();
+            if manifest.requires_pin && adopted.certificate.is_none() {
+                return None;
+            }
+            let pin = adopted.certificate.clone();
+            let moved_deadlines = self.adoptions().moved_stations.get(&ap.id).cloned().unwrap_or_default();
+            let moved_stations: Vec<MovedStation> = moved_deadlines
+                .iter()
+                .filter_map(|(mac, until)| {
+                    let ban_ms = until.saturating_duration_since(now).as_millis() as u64;
+                    (ban_ms > 0).then(|| MovedStation { hardware_address: mac.clone(), ban_ms })
+                })
+                .collect();
+            let mut house = base_house.clone();
+            house.moved_stations = moved_stations;
+            let password = adopted.admin_password.clone();
             Some(async move {
-                let Some(at) = ap.address() else { return (&ap.id, Ok(None), house.moved) };
-                let reach = Reach { pin: Some(pin), ..Reach::direct(at) };
-                let result = tokio::time::timeout(
-                    Duration::from_secs(25),
-                    driver.configure_wifi(&reach, &adopted.admin_password, &house),
-                )
-                .await;
+                let Some(at) = ap.address() else { return (&ap.id, Ok(None), moved_deadlines) };
+                let reach = Reach { pin, ..Reach::direct(at) };
+                let result =
+                    tokio::time::timeout(Duration::from_secs(25), driver.configure_wifi(&reach, &password, &house))
+                        .await;
                 let result = result.unwrap_or_else(|_| Err(adoption::Failure::new("timed out checking Wi-Fi")));
-                (&ap.id, result, house.moved)
+                (&ap.id, result, moved_deadlines)
             })
         });
         futures_util::future::try_join_all(work.map(|job| async {
             let (id, applied, moved) = job.await;
             let _conn = self.connection.lock().await;
-            if !house.active {
+            if !base_house.active {
                 self.adoptions().radios.remove(id);
                 self.adoptions().rejected_wifi.remove(id);
                 return Ok(());
@@ -137,20 +152,20 @@ impl Engine {
                     }
                 };
                 let previous = live.radios.get(id);
-                let current = previous.is_some_and(|(spec, _)| *spec == house.wifi);
+                let current = previous.is_some_and(|(spec, _)| *spec == wifi_spec);
                 let mut status = RadioStatus {
                     current: applied.is_some(),
                     group_vlans: previous.and_then(|(_, s)| s.group_vlans),
                     restored: current && previous.is_some_and(|(_, s)| s.restored),
                 };
                 if let Some(result) = applied {
-                    status.group_vlans = Some(result.grouped);
+                    status.group_vlans = Some(result.group_vlans);
                     if result.changed && current && previous.is_some_and(|(_, s)| s.current) {
                         status.restored = true;
                         tracing::warn!("restored the shared Wi-Fi on access point {id}");
                     }
                 }
-                live.radios.insert(id.clone(), (house.wifi.clone(), status));
+                live.radios.insert(id.clone(), (wifi_spec.clone(), status));
             }
             self.announce_all(before.changes(self.shown()?));
             Ok::<_, Error>(())

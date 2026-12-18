@@ -3,7 +3,7 @@
 //! a self-signed certificate made at its first start ("CN = My Name").
 //!
 //! **Its pages are the real ones** of firmware V2.90(AAZI.3), as captured from a GS1900-10HP
-//! (`crates/core/src/adoption/gs1900/pages/`), each with its own token and what it holds now in
+//! (`crates/drivers/gs1900/pages/`), each with its own token and what it holds now in
 //! place: the forced password change, its answer, the communities, the IP page and the restart's
 //! answer. The communities' add page (`cmd=2573`) and the restart form (`cmd=5888`) aren't captured
 //! yet: those two are the fake's own. Each form's answer takes the fields its form has, as the
@@ -275,14 +275,14 @@ impl Gs1900 {
     }
 }
 
-/// Its real pages (`crates/core/src/adoption/gs1900/pages/`), and the two the fake makes up until
+/// Its real pages (`crates/drivers/gs1900/pages/`), and the two the fake makes up until
 /// they are captured.
 mod real {
     use wrenway_snmp::Access;
 
     macro_rules! captured {
         ($file:literal) => {
-            include_str!(concat!("../../../core/src/adoption/gs1900/pages/v2.90-aazi.3/", $file))
+            include_str!(concat!("../../../drivers/gs1900/pages/v2.90-aazi.3/", $file))
         };
     }
 

@@ -16,11 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use wrenway_adoption::{DeviceKind, Driver, Inspection, PortRole, Reach, Session, Timing, WebPorts};
 use wrenway_behaviour::{Core, OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Probe, Testbed};
-use wrenway_core::{
-    adoption::{Driver, Inspection, Reach, Session, Timing, WebPorts, openwrt::OpenWrt},
-    resources::PortRole,
-};
+use wrenway_driver_openwrt::OpenWrt;
 use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks};
 
 use crate::group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability};
@@ -283,7 +281,7 @@ async fn factory_ap_moves_management_retires_servers_and_carries_a_station_vlan(
     ap.as_factory_ap().await;
     let driver = driver(&ap, Duration::from_secs(90));
     let reach = Reach::direct(AT);
-    assert_eq!(driver.recognise(&reach).await.unwrap().1, wrenway_core::state::InfrastructureKind::AccessPoint);
+    assert_eq!(driver.recognise(&reach).await.unwrap().kind, DeviceKind::AccessPoint);
     let mut session = driver.session(&reach).await;
     let uplink = BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk)]);
     adopt_up_to_management(&mut *session, &uplink).await;

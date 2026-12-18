@@ -237,11 +237,17 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
         keep_admin_password(&engine, &cli.db);
     }
     tracing::info!("SNMP: port {}", cli.snmp_port);
-    engine.adopts_with(std::sync::Arc::new(wrenway_core::adoption::Real {
-        snmp_port: cli.snmp_port,
-        web: wrenway_core::adoption::WebPorts { https: cli.switch_https_port, http: cli.switch_http_port },
-        timing: wrenway_core::adoption::Timing::REAL,
-    }));
+    let web = wrenway_core::adoption::WebPorts { https: cli.switch_https_port, http: cli.switch_http_port };
+    let timing = wrenway_core::adoption::Timing::REAL;
+    let drivers = wrenway_core::adoption::Registry::new()
+        .with_driver(std::sync::Arc::new(wrenway_driver_gs108t::Gs108t { web, timing, snmp_port: cli.snmp_port }))
+        .with_driver(std::sync::Arc::new(wrenway_driver_gs1900::Gs1900 { snmp_port: cli.snmp_port, web, timing }))
+        .with_driver(std::sync::Arc::new(wrenway_driver_openwrt::OpenWrt {
+            web,
+            timing,
+            rollback: wrenway_driver_openwrt::OpenWrt::ROLLBACK,
+        }));
+    engine.adopts_with(std::sync::Arc::new(drivers));
     // The HAL's relays to a switch at its factory address are beside its socket (#213).
     engine.reaches_hal_at(cli.hal.clone());
 

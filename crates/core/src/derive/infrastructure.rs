@@ -1,4 +1,5 @@
 use crate::{
+    adoption::{Catalog, from_mac_auth},
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     plan::{self, Plan, Reported},
     resources::{
@@ -22,9 +23,10 @@ pub fn infrastructure_item(
     checks: &Checks,
     online: &Online,
     wiring: &Wiring,
+    catalog: &Catalog,
 ) -> Infrastructure {
     let all = std::slice::from_ref(seen);
-    item(state, seen, checks, online, wiring, &plan(state, all, wiring))
+    item(state, seen, checks, online, wiring, &plan(state, all, wiring, catalog), catalog)
 }
 
 fn item(
@@ -34,6 +36,7 @@ fn item(
     online: &Online,
     wiring: &Wiring,
     plan: &Plan,
+    catalog: &Catalog,
 ) -> Infrastructure {
     let planned = plan.items.get(&seen.id);
     let role = |port: u32| planned.and_then(|p| p.roles.get(&port)).copied();
@@ -68,7 +71,7 @@ fn item(
                 Some(planned) => Some(planned.hand_setup.clone()),
                 None => (spec(state, seen).trusted && !spec(state, seen).black_hole).then(|| HandSetup {
                     extender: wiring.over_wifi(&seen.id),
-                    mac_authentication: crate::profiles::mac_authentication(seen.model.as_deref()),
+                    mac_authentication: from_mac_auth(catalog.mac_authentication(seen.model.as_deref())),
                     ..plan.unwired.clone()
                 }),
             },
@@ -101,12 +104,13 @@ pub fn infrastructure(
     online: &Online,
     wiring: &Wiring,
     hal: bool,
+    catalog: &Catalog,
 ) -> Vec<Infrastructure> {
     let seen = super::known_infrastructure(state, seen);
     let seen = seen.as_ref();
-    let plan = plan(state, seen, wiring);
+    let plan = plan(state, seen, wiring, catalog);
     seen.iter()
-        .map(|s| item(state, s, checks, online, wiring, &plan))
+        .map(|s| item(state, s, checks, online, wiring, &plan, catalog))
         .chain(std::iter::once(appliance(state, wiring, hal)))
         .chain(wiring.inferred.iter().map(|i| inferred(i, online, |id| name_of(state, seen, id))))
         .collect()
@@ -118,7 +122,7 @@ pub fn infrastructure(
 /// Infrastructure network's, in order; the Infrastructure network; the appliance's address there
 /// (on the LAN until it is picked), where its RADIUS server answers, and the secret; and the anomalies
 /// the owner accepted.
-pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wiring) -> Plan {
+pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wiring, catalog: &Catalog) -> Plan {
     let infrastructure = super::known_infrastructure(state, infrastructure);
     let infrastructure = infrastructure.as_ref();
     let asked = super::doing_radius(state, infrastructure);
@@ -133,7 +137,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
             kind: seen.kind,
             asked_radius: asked.contains_key(&seen.id),
             connected_unasked: seen.connected_unasked.is_some(),
-            mac_authentication: crate::profiles::mac_authentication(seen.model.as_deref()),
+            mac_authentication: from_mac_auth(catalog.mac_authentication(seen.model.as_deref())),
         })
         .collect();
     let network = state.infrastructure_network;
@@ -259,6 +263,7 @@ pub fn wiring(
     infrastructure: &[SeenInfrastructure],
     ports: Option<&Ports>,
     readings: &Readings,
+    catalog: &Catalog,
 ) -> Wiring {
     let (devices, infrastructure) =
         (super::known_devices(state, devices), super::known_infrastructure(state, infrastructure));
@@ -309,7 +314,7 @@ pub fn wiring(
             && let Some(Some(neighbour)) = direct.get(&seen.hardware_address)
             && Some(neighbour.port) == near.port
         {
-            far.port = crate::lldp::printed_port(neighbour, seen.model.as_deref());
+            far.port = crate::lldp::printed_port(neighbour, catalog.lldp_numeric_ports(seen.model.as_deref()));
         }
     }
     wiring.place_dropped(&ports.dropped, &known, &untrusted, &black_holed);
@@ -422,10 +427,6 @@ fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
     let name = seen.name.clone().unwrap_or_else(|| {
         let kind = match seen.kind {
             InfrastructureKind::AccessPoint => "Access point",
-            // The public login form gives a model, but no system name.
-            InfrastructureKind::Switch if seen.model.as_deref() == Some(crate::profiles::GS108T) => {
-                crate::profiles::GS108T
-            }
             _ => "Switch",
         };
         let address = &seen.hardware_address;
@@ -472,6 +473,7 @@ mod tests {
             &Checks::new(),
             &Online::new(),
             &Wiring::default(),
+            &Catalog::empty(),
         );
 
         assert_eq!(item.id, InfrastructureId("1".into()));
@@ -517,8 +519,9 @@ mod tests {
         let mut state = State { radius_secret: Some("an-example-secret".into()), ..State::default() };
         // Reached over Wi-Fi, so it waits for the owner's trust (#203).
         let switch = SeenInfrastructure { over_wifi: true, ..seen(InfrastructureKind::Switch, Some("hall-switch")) };
-        let item =
-            |state: &State| infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default());
+        let item = |state: &State| {
+            infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default(), &Catalog::empty())
+        };
         assert_eq!(
             item(&state).status.hand_setup,
             None,
@@ -541,12 +544,20 @@ mod tests {
 
     #[test]
     fn a_model_known_to_lack_mac_authentication_says_so_in_its_steps_once_it_is_trusted() {
-        use crate::resources::MacAuthentication;
+        use crate::{
+            adoption::{DeviceKind, DriverManifest, MacAuthSupport, ModelPattern, ModelSpec},
+            resources::MacAuthentication,
+        };
+        let mut no_mab = ModelSpec::untested_sibling(ModelPattern::prefix("ExampleNoMab"), DeviceKind::Switch);
+        no_mab.mac_authentication = MacAuthSupport::Unsupported;
+        let catalog = Catalog::from_manifests(vec![DriverManifest::new("example", vec![no_mab])]);
         // Reached over Wi-Fi, so each waits for the owner's trust (#203).
         let other = SeenInfrastructure { over_wifi: true, ..seen(InfrastructureKind::Switch, None) };
-        let gs1900 = SeenInfrastructure { model: Some("GS1900-10HP".into()), ..other.clone() };
+        let known_no_mab = SeenInfrastructure { model: Some("ExampleNoMab-10".into()), ..other.clone() };
         let hand_setup = |state: &State, seen: &SeenInfrastructure| {
-            infrastructure_item(state, seen, &Checks::new(), &Online::new(), &Wiring::default()).status.hand_setup
+            infrastructure_item(state, seen, &Checks::new(), &Online::new(), &Wiring::default(), &catalog)
+                .status
+                .hand_setup
         };
         let steps = |state: &State, seen: &SeenInfrastructure| hand_setup(state, seen).unwrap().mac_authentication;
         let mut trusted = State::default();
@@ -554,10 +565,10 @@ mod tests {
             InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
         trusted.infrastructure.insert(InfrastructureId("1".into()), intent);
 
-        assert_eq!(hand_setup(&State::default(), &gs1900), None, "no steps before it is trusted (#191)");
-        assert_eq!(steps(&trusted, &gs1900), MacAuthentication::Unsupported, "its ports aren't read yet");
+        assert_eq!(hand_setup(&State::default(), &known_no_mab), None, "no steps before it is trusted (#191)");
+        assert_eq!(steps(&trusted, &known_no_mab), MacAuthentication::Unsupported, "its ports aren't read yet");
         assert_eq!(steps(&trusted, &other), MacAuthentication::Unknown);
-        let reported = plan(&trusted, std::slice::from_ref(&gs1900), &Wiring::default()).anomalies;
+        let reported = plan(&trusted, std::slice::from_ref(&known_no_mab), &Wiring::default(), &catalog).anomalies;
         assert_eq!(reported, vec![], "nothing to show before a device connects on it");
     }
 
@@ -565,8 +576,9 @@ mod tests {
     fn one_reached_by_cable_is_trusted_with_its_steps_at_once_whatever_is_stored_but_the_black_hole_wins() {
         let mut state = State { radius_secret: Some("an-example-secret".into()), ..State::default() };
         let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
-        let item =
-            |state: &State| infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default());
+        let item = |state: &State| {
+            infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default(), &Catalog::empty())
+        };
         assert_eq!(item(&state).spec.trusted, Some(true), "trusted from the moment it is found");
         assert!(item(&state).status.hand_setup.is_some(), "its steps at once");
         assert_eq!(
@@ -636,6 +648,7 @@ mod tests {
                 &checks,
                 &Online::new(),
                 &Wiring::default(),
+                &Catalog::empty(),
             )
             .status
         };
@@ -658,6 +671,7 @@ mod tests {
                 &Checks::new(),
                 &online,
                 &Wiring::default(),
+                &Catalog::empty(),
             )
             .status
             .online
@@ -713,9 +727,10 @@ mod tests {
             std::slice::from_ref(&switch),
             Some(&ports(&[("02:00:00:00:00:01", 2), ("02:00:00:00:00:21", 3)])),
             &Readings::new(),
+            &Catalog::empty(),
         );
 
-        let items = infrastructure(&state, &[switch], &Checks::new(), &Online::new(), &wiring, true);
+        let items = infrastructure(&state, &[switch], &Checks::new(), &Online::new(), &wiring, true, &Catalog::empty());
 
         let appliance = items.iter().find(|i| i.id.0 == "appliance").unwrap();
         assert_eq!(
@@ -763,7 +778,15 @@ mod tests {
 
     #[test]
     fn with_no_hal_the_appliance_has_no_ports_and_isnt_reachable() {
-        let items = infrastructure(&State::default(), &[], &Checks::new(), &Online::new(), &Wiring::default(), false);
+        let items = infrastructure(
+            &State::default(),
+            &[],
+            &Checks::new(),
+            &Online::new(),
+            &Wiring::default(),
+            false,
+            &Catalog::empty(),
+        );
 
         assert_eq!(items.len(), 1);
         assert!(items[0].status.ports.is_empty());
@@ -774,10 +797,11 @@ mod tests {
     fn an_inferred_switch_is_an_item_named_after_its_port_reachable_while_anyone_behind_it_is() {
         let state = State::default();
         let heard = ports(&[("02:00:00:00:00:01", 3), ("02:00:00:00:00:02", 3)]);
-        let wiring = wiring(&state, &[device("1", "02:00:00:00:00:01")], &[], Some(&heard), &Readings::new());
+        let wiring =
+            wiring(&state, &[device("1", "02:00:00:00:00:01")], &[], Some(&heard), &Readings::new(), &Catalog::empty());
 
         let online: Online = ["02:00:00:00:00:02".to_string()].into();
-        let items = infrastructure(&state, &[], &Checks::new(), &online, &wiring, true);
+        let items = infrastructure(&state, &[], &Checks::new(), &online, &wiring, true, &Catalog::empty());
 
         let inferred = items.iter().find(|i| i.spec.kind == InfrastructureKind::InferredSwitch).unwrap();
         assert_eq!(inferred.id, InfrastructureId("inferred-appliance-3".into()));
@@ -796,7 +820,14 @@ mod tests {
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
 
-        let wiring = wiring(&state, &[], &[switch], Some(&ports(&[("02:00:00:00:00:21", 3)])), &Readings::new());
+        let wiring = wiring(
+            &state,
+            &[],
+            &[switch],
+            Some(&ports(&[("02:00:00:00:00:21", 3)])),
+            &Readings::new(),
+            &Catalog::empty(),
+        );
 
         assert_eq!(links(&wiring)[0].status.ends[1].item, InfrastructureId("1".into()));
         assert_eq!(wiring.cut_off.ports, [3]);
@@ -862,7 +893,7 @@ mod tests {
             .into_iter()
             .collect();
         let devices = [device("3", "02:00:00:00:00:03"), device("5", "02:00:00:00:00:05")];
-        wiring(state, &devices, &seen, Some(&ports), &readings)
+        wiring(state, &devices, &seen, Some(&ports), &readings, &Catalog::empty())
     }
 
     /// The state as the owner's store had it (#160): both trusted, and a link set by hand from the

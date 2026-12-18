@@ -43,7 +43,7 @@
 //! IEEE8021-Q-BRIDGE-MIB isn't read), and one that doesn't is simply not checked against its
 //! hand-setup steps ([`crate::plan`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use wrenway_snmp::{Client, Oid, Value, mib};
 
@@ -66,79 +66,7 @@ pub const STATION_TABLES: &[StationTable] = &[
     StationTable { signal: mib::MTXR_WIFI_REGISTRATION_SIGNAL, address_at: 0 },
 ];
 
-/// What the appliance read from one reported switch or access point.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ItemReading {
-    /// Its ports, in order.
-    pub ports: Vec<ReadPort>,
-    /// Each LLDP neighbour it hears, in the order of its ports.
-    pub neighbours: Vec<Neighbour>,
-    /// Each hardware address its forwarding table has learned, once, with the port.
-    pub learned: Vec<Learned>,
-    /// An access point's Wi-Fi clients with their signal, where it lists them (`STATION_TABLES`).
-    pub stations: Vec<Station>,
-    /// Each port's VLAN settings, by its number, where it tells them over Q-BRIDGE-MIB; `None` when
-    /// it doesn't, so they can't be checked.
-    pub vlans: Option<BTreeMap<u32, PortVlans>>,
-    /// Its uplink, the port towards the box, where it tells it outright: an OpenWrt switch read over
-    /// ubus, which has no forwarding table to read (#214). The wiring goes by it over what it learned.
-    pub uplink: Option<u32>,
-}
-
-/// What one port of a switch is set to carry, as Q-BRIDGE-MIB tells of it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PortVlans {
-    /// The VLAN an untagged frame that arrives on it is put in (`dot1qPvid`), where it tells.
-    pub pvid: Option<u16>,
-    /// The VLANs it is set to send tagged: in its VLANs' egress ports, not their untagged ports.
-    pub tagged: BTreeSet<u16>,
-    /// The VLANs it is set to send untagged.
-    pub untagged: BTreeSet<u16>,
-}
-
-/// One port of a switch or an access point, as it tells of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadPort {
-    /// Its bridge port number.
-    pub port: u32,
-    /// The speed its link runs at, in Mbit/s; `None` while its link is down, or it doesn't tell.
-    pub speed_mbps: Option<u32>,
-    /// The fastest speed it and the far end both advertise, in Mbit/s, where it tells (MAU-MIB);
-    /// `None` where it doesn't, or either advertises none.
-    pub both_can_mbps: Option<u32>,
-    /// Whether it is a Wi-Fi radio (`ifType` 71): an access point's clients are behind it.
-    pub wifi: bool,
-}
-
-/// An LLDP neighbour a switch hears on one of its ports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Neighbour {
-    /// The port it is heard on.
-    pub port: u32,
-    /// Its chassis id, when it is a hardware address: lowercase, as `02:00:00:00:00:21`.
-    pub chassis: Option<String>,
-    /// Its own port, when its port id names one by number (the digits at the end of its text).
-    pub far_port: Option<u32>,
-    /// The name it gives for itself.
-    pub name: Option<String>,
-}
-
-/// A hardware address a switch learned on one of its ports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Learned {
-    /// Lowercase, as `02:00:00:00:00:01`.
-    pub hardware_address: String,
-    pub port: u32,
-}
-
-/// A Wi-Fi client of an access point, as its table of clients lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Station {
-    /// Lowercase, as `02:00:00:00:00:05`.
-    pub hardware_address: String,
-    /// The signal the access point hears it at, in dBm.
-    pub signal_dbm: i32,
-}
+pub use wrenway_adoption::reading::{ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station};
 
 /// Reads one switch or access point with `client`; `None` when it doesn't answer.
 pub async fn read(client: &Client) -> Option<ItemReading> {

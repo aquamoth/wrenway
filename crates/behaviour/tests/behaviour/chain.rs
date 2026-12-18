@@ -17,12 +17,9 @@
 
 use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
+use wrenway_adoption::{Driver, PortRole, Reach, Watch, http::Connector};
 use wrenway_behaviour::{OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Testbed};
-use wrenway_core::{
-    adoption::{Driver, Reach, Watch, http::Connector},
-    locating::{self, Counters, StoodOut},
-    resources::PortRole,
-};
+use wrenway_core::locating::{self, Counters, StoodOut};
 use wrenway_hal::{Hal, varlink::Endpoint};
 
 use crate::{

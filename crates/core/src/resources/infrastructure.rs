@@ -217,8 +217,8 @@ pub struct HandSetup {
 }
 
 /// Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
-/// appliance knows. No standard MIB tells it, so it comes from a short list of known models
-/// ([`crate::profiles`]).
+/// appliance knows. No standard MIB tells it, so it comes from the registered adoption drivers'
+/// declared model profiles ([`crate::adoption::Catalog`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MacAuthentication {

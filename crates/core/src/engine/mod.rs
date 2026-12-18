@@ -280,9 +280,9 @@ pub struct Engine {
     /// What the engine read and did for adoption since it started (#205): live state, in memory only
     /// (see [`Adoptions`]).
     adoptions: Mutex<Adoptions>,
-    /// The adoption drivers, once the core named them ([`Engine::adopts_with`]); an engine with none
-    /// adopts nothing.
-    drivers: std::sync::OnceLock<Arc<dyn adoption::Drivers>>,
+    /// The registered adoption drivers, once the core named them ([`Engine::adopts_with`]); an
+    /// engine with none adopts nothing.
+    drivers: std::sync::OnceLock<Arc<adoption::Registry>>,
     /// Told when a hardware address nobody knew was heard, so the factory addresses are probed again
     /// shortly ([`Engine::keep_reading`], #213).
     probe_soon: tokio::sync::Notify,
@@ -469,7 +469,7 @@ impl Engine {
             &handed,
         );
         desired.onboard = self.onboard();
-        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
+        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings, self.catalog());
         let radius = derive::doing_radius(&state, &infrastructure);
         let placed = (log::placed(&state, &devices), state.activated);
         let holding = log::holding(&state, &devices);
@@ -578,7 +578,7 @@ impl Engine {
     fn wiring_in(&self, state: &state::State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> Wiring {
         let ports = self.ports().clone();
         let readings = self.readings().clone();
-        derive::wiring(state, seen, infrastructure, ports.as_ref(), &readings)
+        derive::wiring(state, seen, infrastructure, ports.as_ref(), &readings, self.catalog())
     }
 
     /// Everything clients see of what the appliance observes, in `state`, as it is now.
@@ -604,6 +604,7 @@ impl Engine {
             &handed,
             now.as_ref(),
             &adoptions,
+            self.catalog(),
         ))
     }
 
@@ -638,8 +639,9 @@ impl Shown {
         handed: &derive::HandedOver,
         now: Option<&Zoned>,
         adoptions: &Adoptions,
+        catalog: &adoption::Catalog,
     ) -> Shown {
-        let wiring = derive::wiring(state, seen, infrastructure, ports, readings);
+        let wiring = derive::wiring(state, seen, infrastructure, ports, readings, catalog);
         // A switch heard on a box port by its LLDP or its tagged frames is on the network, though it
         // may answer at no address (#207).
         let mut reachable = online.clone();
@@ -649,16 +651,17 @@ impl Shown {
             // It proves reachability even without a neighbour on the LAN.
             reachable.extend(adoptions.at_factory.keys().cloned());
         }
-        let mut items = derive::infrastructure(state, infrastructure, checks, &reachable, &wiring, ports.is_some());
+        let mut items =
+            derive::infrastructure(state, infrastructure, checks, &reachable, &wiring, ports.is_some(), catalog);
         let tagged: std::collections::BTreeSet<String> = ports
             .map(|p| p.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase()).collect())
             .unwrap_or_default();
-        adoption::annotate(&mut items, state, adoptions, &tagged, &wiring);
+        adoption::annotate(&mut items, state, adoptions, &tagged, &wiring, catalog);
         Shown {
             devices: derive::devices(state, seen, online, &wiring, handed, now),
             infrastructure: items,
             links: derive::links(&wiring),
-            anomalies: derive::anomalies(&derive::plan(state, infrastructure, &wiring)),
+            anomalies: derive::anomalies(&derive::plan(state, infrastructure, &wiring, catalog)),
         }
     }
 

@@ -298,9 +298,12 @@ impl Engine {
     ) -> Result<Option<crate::adoption::Reach>, String> {
         use crate::adoption::{Reach, http::Connector};
         Ok(match (way.factory, address) {
-            (Some(at), _) => {
-                let connector = self.relay_to(hardware_address, at).await.map_err(|e| format!("at {at}: {e}"))?;
-                Some(Reach { at, connector, pin: way.pin.clone() })
+            (Some(probe), _) => {
+                let connector = self
+                    .relay_to(hardware_address, probe.address, probe.port)
+                    .await
+                    .map_err(|e| format!("at {}: {e}", probe.address))?;
+                Some(Reach { at: probe.address, connector, pin: way.pin.clone() })
             }
             (None, Some(address)) => Some(Reach { at: address, connector: Connector::direct(), pin: way.pin.clone() }),
             (None, None) => None,
@@ -320,20 +323,24 @@ impl Engine {
         seen: &SeenInfrastructure,
         communities: &crate::snmp::Communities,
     ) -> Via {
-        let Some(driver) = self.driver_for(seen.model.as_deref()).filter(|d| d.reads()) else { return Via::Snmp };
+        let Some((manifest, _, driver)) =
+            self.driver_for(seen.model.as_deref()).filter(|(m, _, _)| m.reads_own_channel)
+        else {
+            return Via::Snmp;
+        };
         let address = seen.hardware_address.to_ascii_lowercase();
         let adoptions = self.adoptions();
         if !communities.trusted() || adoptions.running.as_ref().is_some_and(|(id, _)| *id == seen.id) {
             return Via::Nothing;
         }
-        let at_factory = adoptions.at_factory.get(&address).map(|at| Way {
-            factory: Some(*at),
+        let at_factory = adoptions.at_factory.get(&address).map(|probe| Way {
+            factory: Some(*probe),
             password: String::new(),
             pin: adoptions.pins.get(&address).cloned(),
         });
         let mut ways = Vec::new();
         match state.adopted.get(&address) {
-            Some(adopted) if adopted.certificate.is_none() => return Via::Nothing,
+            Some(adopted) if manifest.requires_pin && adopted.certificate.is_none() => return Via::Nothing,
             Some(adopted) if seen.address().is_some() => ways.push(Way {
                 factory: None,
                 password: adopted.admin_password.clone(),
@@ -476,13 +483,13 @@ pub(super) struct Own {
 
 /// One way to reach and sign in to a switch read over its driver's own channel.
 pub(super) struct Way {
-    /// The factory address it was recognised at by the latest probe, reached there through the HAL's
-    /// relay; `None` for one reached at its address.
-    pub(super) factory: Option<std::net::Ipv4Addr>,
+    /// The factory address and relay port it was recognised at by the latest probe, reached there
+    /// through the HAL's relay; `None` for one reached at its address.
+    pub(super) factory: Option<crate::adoption::FactoryProbe>,
     /// The password it is signed in with: its first boot's empty one at its factory address, the
     /// router's after its adoption.
     pub(super) password: String,
-    /// The certificate it must show: as it was found, or as its adoption kept it.
+    /// The certificate or host key it must show: as it was found, or as its adoption kept it.
     pub(super) pin: Option<String>,
 }
 
@@ -576,17 +583,13 @@ impl Engine {
         seen: &SeenInfrastructure,
         communities: &crate::snmp::Communities,
     ) -> Option<Arc<dyn crate::adoption::Driver>> {
-        if !communities.trusted()
-            || seen.over_wifi
-            || (seen.kind != state::InfrastructureKind::Switch
-                && seen.model.as_deref() != Some(crate::profiles::OPENWRT_AP))
-        {
+        if !communities.trusted() || seen.over_wifi {
             return None;
         }
         if self.adoptions().running.is_some() || derive::black_holed(state, seen) {
             return None;
         }
-        self.driver_for(seen.model.as_deref())
+        self.driver_for_kind(seen.kind, seen.model.as_deref()).map(|(_, _, driver)| driver)
     }
 }
 

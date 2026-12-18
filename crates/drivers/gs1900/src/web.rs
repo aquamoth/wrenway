@@ -20,8 +20,8 @@
 
 use std::net::Ipv4Addr;
 
-pub use super::super::form::Form;
-use super::super::{
+pub use wrenway_adoption::form::Form;
+use wrenway_adoption::{
     Failure,
     http::{Web, encoded, form},
 };
@@ -52,8 +52,11 @@ pub struct Ui {
 impl Ui {
     /// Signs in at `at` as admin with `password`: `Ok(false)` when the password is refused.
     pub async fn login(&mut self, at: Ipv4Addr, password: &str, within: std::time::Duration) -> Result<bool, Failure> {
-        let fields =
-            form(&[("username", USER), ("password", &obfuscated(password, crate::random::below)), ("login", "true;")]);
+        let fields = form(&[
+            ("username", USER),
+            ("password", &obfuscated(password, wrenway_adoption::random::below)),
+            ("login", "true;"),
+        ]);
         let Some(id) = self.web.request(at, "POST", DISPATCHER, Some(&fields)).await? else {
             return Err(Failure::new(format!("its web UI at {at} didn't answer a login")));
         };
@@ -255,11 +258,10 @@ mod tests {
 
         macro_rules! page {
             ($file:literal) => {
-                include_str!(concat!("pages/v2.90-aazi.3/", $file))
+                include_str!(concat!("../pages/v2.90-aazi.3/", $file))
             };
         }
 
-        /// A form's fields as the driver sends them, by name and value.
         fn sent(form: &Form, set: &[(&str, &str)], button: Option<&str>) -> Vec<(String, String)> {
             form.filled(set, button).unwrap()
         }
@@ -272,11 +274,9 @@ mod tests {
 
         #[test]
         fn every_tested_firmware_has_its_pages() {
-            let adoption = crate::profiles::adoption(Some("GS1900-10HP")).unwrap();
-            for version in adoption.tested_firmware {
+            for version in crate::CONFIRMED_FIRMWARE {
                 let folder = version.to_ascii_lowercase().replace('(', "-").replace(')', "");
-                let path =
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adoption/gs1900/pages").join(&folder);
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("pages").join(&folder);
                 for file in [
                     "30-change-password.html",
                     "31-password-changed.html",
@@ -307,7 +307,6 @@ mod tests {
                     "Cancel"
                 ]
             );
-            // Its script submits it: no button goes with it.
             let set = [("usrOldPass", "a"), ("usrPass", "b"), ("usrPass2", "c"), ("usrPassEncode", "d")];
             assert_eq!(
                 sent(&form, &set, None),
@@ -324,7 +323,6 @@ mod tests {
             for line in ENCODE_SCRIPT {
                 assert!(page.contains(line), "its script no longer has: {line}");
             }
-            // Each field encoded on its own.
             for line in [
                 "oldPwd.value=encode(oldPwd.value);",
                 "pwd.value=encode(pass.value);",

@@ -1,0 +1,16 @@
+[package]
+name = "wrenway-driver-gs1900"
+description = "Adoption driver for Zyxel GS1900 switches (SNMP and web UI)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wrenway-adoption.workspace = true
+wrenway-snmp.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+wrenway-fakes.workspace = true
