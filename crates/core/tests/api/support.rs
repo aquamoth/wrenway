@@ -396,7 +396,11 @@ impl TestCore {
         let socket = tokio::net::UdpSocket::bind(("127.0.5.49", snmp_port)).await.unwrap();
         self.agents.push(tokio::spawn(switch.agent().serve(socket)));
         self.mock.report(crate::links::heard(&[(mac, 2)]));
-        self.mock.report(Observation::presence(Presence::online(mac, (!fallback).then(|| at.into()))));
+        // The relay's namespace hears the fallback reply. It doesn't populate
+        // the LAN's neighbour table or generate an ordinary presence event.
+        if !fallback {
+            self.mock.report(Observation::presence(Presence::online(mac, Some(at.into()))));
+        }
         switch
     }
 

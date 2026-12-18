@@ -708,6 +708,7 @@ impl World {
     /// there, and the HAL hears it online at no address. Called under the lock.
     fn at_its_factory_address(&self, inner: &mut Inner, item: &str, address: Ipv4Addr) {
         self.factory_device(inner, item, address, OPENWRT_FACTORY_ADDRESS, self.switch_web.0);
+        let _ = self.live.send(Observation::presence(presence_of(inner, item, None)));
     }
 
     fn factory_device(&self, inner: &mut Inner, item: &str, address: Ipv4Addr, factory: &str, port: u16) {
@@ -716,8 +717,8 @@ impl World {
             let answer = FactoryAnswer { hardware_address: item.to_string(), port: None };
             there.push((answer, BTreeMap::from([(port, SocketAddr::from((address, port)))])));
         }
+        // Other switches learn it, even when only the factory relay can reach it.
         inner.online.insert(item.to_string(), None);
-        let _ = self.live.send(Observation::presence(presence_of(inner, item, None)));
     }
 
     /// Its GS1900s serve their web UI on these ports, HTTPS and HTTP.
@@ -899,8 +900,14 @@ impl World {
     pub fn observe(&self) -> (Vec<Observation>, broadcast::Receiver<Observation>) {
         let inner = self.lock();
         let leases = inner.leases.iter().cloned().map(Observation::lease);
-        let online =
-            inner.online.iter().map(|(address, at)| Observation::presence(presence_of(&inner, address, at.clone())));
+        // A GS108T at its fallback address never appeared in the LAN neighbour table.
+        let relayed = inner.factory.get(&wrenway_hal::GS108T_FALLBACK.to_string());
+        let online = inner.online.iter().filter_map(|(address, at)| {
+            if relayed.is_some_and(|there| there.iter().any(|(a, _)| a.hardware_address == *address)) {
+                return None;
+            }
+            Some(Observation::presence(presence_of(&inner, address, at.clone())))
+        });
         // The simulated box has listened on every port from the start: it has no links, and its
         // listening takes no time.
         let upstreams = PORTS.map(|port| {

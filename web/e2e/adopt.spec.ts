@@ -190,7 +190,7 @@ test('a GS108T reached through another switch waits for that switch, warns about
   await page.goto('/')
   const sheet = page.getByRole('dialog')
   const network = page.getByRole('list', { name: 'Network' })
-  const netgear = network.getByRole('button', { name: /Switch 00:48/ })
+  const netgear = network.getByRole('button', { name: /GS108T v1 00:48/ })
   await netgear.click()
   await expect(sheet.getByRole('tabpanel')).toHaveText('Adopt GS1900 first.', { timeout: 30_000 })
   await page.keyboard.press('Escape')

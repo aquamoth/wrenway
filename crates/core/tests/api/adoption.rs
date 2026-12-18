@@ -178,9 +178,19 @@ async fn a_gs108t_with_no_snmp_is_found_before_activate_without_trying_a_passwor
     .await;
     let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == NETGEAR).unwrap();
     assert_eq!(item["status"]["model"], "GS108T v1");
+    assert_eq!(item["spec"]["name"], "GS108T v1 00:48");
+    assert_eq!(item["status"]["online"], true);
     assert_eq!(item["status"]["ip_address"], Value::Null);
     assert_eq!(item["status"]["adoption"]["firmware"], Value::Null);
     assert_eq!(switch.sign_ins(), 0);
+
+    // Another address heard on the port triggers a new probe. The switch
+    // has gone, even though its address is still in the box's hearing.
+    core.mock.remove_factory(&wrenway_hal::GS108T_FALLBACK.to_string(), NETGEAR);
+    core.mock.report(heard(&[(NETGEAR, 2), ("02:00:00:00:00:49", 2)]));
+    let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
+    let gone = until(&core, &path, |i| i["status"]["online"] == false).await;
+    assert_eq!(gone["status"]["adoptable"], false);
 }
 
 async fn adopt_netgear(core: &TestCore) -> (String, Value) {

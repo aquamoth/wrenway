@@ -98,7 +98,7 @@ impl Engine {
         let Some(hal) = self.connection.lock().await.hal.clone() else { return };
         let mut found: Found = BTreeMap::new();
         let mut left_alone: BTreeMap<String, String> = BTreeMap::new();
-        let mut probed = std::collections::BTreeSet::new();
+        let mut probed = BTreeSet::new();
         for profile in profiles::PROFILES {
             let Some(adoption) = profile.adoption else { continue };
             let (Some(at), Some(driver)) = (adoption.found_at, drivers.driver(adoption.driver)) else { continue };
@@ -142,6 +142,29 @@ impl Engine {
                 }
             }
         }
+        if let Err(e) = self.record_at_factory(&hal, &found, &probed, left_alone).await {
+            tracing::warn!("the switches found at a factory address weren't kept: {e}");
+        }
+    }
+
+    /// Include the gain or loss of a factory reply in the changes clients hear,
+    /// even when the last switch stopped answering and there is nothing to add.
+    async fn record_at_factory(
+        &self,
+        hal: &Arc<dyn Hal>,
+        found: &Found,
+        probed: &BTreeSet<Ipv4Addr>,
+        left_alone: BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        if found.is_empty() && left_alone.is_empty() && self.adoptions().at_factory.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.connection.lock().await;
+        if !conn.hal.as_ref().is_some_and(|current| Arc::ptr_eq(current, hal)) || self.adoptions().running.is_some() {
+            return Ok(());
+        }
+        let mut changed = self.come_back_as_new(&conn, |address| found.contains_key(address)).await?;
+        let before = self.shown()?;
         {
             let mut adoptions = self.adoptions();
             adoptions.at_factory.retain(|_, at| !probed.contains(at));
@@ -153,7 +176,7 @@ impl Engine {
             }
             adoptions.left_alone.retain(|address, _| !found.contains_key(address));
             adoptions.left_alone.extend(left_alone);
-            for (address, (at, pin, model)) in &found {
+            for (address, (at, pin, model)) in found {
                 adoptions.at_factory.insert(address.clone(), *at);
                 let Some(pin) = pin else {
                     adoptions.pins.remove(address);
@@ -170,20 +193,10 @@ impl Engine {
             }
         }
         if found.is_empty() {
-            return;
+            self.announce_all(before.changes(self.shown()?));
+            return Ok(());
         }
-        if let Err(e) = self.record_at_factory(&hal, &found).await {
-            tracing::warn!("the switches found at a factory address weren't kept: {e}");
-        }
-    }
-
-    /// Records each of `found` as a switch at no LAN address, of the model it was recognised as, and
-    /// tells clients. Takes the connection lock.
-    async fn record_at_factory(&self, hal: &Arc<dyn Hal>, found: &Found) -> Result<(), Error> {
         let at = hal.now().await?.now.0;
-        let mut conn = self.connection.lock().await;
-        let mut changed = self.come_back_as_new(&conn, |address| found.contains_key(address)).await?;
-        let before = self.shown()?;
         for (address, (factory, _, model)) in found {
             let item = HeardItem { name: None, model: Some(model), ip_address: None };
             if let Some(new) =

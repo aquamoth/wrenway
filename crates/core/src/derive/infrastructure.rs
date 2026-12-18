@@ -398,6 +398,10 @@ fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
     let name = seen.name.clone().unwrap_or_else(|| {
         let kind = match seen.kind {
             InfrastructureKind::AccessPoint => "Access point",
+            // The public login form gives a model, but no system name.
+            InfrastructureKind::Switch if seen.model.as_deref() == Some(crate::profiles::GS108T) => {
+                crate::profiles::GS108T
+            }
             _ => "Switch",
         };
         let address = &seen.hardware_address;

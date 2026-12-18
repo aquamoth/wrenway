@@ -626,7 +626,12 @@ impl Shown {
         // A switch heard on a box port by its LLDP or its tagged frames is on the network, though it
         // may answer at no address (#207).
         let mut reachable = online.clone();
-        reachable.extend(ports.map(Ports::heard_on_ports).unwrap_or_default());
+        if let Some(ports) = ports {
+            reachable.extend(ports.heard_on_ports());
+            // The factory relay sees the reply in its own network namespace.
+            // It proves reachability even without a neighbour on the LAN.
+            reachable.extend(adoptions.at_factory.keys().cloned());
+        }
         let mut items = derive::infrastructure(state, infrastructure, checks, &reachable, &wiring, ports.is_some());
         let tagged: std::collections::BTreeSet<String> = ports
             .map(|p| p.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase()).collect())
