@@ -442,6 +442,36 @@ fn in_order(
     };
     let placing =
         |what: String| Some((AdoptionState::Placing, format!("Wait while the router finds where {what} is cabled.")));
+    // Both switches can be heard on one router port without knowing their
+    // order. If a previously configured switch hides its forwarding table,
+    // waiting alone won't settle it. Don't guess which switch is upstream.
+    for (unplaced, port) in &wiring.unplaced {
+        let Some(link) =
+            wiring.links.iter().find(|l| l.ends[0].item == crate::wiring::appliance() && l.ends[0].port == Some(*port))
+        else {
+            continue;
+        };
+        let root = &link.ends[1].item;
+        let other = if unplaced == &item.id {
+            root
+        } else if root == &item.id {
+            unplaced
+        } else {
+            continue;
+        };
+        if let Some(switch) = items.iter().find(|i| i.id == *other)
+            && switch.status.ports.is_empty()
+            && switch.status.adoption.as_ref().is_some_and(|a| a.state == AdoptionState::NeedsFactoryReset)
+        {
+            return Some((
+                AdoptionState::Placing,
+                format!(
+                    "The router hears both switches on port {port} but can't read the ports on {}. Check its setup to locate this switch.",
+                    switch.spec.name
+                ),
+            ));
+        }
+    }
     // Its way up, nearest it first, and the box port at its end.
     let mut way = Vec::new();
     let mut at = item.id.clone();

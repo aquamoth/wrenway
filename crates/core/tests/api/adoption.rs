@@ -165,6 +165,104 @@ async fn a_switch_heard_on_a_port_by_its_lldp_is_on_the_map_at_no_address_and_ne
 const NETGEAR: &str = "02:00:00:00:00:48";
 
 #[tokio::test]
+async fn a_gs108t_sharing_a_port_with_an_unreadable_gs1900_waits_for_its_wiring() {
+    use wrenway_hal::{Lease, LldpNeighbour, LldpNeighbours, Observation, Presence};
+
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 2).await;
+    // Let the relay win the race with LLDP. Discovery order must not decide
+    // which of the switches is at the other end of the router's cable.
+    until(&core, "/api/v1/infrastructure", |list| {
+        list["items"].as_array().unwrap().iter().any(|i| i["status"]["hardware_address"] == NETGEAR)
+    })
+    .await;
+    let desktop = crate::links::DESKTOP;
+    core.mock.report(heard(&[(GS1900, 2), (NETGEAR, 2), (desktop, 2)]));
+    core.mock.report(Observation::lldp(LldpNeighbours {
+        neighbours: vec![LldpNeighbour {
+            port: 2,
+            hardware_address: "02:00:00:00:00:4b".into(),
+            chassis_id: GS1900.into(),
+            port_id: "10".into(),
+            system_name: Some("GS1900".into()),
+            system_description: Some("GS1900-10HP".into()),
+            management_address: None,
+            capabilities: None,
+            med_endpoint: false,
+        }],
+    }));
+    let at = "127.0.5.41";
+    core.mock.report(Observation::lease(Lease {
+        hardware_address: GS1900.into(),
+        ip_address: at.into(),
+        hostname: None,
+        granted: None,
+        asked_again: false,
+        client: None,
+    }));
+    core.mock
+        .report(Observation::presence(Presence::online(GS1900, Some(at.into())).on_vlan(Some(INFRASTRUCTURE_VLAN))));
+    let device = core.report_lease(desktop, "desktop").await;
+    let list = until(&core, "/api/v1/infrastructure", |list| {
+        let items = list["items"].as_array().unwrap();
+        items.iter().any(|i| i["status"]["hardware_address"] == NETGEAR)
+            && items.iter().any(|i| i["status"]["adoption"]["state"] == "needs_factory_reset")
+    })
+    .await;
+    let item =
+        |mac: &str| list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == mac).unwrap();
+    let (near, far) = (item(GS1900), item(NETGEAR));
+    let (_, links) = core.get("/api/v1/links").await;
+    assert_eq!(links["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        links["items"][0]["status"]["ends"],
+        json!([
+            { "item": "appliance", "port": 2 }, { "item": near["id"], "port": 10 }
+        ])
+    );
+    assert_eq!(device["status"]["attachment_point"]["port"], Value::Null);
+    assert_eq!(far["status"]["online"], true);
+    assert_eq!(far["status"]["adoption"]["state"], "placing");
+    let why = far["status"]["adoption"]["why"].as_str().unwrap();
+    assert!(why.contains("GS1900") && why.contains("port 2"), "{why}");
+    let path = format!("/api/v1/infrastructure/{}", far["id"].as_str().unwrap());
+    let (status, error) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!((status, error["code"].as_str()), (422, Some("placing")));
+    assert_eq!(switch.sign_ins(), 0);
+    let (status, _) = core.post("/api/v1/setup/activate", json!({})).await;
+    assert_eq!(status, 201);
+    let (_, after) = core.get(&path).await;
+    assert_eq!(after["status"]["online"], true);
+    assert_eq!(after["status"]["adoption"]["why"], why);
+
+    // Once the owner restores read access the GS1900 can place the branch,
+    // but only the Netgear's own table can give its two port numbers.
+    let mut ports = vec![wrenway_snmp::Port::default(); 10];
+    ports[9] = switch_port(Some(1000), &[THE_APPLIANCE], None);
+    ports[5] = switch_port(Some(1000), &[NETGEAR, desktop], None);
+    core.answering_wired(at, wrenway_snmp::Kind::Switch, GS1900, ("GS1900", "GS1900-10HP"), &ports).await;
+    core.set_up_by_hand(at, near["status"]["hand_setup"]["snmp_community"].as_str().unwrap()).await;
+    let check = format!("/api/v1/infrastructure/{}/check", near["id"].as_str().unwrap());
+    let (_, checked) = core.post(&check, json!({})).await;
+    assert_eq!(checked["status"]["check"], "passed");
+    let mut ports = vec![wrenway_snmp::Port::default(); 8];
+    ports[1] = switch_port(Some(1000), &[THE_APPLIANCE, GS1900], None);
+    ports[7] = switch_port(Some(1000), &[desktop], None);
+    switch.wire(&ports);
+    let (_, result) = adopt_netgear(&core).await;
+    assert_eq!(result["state"], "done", "{result}");
+    let (_, links) = core.get("/api/v1/links").await;
+    assert_eq!(
+        links["items"][1]["status"]["ends"],
+        json!([
+            { "item": near["id"], "port": 6 }, { "item": far["id"], "port": 2 }
+        ])
+    );
+    let (_, device) = core.get(&format!("/api/v1/devices/{}", device["id"].as_str().unwrap())).await;
+    assert_eq!(device["status"]["attachment_point"], json!({ "item": far["id"], "port": 8 }));
+}
+
+#[tokio::test]
 async fn a_gs108t_with_no_snmp_is_found_before_activate_without_trying_a_password() {
     let mut core = TestCore::signed_in().await;
     let switch = core.gs108t(NETGEAR, true, 6).await;
