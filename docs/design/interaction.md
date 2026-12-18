@@ -157,7 +157,7 @@ The wizard follows the same rules: every move (Next, Back, Forward) is saved wit
 
 ## Sharing
 
-- **Sharing Wi-Fi.** The Wi-Fi tile on Home, **Wi-Fi settings** on Network and **Wi-Fi name and password** in Settings open the same sheet. A visitor can scan the QR code or read the saved name and password. The copy icon in the password field turns into a check mark after copying.
+- **Sharing Wi-Fi.** Open **Home → Wi-Fi** to share or change the household Wi-Fi. A visitor can scan the QR code or read the saved name and password. The copy icon in the password field turns into a check mark after copying.
 - **Changing Wi-Fi** (#162, #215). Each field has an **Edit** button that selects its contents. Owners can also type directly in a field. **New password** suggests a replacement. While either value differs from what is saved, the action bar offers **Change Wi-Fi** and Cancel. A warning above the buttons explains how to reconnect over Wi-Fi or an extender, when a wired device can stay connected and when the change reverts. Dismissing the sheet discards edits. A refused value gets a red outline and the button explains what it needs. The QR code always uses the saved details.
 
 ## Motion and focus

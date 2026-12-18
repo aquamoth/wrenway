@@ -72,7 +72,7 @@ test('an access point found by cable brings the Wi-Fi step in after the switches
   await button(page, 'Next').click()
   await expect(heading(page, 'Your devices')).toBeVisible()
   await button(page, 'Next').click()
-  await expect(page.getByText('Settings → Wi-Fi name and password')).toBeVisible()
+  await expect(page.getByText('Home → Wi-Fi')).toBeVisible()
   await expect(page.getByText(/router’s setup Wi-Fi/)).toHaveCount(0)
 })
 

@@ -1,4 +1,4 @@
-// The household's Wi-Fi in a bottom sheet, opened from Home, Network or Settings: the QR code a
+// The household's Wi-Fi in a bottom sheet, opened from Home: the QR code a
 // phone's camera joins with, the Wi-Fi's name, and its password with the copy icon right of it, where
 // the browser can copy. Both are shown, since a visitor types what they see. The sheet reads the
 // Wi-Fi live, so it and its QR code follow a change.

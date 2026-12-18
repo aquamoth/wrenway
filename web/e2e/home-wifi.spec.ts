@@ -1,7 +1,7 @@
 // The household's Wi-Fi on the Home tab (#157): joining it is what anyone wants most from the router,
 // so it is a tile beside Family and History, there once there is Wi-Fi. The tile opens the Wi-Fi's
 // sheet: the QR code a phone's camera joins with, the Wi-Fi's name, and its password with the copy
-// icon right of it. Settings and Network open the same sheet. The owner changes the name and the password
+// icon right of it. The owner changes the name and the password
 // there (#162), confirmed in the action bar, since a change disconnects every Wi-Fi device.
 import type { Page } from '@playwright/test'
 import { qrCode } from '../src/wifi/wifiCode'
@@ -36,7 +36,7 @@ test('with no Wi-Fi, Home has no Wi-Fi tile', async ({ testbed }) => {
   await expect(page.getByRole('button', { name: 'Wi-Fi name and password' })).toHaveCount(0)
 })
 
-test('the Wi-Fi tile opens the QR code, the name and the password, live, and Network opens the same controls', async ({ testbed }) => {
+test('only Home opens the Wi-Fi sheet, with the QR code, name and password visible', async ({ testbed }) => {
   const page = await withWifi(testbed)
   await page.goto('/')
   const { spec } = (await testbed.get('/api/v1/wifi')).body as Wifi
@@ -59,14 +59,16 @@ test('the Wi-Fi tile opens the QR code, the name and the password, live, and Net
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Network' }).click()
   await expect(page.getByRole('heading', { name: 'Network', level: 1 })).toBeVisible()
   await expect(page.getByRole('list', { name: 'Network' })).toBeVisible()
-  await page.getByRole('button', { name: 'Wi-Fi settings' }).click()
-  await expect(sheet(page).getByRole('button', { name: 'Edit Wi-Fi name' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Wi-Fi settings' })).toHaveCount(0)
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Settings' }).click()
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Wi-Fi name and password' })).toHaveCount(0)
 })
 
-test('Settings exposes both Wi-Fi edits and keeps them local until Change Wi-Fi', async ({ testbed }) => {
+test('Home exposes both Wi-Fi edits and keeps them local until Change Wi-Fi', async ({ testbed }) => {
   const page = await withWifi(testbed)
-  await page.goto('/#settings')
-  await page.getByRole('button', { name: 'Wi-Fi name and password' }).click()
+  await page.goto('/')
+  await tile(page).click()
   const { spec } = (await testbed.get('/api/v1/wifi')).body as Wifi
   const dialog = sheet(page)
   for (const [label, value] of [['Wi-Fi name', 'Library'], ['Wi-Fi password', 'a new passphrase']]) {
@@ -81,6 +83,11 @@ test('Settings exposes both Wi-Fi edits and keeps them local until Change Wi-Fi'
   expect(((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual(spec)
   await dialog.getByRole('button', { name: 'Change Wi-Fi' }).click()
   await expect.poll(async () => ((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual({ name: 'Library', password: 'a new passphrase' })
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await tile(page).click()
+  await expect(dialog.getByRole('textbox', { name: 'Wi-Fi password' })).toHaveValue('a new passphrase')
+  await expect(dialog.getByRole('img', { name: 'QR code to join Library' })).toBeVisible()
 })
 
 test('the copy icon right of the password copies it', async ({ testbed }) => {

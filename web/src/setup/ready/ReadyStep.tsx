@@ -44,7 +44,7 @@ export function ReadyStep({ setup, refresh }: StepProps) {
         <Line done={canActivate}>Admin password</Line>
         {wifi && <Line done>{`Wi-Fi ${wifi.spec.name}`}</Line>}
       </ul>
-      {wifi && <p className="my-3 text-sm text-slate-600">After activation, you can change your Wi-Fi in <strong>Settings → Wi-Fi name and password</strong>.</p>}
+      {wifi && <p className="my-3 text-sm text-slate-600">After activation, you can change your Wi-Fi in <strong>Home → Wi-Fi</strong>.</p>}
       {wifi?.status.access_points.includes(ROUTER) && <p className="my-3 text-sm text-slate-600">If you joined the router’s setup Wi-Fi, switch to {wifi.spec.name} after Activate and reopen Wrenway. Unless a signed-in device reaches Wrenway within 90 seconds, setup Wi-Fi returns. A wired device can stay connected.</p>}
       <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate, pending: busy, onClick: activate }]} />
     </>

@@ -4,7 +4,7 @@
 //
 // One page that scrolls as a whole, with no action bar of its own (#128):
 //
-// - **The everyday rows** first: Wi-Fi when available, Download configuration and Restart.
+// - **The everyday rows** first: Download configuration and Restart.
 // - **The danger zone** last, a card outlined red that says what installing, restoring and a factory
 //   reset erase or replace before anything is tapped, with a red row for each: Install on this box
 //   (only while the router runs live from the USB stick and a disk can take it), Restore a
@@ -16,10 +16,9 @@
 // On the stick, nothing is kept across a restart or a power-off: Restart says the session is lost,
 // and a restore there is for this session only, as the danger zone says.
 //
-// Wi-Fi changes and restores appear in History and require confirmation.
+// None is in History but the restore, which is pending until a page confirms it: a restart changes
+// nothing, a download neither, and a factory reset erases History too.
 import { useId, type ReactNode } from 'react'
-import { useLive } from '../../api/live'
-import { WifiSheet } from '../../wifi/WifiSheet'
 import { useOpenSheet } from '../../ui/sheets'
 import { useSystem } from '../../system/install'
 import { cx } from '../../ui/cx'
@@ -52,7 +51,6 @@ function Rows({ children, danger = false }: { children: ReactNode; danger?: bool
 export function SettingsTab() {
   const heading = useId()
   const openSheet = useOpenSheet()
-  const wifi = useLive('wifi')?.[0]
   const system = useSystem()
   const live = system?.live ?? false
   const disks = system?.disks ?? []
@@ -62,7 +60,6 @@ export function SettingsTab() {
     <div>
       <h1 className="mt-6 mb-3 text-2xl font-bold">Settings</h1>
       <Rows>
-        {wifi && <ActionRow icon="📶" label="Wi-Fi name and password" onOpen={() => openSheet((sheet) => <WifiSheet {...sheet} />)} />}
         <ActionRow icon={ICON.download} label="Download configuration" onOpen={() => openSheet((sheet) => <DownloadSheet {...sheet} />)} />
         <ActionRow icon={ICON.restart} label="Restart" onOpen={() => openSheet((sheet) => <RestartSheet live={live} {...sheet} />)} />
       </Rows>
