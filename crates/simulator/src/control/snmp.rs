@@ -108,6 +108,34 @@ pub struct PowerCycled {
 /// How many ports a switch has unless told: eight, as many small switches.
 const SWITCH_PORTS: u32 = 8;
 
+fn factory_switch(
+    ip_address: String,
+    hardware_address: String,
+    box_port: Option<u32>,
+    on: Option<String>,
+    on_port: Option<u32>,
+    world: &crate::world::World,
+) -> Result<(Ipv4Addr, String, Option<String>), SnmpError> {
+    if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+        return Err(SnmpError::InvalidPort { port });
+    }
+    let address = ip_address
+        .parse::<Ipv4Addr>()
+        .ok()
+        .filter(Ipv4Addr::is_loopback)
+        .ok_or(SnmpError::NotOnTheLoopback { ip_address: ip_address.clone() })?;
+    let hardware_address =
+        normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
+    let on = match on {
+        Some(on) => Some(normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on })?),
+        None => None,
+    };
+    if let Some(on) = &on {
+        world.plug_check(&hardware_address, &(on.clone(), on_port)).map_err(SnmpError::from)?;
+    }
+    Ok((address, hardware_address, on))
+}
+
 #[zlink::interface("org.wrenway.simulator.Snmp", types = [Answering])]
 impl SnmpInterface {
     /// Something with a fixed address on the network, at `ip_address` on the computer's loopback,
@@ -208,23 +236,8 @@ impl SnmpInterface {
         on: Option<String>,
         on_port: Option<u32>,
     ) -> Result<Answered, SnmpError> {
-        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
-            return Err(SnmpError::InvalidPort { port });
-        }
-        let address = ip_address
-            .parse::<Ipv4Addr>()
-            .ok()
-            .filter(Ipv4Addr::is_loopback)
-            .ok_or(SnmpError::NotOnTheLoopback { ip_address: ip_address.clone() })?;
-        let hardware_address =
-            normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
-        let on = match on {
-            Some(on) => Some(normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on })?),
-            None => None,
-        };
-        if let Some(on) = &on {
-            self.0.plug_check(&hardware_address, &(on.clone(), on_port)).map_err(SnmpError::from)?;
-        }
+        let (address, hardware_address, on) =
+            factory_switch(ip_address, hardware_address, box_port, on, on_port, &self.0)?;
         let answering = Answering {
             hardware_address,
             name: "GS1900".into(),
@@ -242,6 +255,37 @@ impl SnmpInterface {
             .await
             .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
         println!("answering as a factory GS1900: {}", serde_json::to_string(&answering).unwrap_or_default());
+        Ok(Answered { answering })
+    }
+
+    /// A factory GS108T with a web UI alone until the router enables SNMP.
+    async fn gs108t(
+        &self,
+        ip_address: String,
+        hardware_address: String,
+        box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
+    ) -> Result<Answered, SnmpError> {
+        let (address, hardware_address, on) =
+            factory_switch(ip_address, hardware_address, box_port, on, on_port, &self.0)?;
+        let answering = Answering {
+            hardware_address,
+            name: String::new(),
+            model: "GS108T v1".into(),
+            on_port: on.as_ref().and(on_port),
+            on,
+            ports: Some(8),
+            uplink: Some(8),
+            lldp: false,
+            ..Answering::default()
+        };
+        let answering = self
+            .0
+            .answer_gs108t(address, answering, box_port)
+            .await
+            .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
+        println!("answering as a factory GS108T: {}", serde_json::to_string(&answering).unwrap_or_default());
         Ok(Answered { answering })
     }
 
@@ -287,8 +331,7 @@ impl SnmpInterface {
         Ok(plugged)
     }
 
-    /// The GS1900 or OpenWrt switch with the hardware address `on` (one `gs1900` or `openwrt` runs)
-    /// loses power and starts again on what it last saved: as it came, until an adoption saved it.
+    /// Restart the switch with the settings it has saved, including partial changes on a GS108T.
     async fn power_cycle(&self, on: String) -> Result<PowerCycled, SnmpError> {
         let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
         if !self.0.power_cycle(&item) {
@@ -405,6 +448,14 @@ pub trait SnmpProxy {
         on: Option<&str>,
         on_port: Option<u32>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
+    async fn gs108t(
+        &mut self,
+        ip_address: &str,
+        hardware_address: &str,
+        box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
+    ) -> zlink::Result<Result<Answered, SnmpError>>;
     async fn openwrt(
         &mut self,
         hardware_address: &str,
@@ -429,7 +480,7 @@ pub enum SnmpError {
     /// The simulated box has no such port (its ports are 1 to 4), or the switch has no such port.
     InvalidPort { port: u32 },
     /// The simulator runs no switch or access point with the hardware address `on` names (for
-    /// `power_cycle`, no GS1900 or OpenWrt switch).
+    /// `power_cycle`, no GS1900, GS108T or OpenWrt switch).
     NoSuchSwitch,
     /// The switch `on` names has no such port, or none was given; an access point takes things on its
     /// Wi-Fi, with no port.

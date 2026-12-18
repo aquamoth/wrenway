@@ -55,9 +55,9 @@ pub(super) struct Factory {
 #[derive(Default)]
 struct Probing {
     namespace: Option<Arc<Namespace>>,
-    /// The macvlan's hardware address, and the address it holds, once it holds one.
     link: Option<HardwareAddress>,
-    address: Option<Ipv4Addr>,
+    /// A source per factory subnet so probing another one leaves earlier relays usable.
+    addresses: BTreeSet<Ipv4Addr>,
     /// The relays' marks whose rule is in the namespace, which keeps it whatever becomes of its link.
     ruled: BTreeSet<u32>,
 }
@@ -192,15 +192,13 @@ impl DebianHal {
                 .await?;
                 tracing::info!("the probe namespace is on {BRIDGE} as {link}");
                 probing.link = Some(link);
-                probing.address = None;
+                probing.addresses.clear();
                 link
             }
         };
-        if let Some(own) = probing.address.filter(|own| factory::fits(*own, target)) {
+        if let Some(own) = probing.addresses.iter().copied().find(|own| factory::fits(*own, target)) {
             return Ok((namespace, link, own));
         }
-        in_namespace(&namespace, || probe_namespace::ip(&["address", "flush", "dev", INTERFACE]).map(drop)).await?;
-        probing.address = None;
         let own = self.own_addresses(link);
         for candidate in factory::candidates(target).take(TRIES) {
             let taken = arp(&namespace, link, Ipv4Addr::UNSPECIFIED, candidate, factory::TAKEN_WITHIN, &own).await?;
@@ -212,7 +210,7 @@ impl DebianHal {
                 probe_namespace::ip(&["address", "add", &with, "dev", INTERFACE]).map(drop)
             })
             .await?;
-            probing.address = Some(candidate);
+            probing.addresses.insert(candidate);
             return Ok((namespace, link, candidate));
         }
         Err(format!("every address the probe namespace tried in {target}'s subnet answers ARP"))
@@ -356,9 +354,15 @@ async fn carry(factory: &Factory, mark: u32, mut stream: UnixStream) -> Result<(
 async fn pin(factory: &Factory, mark: u32, to: To) -> Result<Arc<Namespace>, String> {
     let mut probing = factory.probing.lock().await;
     let namespace = probing.namespace.clone().ok_or("no probe namespace")?;
-    let ruled = !probing.ruled.insert(mark);
     let (gateway, table) = (factory::gateway(mark).to_string(), factory::table(mark).to_string());
     let (address, device) = (format!("{}/32", to.address), to.hardware_address.to_string());
+    let source = probing
+        .addresses
+        .iter()
+        .find(|a| factory::fits(**a, to.address))
+        .ok_or("no source address for this relay")?
+        .to_string();
+    let ruled = !probing.ruled.insert(mark);
     in_namespace(&namespace, move || {
         #[rustfmt::skip]
         probe_namespace::ip(&[
@@ -366,7 +370,7 @@ async fn pin(factory: &Factory, mark: u32, to: To) -> Result<Arc<Namespace>, Str
         ])?;
         #[rustfmt::skip]
         probe_namespace::ip(&[
-            "route", "replace", &address, "via", &gateway, "dev", INTERFACE, "onlink", "table", &table,
+            "route", "replace", &address, "via", &gateway, "dev", INTERFACE, "onlink", "src", &source, "table", &table,
         ])?;
         if !ruled {
             probe_namespace::ip(&["rule", "add", "fwmark", &mark.to_string(), "table", &table])?;

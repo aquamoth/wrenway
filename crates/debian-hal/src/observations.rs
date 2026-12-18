@@ -278,7 +278,7 @@ impl Observations {
             let moved = before.filter(|b| b.vlan != presence.vlan);
             match (presence.online, &presence.ip_address, moved) {
                 (true, Some(at), Some(before)) => tracing::info!(
-                    "{} is online, at {at} on {}, no longer on {}",
+                    "{} is online, at {at} on {}, previously reported on {}",
                     presence.hardware_address,
                     named(presence.vlan),
                     named(before.vlan)

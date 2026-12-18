@@ -270,11 +270,21 @@ pub fn wiring(
         infrastructure.iter().partition(|seen| black_holed(state, seen));
     let item = |seen: &&SeenInfrastructure| (seen.id.clone(), seen.hardware_address.clone());
     let (known, untrusted): (Vec<_>, Vec<_>) = rest.iter().partition(|seen| spec(state, seen).trusted);
-    let known: Vec<(InfrastructureId, String)> = known.iter().map(&item).collect();
+    let mut known: Vec<(InfrastructureId, String)> = known.iter().map(&item).collect();
     let untrusted: Vec<(InfrastructureId, String)> = untrusted.iter().map(&item).collect();
     let black_holed: Vec<(InfrastructureId, String)> = holed.iter().map(item).collect();
     // Across a HAL's restart too, until it hears them again (#204).
     let heard = ports.heard();
+    // Break ties in favour of a current LLDP neighbour. A downstream
+    // switch can answer the factory probe before the first LLDP frame.
+    let mut direct = std::collections::BTreeMap::new();
+    for neighbour in &ports.lldp {
+        let address = crate::lldp::identity(neighbour);
+        if heard.iter().any(|h| h.port == neighbour.port && h.hardware_address == address) {
+            direct.entry(address).and_modify(|n| *n = None).or_insert(Some(neighbour));
+        }
+    }
+    known.sort_by_key(|(_, address)| !matches!(direct.get(address), Some(Some(_))));
     let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
     let mut wiring = wiring::wire(Facts {
         ports: &ports.all,
@@ -288,6 +298,20 @@ pub fn wiring(
         readings,
         asked_radius: &asked_radius,
     });
+    // A direct neighbour may tell us this end even before we can read its
+    // ports. Never supply port roles or override the switch's own table.
+    for link in &mut wiring.links {
+        let [near, far] = &mut link.ends;
+        if near.item != wiring::appliance() || far.port.is_some() || wiring.items.contains_key(&far.item) {
+            continue;
+        }
+        if let Some(seen) = infrastructure.iter().find(|i| i.id == far.item)
+            && let Some(Some(neighbour)) = direct.get(&seen.hardware_address)
+            && Some(neighbour.port) == near.port
+        {
+            far.port = crate::lldp::printed_port(neighbour, seen.model.as_deref());
+        }
+    }
     wiring.place_dropped(&ports.dropped, &known, &untrusted, &black_holed);
     // Heard on the LAN untagged, its management isn't on its VLAN (#199).
     wiring.untagged = known
@@ -398,6 +422,10 @@ fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
     let name = seen.name.clone().unwrap_or_else(|| {
         let kind = match seen.kind {
             InfrastructureKind::AccessPoint => "Access point",
+            // The public login form gives a model, but no system name.
+            InfrastructureKind::Switch if seen.model.as_deref() == Some(crate::profiles::GS108T) => {
+                crate::profiles::GS108T
+            }
             _ => "Switch",
         };
         let address = &seen.hardware_address;

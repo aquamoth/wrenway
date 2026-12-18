@@ -30,9 +30,9 @@ pub struct AdminPassword {
     pub admin_password: String,
 }
 
-/// The admin password the router gave a switch it adopted (#205), which it keeps so the owner can
-/// still sign in to the switch's own settings page. It is in no status, so on no page until the
-/// owner asks to see or copy it; never cached.
+/// The admin password the router verified on a switch. After a later failure on a switch
+/// that saves each change, the recovery password is available until the core restarts.
+/// Only an explicit request returns the password. It is never cached.
 #[utoipa::path(
     get,
     path = "/infrastructure/{id}/admin-password",
@@ -40,7 +40,7 @@ pub struct AdminPassword {
     params(("id" = String, Path, description = "The switch's id")),
     responses(
         (status = 200, description = "Its admin password", body = AdminPassword),
-        (status = 404, description = "No such switch, or it wasn't adopted (`not_adopted`)", body = ApiError)
+        (status = 404, description = "No such switch or no password available (`not_adopted`)", body = ApiError)
     )
 )]
 async fn admin_password(

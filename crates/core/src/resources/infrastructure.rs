@@ -298,6 +298,10 @@ pub enum CheckReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Adoption {
     pub state: AdoptionState,
+    /// The switch saved its new password before a later step failed. The owner
+    /// can retrieve it from the admin-password endpoint until the core restarts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recovery_password_available: bool,
     /// Why it isn't offered, or why the last adoption failed and what to do, for people; null while
     /// it is offered, under way or adopted.
     #[schema(example = "It isn't at its factory settings: it has another SNMP community.")]
@@ -324,7 +328,7 @@ pub enum AdoptionState {
     Adopting,
     /// The appliance adopted it, and saved its settings on it.
     Adopted,
-    /// The last adoption failed, and nothing was saved on it: `why` says what failed and what to do.
+    /// The last adoption failed. See `why` for what changed and how to recover.
     Failed,
     /// It isn't at its factory settings, so it isn't offered: set it up by hand, or reset it first.
     NeedsFactoryReset,

@@ -1,9 +1,8 @@
 // Adoption on a switch's sheet (#205), the content of its Adoption tab (SetupTabs): the router sets a
 // factory-fresh switch up itself, rather than the owner by hand. Only for a trusted switch reached by
-// cable, of a model the router adopts (a GS1900, or an OpenWrt switch found at its factory address,
-// #213): `status.adoption` says where it stands. Each state is one thing, never an explanation:
+// cable, of a model the router adopts. The core supplies the state and any warning.
 //
-// - **Offered**: Adopt.
+// - **Offered** shows Adopt. A failed attempt can add its recovery instructions.
 // - **Adopting**: a ring of how far it is, as its job goes (`useLive('jobs')`); the step under way
 //   shows only on hover, or once the ring is tapped.
 // - **Adopted**: "Adopted ✓", the user its own settings page takes (`admin` on a GS1900, `root` on
@@ -11,7 +10,7 @@
 //   and the copy icon copies it without showing it, each fetching it only then, so it is in no page
 //   until asked (`GET …/admin-password`): the way into its own settings page from now on. The check
 //   that follows turns Check settings into "Settings OK ✓" (TrustBar).
-// - **Failed**: what failed and what to do, in the router's words. Nothing was saved on the switch.
+// - **Failed**: what failed and what to do, in the router's words. Recovery depends on whether the switch saves each change immediately.
 // - **Needs a factory reset**: one warning line, "Factory reset the switch to enable adoption."
 // - **Untested firmware**: the router's one line.
 // - **Placing** and **after another** (#221): the router's one line, in place of Adopt, while it
@@ -52,23 +51,33 @@ export function Adoption({ item }: { item: Infrastructure }) {
   if (!adoption) return null
   const job = jobs?.find((j) => j.id === adoption.job)
   const adopt = () => write(api.POST('/api/v1/infrastructure/{id}/adopt', { params: { path: { id: item.id } } }))
+  const recovery = adoption.recovery_password_available && (
+    <div className="my-3">
+      <p className="text-sm text-slate-600">The switch saved this password. You can copy it until Wrenway restarts.</p>
+      <AdminPassword id={item.id} />
+    </div>
+  )
 
   switch (adoption.state) {
     case 'offered':
       return (
-        <button
-          type="button"
-          {...blocked(hint)}
-          aria-busy={pending === 'adopt' || undefined}
-          onClick={(e) => {
-            e.currentTarget.blur()
-            if (!hint) send('adopt', adopt)
-          }}
-          className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', hint ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
-        >
-          Adopt
-          {pending === 'adopt' && <Spinner className="ml-2" />}
-        </button>
+        <>
+          {adoption.why && <p className="mb-3 text-sm text-amber-900">{adoption.why}</p>}
+          {recovery}
+          <button
+            type="button"
+            {...blocked(hint)}
+            aria-busy={pending === 'adopt' || undefined}
+            onClick={(e) => {
+              e.currentTarget.blur()
+              if (!hint) send('adopt', adopt)
+            }}
+            className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', hint ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
+          >
+            Adopt
+            {pending === 'adopt' && <Spinner className="ml-2" />}
+          </button>
+        </>
       )
     case 'adopting':
       return <Progress job={job} />
@@ -85,6 +94,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
         <>
           <p className="font-bold text-orange-700">Adoption failed</p>
           <p className="mt-2 text-slate-600">{adoption.why}</p>
+          {recovery}
         </>
       )
     case 'needs_factory_reset':

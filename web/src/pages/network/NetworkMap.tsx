@@ -216,7 +216,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
         <svg width={size.w} height={size.h} className="absolute inset-0">
           <g aria-hidden="true">
             {s.lines.map((l) => (
-              <line key={l.key} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" opacity={l.opacity} style={l.greyed ? GREYED : undefined} />
+              <line key={l.key} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" strokeDasharray={l.attach.unknown ? `${3 * l.k} ${6 * l.k}` : undefined} opacity={l.opacity} style={l.greyed ? GREYED : undefined} />
             ))}
           </g>
           <g role="list" aria-label="Network">
@@ -276,7 +276,12 @@ function Badge({ badge }: { badge?: BadgeDrawn }) {
   if (!badge) return null
   return (
     <g transform={`translate(${badge.x},${badge.y}) scale(${badge.k})`} pointerEvents="none">
-      {badge.signal !== undefined ? <SignalBadge dbm={badge.signal} /> : <SpeedBadge mbps={badge.speed!} />}
+      {badge.unknown ? (
+        <g role="img" aria-label="Connection unknown">
+          <circle r={9} fill="white" stroke="#94a3b8" />
+          <text y={4} textAnchor="middle" fontSize={12} fontWeight={700} fill="#475569">?</text>
+        </g>
+      ) : badge.signal !== undefined ? <SignalBadge dbm={badge.signal} /> : <SpeedBadge mbps={badge.speed!} />}
     </g>
   )
 }

@@ -182,7 +182,44 @@ impl Engine {
                 crate::snmp::Communities::public()
             }
         };
-        let Some((found, _)) = snmp.read(ip_address, Some(address), &communities).await else { return };
+        let mut found = match snmp.read(ip_address, Some(address), &communities).await {
+            Some((found, _)) => found,
+            None => {
+                // A fresh GS108T has no SNMP agent. Only ask an address heard on a served
+                // network, once, and only for its public page. No password or redirect.
+                let Some(drivers) = self.drivers.get() else { return };
+                let Some(driver) = drivers.driver(crate::profiles::Driver::Gs108t) else { return };
+                let local = self.store().state().ok().is_some_and(|s| {
+                    let served = |n: crate::state::LanSubnet| n.contains(ip_address) && n.address() != ip_address;
+                    s.lan.is_some_and(served)
+                        || s.groups.values().any(|g| g.subnet.is_some_and(served))
+                        || s.infrastructure_network.is_some_and(|n| served(n.subnet))
+                });
+                if !(local || (ip_address.is_loopback() && drivers.web().http != 80))
+                    || driver.recognise(&crate::adoption::Reach::direct(ip_address)).await.is_err()
+                {
+                    return;
+                }
+                Found {
+                    ip_address,
+                    hardware_address: address.into(),
+                    kind: Some(InfrastructureKind::Switch),
+                    name: None,
+                    model: Some(crate::profiles::GS108T.into()),
+                }
+            }
+        };
+        // Its SNMP description after the move need not include the hardware revision.
+        if communities.trusted()
+            && self.store().seen_infrastructure().is_ok_and(|items| {
+                items
+                    .iter()
+                    .any(|i| i.hardware_address == address && i.model.as_deref() == Some(crate::profiles::GS108T))
+            })
+        {
+            found.model = Some(crate::profiles::GS108T.into());
+            found.kind = Some(InfrastructureKind::Switch);
+        }
         // Anything but a switch or an access point is the device it was heard as.
         let found = match found.kind {
             Some(_) => found,

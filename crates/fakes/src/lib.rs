@@ -6,5 +6,7 @@
 //!   its web UI (`research/gs1900-adoption`), which the core can adopt.
 //! - [`openwrt`]: an OpenWrt switch at its first-boot settings, its ubus over HTTP (#209).
 
+pub mod gs108t;
 pub mod gs1900;
 pub mod openwrt;
+mod request;

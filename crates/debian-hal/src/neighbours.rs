@@ -70,6 +70,7 @@ async fn follow_once(
                 entries.iter().filter(|(_, link)| *link != Link::Elsewhere).map(|(e, _)| e.clone()).collect();
             let actions = neighbours.dumped(on_the_lan, Instant::now());
             carry_out(&handle, actions, observations).await;
+            entries.retain(|(entry, _)| !neighbours.also_tagged(entry));
             let changes = routes.listed(&entries, &routed().await);
             route(changes, &links).await;
             observations.read_neighbours();
@@ -85,7 +86,11 @@ async fn follow_once(
                             Some(entry) => {
                                 let link = links.of(entry.interface).await;
                                 let entry = Entry { vlan: link.vlan(), ..entry };
-                                let changes = routes.seen(&entry, link);
+                                let changes = if neighbours.also_tagged(&entry) {
+                                    vec![]
+                                } else {
+                                    routes.seen(&entry, link)
+                                };
                                 let actions = match link {
                                     Link::Elsewhere => vec![],
                                     _ => neighbours.seen(entry, Instant::now()),
