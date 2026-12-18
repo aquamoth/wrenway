@@ -55,6 +55,7 @@ impl Driver for Gs108t {
             signed_in: false,
             mac: String::new(),
             table: BTreeMap::new(),
+            pending_vlan: None,
             changed: false,
             station: Ipv4Addr::UNSPECIFIED,
             millis: 0,
@@ -80,6 +81,7 @@ struct Setup {
     signed_in: bool,
     mac: String,
     table: pages::Vlans,
+    pending_vlan: Option<u16>,
     changed: bool,
     station: Ipv4Addr,
     millis: i64,
@@ -258,9 +260,12 @@ impl Session for Setup {
         let f = pages::management(&self.get("/managementIp.html").await?)?;
         let interface = f.value("ifname").unwrap_or_default();
         let body = http::form(&[("ifname", &interface), ("management_vlan", &vlan.to_string())]);
-        // The connection normally disappears here. Only a tagged reply confirms the move.
-        self.web.request(self.at, "POST", "/dhcp.cgi", Some(&body)).await?;
-        self.signed_in = false;
+        // The switch can renew its lease before returning the settings page.
+        // In that case keep the cookie and read the page at the new address.
+        let reply = self.web.request(self.at, "POST", "/dhcp.cgi", Some(&body)).await?;
+        if !reply.as_deref().is_some_and(|page| pages::management_on(page, vlan)) {
+            self.pending_vlan = Some(vlan);
+        }
         Ok(())
     }
 
@@ -269,6 +274,13 @@ impl Session for Setup {
     }
 
     async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure> {
+        // VLAN 0 (all) can also answer tagged requests. Check the actual setting.
+        self.at = at;
+        if let Some(vlan) = self.pending_vlan
+            && !pages::management_on(&self.get("/managementIp.html").await?, vlan)
+        {
+            return Err(Failure::new(format!("it didn't confirm DHCP and management VLAN {vlan}")));
+        }
         // Apply is persistent. Require the SNMP access check at the new address before success.
         if self.snmp.writes(at, &self.community).await != Some(false)
             || self.snmp.read(at, wrenway_snmp::PUBLIC).await.is_some()

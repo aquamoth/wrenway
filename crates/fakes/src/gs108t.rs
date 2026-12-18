@@ -35,6 +35,7 @@ struct Switch {
     moved: Option<Arc<dyn Fn(u16) + Send + Sync>>,
     ignore_membership: bool,
     ignore_station: bool,
+    ignore_management: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -67,6 +68,7 @@ impl Gs108t {
             moved: None,
             ignore_membership: false,
             ignore_station: false,
+            ignore_management: false,
         };
         Self { mac, uplink, agent, inner: Arc::new(Mutex::new(inner)) }
     }
@@ -101,6 +103,9 @@ impl Gs108t {
     }
     pub fn ignore_station(&self) {
         self.inner.lock().unwrap().ignore_station = true;
+    }
+    pub fn ignore_management(&self) {
+        self.inner.lock().unwrap().ignore_management = true;
     }
     pub fn power_cycle(&self) {
         self.inner.lock().unwrap().signed_in = false;
@@ -247,8 +252,11 @@ impl Gs108t {
                 if s.settings.vlans.get(&vlan)?.1.as_bytes().get(up) != Some(&b'2') {
                     return done;
                 }
-                s.settings.management = vlan;
-                s.signed_in = false;
+                // Management VLAN 0 can answer on the tagged link too. The web
+                // session survives the DHCP renewal on the original firmware.
+                if !s.ignore_management {
+                    s.settings.management = vlan;
+                }
                 let moved = s.moved.clone();
                 drop(s);
                 if let Some(moved) = moved {

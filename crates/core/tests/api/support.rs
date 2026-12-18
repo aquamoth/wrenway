@@ -395,6 +395,8 @@ impl TestCore {
         });
         let socket = tokio::net::UdpSocket::bind(("127.0.5.49", snmp_port)).await.unwrap();
         self.agents.push(tokio::spawn(switch.agent().serve(socket)));
+        let http = tokio::net::TcpListener::bind(("127.0.5.49", served.port())).await.unwrap();
+        self.agents.push(tokio::spawn(switch.clone().serve_http(http)));
         self.mock.report(crate::links::heard(&[(mac, 2)]));
         // The relay's namespace hears the fallback reply. It doesn't populate
         // the LAN's neighbour table or generate an ordinary presence event.

@@ -103,12 +103,14 @@ pub(super) fn vlans(page: &str, mode: Mode) -> Result<Vlans, Failure> {
     Ok(table)
 }
 
+pub(super) fn management_on(page: &str, vlan: u16) -> bool {
+    values(page, "old_mng_vid").next().and_then(|v| v.parse::<u16>().ok()) == Some(vlan)
+        && values(page, "old_dhcp").next() == Some("checked")
+}
+
 pub(super) fn management(page: &str) -> Result<Form, Failure> {
     let f = form(page, "dhcp.cgi", &["ifname", "management_vlan"])?;
-    if values(page, "old_mng_vid").next() != Some("0")
-        || values(page, "old_dhcp").next() != Some("checked")
-        || f.value("ifname").is_none_or(|v| v.is_empty())
-    {
+    if !management_on(page, 0) || f.value("ifname").is_none_or(|v| v.is_empty()) {
         return Err(Failure::new("the management VLAN or DHCP was changed. Factory reset it first"));
     }
     Ok(f)

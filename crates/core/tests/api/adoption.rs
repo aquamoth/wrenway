@@ -367,6 +367,18 @@ async fn a_gs108t_that_ignores_a_membership_change_needs_a_factory_reset_not_a_r
 }
 
 #[tokio::test]
+async fn a_gs108t_answering_on_every_vlan_cannot_pass_with_an_ignored_management_change() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, false, 2).await;
+    switch.ignore_management();
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(switch.settings().management, 0);
+    assert_eq!(status["state"], "failed");
+    assert!(status["error"].as_str().unwrap().contains("management VLAN"), "{status}");
+    assert_eq!(core.get(&path).await.1["status"]["adoption"]["recovery_password_available"], true);
+}
+
+#[tokio::test]
 async fn a_gs108t_that_saved_its_new_password_before_failure_can_still_be_managed() {
     let mut core = TestCore::signed_in().await;
     let switch = core.gs108t(NETGEAR, true, 2).await;
