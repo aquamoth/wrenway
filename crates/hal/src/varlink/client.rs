@@ -167,6 +167,12 @@ impl Hal for VarlinkHal {
         self.call(&format!("{}.HeardNow", names::OBSERVATIONS), json!({})).await
     }
 
+    async fn apply_wifi(&self, name: Option<String>, password: Option<String>) -> Result<(), HalError> {
+        let _: Value =
+            self.call(&format!("{}.ApplyWifi", names::NETWORKS), json!({"name":name,"password":password})).await?;
+        Ok(())
+    }
+
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Apply", names::NETWORKS), json!({ "desired": desired })).await?;
         Ok(())

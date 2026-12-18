@@ -48,3 +48,31 @@ cargo xtask lab down          # stops everything
 - **Every command** exits 0 when done, 1 when it couldn't be done (it says why), and 2 when its command line is wrong, and none waits for a keypress, so an agent can drive the lab too. The clients run QEMU's guest agent on `$XDG_RUNTIME_DIR/wrenway-lab/client.agent` and `client2.agent`, so an agent can run commands in them (`guest-exec`); QMP is on `box.qmp`, `client.qmp`, `client2.qmp`, `switch.qmp` and `switch2.qmp` there.
 - **How it is wired:** Every process the lab leaves running (`pasta` and all in its namespace, each switch's and client 2's QEMU, the windows' `remote-viewer`s) starts in a transient systemd user scope of its own (`systemd-run --user --scope`, shown as "Wrenway lab: …" in `systemctl --user`), so the lab outlives the terminal, editor task or agent shell that ran the command: systemd stops such a scope as a whole when it ends, and would stop the machines with it. Without a user manager they start as they are. `pasta` makes one unprivileged user, network and PID namespace, and `cargo xtask lab namespace` runs inside it: a bridge per box port (`port1`, `port2`), the box's taps on them, the ISP's cable (a veth pair: `isp`, with its address and dnsmasq, and `isp-cable` on a bridge) and the client's tap (`client`), and the two QEMUs. IPv6 is off in the namespace before any of these is made, since the lab is IPv4 only: a bridge, tap or veth end with IPv6 sends neighbour discovery and MLD with its own hardware address, and the box would hear it on its port as a device, so a client alone on port 2 would be behind an inferred switch. As a real cable does, they send nothing, and the box hears only the ISP on port 1 and the client on port 2. `lab isp` moves `isp-cable` and `client` from bridge to bridge, entering the namespace with `nsenter`, which needs no root since the namespace is yours. `lab switch in` adds the switch: a tap per port (`swlan1` to `swlan4`), `swlan4` on the box's port's bridge and the others each on a bridge of its own (`swport1` to `swport3`), the client's tap moved onto `swport1`, and the switch's QEMU started in the lab's user, network and PID namespaces with `nsenter`, so it goes with the lab. `lab switch 2 in` does the same with `sw2lan1` to `sw2lan4` and `sw2port1` to `sw2port3`, `sw2lan4` on switch 1's `swport2`, and `lab client 2 in` adds client 2's tap (`client2`), on `sw2port1` or `swport3`, and its QEMU the same way. A NIC has its carrier while its tap is on a bridge with something else on it: a moved cable is out for a second, and every NIC at its old and new ends sees its carrier drop and come back. The lab's sockets and process IDs are in `$XDG_RUNTIME_DIR/wrenway-lab/`, and so is which cables are pulled (`cable<port>.pulled`), since QMP can't say. The debug image lets the lab's SSH key in (`~/.local/share/wrenway/lab/id_ed25519`, made the first time an image or the client is built), and the client's image holds it.
 
+
+## Household Wi-Fi lab
+
+Use a debug image built with this branch. The Wi-Fi commands use their own runtime sockets and the checkout’s usual lab disks. Shut down any ordinary lab using those disks before starting. The first run also needs Git, Podman, Python 3, cpio and zstd, and downloads the guest build inputs.
+
+```sh
+cargo xtask image --debug
+lab/wifi/demo up
+lab/wifi/demo desktop
+lab/wifi/demo password
+```
+
+Open `https://router.local/` in the wired desktop. On an empty router, claim it there and set the admin password first. In Network, adopt the two switches nearest the router first, then the two OpenWrt access points. Each AP uses a LAN port. The first is on switch 1 port 3 and the second on switch 2 port 2. Wait for discovery and each management check. Choose one Wi-Fi name and password, then Activate. On a running household, use Home → Wi-Fi and Network → access point → Adoption.
+
+```sh
+lab/wifi/demo join       # prompts for the shared name and password
+lab/wifi/demo ap2 down   # disconnect the second AP's uplink
+lab/wifi/demo ap2 up     # restore it
+lab/wifi/demo down       # stop the auxiliary guests first, then the ordinary lab guests
+```
+
+- Join prints the station’s association and DHCP address. Move the station between Untrusted and Visitors. Allow a minute or two for cached authorization to expire and the station to rejoin and renew its lease.
+- Disconnect one AP, change the name or password, and keep a signed-in wired browser open to confirm the change. The disconnected AP can still accept the old password. Its status should catch up automatically when its uplink returns. Run `join` again after a credentials change.
+- The router reverts an unconfirmed change after 90 seconds. Any signed-in browser with management access may confirm automatically. A restricted station getting a lease does not confirm the change.
+
+The two APs and the station run in separate KVM guests. Guest-only hwsim radios exchange frames over an isolated Ethernet bridge using [vwifi](https://github.com/Raizo62/vwifi). The AP images use OpenWrt 25.12.6 and full wpad. The host blocks factory DHCP offers and router advertisements before connecting each uplink. No host radio module is needed. The AP disks contain household credentials and remain in the private, ignored `target/lab/wifi` directory. Run `lab/wifi/prepare` to rebuild guest assets. Existing AP disks keep their installed firmware.
+
+The behaviour tests exercise a router-style OpenWrt configuration with a disabled radio and a wired station bridged to its group VLAN. The VM lab also exercises real authentication, per-station VLAN assignment, DHCP and reassociation. A successful reassociation does not establish a seamless fast transition. The standard lab router has no on-board radio. A separate two-radio Debian hwsim guest verified Enhanced Open setup association and household WPA association. Physical radio compatibility and recovery across a power loss still need testing.

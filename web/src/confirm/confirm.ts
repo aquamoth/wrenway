@@ -42,7 +42,7 @@ export function ConfirmWhenReached() {
           if (!fresh.some((w) => w.id === id)) return
           // No control waits for it: a refusal (too late, another page was first) says nothing.
           const { refusal } = await write(api.POST('/api/v1/changesets/pending/confirm', { body: { id } }), SILENT)
-          if (!refusal || !isUnreachable(refusal)) return
+          if (!refusal || (!isUnreachable(refusal) && refusal.code !== 'wifi_applying')) return
         }
         await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER))
       }

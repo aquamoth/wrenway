@@ -283,8 +283,51 @@ fn pin_of(device: &Fake) -> String {
 async fn one_at_its_first_boot_is_recognised_and_its_certificate_is_pinned_changing_nothing() {
     let bench = bench().await;
     let pin = bench.driver.recognise(&Reach::direct(AT)).await.expect("OpenWrt's switch build");
-    assert_eq!(pin, Some(pin_of(&bench.device)));
+    assert_eq!(pin, (Some(pin_of(&bench.device)), InfrastructureKind::Switch));
     assert_eq!(bench.device.log(), ["login taken"], "signed in with the empty password alone");
+}
+
+#[tokio::test]
+async fn disabled_factory_radios_identify_a_router_build_for_ap_adoption_only() {
+    let bench = bench().await;
+    bench.device.lay_out_as_an_access_point();
+    let reach = Reach::direct(AT);
+    assert_eq!(
+        bench.driver.recognise(&reach).await.unwrap(),
+        (Some(pin_of(&bench.device)), InfrastructureKind::AccessPoint)
+    );
+    bench.device.set_running("wireless", "radio0", "disabled", json!("0"));
+    assert!(bench.driver.recognise(&reach).await.is_err());
+    bench.device.set_running("wireless", "radio0", "disabled", json!("1"));
+    bench.device.set_running("wireless", "default_radio0", "ssid", json!("Owner network"));
+    assert!(bench.driver.recognise(&reach).await.is_err());
+    assert!(changes(&bench.device).is_empty());
+}
+
+#[tokio::test]
+async fn failed_ap_adoption_restores_the_router_before_resetting_its_password() {
+    for (fault, step) in [
+        (Fault::NoApply, 0),
+        (Fault::Vlans, 1),
+        (Fault::Ports, 2),
+        (Fault::Password, 3),
+        (Fault::PasswordUnanswered, 3),
+        (Fault::Save, ALL),
+    ] {
+        let bench = bench().await;
+        bench.device.lay_out_as_an_access_point();
+        bench.device.fail_at(fault);
+        let mut session = bench.driver.session(&Reach::direct(AT)).await;
+        let (failed, why) = adopt(&mut *session, ALL).await.unwrap_err();
+        assert_eq!(failed, step, "{fault:?}: {why}");
+        bench.device.time_out();
+        assert!(session.undo(AT).await, "{fault:?}");
+        assert!(bench.device.password().is_none_or(|p| p.is_empty()));
+        assert_eq!(bench.device.running("network", "lan", "device"), Some(json!("br-lan")));
+        assert_eq!(bench.device.running("dhcp", "dns", "port"), Some(json!("53")));
+        assert_eq!(bench.device.running("firewall", "defaults", "forward"), Some(json!("ACCEPT")));
+        assert!(!bench.device.runs("network", "wrenway_native"));
+    }
 }
 
 #[tokio::test]

@@ -73,6 +73,19 @@ impl Engine {
         if self.revert_if_run_out(&mut conn, now).await? {
             return Err(not_pending(Some(id)).into());
         }
+        // A probe that slipped through the old Wi-Fi while a change was
+        // being dispatched proves nothing. Wait for each managed AP's first
+        // attempt, including a failed attempt for one that is unreachable.
+        let wifi_changed = {
+            let store = self.store();
+            let pending = store.window()?.ok_or_else(|| not_pending(Some(id)))?;
+            let current = store.state()?;
+            pending.reverts_to == RevisionId(0)
+                || store.revision_state(pending.reverts_to)?.is_some_and(|prior| prior.wifi != current.wifi)
+        };
+        if wifi_changed && (self.wifi_still_applying()? || (self.onboard() && conn.handed.is_none())) {
+            return Err(Refusal::conflict("wifi_applying", "Wi-Fi is changing. Reconnect and try again.").into());
+        }
         self.store().close_window()?;
         self.announce(Changed::ConfirmWindow(None));
         // The alarm no longer needs to wake the core for the deadline.
@@ -127,6 +140,19 @@ impl Engine {
     /// revert, its notice, the window gone, and every item it changed. The caller hands the HAL what
     /// follows.
     pub(super) fn revert(&self, at: jiff::Timestamp, why: Unconfirmed) -> Result<Vec<Changed>, Error> {
+        if let Some(window) = self.confirm_window()?
+            && window.status.reverts_to == RevisionId(0)
+        {
+            let (before, after) = {
+                let mut store = self.store();
+                (store.state()?, store.undo_activation()?)
+            };
+            let mut changed = self.transition(&before, &after, None)?;
+            changed.push(Changed::Setup(self.setup()?));
+            changed.push(Changed::ConfirmWindow(None));
+            changed.push(self.note_revert(summaries(&window), at));
+            return Ok(changed);
+        }
         let (before, after, revision, what) = {
             let mut store = self.store();
             let Some(window) = confirm_window_in(&**store, None)? else { return Ok(vec![]) };

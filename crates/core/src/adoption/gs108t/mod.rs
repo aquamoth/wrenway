@@ -14,6 +14,7 @@ use crate::{
     readings::ItemReading,
     resources::PortRole,
     snmp::{Reader, Snmp},
+    state::InfrastructureKind,
 };
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
@@ -37,9 +38,13 @@ impl Gs108t {
 
 #[async_trait::async_trait]
 impl Driver for Gs108t {
-    async fn recognise(&self, reach: &Reach) -> Result<Option<String>, String> {
+    async fn recognise(&self, reach: &Reach) -> Result<(Option<String>, InfrastructureKind), String> {
         let answer = self.web(reach).request(reach.at, "GET", "/", None).await.map_err(|e| e.0)?;
-        if answer.as_deref().is_some_and(pages::login) { Ok(None) } else { Err("no GS108T v1 login form".into()) }
+        if answer.as_deref().is_some_and(pages::login) {
+            Ok((None, InfrastructureKind::Switch))
+        } else {
+            Err("no GS108T v1 login form".into())
+        }
     }
 
     async fn survey(&self, _reach: &Reach) -> Option<Survey> {

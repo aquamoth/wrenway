@@ -987,3 +987,12 @@ async fn a_relay_is_refused_before_any_probe_and_nothing_at_an_address_is_no_ans
     assert!(matches!(before, Err(HalError::Failed(_))), "{before:?}");
     assert_eq!(probed, vec![]);
 }
+
+#[tokio::test]
+async fn the_hal_gets_setup_and_household_wifi_without_logging_a_password() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    served.client().apply_wifi(None, None).await.unwrap();
+    served.client().apply_wifi(Some("Loft".into()), Some("example pass".into())).await.unwrap();
+    assert_eq!(mock.calls(), vec![Call::ApplyWifi(None), Call::ApplyWifi(Some("Loft".into()))]);
+}

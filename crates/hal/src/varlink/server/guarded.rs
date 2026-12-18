@@ -51,6 +51,10 @@ impl Hal for Guarded {
         guarded("the hearing", self.0.heard_now()).await
     }
 
+    async fn apply_wifi(&self, name: Option<String>, password: Option<String>) -> Result<(), HalError> {
+        guarded("the local radio", self.0.apply_wifi(name, password)).await
+    }
+
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
         guarded("the networks area", self.0.apply_networks(desired)).await
     }

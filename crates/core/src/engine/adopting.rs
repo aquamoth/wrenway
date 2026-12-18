@@ -307,6 +307,7 @@ impl Engine {
                 tracing::warn!("switch {id} couldn't be checked after its adoption: {e}");
             }
         }
+        self.wifi_changed.notify_one();
         self.read_soon();
     }
 

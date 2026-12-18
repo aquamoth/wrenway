@@ -135,6 +135,9 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
         return vec![];
     }
     let mut warnings = Vec::new();
+    if before.wifi.is_some() && before.wifi != after.wifi {
+        warnings.push(warning("changes_wifi", "If your connection uses Wi-Fi, even through an extender, reconnect with the new details. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts."));
+    }
     if let Some(device) = caller
         && reaches_management(before, device)
         && !reaches_management(after, device)

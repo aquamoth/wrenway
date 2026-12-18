@@ -12,6 +12,8 @@ async fn the_handshake_names_this_contract_and_every_port_plugged_in_or_not() {
     assert_eq!(
         handshake,
         Handshake {
+            radio: false,
+            setup_radio: false,
             contract_version: CONTRACT_VERSION,
             product: PRODUCT.into(),
             ports: vec![1, 2],

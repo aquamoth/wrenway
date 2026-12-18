@@ -91,6 +91,7 @@ mod setup;
 mod system;
 #[cfg(test)]
 mod tests;
+mod wifi;
 mod window;
 mod write;
 
@@ -241,6 +242,7 @@ pub struct Engine {
     /// Told when the switches and access points may have changed, so they are read again at
     /// once ([`Engine::keep_reading`]).
     read_soon: tokio::sync::Notify,
+    wifi_changed: tokio::sync::Notify,
     /// Told when someone was heard where a switch or an access point may have just learned them, so
     /// they are read again once a burst of such news has settled ([`Engine::keep_reading`], #182).
     read_shortly: tokio::sync::Notify,
@@ -265,6 +267,8 @@ pub struct Engine {
     /// Whether the box runs live, from the install stick, its state in memory: as the HAL said at its
     /// last handshake. False until a HAL has connected. The box decides it once, at boot.
     runs_live: std::sync::atomic::AtomicBool,
+    onboard: std::sync::atomic::AtomicBool,
+    setup_radio: std::sync::atomic::AtomicBool,
     /// Whether an install runs: one at a time.
     installing: std::sync::atomic::AtomicBool,
     /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
@@ -371,6 +375,7 @@ impl Engine {
             readings: Mutex::new(Readings::new()),
             answered: Mutex::new(std::collections::BTreeMap::new()),
             read_soon: tokio::sync::Notify::new(),
+            wifi_changed: tokio::sync::Notify::new(),
             read_shortly: tokio::sync::Notify::new(),
             restarting: Mutex::new(std::collections::BTreeSet::new()),
             files: std::sync::OnceLock::new(),
@@ -380,6 +385,8 @@ impl Engine {
             decoding: tokio::sync::Semaphore::new(1),
             on_box: Mutex::new(None),
             runs_live: std::sync::atomic::AtomicBool::new(false),
+            onboard: std::sync::atomic::AtomicBool::new(false),
+            setup_radio: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),
             revert_notice: Mutex::new(None),
             handoffs: Mutex::new(BTreeMap::new()),
@@ -397,6 +404,15 @@ impl Engine {
     /// Whether the box runs live, from the install stick, as the HAL said at its last handshake.
     pub fn runs_live(&self) -> bool {
         self.runs_live.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn handshake_has_radio(&self, has_radio: bool, setup: bool) {
+        self.setup_radio.store(has_radio && setup, std::sync::atomic::Ordering::Relaxed);
+        self.onboard.store(has_radio, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn onboard(&self) -> bool {
+        self.onboard.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// What the HAL said at its handshake: whether the box runs live.
@@ -441,7 +457,7 @@ impl Engine {
         let ports = self.ports().clone();
         let deadline = store.window()?.map(|w| w.deadline);
         let (state, devices, infrastructure) = (store.state()?, store.seen_devices()?, store.seen_infrastructure()?);
-        let desired = derive::desired(
+        let mut desired = derive::desired(
             &state,
             &devices,
             &infrastructure,
@@ -452,6 +468,7 @@ impl Engine {
             deadline,
             &handed,
         );
+        desired.onboard = self.onboard();
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
         let radius = derive::doing_radius(&state, &infrastructure);
         let placed = (log::placed(&state, &devices), state.activated);
@@ -723,7 +740,7 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     let was = conn.handed.take();
     let was = was.as_ref();
     // Every area by name, so that an area added to `Desired` doesn't compile until it is handed over.
-    let Desired { alarm, networks, reachability, rate_limits, internet_off, radius, dhcp } = &desired;
+    let Desired { onboard, wifi, alarm, networks, reachability, rate_limits, internet_off, radius, dhcp } = &desired;
     if was.map(|was| &was.alarm) != Some(alarm) {
         hal.apply_alarm(alarm.clone()).await?;
     }
@@ -745,6 +762,9 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     }
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;
+    }
+    if *onboard && was.is_none_or(|old| !old.onboard || old.wifi != *wifi) {
+        hal.apply_wifi(wifi.as_ref().map(|w| w.name.clone()), wifi.as_ref().map(|w| w.password.clone())).await?;
     }
     // Logged only compared with a hand-over to this HAL: a first one is where everyone is served from.
     if let (Some(_), Some(before)) = (was, &conn.placed) {

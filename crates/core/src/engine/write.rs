@@ -228,8 +228,16 @@ impl Engine {
             .map(Changed::Wan)
             .collect();
         changed.extend(self.shown_in(before)?.changes(self.shown_in(after)?));
-        let wifi = derive::wifi(after, &infrastructure);
-        if derive::wifi(before, &infrastructure) != wifi {
+        self.refresh_groups(before, after, &infrastructure)?;
+        if before.wifi != after.wifi
+            || before.activated != after.activated
+            || before.groups != after.groups
+            || before.infrastructure != after.infrastructure
+        {
+            self.wifi_changed.notify_one();
+        }
+        let wifi = self.wifi_in(after, &infrastructure);
+        if self.wifi_in(before, &infrastructure) != wifi {
             changed.push(Changed::Wifi(wifi));
         }
         // The Wi-Fi brings in the wizard's step for it (or a rollback takes both away).

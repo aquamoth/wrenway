@@ -1067,9 +1067,8 @@ export interface paths {
         };
         /**
          * Read the household's Wi-Fi: its name and its password, to share them, and the access points that
-         *     serve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access
-         *     point is trusted and isn't in the Black hole, which brings it in with a suggested name and
-         *     password. Once it is in, it stays.
+         *     serve it. A built-in radio or a trusted access point outside the Black hole brings it in
+         *     with a suggested name and password. Once it is in, it stays.
          */
         get: operations["get_wifi"];
         put?: never;
@@ -1078,9 +1077,11 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change the household's Wi-Fi: its name, its password, or both. It applies at once, and every live
-         *     subscriber hears it. The access points that serve it are set up by hand, so the router can't change
-         *     them: set the same name and password on each of them.
+         * Change the household's Wi-Fi: its name, its password, or both. Live subscribers hear the saved settings.
+         *     Managed radios start broadcasting them at activation. Later changes apply to reachable radios
+         *     immediately and open or join the 90-second confirm window. Offline radios catch up on return.
+         *     A signed-in client must confirm it from management or it reverts. Update manually managed
+         *     access points separately.
          */
         patch: operations["update_wifi"];
         trace?: never;
@@ -1171,6 +1172,7 @@ export interface components {
             firmware?: string | null;
             /** @description The adoption under way, or the last one since the appliance started, by its job's id. */
             job?: string | null;
+            radio?: components["schemas"]["RadioStatus"] | null;
             /**
              * @description The switch saved its new password before a later step failed. The owner
              *     can retrieve it from the admin-password endpoint until the core restarts.
@@ -1682,8 +1684,8 @@ export interface components {
         } | {
             /**
              * @description The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its
-             *     path names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access
-             *     point is trusted and isn't in the Black hole. Once it is in, it stays.
+             *     path names it. A local radio or trusted access point outside the Black hole brings it in.
+             *     Once it is in, it stays.
              */
             item: {
                 spec: components["schemas"]["WifiSpec"];
@@ -2743,6 +2745,15 @@ export interface components {
             total: number;
         };
         /**
+         * @description The last attempt to apply the shared Wi-Fi. A stale access point can still
+         *     be broadcasting the previous password.
+         */
+        RadioStatus: {
+            current: boolean;
+            group_vlans?: boolean | null;
+            restored: boolean;
+        };
+        /**
          * @description The recovery, as the device asking sees it: whether it may regain access with proof that someone
          *     is at the box. There is one, nobody sets anything on it, and it answers before sign-in, so it has
          *     only its `status`, at its own path.
@@ -3253,8 +3264,8 @@ export interface components {
         };
         /**
          * @description The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its
-         *     path names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access
-         *     point is trusted and isn't in the Black hole. Once it is in, it stays.
+         *     path names it. A local radio or trusted access point outside the Black hole brings it in.
+         *     Once it is in, it stays.
          */
         Wifi: {
             spec: components["schemas"]["WifiSpec"];
@@ -3292,9 +3303,8 @@ export interface components {
         /** @description What the appliance knows about the Wi-Fi. Only the appliance writes it. */
         WifiStatus: {
             /**
-             * @description The access points that serve it, by their ids, in the order they were first found: every
-             *     trusted access point that isn't in the Black hole. Each is set up by hand, so the router
-             *     can't change its Wi-Fi: the owner sets this name and password on each of them.
+             * @description The appliance if it has a radio, followed by trusted access points outside the Black hole
+             *     in discovery order. Check each access point's adoption status for managed radio progress.
              */
             access_points: components["schemas"]["InfrastructureId"][];
         };

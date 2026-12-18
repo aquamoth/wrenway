@@ -6,6 +6,11 @@ pub(super) struct NetworksInterface(pub(super) Arc<dyn Hal>);
 
 #[zlink::interface("org.wrenway.hal.Networks", types = [Networks, GroupNetwork])]
 impl NetworksInterface {
+    /// Serve setup or the household network on the router's own radio.
+    async fn apply_wifi(&self, name: Option<String>, password: Option<String>) -> Result<(), NetworksError> {
+        self.0.apply_wifi(name, password).await.map_err(Into::into)
+    }
+
     /// Converge the networks to this whole desired state.
     async fn apply(&self, desired: Networks) -> Result<(), NetworksError> {
         self.0.apply_networks(desired).await.map_err(Into::into)

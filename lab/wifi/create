@@ -1,0 +1,2 @@
+set -eo pipefail
+(cd deb; find . -print0 | cpio --null -o --owner=0:0 -H newc 2>/dev/null | zstd -1 -T6 -q -f >../station.img)

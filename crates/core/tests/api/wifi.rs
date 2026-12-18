@@ -170,12 +170,17 @@ async fn after_activate_a_change_to_the_wifi_is_a_revision_and_goes_in_a_changes
         core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": operations } })).await;
     assert_eq!(status, 200, "{preview}");
     assert_eq!(preview["status"]["summary"], "Changed the Wi-Fi password");
+    assert_eq!(preview["status"]["warnings"][0]["code"], "changes_wifi");
     let diff = &preview["status"]["diff"];
     assert_eq!((diff.as_array().unwrap().len(), &diff[0]["resource"]), (1, &json!("wifi")));
     assert_eq!(diff[0]["after"]["spec"]["password"], "a new secret here");
     let (status, applied) = core.post("/api/v1/changesets", json!({ "spec": preview["spec"] })).await;
     assert_eq!(status, 201, "{applied}");
+    let (status, window) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(status, 200);
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await.0, 204);
     core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await;
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 200);
 
     assert_eq!(
         core.get("/api/v1/wifi").await.1["spec"],

@@ -297,6 +297,9 @@ pub enum CheckReason {
 /// through the router on the Infrastructure VLAN.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Adoption {
+    /// Last check of the Wi-Fi on an adopted access point after activation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio: Option<RadioStatus>,
     pub state: AdoptionState,
     /// The switch saved its new password before a later step failed. The owner
     /// can retrieve it from the admin-password endpoint until the core restarts.
@@ -316,6 +319,15 @@ pub struct Adoption {
     /// `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
     #[schema(example = "admin")]
     pub user: Option<String>,
+}
+
+/// The last attempt to apply the shared Wi-Fi. A stale access point can still
+/// be broadcasting the previous password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct RadioStatus {
+    pub current: bool,
+    pub group_vlans: Option<bool>,
+    pub restored: bool,
 }
 
 /// Where a switch stands with adoption.

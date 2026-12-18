@@ -576,7 +576,11 @@ impl Engine {
         seen: &SeenInfrastructure,
         communities: &crate::snmp::Communities,
     ) -> Option<Arc<dyn crate::adoption::Driver>> {
-        if seen.kind != state::InfrastructureKind::Switch || !communities.trusted() || seen.over_wifi {
+        if !communities.trusted()
+            || seen.over_wifi
+            || (seen.kind != state::InfrastructureKind::Switch
+                && seen.model.as_deref() != Some(crate::profiles::OPENWRT_AP))
+        {
             return None;
         }
         if self.adoptions().running.is_some() || derive::black_holed(state, seen) {

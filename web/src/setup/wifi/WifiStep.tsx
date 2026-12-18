@@ -2,10 +2,8 @@
 // a name and a password, both suggested and edited in place. No radio details: those belong to each
 // radio's own page later.
 //
-// The wizard has this step only once there is Wi-Fi to configure: in this build, once an access point
-// is trusted, which brings the Wi-Fi in with a suggestion the appliance made and saved, so every
-// browser shows the same one. The access points are set up by hand and the router can't change them,
-// so the page asks the owner to set the same name and password on each of them.
+// A built-in radio or a trusted access point brings in the shared settings.
+// The owner configures only the access points that Wrenway does not manage.
 //
 // Each field saves as it is typed, as every inline field does; "New name" and "New password" ask the
 // appliance for another suggestion and save it. A value the appliance refuses outlines its field red
@@ -19,6 +17,7 @@ import { InlineField } from '../../ui/InlineField'
 import { blocked, useSend } from '../../ui/send'
 import { Spinner } from '../../ui/Spinner'
 import { needs as refusedNeeds, type WifiField } from '../../wifi/change'
+import { wifiInstructions } from './coverage'
 import { StepActions, type StepProps } from '../step'
 
 export function WifiStep({ next }: StepProps) {
@@ -62,14 +61,13 @@ export function WifiStep({ next }: StepProps) {
     </button>
   )
 
-  const byHand = (wifi?.status.access_points ?? []).map((id) => found?.find((item) => item.id === id)?.spec.name).filter((name) => name !== undefined)
+  const points = found?.filter((item) => wifi?.status.access_points.includes(item.id))
   const needed = needs.name ?? needs.password
   const label = needed ? `Next · needs ${needed}` : 'Next'
 
   return (
     <div>
-      {/* Drawn once both have arrived, so the request to set them by hand is there from the start. */}
-      {wifi && found && (
+      {wifi && points && (
         <>
           <div className="text-sm font-semibold text-slate-500">Wi-Fi name</div>
           <p className="text-sm text-slate-500">What everyone sees in their list of Wi-Fi networks.</p>
@@ -96,21 +94,15 @@ export function WifiStep({ next }: StepProps) {
               )}
             </div>
           </div>
-          <p className="mt-6 text-slate-600">
-            {byHand.length > 0
-              ? `The router can't change ${list(byHand)}: set the same name and password on ${byHand.length > 1 ? 'each of them' : 'it'} by hand.`
-              : "The router can't change an access point set up by hand: set the same name and password on each one you trust."}
-          </p>
+          <div className="mt-6 space-y-2 text-slate-600" role="status">
+            {wifiInstructions(points).map((line) => <p key={line}>{line}</p>)}
+            {wifi.status.access_points.length === 0 && <p>No access points are serving this Wi-Fi. Your settings will be saved.</p>}
+          </div>
         </>
       )}
       <StepActions actions={[{ label, primary: true, leaves: true, disabled: needed !== null, onClick: next }]} />
     </div>
   )
-}
-
-/** Names in a sentence: `a`, `a or b`, `a, b or c`. */
-function list(names: string[]): string {
-  return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names[0]
 }
 
 const textButton = 'mt-2 min-h-10 rounded-lg px-2 text-sm font-semibold text-blue-600'

@@ -310,16 +310,16 @@ impl Engine {
     /// The household's Wi-Fi, or `None` while the appliance has none to configure.
     pub fn wifi(&self) -> Result<Option<Wifi>, Error> {
         let store = self.store();
-        Ok(derive::wifi(&store.state()?, &store.seen_infrastructure()?))
+        Ok(self.wifi_in(&store.state()?, &store.seen_infrastructure()?))
     }
 
     /// Changes the household's Wi-Fi: its name, its password, or both. Refused while there is none
     /// (404 `no_wifi`). It is saved the one way every change is ([`Engine::make`]), a revision from
-    /// Activate on, and clients hear the Wi-Fi as it is now. Nothing reaches the HAL: the access points
-    /// that serve it are set up by hand, and the owner sets the same on each.
+    /// Activate on. The HAL serves local radios and the adoption driver updates managed APs.
+    /// The owner updates any manually configured access points.
     pub async fn update_wifi(&self, patch: &WifiSpecPatch, by: Option<Author>) -> Result<Wifi, Error> {
         self.write(Operation::UpdateWifi { spec: patch.clone() }, by, None, |engine, _, state| {
-            derive::wifi(state, &engine.store().seen_infrastructure()?).ok_or_else(|| no_wifi().into())
+            engine.wifi_in(state, &engine.store().seen_infrastructure()?).ok_or_else(|| no_wifi().into())
         })
         .await
     }

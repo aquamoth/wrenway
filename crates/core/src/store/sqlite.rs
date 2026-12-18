@@ -340,6 +340,13 @@ impl Store for SqliteStore {
         let tx = self.db.transaction()?;
         // The newest revision so far: the one a window that opens now reverts to.
         let before: Option<i64> = tx.query_row("SELECT max(id) FROM revisions", [], |r| r.get(0))?;
+        // Zero is a private snapshot, never offered as a History rollback target.
+        if matches!(window, WindowAfter::Activation { .. }) {
+            if before.is_some() {
+                return Err(StoreError("activation with existing history".into()));
+            }
+            tx.execute("INSERT INTO revisions (id,made_at,summary,document) SELECT 0,?1,'Setup',document FROM state WHERE id=1",[made.made_at.to_string()])?;
+        }
         write_state(&tx, state, &document)?;
         tx.execute(
             "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -354,6 +361,12 @@ impl Store for SqliteStore {
         let id = tx.last_insert_rowid();
         match window {
             WindowAfter::Unchanged => {}
+            WindowAfter::Activation { deadline } => {
+                tx.execute(
+                    "INSERT INTO confirm_window(id,reverts_to,deadline) VALUES(1,0,?1)",
+                    [deadline.to_string()],
+                )?;
+            }
             WindowAfter::Pending { deadline } => {
                 let reverts_to = before.ok_or_else(|| StoreError("a pending revision with none before it".into()))?;
                 // A window that is open already keeps the revision it reverts to, so every change
@@ -374,14 +387,14 @@ impl Store for SqliteStore {
     }
 
     fn revisions(&self) -> Result<Vec<Revision>, StoreError> {
-        self.select_revisions("ORDER BY id", [])
+        self.select_revisions("WHERE id > 0 ORDER BY id", [])
     }
 
     fn latest_revisions(&self, before: Option<RevisionId>, limit: usize) -> Result<Vec<Revision>, StoreError> {
         // Past the largest number SQLite has, "before" means every revision.
         let before = before.and_then(|id| i64::try_from(id.0).ok()).unwrap_or(i64::MAX);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.select_revisions("WHERE id < ?1 ORDER BY id DESC LIMIT ?2", params![before, limit])
+        self.select_revisions("WHERE id > 0 AND id < ?1 ORDER BY id DESC LIMIT ?2", params![before, limit])
     }
 
     fn revisions_after(&self, id: RevisionId) -> Result<Vec<Revision>, StoreError> {
@@ -392,8 +405,10 @@ impl Store for SqliteStore {
 
     fn revision_state(&self, id: RevisionId) -> Result<Option<State>, StoreError> {
         let Ok(id) = i64::try_from(id.0) else { return Ok(None) };
-        let document: Option<String> =
-            self.db.query_row("SELECT document FROM revisions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        let document: Option<String> = self
+            .db
+            .query_row("SELECT document FROM revisions WHERE id > 0 AND id = ?1", [id], |r| r.get(0))
+            .optional()?;
         Ok(document.map(|d| serde_json::from_str(&d)).transpose()?)
     }
 
@@ -411,8 +426,30 @@ impl Store for SqliteStore {
     }
 
     fn close_window(&mut self) -> Result<(), StoreError> {
-        self.db.execute("DELETE FROM confirm_window", [])?;
-        Ok(())
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM confirm_window", [])?;
+        tx.execute("DELETE FROM revisions WHERE id=0", [])?;
+        Ok(tx.commit()?)
+    }
+
+    fn undo_activation(&mut self) -> Result<State, StoreError> {
+        let current = self.state()?;
+        let tx = self.db.transaction()?;
+        let document: String = tx.query_row(
+            "SELECT document FROM revisions JOIN confirm_window ON revisions.id=confirm_window.reverts_to WHERE revisions.id=0",
+            [], |row| row.get(0))?;
+        let mut state: State = serde_json::from_str(&document)?;
+        // An adoption changes the AP itself and cannot be undone by restoring the wizard.
+        state.adopted.extend(current.adopted);
+        let document = serde_json::to_string(&state)?;
+        if state.activated {
+            return Err(StoreError("invalid setup snapshot".into()));
+        }
+        write_state(&tx, &state, &document)?;
+        tx.execute("DELETE FROM confirm_window", [])?;
+        tx.execute("DELETE FROM revisions", [])?;
+        tx.commit()?;
+        Ok(state)
     }
 
     fn move_deadline(&mut self, deadline: jiff::Timestamp) -> Result<(), StoreError> {

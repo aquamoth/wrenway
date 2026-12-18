@@ -274,6 +274,10 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     // requests each run in a task of their own already).
     let link =
         restarting("the link to the HAL", || hal_link::run(engine.clone(), hal.clone(), Duration::from_millis(500)));
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("updating adopted access points", move || engine.clone().keep_wifi())
+    });
     // The switches and access points are read over SNMP every few minutes, in a task of its
     // own that starts again when it panics.
     tokio::spawn({

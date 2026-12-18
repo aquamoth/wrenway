@@ -47,6 +47,7 @@ pub enum Call {
     Observe,
     HeardNow,
     ApplyNetworks(Networks),
+    ApplyWifi(Option<String>),
     ApplyReachability(Reachability),
     ApplyRateLimits(RateLimits),
     ApplyDhcp(Dhcp),
@@ -342,6 +343,8 @@ impl Hal for MockHal {
         let mut inner = self.lock();
         inner.calls.push(Call::Handshake);
         Ok(Handshake {
+            radio: false,
+            setup_radio: false,
             contract_version: inner.contract_version,
             product: "mock HAL".into(),
             ports: inner.ports.clone(),
@@ -374,6 +377,10 @@ impl Hal for MockHal {
         let mut inner = self.lock();
         inner.calls.push(Call::HeardNow);
         Ok(inner.reported.iter().rev().find_map(|o| o.heard.clone()).unwrap_or_default())
+    }
+
+    async fn apply_wifi(&self, name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
+        self.applied(Call::ApplyWifi(name))
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {

@@ -17,6 +17,7 @@
 //   finds where the switch, or another on its box port, is cabled ("Wait while the router finds
 //   where it is cabled."), or while a switch nearer the router is to be adopted first ("Adopt
 //   switch-03-01 first."). Switches in a chain are adopted nearest the router first.
+import { RadioStatus } from '../wifi/RadioStatus'
 import { useState } from 'react'
 import type { Infrastructure, Job, Schemas } from '../api/client'
 import { api } from '../api/client'
@@ -62,6 +63,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
     case 'offered':
       return (
         <>
+          {item.spec.kind === 'access_point' && <p className="mb-3 text-orange-800">Use the LAN port and keep the access point powered on. Adoption replaces its router settings. If interrupted, you may need to factory reset it using its reset button.</p>}
           {adoption.why && <p className="mb-3 text-sm text-amber-900">{adoption.why}</p>}
           {recovery}
           <button
@@ -86,6 +88,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
         <>
           <p className="font-bold text-emerald-700">Adopted ✓</p>
           {adoption.user && <User user={adoption.user} />}
+          {item.spec.kind === 'access_point' && <RadioStatus item={item} />}
           <AdminPassword id={item.id} />
         </>
       )
@@ -98,7 +101,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
         </>
       )
     case 'needs_factory_reset':
-      return <p className="font-medium text-orange-700">⚠ Factory reset the switch to enable adoption.</p>
+      return <p className="font-medium text-orange-700">⚠ Factory reset the {item.spec.kind === 'access_point' ? 'access point' : 'switch'} to enable adoption.</p>
     case 'placing':
       return (
         <p className="text-slate-600">

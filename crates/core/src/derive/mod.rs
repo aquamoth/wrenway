@@ -64,6 +64,8 @@ use crate::{
 /// clock's alarm, which says when the core must work it all out again.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Desired {
+    pub onboard: bool,
+    pub wifi: Option<crate::state::WifiSpec>,
     pub networks: Networks,
     pub reachability: Reachability,
     pub rate_limits: RateLimits,
@@ -99,6 +101,8 @@ pub fn desired(
     let deadline = [deadline, recovery, due].into_iter().flatten().min();
     let dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
     Desired {
+        onboard: false,
+        wifi: state.wifi.clone().filter(|_| state.activated),
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.
         networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports), &Readings::new())),

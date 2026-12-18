@@ -63,6 +63,7 @@ async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static
         }));
     }
     engine.handshake_says_live(handshake.live);
+    engine.handshake_has_radio(handshake.radio, handshake.setup_radio);
     let observations = hal.observe().await.map_err(|e| ConnectError::Failed(e.into()))?;
     engine.is_on_box(Origin {
         id: handshake.box_id.clone(),
