@@ -38,14 +38,16 @@ pub struct Adoption {
     pub tested_firmware: &'static [&'static str],
     /// The user the admin password the appliance gives it signs in as, on its own settings page.
     pub user: &'static str,
-    /// The address it sits at, as it comes, asking for none, where the router looks for it (#213):
-    /// OpenWrt's `192.168.1.1`. None for a model that asks for its address as it comes.
+    /// A fixed factory or DHCP fallback address to probe through the HAL (#213).
+    /// A switch that also asks for a lease can be recognised there too.
     pub found_at: Option<std::net::Ipv4Addr>,
 }
 
 /// The adoption drivers there are ([`crate::adoption::Drivers`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Driver {
+    /// Netgear's eight-port GS108T v1, with the original web UI.
+    Gs108t,
     /// Zyxel's GS1900 family ([`crate::adoption::gs1900`]).
     Gs1900,
     /// OpenWrt's switch build ([`crate::adoption::openwrt`], #209, #213).
@@ -57,8 +59,21 @@ pub enum Driver {
 pub const OPENWRT_AP: &str = "OpenWrt access point";
 pub const OPENWRT: &str = "OpenWrt";
 
+/// Only the first generation speaks this web protocol. Later revisions are different switches.
+pub const GS108T: &str = "GS108T v1";
+
 /// Every known model, the first that matches wins.
 pub const PROFILES: &[Profile] = &[
+    Profile {
+        model: GS108T,
+        mac_authentication: false,
+        adoption: Some(Adoption {
+            driver: Driver::Gs108t,
+            tested_firmware: &["3.0.4.7"],
+            user: "",
+            found_at: Some(wrenway_hal::GS108T_FALLBACK),
+        }),
+    },
     // Zyxel's GS1900 family (factory firmware): 802.1X on its ports, but no MAC authentication, as
     // found on the box (#193). Adoption was tested on a GS1900-10HP on V2.90(AAZI.3)
     // (`research/gs1900-adoption`).
@@ -90,7 +105,13 @@ pub const PROFILES: &[Profile] = &[
 /// The profile of the model a switch or an access point describes itself as, if it is known.
 pub fn of(model: Option<&str>) -> Option<&'static Profile> {
     let model = model?.trim();
-    PROFILES.iter().find(|p| model.get(..p.model.len()).is_some_and(|start| start.eq_ignore_ascii_case(p.model)))
+    PROFILES.iter().find(|p| {
+        if p.model == GS108T {
+            model.eq_ignore_ascii_case(GS108T)
+        } else {
+            model.get(..p.model.len()).is_some_and(|start| start.eq_ignore_ascii_case(p.model))
+        }
+    })
 }
 
 /// Whether the model a switch or an access point describes itself as can do MAC authentication, as

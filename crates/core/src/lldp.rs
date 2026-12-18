@@ -73,6 +73,15 @@ pub fn model(neighbour: &LldpNeighbour) -> Option<&str> {
     (!first.is_empty()).then_some(first)
 }
 
+/// A local LLDP port ID is opaque. On the GS1900-10HP it is the number
+/// printed on the switch, including the two uplink ports.
+pub fn printed_port(neighbour: &LldpNeighbour, model: Option<&str>) -> Option<u32> {
+    match model {
+        Some("GS1900-10HP") => neighbour.port_id.parse().ok().filter(|p| (1..=10).contains(p)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

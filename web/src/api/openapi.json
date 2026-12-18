@@ -1264,7 +1264,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "The admin password the router gave a switch it adopted (#205), which it keeps so the owner can\nstill sign in to the switch's own settings page. It is in no status, so on no page until the\nowner asks to see or copy it; never cached.",
+        "summary": "The admin password the router verified on a switch. After a later failure on a switch\nthat saves each change, the recovery password is available until the core restarts.\nOnly an explicit request returns the password. It is never cached.",
         "operationId": "admin_password",
         "parameters": [
           {
@@ -1289,7 +1289,7 @@
             }
           },
           "404": {
-            "description": "No such switch, or it wasn't adopted (`not_adopted`)",
+            "description": "No such switch or no password available (`not_adopted`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2751,6 +2751,10 @@
                 "type": "null"
               }
             ]
+          },
+          "recovery_password_available": {
+            "type": "boolean",
+            "description": "The switch saved its new password before a later step failed. The owner\ncan retrieve it from the admin-password endpoint until the core restarts."
           },
           "state": {
             "$ref": "#/components/schemas/AdoptionState"

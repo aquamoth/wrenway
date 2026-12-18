@@ -23,8 +23,8 @@ const DEVICE = 40
 export const BADGE_ROOM = 46
 const RAD = Math.PI / 180
 
-/** Whether a line carries a badge: a Wi-Fi device's signal, or a slow cable's speed. */
-export const badged = (a: Attach) => (a.wifi && a.signal !== undefined) || (!!a.slow && a.speed !== undefined)
+/** Whether a line needs room for a question mark, a Wi-Fi signal or a slow cable's speed. */
+export const badged = (a: Attach) => !!a.unknown || (a.wifi && a.signal !== undefined) || (!!a.slow && a.speed !== undefined)
 
 /** A round blot of the drawing, in a hub's own frame: the hub at 0,0, facing out along +x. */
 type Blot = { x: number; y: number; r: number }

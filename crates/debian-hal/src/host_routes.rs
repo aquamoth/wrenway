@@ -10,7 +10,8 @@
 //! devices on the untagged LAN reach it through the box, in the subnet they share. The VLAN's
 //! device answers ARP for those in turn (`proxy_arp`, a sysctl the renderer sets).
 //!
-//! An address that answers on the bridge again (`REACHABLE`) has left the VLAN: its route goes. Its
+//! When an address answers on the bridge again (`REACHABLE`), its route goes. The neighbour
+//! watcher skips that bridge entry while the same host still answers on its VLAN too. Its
 //! bridge entry from before it moved onto the VLAN tells nothing: it still carries the device's
 //! hardware address while the kernel probes it (`STALE`, `DELAY`, `PROBE`), until it fails (#199).
 //! The route goes too once the VLAN's entry failed or went. Only an address in the VLAN's own group subnet counts, so a
@@ -41,7 +42,7 @@ pub struct VlanDevice {
 impl VlanDevice {
     /// Whether `ip` is a device's address in the VLAN's subnet: neither the appliance's, nor the
     /// subnet's own, nor its broadcast.
-    fn holds(&self, ip: Ipv4Addr) -> bool {
+    pub(crate) fn holds(&self, ip: Ipv4Addr) -> bool {
         let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
         let (network, ip) = (u32::from(self.address) & mask, u32::from(ip));
         ip & mask == network && ip != network && ip != network | !mask && ip != u32::from(self.address)
@@ -61,9 +62,9 @@ pub enum Link {
 
 impl Link {
     /// The VLAN an entry here is on: a VLAN's device's; none on the bridge, or anywhere else.
-    pub fn vlan(self) -> Option<u16> {
+    pub fn vlan(self) -> Option<VlanDevice> {
         match self {
-            Link::Vlan(device) => Some(device.id),
+            Link::Vlan(device) => Some(device),
             Link::Bridge | Link::Elsewhere => None,
         }
     }

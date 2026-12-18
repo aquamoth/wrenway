@@ -345,6 +345,67 @@ impl TestCore {
         switch
     }
 
+    /// A GS108T without SNMP, either at its fallback address through the HAL or at a lease.
+    pub async fn gs108t(&mut self, mac: &str, fallback: bool, uplink: usize) -> wrenway_fakes::gs108t::Gs108t {
+        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_hal::{FactoryAnswer, GS108T_FALLBACK, Relay};
+        let at = "127.0.5.48";
+        let switch = wrenway_fakes::gs108t::Gs108t::factory(bytes(mac), uplink);
+        let mut ports = vec![Port::default(); 8];
+        ports[uplink - 1] = crate::links::switch_port(Some(1000), &[crate::links::THE_APPLIANCE], None);
+        switch.wire(&ports);
+        let snmp_port = self.snmp_port.local_addr().unwrap().port();
+        let socket = tokio::net::UdpSocket::bind((at, snmp_port)).await.unwrap();
+        self.agents.push(tokio::spawn(switch.agent().serve(socket)));
+        let http = tokio::net::TcpListener::bind((at, 0)).await.unwrap();
+        let served = http.local_addr().unwrap();
+        self.agents.push(tokio::spawn(switch.clone().serve_http(http)));
+        let web = WebPorts { http: served.port(), https: 0 };
+        let timing = Timing {
+            answer: Duration::from_secs(1),
+            read_back: Duration::from_millis(300),
+            poll: Duration::from_millis(20),
+        };
+        self.engine.adopts_with(Arc::new(Real { snmp_port, web, timing }));
+        let factory = GS108T_FALLBACK.to_string();
+        if fallback {
+            self.mock.add_factory(&factory, FactoryAnswer { hardware_address: mac.into(), port: Some(2) });
+            self.mock.set_relay(
+                mac,
+                &factory,
+                served.port(),
+                Relay { socket: None, address: Some(served.to_string()) },
+            );
+        }
+        let (mock, hardware_address) = (self.mock.clone(), mac.to_string());
+        switch.on_management(move |vlan| {
+            mock.remove_factory(&factory, &hardware_address);
+            let ip_address = "127.0.5.49".to_string();
+            mock.report(Observation::lease(Lease {
+                hardware_address: hardware_address.clone(),
+                ip_address: ip_address.clone(),
+                hostname: None,
+                granted: None,
+                asked_again: false,
+                client: None,
+            }));
+            mock.report(Observation::presence(
+                Presence::online(hardware_address.as_str(), Some(ip_address)).on_vlan(Some(vlan)),
+            ));
+        });
+        let socket = tokio::net::UdpSocket::bind(("127.0.5.49", snmp_port)).await.unwrap();
+        self.agents.push(tokio::spawn(switch.agent().serve(socket)));
+        let http = tokio::net::TcpListener::bind(("127.0.5.49", served.port())).await.unwrap();
+        self.agents.push(tokio::spawn(switch.clone().serve_http(http)));
+        self.mock.report(crate::links::heard(&[(mac, 2)]));
+        // The relay's namespace hears the fallback reply. It doesn't populate
+        // the LAN's neighbour table or generate an ordinary presence event.
+        if !fallback {
+            self.mock.report(Observation::presence(Presence::online(mac, Some(at.into()))));
+        }
+        switch
+    }
+
     /// An OpenWrt switch at its first boot (`wrenway-fakes`), plugged into the box's port `port`: at
     /// its factory address, `192.168.1.1`, which the mock HAL finds it at and relays to, its ubus
     /// served over HTTPS at `ip_address` (`127.0.5.x`) on a port of its own, which the core's

@@ -91,8 +91,9 @@ use serde::{Deserialize, Serialize};
 pub const CONTRACT_VERSION: u32 = 36;
 
 /// The factory addresses a HAL probes ([`Hal::probe_factory`]): where a fresh switch sits at its
-/// first boot, asking for no address. OpenWrt's `192.168.1.1`.
-pub const FACTORY_ADDRESSES: &[std::net::Ipv4Addr] = &[std::net::Ipv4Addr::new(192, 168, 1, 1)];
+/// first boot. OpenWrt has a fixed address and a GS108T falls back to one without a DHCP lease.
+pub const FACTORY_ADDRESSES: &[std::net::Ipv4Addr] = &[std::net::Ipv4Addr::new(192, 168, 1, 1), GS108T_FALLBACK];
+pub const GS108T_FALLBACK: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 168, 0, 239);
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

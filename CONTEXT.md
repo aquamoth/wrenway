@@ -111,7 +111,7 @@ The appliance and the household's switches and access points, which devices conn
 _Avoid_: network gear, equipment, unit, node (one item is simply a switch or an access point)
 
 **Adopted**:
-A switch or access point the appliance set up itself: its model has an adoption driver, and the owner chose **Adopt** for it while it was trusted, reached by cable and at its factory settings. The appliance sets its VLANs, ports, admin password, SNMP community and management, reads each back, and has it save only once it answers on the Infrastructure VLAN; until then a restart or a power cycle brings back its factory settings. The appliance keeps the admin password it picked and shows it to the owner. One not at its factory settings needs a factory reset before it can be adopted. Later builds: a hand edit is reverted at once and the owner is told; when the appliance loses control, after a factory reset or a changed password, the adoption is **broken** until the owner adopts it again; an owner who wants to configure it by hand un-adopts it first.
+A switch or access point the appliance set up itself: its model has an adoption driver, and the owner chose **Adopt** for it while it was trusted, reached by cable and at its factory settings. The appliance sets its VLANs, ports, admin password, SNMP community and management, reads each back, and confirms adoption only once it answers on the Infrastructure VLAN. Where supported, a separate save waits for that confirmation. A GS108T v1 saves each change immediately, so a failed adoption can require a factory reset. The appliance keeps the admin password it picked and shows it to the owner. One not at its factory settings needs a factory reset before it can be adopted. Later builds: a hand edit is reverted at once and the owner is told; when the appliance loses control, after a factory reset or a changed password, the adoption is **broken** until the owner adopts it again; an owner who wants to configure it by hand un-adopts it first.
 _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 
 **Reported**:
@@ -271,7 +271,7 @@ _Avoid_: undo (alone), restore (kept for backups), fallback (kept for system ver
 
 **Risky change**:
 A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, moving a switch or an access point into the Black hole, a restore on a router with History, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
-Adopting a switch is not one: it changes the switch, not the appliance, and confirms itself there, saved only once the appliance reaches it on the Infrastructure VLAN.
+Adopting a switch is not one: it changes the switch, not the appliance, and confirms itself once the appliance reaches it on the Infrastructure VLAN.
 _Avoid_: dangerous change, unsafe change
 
 **Confirm window**:

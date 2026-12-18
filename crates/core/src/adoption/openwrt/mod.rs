@@ -137,7 +137,7 @@ impl Driver for OpenWrt {
     /// to anyone and denies everything else to), root signing in with the empty password, its board
     /// telling OpenWrt's release, and either a switch layout or a router bridge with disabled
     /// factory radios. The latter is offered only for explicit AP adoption. Pin the certificate.
-    async fn recognise(&self, reach: &Reach) -> Result<(String, InfrastructureKind), String> {
+    async fn recognise(&self, reach: &Reach) -> Result<(Option<String>, InfrastructureKind), String> {
         let at = reach.at;
         let mut ubus = self.ubus(reach);
         match ubus.call(at, "session", "access", json!({})).await {
@@ -160,7 +160,7 @@ impl Driver for OpenWrt {
             Err(_) if first_boot(&mut ubus, at).await.is_ok_and(|b| b.is_ap()) => InfrastructureKind::AccessPoint,
             Err(f) => return Err(format!("it is OpenWrt, but {f}")),
         };
-        ubus.web.pinned().map(|pin| (pin, kind)).ok_or_else(|| "it showed no certificate".into())
+        ubus.web.pinned().map(|pin| (Some(pin), kind)).ok_or_else(|| "it showed no certificate".into())
     }
 
     fn reads(&self) -> bool {
@@ -552,7 +552,10 @@ impl OpenWrtSession {
 
 #[async_trait::async_trait]
 impl Session for OpenWrtSession {
-    async fn inspect(&mut self) -> Result<(), Failure> {
+    async fn inspect(
+        &mut self,
+        _context: &crate::adoption::Inspection,
+    ) -> Result<Option<crate::readings::ItemReading>, Failure> {
         let at = self.at;
         let acls = self.sign_in(at).await?;
         granted(&acls)?;
@@ -571,7 +574,7 @@ impl Session for OpenWrtSession {
             self.factory = Some(router_settings(&mut self.ubus, at).await?);
         }
         self.bridge = Some(bridge);
-        Ok(())
+        Ok(None)
     }
 
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {

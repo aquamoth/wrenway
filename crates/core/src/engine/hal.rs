@@ -88,6 +88,7 @@ impl Engine {
             changed.extend(self.change_ports(|known| *known = None)?);
             Ok(changed)
         });
+        self.adoptions().at_factory.clear();
         match changed {
             Ok(changed) => self.announce_all(changed),
             Err(e) => tracing::error!("clients didn't hear that the HAL went away: {e}"),

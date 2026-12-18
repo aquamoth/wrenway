@@ -186,7 +186,10 @@ fn password_form(page: &str) -> Result<web::Form, Failure> {
 
 #[async_trait::async_trait]
 impl Session for Gs1900Session {
-    async fn inspect(&mut self) -> Result<(), Failure> {
+    async fn inspect(
+        &mut self,
+        _context: &crate::adoption::Inspection,
+    ) -> Result<Option<crate::readings::ItemReading>, Failure> {
         let at = self.at;
         self.factory_login().await?;
         // Every page is the forced change while the password is the factory one: the one page there
@@ -195,7 +198,7 @@ impl Session for Gs1900Session {
         self.ui.logout(at).await;
         password_form(&page?)?;
         tracing::info!("adoption: the web UI of the switch at {at} is as on its tested firmware");
-        Ok(())
+        Ok(None)
     }
 
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {

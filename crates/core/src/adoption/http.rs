@@ -1,6 +1,6 @@
 //! A switch's web UI, as a driver reaches it: plain HTTP/1.0 requests, one per connection, read
 //! leniently (a GS1900's answers end their header lines in a bare line feed, which strict clients
-//! refuse), over HTTPS where it serves it. A cookie it sets goes back with every later request: a
+//! refuse), over HTTPS where it serves it. A cookie goes back on later requests in its path. A
 //! GS1900's session is one.
 //!
 //! **HTTPS with a pinned certificate.** A switch's certificate is self-signed at its first start, so
@@ -102,7 +102,7 @@ pub struct Web {
     connector: Connector,
     /// The pinned certificate's fingerprint, shared with every client [`Web::alongside`] it.
     pinned: Arc<Mutex<Option<String>>>,
-    cookies: Vec<(String, String)>,
+    cookies: Vec<Cookie>,
 }
 
 /// An answer: its body. A switch's web UI answers 200 even to what it refuses, so the status says
@@ -112,6 +112,11 @@ pub type Body = String;
 impl Web {
     pub fn new(ports: WebPorts, answer: Duration) -> Web {
         Web { ports, answer, scheme: None, connector: Connector::direct(), pinned: Arc::default(), cookies: Vec::new() }
+    }
+
+    /// Only for a model whose factory web interface has no TLS listener. Its relay carries HTTP.
+    pub(super) fn plain(ports: WebPorts, answer: Duration) -> Web {
+        Web { scheme: Some(Scheme::Http), ..Web::new(ports, answer) }
     }
 
     /// A client that reaches the web UI over HTTPS alone, and never over plain HTTP: for a model
@@ -167,10 +172,12 @@ impl Web {
         body: Option<&str>,
     ) -> Result<Option<Body>, Failure> {
         let body = body.unwrap_or_default();
-        let cookies = if self.cookies.is_empty() {
+        let mut matching: Vec<_> = self.cookies.iter().filter(|c| c.matches(target)).collect();
+        matching.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+        let cookies = if matching.is_empty() {
             String::new()
         } else {
-            let all: Vec<String> = self.cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
+            let all: Vec<_> = matching.iter().map(|c| format!("{}={}", c.name, c.value)).collect();
             format!("Cookie: {}\r\n", all.join("; "))
         };
         let request = format!(
@@ -208,9 +215,9 @@ impl Web {
             Ok(bytes) => bytes?,
             Err(_) => return Ok(None),
         };
-        for (name, value) in cookies_of(&bytes) {
-            self.cookies.retain(|(kept, _)| *kept != name);
-            self.cookies.push((name, value));
+        for cookie in cookies_of(&bytes, target) {
+            self.cookies.retain(|kept| kept.name != cookie.name || kept.path != cookie.path);
+            self.cookies.push(cookie);
         }
         Ok(body_of(&bytes))
     }
@@ -251,20 +258,60 @@ async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &str
     let mut bytes = Vec::new();
     // A connection closed without a word is no answer; a TLS connection closed without its notice
     // after a whole answer is still the answer.
-    let _ = stream.read_to_end(&mut bytes).await;
+    // Bound a reply from an unknown device, including a login page during discovery.
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let _ = stream.take(LIMIT + 1).read_to_end(&mut bytes).await;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Failure::new("its web page is too large"));
+    }
     Ok(bytes)
 }
 
-/// The cookies an HTTP answer sets, by name, read leniently as its body is: `Set-Cookie: a=b; …`.
-pub fn cookies_of(bytes: &[u8]) -> Vec<(String, String)> {
+/// A GS108T sets one cookie for the site and another for login.cgi alone. Sending
+/// the login cookie to a settings page makes the switch reject a valid session.
+#[derive(PartialEq, Eq, Debug)]
+struct Cookie {
+    name: String,
+    value: String,
+    path: String,
+}
+
+impl Cookie {
+    fn matches(&self, target: &str) -> bool {
+        let path = target.split('?').next().unwrap_or_default();
+        path.strip_prefix(&self.path)
+            .is_some_and(|rest| rest.is_empty() || self.path.ends_with('/') || rest.starts_with('/'))
+    }
+}
+
+fn cookies_of(bytes: &[u8], target: &str) -> Vec<Cookie> {
     let text = String::from_utf8_lossy(bytes);
-    let head = text.split("\n\n").next().unwrap_or_default().split("\r\n\r\n").next().unwrap_or_default();
-    head.lines()
+    let default = target
+        .split('?')
+        .next()
+        .and_then(|p| p.rsplit_once('/'))
+        .map(|(dir, _)| dir)
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or("/");
+    text.lines()
+        .take_while(|line| !line.is_empty())
         .filter_map(|line| line.split_once(':'))
         .filter(|(name, _)| name.trim().eq_ignore_ascii_case("set-cookie"))
-        .filter_map(|(_, value)| value.split(';').next()?.split_once('='))
-        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
-        .filter(|(name, _)| !name.is_empty())
+        .filter_map(|(_, header)| {
+            let mut fields = header.split(';');
+            let (name, value) = fields.next()?.split_once('=')?;
+            let path = fields
+                .filter_map(|f| f.split_once('='))
+                .find(|(k, _)| k.trim().eq_ignore_ascii_case("path"))
+                .map(|(_, v)| v.trim())
+                .filter(|p| p.starts_with('/'))
+                .unwrap_or(default);
+            (!name.trim().is_empty()).then(|| Cookie {
+                name: name.trim().into(),
+                value: value.trim().into(),
+                path: path.into(),
+            })
+        })
         .collect()
 }
 
@@ -359,9 +406,23 @@ mod tests {
     fn a_cookie_is_read_from_the_head_alone_whether_lines_end_in_cr_lf_or_a_bare_lf() {
         let answer =
             b"HTTP/1.1 200 OK\nSet-Cookie: HTTPS_XSSID=0A1B; Secure; HttpOnly; SameSite=Strict \n\nSet-Cookie: x=y";
-        assert_eq!(cookies_of(answer), [("HTTPS_XSSID".to_string(), "0A1B".to_string())]);
-        assert_eq!(cookies_of(b"HTTP/1.1 200 OK\r\nset-cookie: a=1\r\n\r\nOK"), [("a".to_string(), "1".to_string())]);
-        assert!(cookies_of(b"HTTP/1.1 200 OK\r\n\r\nOK").is_empty());
+        assert_eq!(
+            cookies_of(answer, "/"),
+            [Cookie { name: "HTTPS_XSSID".into(), value: "0A1B".into(), path: "/".into() }]
+        );
+        let cookies = cookies_of(b"HTTP/1.1 200 OK\r\nset-cookie: a=1\r\n\r\nOK", "/dir/site");
+        assert_eq!(cookies[0].path, "/dir");
+        assert!(cookies[0].matches("/dir/other"));
+        assert!(!cookies[0].matches("/directory"));
+        assert!(cookies_of(b"HTTP/1.1 200 OK\r\n\r\nOK", "/").is_empty());
+    }
+
+    #[test]
+    fn only_the_site_cookie_goes_to_the_switch_settings() {
+        let cookies = cookies_of(b"Set-Cookie: a=1; Path=/\r\nSet-Cookie: b=2; path=/login.cgi\r\n\r\n", "/login.cgi");
+        assert!(cookies[0].matches("/sysInfo.html"));
+        assert!(cookies[1].matches("/login.cgi?again"));
+        assert!(!cookies[1].matches("/sysInfo.html"));
     }
 
     #[test]

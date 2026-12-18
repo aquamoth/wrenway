@@ -54,7 +54,7 @@ async fn adopt(session: &mut dyn Session, through: usize) -> Result<(), (usize, 
     let vlan_numbers: Vec<u16> = vlans().iter().map(|(v, _)| *v).collect();
     for step in 0..=through {
         let done = match step {
-            0 => session.inspect().await,
+            0 => session.inspect(&crate::adoption::Inspection::example()).await.map(|_| ()),
             1 => session.vlans(&vlans()).await,
             2 => session.ports(&roles(), &vlan_numbers).await,
             3 => session.admin_password(PASSWORD).await,
@@ -91,7 +91,7 @@ async fn one_whose_root_has_a_password_is_not_fresh_and_fails_its_inspection() {
     assert!(survey.fresh.unwrap_err().contains("root has a password"));
 
     let mut again = bench.driver.session(&Reach::direct(AT)).await;
-    let refused = again.inspect().await.unwrap_err();
+    let refused = again.inspect(&crate::adoption::Inspection::example()).await.unwrap_err();
     assert!(refused.0.contains("refused root without a password"), "{refused}");
 }
 
@@ -161,7 +161,7 @@ async fn one_whose_root_session_may_not_apply_is_refused_before_any_change() {
     let bench = bench().await;
     bench.device.fail_at(Fault::NoApply);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    let refused = session.inspect().await.unwrap_err();
+    let refused = session.inspect(&crate::adoption::Inspection::example()).await.unwrap_err();
     assert_eq!(refused.0, "its root session may not call uci apply");
     assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
 }
@@ -181,7 +181,7 @@ async fn a_save_after_it_put_its_changes_back_fails_and_says_so() {
 async fn a_port_its_bridge_lacks_is_refused_before_it_is_staged() {
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.inspect().await.unwrap();
+    session.inspect(&crate::adoption::Inspection::example()).await.unwrap();
     session.vlans(&vlans()).await.unwrap();
     let refused = session.ports(&BTreeMap::from([(9, PortRole::Trunk)]), &[10]).await.unwrap_err();
     assert_eq!(refused.0, "its bridge has no port lan9");
@@ -209,7 +209,7 @@ fn its_firmware_is_its_release_and_revision_and_none_for_another_system() {
 async fn a_vlan_no_port_carries_is_staged_without_ports_as_uci_takes_no_empty_list() {
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.inspect().await.unwrap();
+    session.inspect(&crate::adoption::Inspection::example()).await.unwrap();
     session.vlans(&vlans()).await.unwrap();
     session.ports(&BTreeMap::from([(1, PortRole::Untagged)]), &[10]).await.expect("VLAN 10 without ports");
     session.management(INFRASTRUCTURE).await.unwrap();
@@ -233,7 +233,7 @@ async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
             .to_string())
     );
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    assert!(session.inspect().await.is_err());
+    assert!(session.inspect(&crate::adoption::Inspection::example()).await.is_err());
     assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
 }
 
@@ -283,7 +283,7 @@ fn pin_of(device: &Fake) -> String {
 async fn one_at_its_first_boot_is_recognised_and_its_certificate_is_pinned_changing_nothing() {
     let bench = bench().await;
     let pin = bench.driver.recognise(&Reach::direct(AT)).await.expect("OpenWrt's switch build");
-    assert_eq!(pin, (pin_of(&bench.device), InfrastructureKind::Switch));
+    assert_eq!(pin, (Some(pin_of(&bench.device)), InfrastructureKind::Switch));
     assert_eq!(bench.device.log(), ["login taken"], "signed in with the empty password alone");
 }
 
@@ -292,7 +292,10 @@ async fn disabled_factory_radios_identify_a_router_build_for_ap_adoption_only() 
     let bench = bench().await;
     bench.device.lay_out_as_an_access_point();
     let reach = Reach::direct(AT);
-    assert_eq!(bench.driver.recognise(&reach).await.unwrap(), (pin_of(&bench.device), InfrastructureKind::AccessPoint));
+    assert_eq!(
+        bench.driver.recognise(&reach).await.unwrap(),
+        (Some(pin_of(&bench.device)), InfrastructureKind::AccessPoint)
+    );
     bench.device.set_running("wireless", "radio0", "disabled", json!("0"));
     assert!(bench.driver.recognise(&reach).await.is_err());
     bench.device.set_running("wireless", "radio0", "disabled", json!("1"));
@@ -402,7 +405,7 @@ async fn one_that_shows_another_certificate_than_its_pin_is_sent_nothing() {
     assert_eq!(bench.driver.read(&pinned, PASSWORD).await, Err(Unread::OtherCertificate));
     assert!(bench.driver.survey(&pinned).await.is_none());
     let mut session = bench.driver.session(&pinned).await;
-    let refused = session.inspect().await.unwrap_err();
+    let refused = session.inspect(&crate::adoption::Inspection::example()).await.unwrap_err();
     assert!(refused.0.contains("another certificate"), "{refused}");
     assert_eq!(bench.device.log(), before, "not even a sign-in reached it");
 }

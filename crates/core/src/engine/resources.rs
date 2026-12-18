@@ -222,6 +222,11 @@ impl Engine {
     /// never in the switch's status, so it is on no page until the owner asks to see or copy it.
     pub fn admin_password(&self, id: &InfrastructureId) -> Result<String, Error> {
         let item = self.infrastructure_item(id)?;
+        if item.status.adoption.as_ref().is_some_and(|a| a.recovery_password_available)
+            && let Some(kept) = self.adoptions().recovery.get(id)
+        {
+            return Ok(kept.admin_password.clone());
+        }
         let state = self.store().state()?;
         let kept = item
             .status

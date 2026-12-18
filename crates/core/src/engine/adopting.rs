@@ -4,12 +4,9 @@
 //! on the Infrastructure VLAN.
 //!
 //! It is its own confirm, rather than a revision in the confirm window: nothing of it is the
-//! router's own configuration but the admin password it keeps, and the window's way back (a revert
-//! of the router's revisions) can't undo a switch. The switch's own way back can: every change stays
-//! in its running configuration, unsaved, until the router has proved it answers where it will be
-//! managed from, so a restart (or a power cycle) brings back its last saved settings, its factory
-//! ones. Once proved, the router saves it at once; nobody needs to confirm what the router read
-//! back itself.
+//! router's own configuration but the admin password it keeps, and reverting router revisions
+//! can't undo a switch. Each driver knows how to recover from a failed step. A switch that
+//! saves every change can still need its new password after a later step fails.
 
 use std::time::Duration;
 
@@ -34,6 +31,7 @@ struct Target {
     /// The certificate it showed when it was found there, pinned for the adoption (#218).
     pin: Option<String>,
     own: String,
+    station: std::net::Ipv4Addr,
     infrastructure_vlan: u16,
     vlans: Vec<u16>,
     roles: BTreeMap<u32, crate::resources::PortRole>,
@@ -138,7 +136,7 @@ impl Engine {
             setup.infrastructure_vlan.ok_or_else(|| not("The Infrastructure network has no VLAN yet."))?;
         let roles: BTreeMap<u32, crate::resources::PortRole> =
             item.status.ports.iter().filter_map(|p| Some((p.port, p.role?))).collect();
-        if roles.is_empty() {
+        if roles.is_empty() && item.status.model.as_deref() != Some(profiles::GS108T) {
             return Err(not("Its ports' roles aren't known yet: its way up to the router isn't known.").into());
         }
         let hardware_address = item
@@ -167,16 +165,26 @@ impl Engine {
             at_factory: factory.is_some(),
             pin,
             own,
+            station: state
+                .infrastructure_network
+                .ok_or_else(|| not("The Infrastructure network has no subnet yet."))?
+                .subnet
+                .address(),
             infrastructure_vlan,
             vlans: setup.vlans.clone(),
             roles,
         })
     }
 
-    /// Runs adoption job `job` of switch `id` to its end: every step in order, then saved; or stopped
-    /// at the first that fails, nothing saved on the switch, and the switch restarted where it can be,
-    /// so it goes back to its factory settings.
-    async fn run_adoption(self: Arc<Self>, job: JobId, id: InfrastructureId, driver: Arc<dyn Driver>, target: Target) {
+    /// Stop at the first failed step. Each driver reports whether it can undo its
+    /// changes or needs the owner to restore factory settings.
+    async fn run_adoption(
+        self: Arc<Self>,
+        job: JobId,
+        id: InfrastructureId,
+        driver: Arc<dyn Driver>,
+        mut target: Target,
+    ) {
         // At a factory address, through the HAL's relay to it alone; at its lease, once it moved,
         // directly; the certificate it showed when it was found pinned throughout.
         let (connector, mut unrelayed) = match target.at_factory {
@@ -202,7 +210,7 @@ impl Engine {
                     Some(failure) => Err(failure),
                     None => self.way_up(&id),
                 },
-                AdoptionStep::Inspect => session.inspect().await,
+                AdoptionStep::Inspect => self.inspect(&id, &mut target, session.as_mut()).await,
                 AdoptionStep::Vlans => {
                     let named: Vec<(u16, String)> = target
                         .vlans
@@ -213,9 +221,11 @@ impl Engine {
                 }
                 AdoptionStep::Ports => session.ports(&target.roles, &target.vlans).await,
                 AdoptionStep::Password => {
-                    let picked = crate::adoption::admin_password(random::below);
+                    let picked = session.pick_password();
                     let set = session.admin_password(&picked).await;
-                    password = Some(picked);
+                    if set.is_ok() {
+                        password = Some(picked);
+                    }
                     set
                 }
                 AdoptionStep::Snmp => session.community(&target.own).await,
@@ -257,25 +267,30 @@ impl Engine {
                 tracing::warn!("adopting switch {id} failed at \"{}\": {why}", lowered(step.doing()));
                 // Nothing to undo before its first change.
                 let undone = !step.changes_the_switch() || session.undo(at).await;
-                let back = if !undone {
-                    format!("Recovery could not be verified. {}", session.way_back(false))
-                } else if step.changes_the_switch() {
-                    format!("Nothing was saved on it: {}", session.way_back(undone))
+                let back = if step.changes_the_switch() {
+                    session.recovery(undone)
                 } else {
                     "Nothing was changed on it.".to_string()
                 };
                 Some(format!("{} failed: {why}. {back}", step.doing()))
             }
         };
+        session.close().await;
         let before = self.shown();
         {
             let mut adoptions = self.adoptions();
             adoptions.running = None;
             adoptions.ended.insert(id.clone(), (job.clone(), error.clone()));
             if error.is_none() {
+                adoptions.recovery.remove(&id);
                 // It left its factory address, and its certificate is kept with it now.
                 adoptions.at_factory.remove(&target.hardware_address);
                 adoptions.pins.remove(&target.hardware_address);
+            } else if session.password_persists()
+                && let Some(admin_password) = password
+            {
+                let credentials = state::AdoptedSwitch { admin_password, certificate: session.pinned() };
+                adoptions.recovery.insert(id.clone(), Arc::new(credentials));
             }
         }
         self.change_job(&job, |status| {
@@ -294,6 +309,51 @@ impl Engine {
         }
         self.wifi_changed.notify_one();
         self.read_soon();
+    }
+
+    /// The GS108T has no public forwarding table. After the owner asks to adopt it, use
+    /// its authenticated reading to work out the same plan as for a switch with SNMP.
+    async fn inspect(
+        &self,
+        id: &InfrastructureId,
+        target: &mut Target,
+        session: &mut dyn crate::adoption::Session,
+    ) -> Result<(), Failure> {
+        let context = crate::adoption::Inspection {
+            hardware_address: target.hardware_address.clone(),
+            station: target.station,
+            started: self.now().ok_or_else(|| Failure::new("the router's clock isn't available"))?.timestamp(),
+        };
+        let Some(reading) = session.inspect(&context).await? else { return Ok(()) };
+        // A successful factory inspection proves any previous recovery password is stale.
+        self.adoptions().recovery.remove(id);
+        let _conn = self.connection.lock().await;
+        let before = self.shown().map_err(|e| Failure::new(e.to_string()))?;
+        self.readings().items.insert(id.clone(), reading);
+        self.announce_all(before.changes(self.shown().map_err(|e| Failure::new(e.to_string()))?));
+        let item = self.infrastructure_item(id).map_err(|e| Failure::new(e.to_string()))?;
+        let next = self.target(&item).map_err(|e| Failure::new(e.to_string()))?;
+        if next.address != target.address
+            || next.hardware_address != target.hardware_address
+            || next.at_factory != target.at_factory
+            || next.vlans != target.vlans
+            || next.infrastructure_vlan != target.infrastructure_vlan
+            || next.station != target.station
+            || next.own != target.own
+            || item.spec.trusted != Some(true)
+            || item.status.over_wifi
+            || item.spec.black_hole == Some(true)
+        {
+            return Err(Failure::new("the switch or its path changed during inspection"));
+        }
+        self.way_up(id)?;
+        target.roles = next.roles;
+        if !target.roles.values().any(|r| *r == crate::resources::PortRole::Trunk)
+            || target.roles.values().any(|r| *r == crate::resources::PortRole::Disabled)
+        {
+            return Err(Failure::new("its uplink is unknown or a port must be disabled. Check the wiring first"));
+        }
+        Ok(())
     }
 
     /// Whether the way from the router to switch `id` carries the Infrastructure VLAN: the router's

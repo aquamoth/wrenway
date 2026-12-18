@@ -60,7 +60,7 @@ enum Command {
         /// `--switch-https-port`. Not 443, which needs privileges to bind.
         #[arg(long, value_name = "PORT", default_value_t = 1443)]
         switch_https_port: u16,
-        /// The port a GS1900 serves its web UI on over plain HTTP: the core's `--switch-http-port`.
+        /// The port a GS1900 or a GS108T serves its web UI on over plain HTTP: the core's `--switch-http-port`.
         #[arg(long, value_name = "PORT", default_value_t = 1080)]
         switch_http_port: u16,
         /// How long ago the box booted as the simulator starts: 0s, 90s, 2m, PT2M. An hour unless
@@ -208,6 +208,20 @@ enum Command {
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },
+    /// A GS108T v1 on port 8, found at its fallback address until adopted.
+    Gs108t {
+        /// Its address on the computer's loopback, such as 127.0.3.30.
+        ip_address: String,
+        /// Its hardware address, such as 02:00:00:00:00:30.
+        hardware_address: String,
+        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        #[arg(long)]
+        port: Option<u32>,
+        /// The switch it is plugged into instead, by its hardware address: --port is then that
+        /// switch's port.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+    },
     /// An OpenWrt switch at its first boot is plugged in: at its factory address, 192.168.1.1, it asks
     /// for no address and answers no SNMP, but the core finds it there through the simulator's HAL
     /// (with every reading of the switches, and soon after it is first heard), relays to it, and offers
@@ -225,9 +239,8 @@ enum Command {
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },
-    /// A GS1900 (one `gs1900` runs) or an OpenWrt switch (one `openwrt` runs) loses power and starts
-    /// again on what it last saved: as it came, until an adoption saved it. The way back from an
-    /// adoption that failed.
+    /// Restart a GS1900, GS108T or OpenWrt switch with the settings it saved.
+    /// A GS108T keeps every change even if adoption stopped halfway.
     PowerCycle {
         /// The switch, by its hardware address.
         hardware_address: String,
@@ -488,6 +501,22 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
+        Command::Gs108t { ip_address, hardware_address, port, on } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let answered = conn
+                .gs108t(
+                    &ip_address,
+                    &hardware_address,
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
+            Ok(())
+        }
         Command::Openwrt { hardware_address, port, on } => {
             let mut conn = control::connect(&cli.control).await?;
             let plugged = conn
@@ -685,7 +714,7 @@ struct Says {
     live: bool,
 }
 
-/// The ports its switches answer on: SNMP, and a GS1900's web UI over HTTPS and HTTP.
+/// The ports its switches answer on: SNMP, and their web UIs over HTTPS and HTTP.
 struct Ports {
     snmp: u16,
     switch_https: u16,

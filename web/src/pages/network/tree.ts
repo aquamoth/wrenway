@@ -73,6 +73,8 @@ export type Node = {
 
 /** How an item hangs off its parent: the cable (or the Wi-Fi) from the parent's port to its own. */
 export type Attach = {
+  /** Drawn here for layout only. The router cannot confirm this cable. */
+  unknown?: boolean
   /** The parent's port it is on; none where the appliance can't tell, or on Wi-Fi. */
   port?: number
   /** Its own port that leads back up to the parent: its uplink. */
@@ -169,7 +171,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     else parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
     placed.add(child.id)
   }
-  for (const node of nodes.values()) if (!placed.has(node.id)) root.children.push({ wifi: false, item: node })
+  for (const node of nodes.values()) if (!placed.has(node.id)) root.children.push({ unknown: true, wifi: false, item: node })
 
   for (const device of devices) {
     if (!shows(filter, device)) continue
@@ -180,6 +182,9 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     parent.children.push({
       port,
       wifi,
+      // The core puts a device nobody learned under the nearest switch.
+      // An inferred switch has no numbered ports even when its branch is known.
+      unknown: !wifi && port === undefined && parent.kind !== 'inferred_switch',
       speed: device.status.link_speed_mbps ?? undefined,
       slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,

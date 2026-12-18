@@ -128,14 +128,14 @@ export function placeBadge(from: Pt, to: Pt, half: { w: number; h: number }, kee
 }
 
 /** A badge's half size at full size: the signal's (bars and dBm) a little wider than a speed's. */
-export const BADGE = { signal: { w: 25, h: 9 }, speed: { w: 20, h: 9 } }
+export const BADGE = { unknown: { w: 9, h: 9 }, signal: { w: 25, h: 9 }, speed: { w: 20, h: 9 } }
 
 export type HubDrawn = { placed: Placed; at: Drawn; shape: Shape; ifaces: Iface[]; selected: boolean; labels: boolean }
 export type DeviceDrawn = { placed: Placed; at: Drawn; labels: boolean }
 /** A line to the item `key`, from its parent; `k` its size where it runs, `scale` at its end. */
 export type LineDrawn = { key: string; from: Pt; to: Pt; stroke: string; width: number; opacity: number; greyed: boolean; attach: Attach; k: number; scale: number }
 /** A badge on the line to the item `key`: its centre on screen and its size, and what it says. */
-export type BadgeDrawn = { x: number; y: number; k: number; signal?: number; speed?: number }
+export type BadgeDrawn = { x: number; y: number; k: number; unknown?: boolean; signal?: number; speed?: number }
 
 export type Scene = {
   lines: LineDrawn[]
@@ -234,11 +234,11 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
     const signal = l.attach.wifi ? l.attach.signal : undefined
     const speed = signal === undefined ? l.attach.speed : undefined
     const k = Math.min(1, l.k)
-    const size = signal !== undefined ? BADGE.signal : BADGE.speed
+    const size = l.attach.unknown ? BADGE.unknown : signal !== undefined ? BADGE.signal : BADGE.speed
     const rect = placeBadge(l.from, l.to, { w: size.w * k + 2, h: size.h * k + 2 }, keepOff)
     if (!rect) continue
     keepOff.push(rect)
-    badges.set(l.key, { x: (rect.x0 + rect.x1) / 2, y: (rect.y0 + rect.y1) / 2, k, signal, speed })
+    badges.set(l.key, { x: (rect.x0 + rect.x1) / 2, y: (rect.y0 + rect.y1) / 2, k, unknown: l.attach.unknown, signal, speed })
   }
 
   return { lines, hubs, devices, internet, badges }

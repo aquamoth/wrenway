@@ -466,9 +466,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The admin password the router gave a switch it adopted (#205), which it keeps so the owner can
-         *     still sign in to the switch's own settings page. It is in no status, so on no page until the
-         *     owner asks to see or copy it; never cached.
+         * The admin password the router verified on a switch. After a later failure on a switch
+         *     that saves each change, the recovery password is available until the core restarts.
+         *     Only an explicit request returns the password. It is never cached.
          */
         get: operations["admin_password"];
         put?: never;
@@ -1173,6 +1173,11 @@ export interface components {
             /** @description The adoption under way, or the last one since the appliance started, by its job's id. */
             job?: string | null;
             radio?: components["schemas"]["RadioStatus"] | null;
+            /**
+             * @description The switch saved its new password before a later step failed. The owner
+             *     can retrieve it from the admin-password endpoint until the core restarts.
+             */
+            recovery_password_available?: boolean;
             state: components["schemas"]["AdoptionState"];
             /**
              * @description The user the admin password the router gives it signs in as, on its own settings page:
@@ -4369,7 +4374,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminPassword"];
                 };
             };
-            /** @description No such switch, or it wasn't adopted (`not_adopted`) */
+            /** @description No such switch or no password available (`not_adopted`) */
             404: {
                 headers: {
                     [name: string]: unknown;

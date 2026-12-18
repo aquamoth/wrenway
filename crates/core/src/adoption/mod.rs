@@ -2,33 +2,26 @@
 //! hand, once the owner chooses to (`POST /infrastructure/{id}/adopt`). ADR 0005 says why it is
 //! shaped so.
 //!
-//! - **Which switches.** A model whose device profile names an adoption [`Driver`]
-//!   ([`crate::profiles`]), trusted and reached by cable, that the appliance found at its factory
-//!   settings ([`FactorySigns`], read over SNMP with `public` alone, as it came), on a firmware
-//!   adoption was tested with. Nothing else is tried before the owner presses Adopt: the factory
-//!   admin password above all.
-//! - **The order** ([`crate::resources::AdoptionStep`]), each step read back before the next: the
-//!   router's port toward it carries the Infrastructure VLAN; it is as its driver knows it, checked
-//!   changing nothing ([`Session::inspect`]); its VLANs, then its ports by role; a new
-//!   admin password; the router's SNMP community, read-only, and `public` removed; its management on
-//!   the Infrastructure VLAN, by DHCP, last; then the router waits until it answers through the router
-//!   there; and only then saves. Every change applies to the switch's running configuration at once,
-//!   and a restart or a power cycle brings back the last saved one, so until the save the way back is
-//!   always there: on a failure the appliance stops, saves nothing, and restarts it where it still can
-//!   ([`Session::undo`]), or says what the owner does instead ([`Session::way_back`]): power-cycle
-//!   it, or factory reset an OpenWrt, whose root password holds through a restart.
+//! - **Which switches.** A trusted switch reached by cable with a driver in its profile.
+//!   The GS1900 offers its factory signs over SNMP. A GS108T v1 exposes only its login
+//!   form, so the checks wait for Inspect. Neither tries the password before Adopt.
+//! - **The order** ([`crate::resources::AdoptionStep`]). Check the way up, inspect without
+//!   changes, create VLANs, set ports, rotate credentials and move management last.
+//!   Require the tagged reply before declaring success. A GS1900 can discard unsaved
+//!   changes and OpenWrt has a rollback timer. A GS108T saves each step immediately,
+//!   so a partial adoption may need a factory reset ([`Session::recovery`]).
 //! - **Credentials.** The admin password the appliance picks ([`admin_password`]) is kept in the
 //!   state ([`crate::state::AdoptedSwitch`]), as the RADIUS secret and the SNMP community are, never
 //!   logged, and kept across a rollback, a revert and a restore ([`kept_from`]).
 //! - **Drivers.** A model's channels, its SNMP agent and its web UI, are behind [`Driver`] and
 //!   [`Session`], so another model is one more driver; the engine runs the order
-//!   (`engine/adoption.rs`) and knows nothing of either. [`gs1900`] is the first; [`openwrt`] (#209) adopts any
-//!   OpenWrt switch over ubus ([`ubus`]), proven in the lab, not yet offered by the engine.
+//!   in `engine/adopting.rs`. See [`gs1900`], [`gs108t`] and [`openwrt`].
 //!
 //! What the engine read of each switch for adoption is live state, in memory ([`Adoptions`]); what
 //! clients see of it is [`annotate`]d onto each item.
 
 pub mod form;
+pub mod gs108t;
 pub mod gs1900;
 pub mod http;
 pub mod openwrt;
@@ -169,10 +162,9 @@ pub trait Driver: Send + Sync {
     /// An adoption of the switch reached by `reach`, step by step.
     async fn session(&self, reach: &Reach) -> Box<dyn Session>;
 
-    /// Whether what `reach` reaches at a factory address is a switch of this driver's kind the router
-    /// records (#213): the fingerprint of the certificate it showed if so, and if not, why not, in
-    /// words for the log; not for a driver that finds nothing at a factory address.
-    async fn recognise(&self, _reach: &Reach) -> Result<(String, InfrastructureKind), String> {
+    /// Recognise this model at its factory address or lease. Return the certificate
+    /// fingerprint (None for HTTP) and device kind, or a reason to leave it alone.
+    async fn recognise(&self, _reach: &Reach) -> Result<(Option<String>, InfrastructureKind), String> {
         Err("its driver finds nothing at a factory address".into())
     }
 
@@ -220,14 +212,34 @@ pub trait Watch: Send {
     async fn counters(&mut self) -> Result<crate::locating::Counters, Failure>;
 }
 
-/// An adoption under way: each step reads back what it set before it returns, and none saves but
-/// [`Session::save`].
+/// What a driver can verify or use when inspecting a switch before its first change.
+pub struct Inspection {
+    pub hardware_address: String,
+    /// The router on the Infrastructure network, for switches that restrict SNMP by station.
+    pub station: Ipv4Addr,
+    pub started: jiff::Timestamp,
+}
+
+#[cfg(test)]
+impl Inspection {
+    pub fn example() -> Self {
+        Self {
+            hardware_address: "02:00:00:00:00:01".into(),
+            station: Ipv4Addr::LOCALHOST,
+            started: jiff::Timestamp::UNIX_EPOCH,
+        }
+    }
+}
+
+/// An adoption under way. Each step reads back what it set. Where a separate save is
+/// possible it waits until the router has reached the new management address.
 #[async_trait::async_trait]
 pub trait Session: Send {
     /// Checks, changing nothing, that the switch is as the driver knows it (#210): that it takes its
     /// factory credentials and that what the driver sends it looks as on the firmware it was tested
     /// on. A failure here stops the adoption before its first change.
-    async fn inspect(&mut self) -> Result<(), Failure>;
+    /// Returns its wiring when only signing in makes the forwarding table readable.
+    async fn inspect(&mut self, context: &Inspection) -> Result<Option<crate::readings::ItemReading>, Failure>;
 
     /// Makes each of `vlans`, with its name, that it hasn't.
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure>;
@@ -239,6 +251,16 @@ pub trait Session: Send {
     /// Signs in with its factory admin password, and sets `password` in its place.
     async fn admin_password(&mut self, password: &str) -> Result<(), Failure>;
 
+    /// A fresh password that fits this model's web interface.
+    fn pick_password(&self) -> String {
+        admin_password(crate::random::below)
+    }
+
+    /// Whether a confirmed password change survives a failed adoption.
+    fn password_persists(&self) -> bool {
+        false
+    }
+
     /// Adds the community `own`, read-only, then removes `public`.
     async fn community(&mut self, own: &str) -> Result<(), Failure>;
 
@@ -248,7 +270,7 @@ pub trait Session: Send {
     /// Whether it answers SNMP with the community `own` at `at`.
     async fn answers(&mut self, at: Ipv4Addr, own: &str) -> bool;
 
-    /// Saves its settings, as it is reached at `at` now, so a restart keeps them.
+    /// Saves its settings or verifies the persistent configuration at its new address.
     async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure>;
 
     /// Restarts it, reached at `at` or where it was, so it goes back to its last saved settings;
@@ -266,6 +288,18 @@ pub trait Session: Send {
             "power-cycle it to bring back its factory settings."
         }
     }
+
+    /// The full recovery message, including whether changes persist.
+    fn recovery(&self, undone: bool) -> String {
+        if undone {
+            format!("Nothing was saved on it: {}", self.way_back(true))
+        } else {
+            format!("Recovery could not be verified. {}", self.way_back(false))
+        }
+    }
+
+    /// Releases an exclusive management session, including after a failed inspection.
+    async fn close(&mut self) {}
 
     /// The fingerprint of the certificate the adoption pinned, where it reached the switch over
     /// HTTPS: kept with the adopted switch (#218).
@@ -331,6 +365,9 @@ pub struct Real {
 impl Drivers for Real {
     fn driver(&self, driver: profiles::Driver) -> Option<Arc<dyn Driver>> {
         match driver {
+            profiles::Driver::Gs108t => {
+                Some(Arc::new(gs108t::Gs108t { web: self.web, timing: self.timing, snmp_port: self.snmp_port }))
+            }
             profiles::Driver::Gs1900 => {
                 Some(Arc::new(gs1900::Gs1900 { snmp_port: self.snmp_port, web: self.web, timing: self.timing }))
             }
@@ -360,6 +397,9 @@ pub struct Adoptions {
     pub running: Option<(InfrastructureId, JobId)>,
     /// The last adoption of each switch that ended, with why it failed, if it did.
     pub ended: BTreeMap<InfrastructureId, (JobId, Option<String>)>,
+    /// Verified credentials for switches that saved a password before a later
+    /// failure. Kept only in memory. AdoptedSwitch also redacts its Debug output.
+    pub recovery: BTreeMap<InfrastructureId, Arc<AdoptedSwitch>>,
     /// The switches that answered the router's own community when last read: set up already.
     pub own: BTreeSet<InfrastructureId>,
     /// The switches that answered no community when last read: neither `public`, as at the factory,
@@ -428,6 +468,36 @@ fn in_order(
     };
     let placing =
         |what: String| Some((AdoptionState::Placing, format!("Wait while the router finds where {what} is cabled.")));
+    // Both switches can be heard on one router port without knowing their
+    // order. If a previously configured switch hides its forwarding table,
+    // waiting alone won't settle it. Don't guess which switch is upstream.
+    for (unplaced, port) in &wiring.unplaced {
+        let Some(link) =
+            wiring.links.iter().find(|l| l.ends[0].item == crate::wiring::appliance() && l.ends[0].port == Some(*port))
+        else {
+            continue;
+        };
+        let root = &link.ends[1].item;
+        let other = if unplaced == &item.id {
+            root
+        } else if root == &item.id {
+            unplaced
+        } else {
+            continue;
+        };
+        if let Some(switch) = items.iter().find(|i| i.id == *other)
+            && switch.status.ports.is_empty()
+            && switch.status.adoption.as_ref().is_some_and(|a| a.state == AdoptionState::NeedsFactoryReset)
+        {
+            return Some((
+                AdoptionState::Placing,
+                format!(
+                    "The router hears both switches on port {port} but can't read the ports on {}. Check its setup to locate this switch.",
+                    switch.spec.name
+                ),
+            ));
+        }
+    }
     // Its way up, nearest it first, and the box port at its end.
     let mut way = Vec::new();
     let mut at = item.id.clone();
@@ -511,9 +581,10 @@ fn adoption_of(
         radio: radio.clone(),
         state,
         why,
+        recovery_password_available: adoptions.recovery.contains_key(&item.id) && running.is_none(),
         firmware: survey.and_then(|s| s.firmware.clone()),
         job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),
-        user: profile.map(|p| p.user.to_string()),
+        user: profile.filter(|p| !p.user.is_empty()).map(|p| p.user.to_string()),
     };
     if running.is_some() {
         return Some(shown(AdoptionState::Adopting, None));
@@ -522,6 +593,17 @@ fn adoption_of(
     // factory address with its hardware address isn't offered in its place (#213).
     if adopted.is_some() && adoptions.own.contains(&item.id) && failed.is_none() {
         return Some(shown(AdoptionState::Adopted, None));
+    }
+    // A GS108T exposes only a login form until the owner presses Adopt. Its firmware,
+    // settings and wiring are checked during Inspect, before its first persistent write.
+    if profile.is_some_and(|p| p.driver == profiles::Driver::Gs108t)
+        && (adoptions.at_factory.contains_key(&hardware_address)
+            || (item.status.online
+                && item.status.ip_address.is_some()
+                && !adoptions.own.contains(&item.id)
+                && (adopted.is_none() || adoptions.silent.contains(&item.id))))
+    {
+        return Some(shown(AdoptionState::Offered, failed));
     }
     let Some(survey) = survey else {
         return match (failed, adopted) {
@@ -587,10 +669,14 @@ pub const PASSWORD_LENGTH: usize = 16;
 /// A new admin password for a switch, from `draw`, which draws a random number below the one it is
 /// given ([`crate::random::below`]): letters and digits none easily taken for another, as the RADIUS
 /// secret's, at least one of each, since a switch may ask for both.
-pub fn admin_password(mut draw: impl FnMut(usize) -> usize) -> String {
+pub fn admin_password(draw: impl FnMut(usize) -> usize) -> String {
+    password_of_length(PASSWORD_LENGTH, draw)
+}
+
+fn password_of_length(length: usize, mut draw: impl FnMut(usize) -> usize) -> String {
     let alphabet = crate::radius::ALPHABET;
     loop {
-        let password: String = (0..PASSWORD_LENGTH).map(|_| char::from(alphabet[draw(alphabet.len())])).collect();
+        let password: String = (0..length).map(|_| char::from(alphabet[draw(alphabet.len())])).collect();
         if password.chars().any(|c| c.is_ascii_digit()) && password.chars().any(|c| c.is_ascii_alphabetic()) {
             return password;
         }

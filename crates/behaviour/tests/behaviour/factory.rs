@@ -147,6 +147,8 @@ async fn two_fresh_openwrt_switches_at_the_same_address_are_found_each_on_its_po
     let answers = probe(&core).await;
 
     assert_eq!(answers, [answer(&first), answer(&second)]);
+    // Probing the Netgear fallback subnet must leave both OpenWrt relays reachable.
+    assert!(core.probe_factory("192.168.0.239".into()).await.unwrap().is_empty());
     for switch in [&first, &second] {
         let relay = core.relay(switch.hardware_address.clone(), FACTORY.into(), 443).await.expect("a relay");
         assert_eq!(told_through(&core, &relay).await, switch.hardware_address, "the relay reaches that one alone");
