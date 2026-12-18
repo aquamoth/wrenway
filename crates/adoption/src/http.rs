@@ -1,22 +1,22 @@
-//! A switch's web UI, as a driver reaches it: plain HTTP/1.0 requests, one per connection, read
-//! leniently (a GS1900's answers end their header lines in a bare line feed, which strict clients
-//! refuse), over HTTPS where it serves it. A cookie goes back on later requests in its path. A
-//! GS1900's session is one.
+//! A device's web UI, as a driver reaches it: plain HTTP/1.0 requests, one per connection, read
+//! leniently (some switches end their header lines in a bare line feed, which strict clients
+//! refuse), over HTTPS where it serves it. A cookie goes back on later requests in its path.
 //!
-//! **HTTPS with a pinned certificate.** A switch's certificate is self-signed at its first start, so
-//! nothing can vouch for it: the first one it shows is pinned (its SHA-256 fingerprint,
+//! **HTTPS with a pinned certificate.** A device's certificate is self-signed at its first start,
+//! so nothing can vouch for it: the first one it shows is pinned (its SHA-256 fingerprint,
 //! [`fingerprint`]), and every later connection, at its address now or later at another, must show
 //! the same one, or it is refused before anything is sent. A pin can be given in advance
-//! ([`Web::pinned_to`]): the one kept with an adopted switch (#218), or seen when it was found
-//! (#213). One that serves no HTTPS at the first connection is reached over plain HTTP from then on,
-//! which the log says; one that served HTTPS once is never reached over plain HTTP.
+//! ([`Web::pinned_to`]): the one kept with an adopted device, or seen when it was found. One that
+//! serves no HTTPS at the first connection is reached over plain HTTP from then on, which the log
+//! says; one that served HTTPS once is never reached over plain HTTP.
 //!
 //! **How it is reached** ([`Connector`]): directly at its address, or, for a device at its factory
-//! address (#213), through the HAL's relay to that device alone. The TLS is the core's either way, so
-//! the certificate is checked here, never by the HAL.
+//! address, through the HAL's relay to that device alone. TLS runs here either way, so the
+//! certificate is checked by the driver, never by the HAL.
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
+    str::FromStr,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -26,13 +26,14 @@ use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
+use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
 };
 use wrenway_hal::varlink::Endpoint;
 
-use super::{Failure, WebPorts};
+use crate::{Failure, WebPorts};
 
 /// Why a connection was refused when the device showed another certificate than the one pinned
 /// for it: nothing was sent.
@@ -48,10 +49,32 @@ pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /// How a driver opens its TCP streams to a device: directly at the address it is given, or, for the
-/// one address it names, through a HAL relay to that device alone (#213), whatever the port.
+/// one address it names, through a HAL relay to that device alone, whatever the port.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Connector {
     relay: Option<(Ipv4Addr, Endpoint)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SerialisedConnector {
+    relay: Option<(Ipv4Addr, String)>,
+}
+
+impl Serialize for Connector {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SerialisedConnector { relay: self.relay.as_ref().map(|(at, ep)| (*at, ep.to_string())) }.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Connector {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = SerialisedConnector::deserialize(deserializer)?;
+        let relay = match raw.relay {
+            Some((at, ep)) => Some((at, Endpoint::from_str(&ep).map_err(serde::de::Error::custom)?)),
+            None => None,
+        };
+        Ok(Connector { relay })
+    }
 }
 
 impl Connector {
@@ -86,15 +109,15 @@ impl Connector {
     }
 }
 
-/// How a switch's web UI is reached, decided at the first connection.
+/// How a device's web UI is reached, decided at the first connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scheme {
     Https,
     Http,
 }
 
-/// A client of one switch's web UI, for one adoption: it keeps how it reached it, the certificate it
-/// pinned and the cookies it was given.
+/// A client of one device's web UI, for one adoption: it keeps how it reached it, the certificate
+/// it pinned and the cookies it was given.
 pub struct Web {
     ports: WebPorts,
     answer: Duration,
@@ -115,7 +138,7 @@ impl Web {
     }
 
     /// Only for a model whose factory web interface has no TLS listener. Its relay carries HTTP.
-    pub(super) fn plain(ports: WebPorts, answer: Duration) -> Web {
+    pub fn plain(ports: WebPorts, answer: Duration) -> Web {
         Web { scheme: Some(Scheme::Http), ..Web::new(ports, answer) }
     }
 
@@ -267,8 +290,7 @@ async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &str
     Ok(bytes)
 }
 
-/// A GS108T sets one cookie for the site and another for login.cgi alone. Sending
-/// the login cookie to a settings page makes the switch reject a valid session.
+/// Cookies are matched by path so path-scoped login cookies aren't sent to settings pages.
 #[derive(PartialEq, Eq, Debug)]
 struct Cookie {
     name: String,
@@ -442,8 +464,6 @@ mod tests {
         assert!(!verify(&other), "another");
     }
 
-    /// A web server on the loopback that answers `ok` over TLS: its address, its certificate's
-    /// fingerprint, and what each request it read said.
     async fn served() -> (std::net::SocketAddr, String, Arc<std::sync::Mutex<Vec<String>>>) {
         let key = rcgen::KeyPair::generate().unwrap();
         let certificate = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap().self_signed(&key).unwrap();
@@ -482,7 +502,6 @@ mod tests {
     #[tokio::test]
     async fn a_pin_given_ahead_refuses_another_certificate_before_anything_is_sent() {
         let (address, pin, read) = served().await;
-        // A device at a factory address no route leads to, reached through a relay to it.
         let at = Ipv4Addr::new(192, 0, 2, 1);
         let web = |pin: &str| {
             Web::new(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
@@ -502,5 +521,13 @@ mod tests {
     #[test]
     fn a_form_encodes_every_value() {
         assert_eq!(form(&[("comm_name", "a b&c"), ("comm_access", "0")]), "comm_name=a%20b%26c&comm_access=0");
+    }
+
+    #[test]
+    fn connector_round_trips_through_json() {
+        let direct = Connector::direct();
+        assert_eq!(serde_json::from_str::<Connector>(&serde_json::to_string(&direct).unwrap()).unwrap(), direct);
+        let relayed = Connector::relayed(Ipv4Addr::new(192, 0, 2, 1), Endpoint::loopback(9443));
+        assert_eq!(serde_json::from_str::<Connector>(&serde_json::to_string(&relayed).unwrap()).unwrap(), relayed);
     }
 }

@@ -17,7 +17,9 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
+wrenway-adoption.workspace = true
 wrenway-core.workspace = true
+wrenway-driver-openwrt.workspace = true
 jiff.workspace = true
 # HTTPS to a switch through the HAL's relay, as the core reaches one.
 rustls.workspace = true

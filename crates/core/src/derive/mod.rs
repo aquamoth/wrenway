@@ -105,10 +105,19 @@ pub fn desired(
         wifi: state.wifi.clone().filter(|_| state.activated),
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.
-        networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports), &Readings::new())),
+        networks: networks(
+            state,
+            &ports.leases,
+            &wiring(state, seen, infrastructure, Some(ports), &Readings::new(), &crate::adoption::Catalog::empty()),
+        ),
         // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
         reachability: admitting(
-            reachability(state, seen, infrastructure, &wiring(state, seen, infrastructure, Some(ports), readings)),
+            reachability(
+                state,
+                seen,
+                infrastructure,
+                &wiring(state, seen, infrastructure, Some(ports), readings, &crate::adoption::Catalog::empty()),
+            ),
             state,
             admitted.as_deref(),
         ),

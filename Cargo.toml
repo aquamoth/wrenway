@@ -1,10 +1,34 @@
 # The Rust side of Wrenway. See docs/development.md for the commands.
 [workspace]
 resolver = "3"
-members = ["crates/hal", "crates/snmp", "crates/fakes", "crates/core", "crates/simulator", "crates/debian-hal", "crates/behaviour", "xtask"]
+members = [
+    "crates/hal",
+    "crates/snmp",
+    "crates/adoption",
+    "crates/drivers/gs108t",
+    "crates/drivers/gs1900",
+    "crates/drivers/openwrt",
+    "crates/fakes",
+    "crates/core",
+    "crates/simulator",
+    "crates/debian-hal",
+    "crates/behaviour",
+    "xtask",
+]
 # `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner nor the
 # behaviour suite (which needs podman: `cargo xtask test behaviour`).
-default-members = ["crates/hal", "crates/snmp", "crates/fakes", "crates/core", "crates/simulator", "crates/debian-hal"]
+default-members = [
+    "crates/hal",
+    "crates/snmp",
+    "crates/adoption",
+    "crates/drivers/gs108t",
+    "crates/drivers/gs1900",
+    "crates/drivers/openwrt",
+    "crates/fakes",
+    "crates/core",
+    "crates/simulator",
+    "crates/debian-hal",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +37,10 @@ publish = false
 
 [workspace.dependencies]
 wrenway-hal = { path = "crates/hal" }
+wrenway-adoption = { path = "crates/adoption" }
+wrenway-driver-gs108t = { path = "crates/drivers/gs108t" }
+wrenway-driver-gs1900 = { path = "crates/drivers/gs1900" }
+wrenway-driver-openwrt = { path = "crates/drivers/openwrt" }
 wrenway-core = { path = "crates/core" }
 wrenway-snmp = { path = "crates/snmp" }
 wrenway-fakes = { path = "crates/fakes" }

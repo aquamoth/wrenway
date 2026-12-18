@@ -14,7 +14,7 @@
 //!   which puts the device on its group's VLAN; an access point's Wi-Fi gets a VLAN per client from
 //!   RADIUS, the same way.
 //!
-//! On a **model known to lack MAC authentication** ([`crate::profiles`], #193) every port that would
+//! On a **model known to lack MAC authentication** ([`crate::adoption::Catalog`], #193) every port that would
 //! get MAB stays on the LAN untagged instead, and its steps (`HandSetup::mac_authentication`) have no
 //! MAB, RADIUS or RADIUS Disconnect: its devices keep their group subnets, with no group VLAN of their
 //! own there.
@@ -101,7 +101,7 @@ pub struct Reported {
     /// appliance's RADIUS server: the evidence that it doesn't put devices on their group's VLAN.
     pub connected_unasked: bool,
     /// Whether its model can do MAC authentication, as far as the appliance knows
-    /// ([`crate::profiles`]): one known to lack it gets no MAB, and its ports but the trunks stay on
+    /// ([`crate::adoption::Catalog`]): one known to lack it gets no MAB, and its ports but the trunks stay on
     /// the LAN untagged (#193).
     pub mac_authentication: MacAuthentication,
 }

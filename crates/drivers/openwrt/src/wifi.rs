@@ -1,44 +1,12 @@
-//! The only L3 interface on an adopted AP is management. Each wireless network
+//! The only L3 interface on an adopted OpenWrt AP is management. Each wireless network
 //! is a separate, unnumbered bridge. Never attach a station to management.
-use super::*;
-use crate::{
-    derive,
-    state::{State, WifiSpec},
-};
 
-#[derive(Clone)]
-pub struct Household {
-    pub wifi: WifiSpec,
-    pub active: bool,
-    pub moved: BTreeMap<String, tokio::time::Instant>,
-    server: Ipv4Addr,
-    secret: String,
-    vlans: Vec<u16>,
-}
+use std::{net::Ipv4Addr, time::Duration};
 
-impl Household {
-    pub fn from_state(state: &State) -> Option<Self> {
-        let network = state.infrastructure_network?;
-        let vlans = derive::groups(state, None)
-            .into_iter()
-            .filter_map(|group| group.spec.vlan)
-            .filter(|&v| v != network.vlan && v != LAN)
-            .collect();
-        Some(Self {
-            active: state.activated,
-            moved: BTreeMap::new(),
-            wifi: state.wifi.clone()?,
-            server: network.subnet.address(),
-            secret: state.radius_secret.clone()?,
-            vlans,
-        })
-    }
-}
+use serde_json::{Value, json};
+use wrenway_adoption::{Failure, HouseholdWifi, WifiApplied};
 
-pub struct Applied {
-    pub changed: bool,
-    pub grouped: bool,
-}
+use crate::{LAN, OpenWrtSession, section, sections, text, ubus::Ubus};
 
 impl OpenWrtSession {
     /// Retire the factory server roles in the same rollback transaction as
@@ -122,13 +90,15 @@ impl Config<'_> {
     }
 }
 
-pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &Household) -> Result<Applied, Failure> {
+pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWifi) -> Result<WifiApplied, Failure> {
     let features =
         ubus.call(at, "luci", "getFeatures", json!({})).await.map_err(|e| e.failure("couldn't check Wi-Fi support"))?;
     let host = &features["hostapd"];
     // Full wpad advertises EAP. Basic builds lack the RADIUS client.
     let grouped = host["eap"].as_bool().ok_or_else(|| Failure::new("couldn't verify RADIUS support"))?;
-    if house.active && grouped && (house.secret.is_empty() || house.vlans.is_empty()) {
+    let fast_handover = host["11r"] == true;
+    let radius = house.radius.as_ref();
+    if house.active && grouped && (radius.is_none_or(|r| r.secret.is_empty()) || house.group_vlans.is_empty()) {
         return Err(Failure::new("waiting for group VLANs"));
     }
     let radios = sections(ubus, at, "wireless", "wifi-device").await?;
@@ -151,13 +121,13 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &Household) 
                 .await
                 .map_err(|e| e.failure("couldn't stop the household Wi-Fi"))?;
         }
-        return Ok(Applied { changed: c.changed, grouped });
+        return Ok(WifiApplied { changed: c.changed, group_vlans: grouped, fast_handover });
     }
     // A group removed from the router must no longer have a station VLAN here.
     for (name, _) in sections(c.ubus, at, "wireless", "wifi-vlan").await? {
         let Some((index, vid)) = name.strip_prefix("ww").and_then(|n| n.split_once('_')) else { continue };
         let (Ok(index), Ok(vid)) = (index.parse::<usize>(), vid.parse::<u16>()) else { continue };
-        if grouped && index < radios.len() && house.vlans.contains(&vid) {
+        if grouped && index < radios.len() && house.group_vlans.contains(&vid) {
             continue;
         }
         c.ubus
@@ -167,7 +137,7 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &Household) 
         c.changed = true;
     }
     if grouped {
-        for &vlan in &house.vlans {
+        for &vlan in &house.group_vlans {
             c.bridge(vlan).await?;
         }
     } else {
@@ -180,8 +150,8 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &Household) 
             options["channel"] = json!("auto");
         }
         c.ensure("wireless", "wifi-device", radio, options).await?;
-        let mut ap = json!({"device":radio,"mode":"ap","disabled":"0","ssid":house.wifi.name,"encryption":"psk2","key":house.wifi.password,"hidden":"0"});
-        if host["11r"] == true {
+        let mut ap = json!({"device":radio,"mode":"ap","disabled":"0","ssid":house.name,"encryption":"psk2","key":house.password,"hidden":"0"});
+        if fast_handover {
             ap["ieee80211r"] = json!("1");
             ap["mobility_domain"] = json!("5752");
             ap["ft_over_ds"] = json!("0");
@@ -189,12 +159,13 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &Household) 
             ap["nasid"] = json!(format!("ww{:08x}{n}", u32::from(at)));
         }
         if grouped {
+            let radius = radius.ok_or_else(|| Failure::new("waiting for group VLANs"))?;
             // No default network. RADIUS must return a configured access-group VLAN.
             ap["network"] = json!("ww_discard");
-            ap["auth_server"] = json!(house.server.to_string());
-            ap["auth_secret"] = json!(house.secret);
+            ap["auth_server"] = json!(radius.address.to_string());
+            ap["auth_secret"] = json!(radius.secret);
             ap["dynamic_vlan"] = json!("2");
-            for &vlan in &house.vlans {
+            for &vlan in &house.group_vlans {
                 let name = format!("ww{n}_{vlan}");
                 c.ensure(
                     "wireless",
@@ -208,7 +179,15 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &Household) 
             let old = section(c.ubus, at, "wireless", &id).await?.unwrap_or_default();
             if old.get("auth_server").is_some() || old.get("dynamic_vlan").is_some() || old.get("auth_secret").is_some()
             {
-                c.ubus.call(at,"uci","delete",json!({"config":"wireless","section":id,"options":["auth_server","auth_secret","dynamic_vlan"]})).await.map_err(|e|e.failure("couldn't retire RADIUS"))?;
+                c.ubus
+                    .call(
+                        at,
+                        "uci",
+                        "delete",
+                        json!({"config":"wireless","section":id,"options":["auth_server","auth_secret","dynamic_vlan"]}),
+                    )
+                    .await
+                    .map_err(|e| e.failure("couldn't retire RADIUS"))?;
                 c.changed = true;
             }
             ap["network"] = json!("ww1");
@@ -235,14 +214,14 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &Household) 
             status[radio]["up"] == true
                 && status[radio]["interfaces"].as_array().is_some_and(|items| {
                     items.iter().any(|i| {
-                        i["config"]["key"] == house.wifi.password
-                            && i["iwinfo"]["ssid"] == house.wifi.name
+                        i["config"]["key"] == house.password
+                            && i["iwinfo"]["ssid"] == house.name
                             && i["iwinfo"]["channel"].as_u64().is_some_and(|c| c > 0)
                             && i["ifname"].is_string()
                     })
                 })
         }) {
-            if grouped && !house.moved.is_empty() {
+            if grouped && !house.moved_stations.is_empty() {
                 let names: Vec<_> = radios
                     .keys()
                     .filter_map(|radio| status[radio]["interfaces"].as_array())
@@ -250,23 +229,22 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &Household) 
                     .filter_map(|i| text(i, "ifname"))
                     .collect();
                 for name in names {
-                    for (mac, until) in &house.moved {
+                    for moved in &house.moved_stations {
                         // hostapd caches a successful ACL response for 30 seconds.
                         // Prevent an immediate rejoin using the old group on any BSS.
-                        let wait = until.saturating_duration_since(tokio::time::Instant::now()).as_millis();
                         c.ubus
                             .call(
                                 at,
                                 &format!("hostapd.{name}"),
                                 "del_client",
-                                json!({"addr":mac,"reason":3,"deauth":true,"ban_time":wait}),
+                                json!({"addr":moved.hardware_address,"reason":3,"deauth":true,"ban_time":moved.ban_ms}),
                             )
                             .await
                             .map_err(|e| e.failure("couldn't refresh a station's group"))?;
                     }
                 }
             }
-            return Ok(Applied { changed: c.changed, grouped });
+            return Ok(WifiApplied { changed: c.changed, group_vlans: grouped, fast_handover });
         }
         if !c.changed {
             break;

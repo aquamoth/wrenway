@@ -3,8 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Failure, Form};
-use crate::readings::{ItemReading, Learned, ReadPort};
+use wrenway_adoption::{Failure, ItemReading, Learned, ReadPort, form::Form};
 
 pub(super) fn form(page: &str, action: &str, fields: &[&str]) -> Result<Form, Failure> {
     Form::all(page)

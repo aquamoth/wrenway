@@ -454,7 +454,7 @@ impl Engine {
         };
         let ports = self.ports().clone();
         let readings = self.readings().clone();
-        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
+        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings, self.catalog());
         let Some(attachment) = wiring.attachments.get(&device.id) else { return Ok(None) };
         let asked = derive::doing_radius(&state, &infrastructure);
         // Only a reported one: what is on one nobody trusted yet only places it (#175).
@@ -522,6 +522,7 @@ impl Engine {
                 &handed,
                 now.as_ref(),
                 &adoptions,
+                self.catalog(),
             )
         };
         changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
@@ -561,6 +562,7 @@ impl Engine {
                 &handed,
                 now.as_ref(),
                 &adoptions,
+                self.catalog(),
             )
         };
         Ok(shown(&before).changes(shown(&after)))

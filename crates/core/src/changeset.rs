@@ -141,6 +141,8 @@ pub struct Context<'a> {
     /// The uploaded images the store keeps, by hash (#225), which a spec may name as its icon;
     /// `None`: none.
     pub icons: Option<&'a std::collections::BTreeSet<String>>,
+    /// The registered adoption drivers' model catalog, for model-specific hand-setup and LLDP facts.
+    pub catalog: Option<&'a crate::adoption::Catalog>,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -358,7 +360,10 @@ impl Operation {
                 // Trust goes outward, one hop at a time (#175): not behind one nobody trusted yet.
                 if spec.trusted && !current.trusted {
                     let readings = context.readings.cloned().unwrap_or_default();
-                    let wiring = derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings);
+                    let empty = crate::adoption::Catalog::empty();
+                    let catalog = context.catalog.unwrap_or(&empty);
+                    let wiring =
+                        derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings, catalog);
                     if let Some(blocker) = derive::waits_behind(state, context.infrastructure, &wiring, id) {
                         return Err(behind_untrusted(&spec, &derive::infrastructure_spec(state, blocker)));
                     }
@@ -386,8 +391,11 @@ impl Operation {
             }
             Operation::UpdateAnomaly { id, spec: patch } => {
                 let readings = context.readings.cloned().unwrap_or_default();
-                let wiring = derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings);
-                let plan = derive::plan(state, context.infrastructure, &wiring);
+                let empty = crate::adoption::Catalog::empty();
+                let catalog = context.catalog.unwrap_or(&empty);
+                let wiring =
+                    derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings, catalog);
+                let plan = derive::plan(state, context.infrastructure, &wiring, catalog);
                 let anomaly = plan.anomalies.iter().find(|a| a.key.id() == *id).ok_or_else(|| no_anomaly(id))?;
                 let what = anomaly_said(state, context, &anomaly.key);
                 match patch.accepted {
@@ -438,10 +446,12 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
 /// Wi-Fi, the links, the anomalies.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
-    let Context { seen, ports, now, infrastructure, checks, readings, handed_over, .. } = *context;
+    let Context { seen, ports, now, infrastructure, checks, readings, handed_over, catalog, .. } = *context;
+    let empty = crate::adoption::Catalog::empty();
+    let catalog = catalog.unwrap_or(&empty);
     let handed = handed_over.cloned().unwrap_or_default();
     let readings = readings.cloned().unwrap_or_default();
-    let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings);
+    let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings, catalog);
     let (wiring_before, wiring_after) = (wired(before), wired(after));
     // A device goes when it is forgotten, so each id in either is compared.
     let devices = come_and_go(
@@ -468,8 +478,8 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     let checks = checks.cloned().unwrap_or_default();
     // An item goes when it is forgotten, and an inferred switch comes and goes with the wiring.
     let infrastructure = come_and_go(
-        derive::infrastructure(before, infrastructure, &checks, online, &wiring_before, ports.is_some()),
-        derive::infrastructure(after, infrastructure, &checks, online, &wiring_after, ports.is_some()),
+        derive::infrastructure(before, infrastructure, &checks, online, &wiring_before, ports.is_some(), catalog),
+        derive::infrastructure(after, infrastructure, &checks, online, &wiring_after, ports.is_some(), catalog),
         |item| &item.id,
     );
     diff.extend(infrastructure.map(|(id, before, after)| Difference::Infrastructure { id, before, after }));
@@ -480,7 +490,7 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     // Links and anomalies come and go, so each id in either is compared.
     let links = come_and_go(derive::links(&wiring_before), derive::links(&wiring_after), |link| &link.id);
     diff.extend(links.map(|(id, before, after)| Difference::Links { id, before, after }));
-    let anomalies = |state, wiring| derive::anomalies(&derive::plan(state, context.infrastructure, wiring));
+    let anomalies = |state, wiring| derive::anomalies(&derive::plan(state, context.infrastructure, wiring, catalog));
     let anomalies =
         come_and_go(anomalies(before, &wiring_before), anomalies(after, &wiring_after), |anomaly| &anomaly.id);
     diff.extend(anomalies.map(|(id, before, after)| Difference::Anomalies { id, before, after }));

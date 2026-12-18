@@ -12,7 +12,10 @@ use wrenway_hal::{FactoryAnswer, varlink::Endpoint};
 use super::*;
 use crate::readings::ItemReading;
 use crate::{
-    adoption::{self, Driver, Drivers, Session, Survey},
+    adoption::{
+        self, DeviceKind, Driver, DriverManifest, FactoryProbe, ModelPattern, ModelSpec, Recognised, Registry, Session,
+        Survey,
+    },
     engine::factory::{FIND_WITHIN, RECOGNISED_AT_ONCE},
 };
 
@@ -25,18 +28,23 @@ struct Slow {
     asked: AtomicUsize,
 }
 
-struct SlowDrivers(Arc<Slow>);
-
-impl Drivers for SlowDrivers {
-    fn driver(&self, _: crate::profiles::Driver) -> Option<Arc<dyn Driver>> {
-        Some(Arc::new(SlowDriver(self.0.clone())))
-    }
+fn slow_drivers(slow: Arc<Slow>) -> Arc<Registry> {
+    Arc::new(Registry::new().with_driver(Arc::new(SlowDriver(slow))))
 }
 
 struct SlowDriver(Arc<Slow>);
 
 #[async_trait::async_trait]
 impl Driver for SlowDriver {
+    fn manifest(&self) -> DriverManifest {
+        let mut manifest = DriverManifest::new(
+            "slow-test",
+            vec![ModelSpec::confirmed(ModelPattern::prefix("OpenWrt"), DeviceKind::Switch, &["25.12.6"])],
+        );
+        manifest.factory_probe = Some(FactoryProbe { address: std::net::Ipv4Addr::new(192, 168, 1, 1), port: 443 });
+        manifest
+    }
+
     async fn survey(&self, _reach: &adoption::Reach) -> Option<Survey> {
         None
     }
@@ -45,7 +53,7 @@ impl Driver for SlowDriver {
         unreachable!("nothing is adopted")
     }
 
-    async fn recognise(&self, _reach: &adoption::Reach) -> Result<(Option<String>, state::InfrastructureKind), String> {
+    async fn recognise(&self, _reach: &adoption::Reach) -> Result<Recognised, String> {
         let now = self.0.asking.fetch_add(1, Ordering::SeqCst) + 1;
         self.0.most.fetch_max(now, Ordering::SeqCst);
         match self.0.takes {
@@ -61,7 +69,7 @@ impl Driver for SlowDriver {
 /// An engine that adopts with `slow`'s driver, its HAL finding `how_many` devices at 192.168.1.1.
 async fn with_devices_at_the_factory_address(slow: &Arc<Slow>, how_many: u8) -> Arc<Engine> {
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
-    engine.adopts_with(Arc::new(SlowDrivers(slow.clone())));
+    engine.adopts_with(slow_drivers(slow.clone()));
     engine.reaches_hal_at(Endpoint::Unix("/run/wrenway/hal.sock".into()));
     let hal = MockHal::new();
     let answers =
@@ -104,18 +112,25 @@ struct Signing {
     asked: std::sync::Mutex<Vec<String>>,
 }
 
-struct SigningDrivers(Arc<Signing>);
-
-impl Drivers for SigningDrivers {
-    fn driver(&self, _: crate::profiles::Driver) -> Option<Arc<dyn Driver>> {
-        Some(Arc::new(SigningDriver(self.0.clone())))
-    }
+fn signing_drivers(signing: Arc<Signing>) -> Arc<Registry> {
+    Arc::new(Registry::new().with_driver(Arc::new(SigningDriver(signing))))
 }
 
 struct SigningDriver(Arc<Signing>);
 
 #[async_trait::async_trait]
 impl Driver for SigningDriver {
+    fn manifest(&self) -> DriverManifest {
+        let mut manifest = DriverManifest::new(
+            "signing-test",
+            vec![ModelSpec::confirmed(ModelPattern::prefix("OpenWrt"), DeviceKind::Switch, &["25.12.6"])],
+        );
+        manifest.factory_probe = Some(FactoryProbe { address: std::net::Ipv4Addr::new(192, 168, 1, 1), port: 443 });
+        manifest.reads_own_channel = true;
+        manifest.requires_pin = true;
+        manifest
+    }
+
     async fn survey(&self, _reach: &adoption::Reach) -> Option<Survey> {
         None
     }
@@ -124,12 +139,13 @@ impl Driver for SigningDriver {
         unreachable!("nothing is adopted")
     }
 
-    async fn recognise(&self, _reach: &adoption::Reach) -> Result<(Option<String>, state::InfrastructureKind), String> {
-        Ok((Some("pinned".into()), state::InfrastructureKind::Switch))
-    }
-
-    fn reads(&self) -> bool {
-        true
+    async fn recognise(&self, _reach: &adoption::Reach) -> Result<Recognised, String> {
+        Ok(Recognised {
+            model: "OpenWrt".into(),
+            kind: DeviceKind::Switch,
+            pin: Some("pinned".into()),
+            name_prefix: None,
+        })
     }
 
     async fn signs_in(&self, _reach: &adoption::Reach, password: &str) -> Result<(), adoption::Unread> {
@@ -148,7 +164,7 @@ async fn an_adopted_switch_with_no_certificate_kept_is_sent_no_password_and_fail
     const OPENWRT: &str = "02:00:00:00:00:42";
     let signing = Arc::new(Signing::default());
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
-    engine.adopts_with(Arc::new(SigningDrivers(signing.clone())));
+    engine.adopts_with(signing_drivers(signing.clone()));
     engine.reaches_hal_at(Endpoint::Unix("/run/wrenway/hal.sock".into()));
     let hal = MockHal::new();
     hal.set_factory("192.168.1.1", vec![FactoryAnswer { hardware_address: OPENWRT.into(), port: Some(2) }]);

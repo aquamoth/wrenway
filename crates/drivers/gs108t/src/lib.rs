@@ -4,25 +4,31 @@
 
 mod pages;
 
-use super::{
-    Driver, Failure, Reach, Session, Survey, Timing, WebPorts,
-    form::Form,
+use std::{
+    collections::BTreeMap,
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
+
+use wrenway_adoption::{
+    BURST, DeviceKind, Driver, DriverManifest, FactoryProbe, Failure, Inspection, ItemReading, LanProbe,
+    MacAuthSupport, ModelPattern, ModelSpec, PortRole, Reach, Recognised, Session, Survey, Timing, WebPorts,
+    firmware_token,
     http::{self, Web},
 };
-use crate::{
-    profiles,
-    readings::ItemReading,
-    resources::PortRole,
-    snmp::{Reader, Snmp},
-    state::InfrastructureKind,
-};
-use std::{collections::BTreeMap, net::Ipv4Addr};
+use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
+
+/// Only the first generation speaks this web protocol. Later revisions are different switches.
+pub const MODEL: &str = "GS108T v1";
+/// Firmware versions proven on a real GS108T v1 unit.
+pub const CONFIRMED_FIRMWARE: &[&str] = &["3.0.4.7"];
 
 // The published factory setting. Only used after an explicit Adopt.
 const DEFAULT: &str = "password";
 const VLANS: &str = "/vlanConfiguration.html";
 const STATIONS: &str = "/communityConfigurationBasic.html";
 const PASSWORD_FIELDS: &[&str] = &["inputBox_oldPassword", "inputBox_newPassword", "inputBox_retypeNewPassword"];
+const SNMP_WAIT: Duration = Duration::from_secs(1);
 
 pub struct Gs108t {
     pub web: WebPorts,
@@ -38,10 +44,24 @@ impl Gs108t {
 
 #[async_trait::async_trait]
 impl Driver for Gs108t {
-    async fn recognise(&self, reach: &Reach) -> Result<(Option<String>, InfrastructureKind), String> {
+    fn manifest(&self) -> DriverManifest {
+        let mut model = ModelSpec::confirmed(ModelPattern::exact(MODEL), DeviceKind::Switch, CONFIRMED_FIRMWARE);
+        model.mac_authentication = MacAuthSupport::Unsupported;
+        DriverManifest {
+            // The v1 web password form takes at most 15 printable characters (manual §5).
+            password_max_length: Some(15),
+            factory_probe: Some(FactoryProbe { address: wrenway_hal::GS108T_FALLBACK, port: self.web.http }),
+            lan_probe: Some(LanProbe { allow_loopback: self.web.http != 80 }),
+            provisional_offer: true,
+            preserves_recognised_model: true,
+            ..DriverManifest::new("gs108t", vec![model])
+        }
+    }
+
+    async fn recognise(&self, reach: &Reach) -> Result<Recognised, String> {
         let answer = self.web(reach).request(reach.at, "GET", "/", None).await.map_err(|e| e.0)?;
         if answer.as_deref().is_some_and(pages::login) {
-            Ok((None, InfrastructureKind::Switch))
+            Ok(Recognised { model: MODEL.into(), kind: DeviceKind::Switch, pin: None, name_prefix: Some(MODEL.into()) })
         } else {
             Err("no GS108T v1 login form".into())
         }
@@ -55,7 +75,7 @@ impl Driver for Gs108t {
         Box::new(Setup {
             web: self.web(reach),
             at: reach.at,
-            snmp: Snmp { port: self.snmp_port, wait: Snmp::WAIT },
+            snmp_port: self.snmp_port,
             timing: self.timing,
             signed_in: false,
             mac: String::new(),
@@ -70,7 +90,7 @@ impl Driver for Gs108t {
 
     async fn burst(&self, reach: &Reach) {
         let mut web = self.web(reach);
-        for _ in 0..crate::locating::BURST {
+        for _ in 0..BURST {
             if !matches!(web.request(reach.at, "GET", "/", None).await, Ok(Some(_))) {
                 break;
             }
@@ -81,7 +101,7 @@ impl Driver for Gs108t {
 struct Setup {
     web: Web,
     at: Ipv4Addr,
-    snmp: Snmp,
+    snmp_port: u16,
     timing: Timing,
     signed_in: bool,
     mac: String,
@@ -108,6 +128,27 @@ impl Setup {
             .ok_or_else(|| Failure::new(format!("it didn't answer {action}")))
     }
 
+    async fn snmp_answers(&self, at: Ipv4Addr, community: &str) -> bool {
+        let Ok(client) = Client::connect(SocketAddr::from((at, self.snmp_port)), community, SNMP_WAIT).await else {
+            return false;
+        };
+        client.get(&[Oid::new(mib::SYS_DESCR), Oid::new(mib::SYS_NAME), Oid::new(mib::SYS_SERVICES)]).await.is_ok()
+    }
+
+    async fn snmp_writes(&self, at: Ipv4Addr, community: &str) -> Option<bool> {
+        let client = Client::connect(SocketAddr::from((at, self.snmp_port)), community, SNMP_WAIT).await.ok()?;
+        let location = Oid::new(mib::SYS_LOCATION);
+        let value = match client.get(std::slice::from_ref(&location)).await.ok()?.into_iter().next()? {
+            Answer::Value(_, value) => value,
+            Answer::Missing => Value::text(""),
+        };
+        match client.set(&[(location, value)]).await {
+            Ok(_) => Some(true),
+            Err(wrenway_snmp::Error::Status(_)) => Some(false),
+            Err(_) => None,
+        }
+    }
+
     async fn sign_in(&mut self, password: &str) -> Result<(), Failure> {
         if !pages::login(&self.get("/").await?) {
             return Err(Failure::new("the GS108T v1 login form couldn't be recognised"));
@@ -127,7 +168,7 @@ impl Setup {
         let page = self.get("/sysInfo.html").await?;
         self.signed_in = page.contains("Software Version");
         let (mac, version) = pages::identity(&page)?;
-        if !profiles::adoption(Some(profiles::GS108T)).is_some_and(|p| p.tested(&version)) {
+        if !CONFIRMED_FIRMWARE.contains(&firmware_token(&version)) {
             return Err(Failure::new("the GS108T firmware isn't supported. This driver requires 3.0.4.7"));
         }
         if !self.mac.is_empty() && self.mac != mac {
@@ -159,7 +200,7 @@ impl Setup {
 
 #[async_trait::async_trait]
 impl Session for Setup {
-    async fn inspect(&mut self, context: &super::Inspection) -> Result<Option<ItemReading>, Failure> {
+    async fn inspect(&mut self, context: &Inspection) -> Result<Option<ItemReading>, Failure> {
         self.millis = context.started.as_millisecond();
         self.station = context.station;
         tracing::warn!("the GS108T v1 only serves HTTP, so its settings travel in the clear");
@@ -226,11 +267,6 @@ impl Session for Setup {
         Ok(())
     }
 
-    fn pick_password(&self) -> String {
-        // The v1 web password form takes at most 15 printable characters (manual §5).
-        super::password_of_length(15, crate::random::below)
-    }
-
     fn password_persists(&self) -> bool {
         true
     }
@@ -275,7 +311,7 @@ impl Session for Setup {
     }
 
     async fn answers(&mut self, at: Ipv4Addr, own: &str) -> bool {
-        self.snmp.read(at, own).await.is_some()
+        self.snmp_answers(at, own).await
     }
 
     async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure> {
@@ -287,16 +323,16 @@ impl Session for Setup {
             return Err(Failure::new(format!("it didn't confirm DHCP and management VLAN {vlan}")));
         }
         // Apply is persistent. Require the SNMP access check at the new address before success.
-        if self.snmp.writes(at, &self.community).await != Some(false)
-            || self.snmp.read(at, wrenway_snmp::PUBLIC).await.is_some()
-        {
+        if self.snmp_writes(at, &self.community).await != Some(false) || self.snmp_answers(at, PUBLIC).await {
             return Err(Failure::new("the switch didn't confirm read-only SNMP access for the router alone"));
         }
         Ok(())
     }
+
     async fn undo(&mut self, _at: Ipv4Addr) -> bool {
         false
     }
+
     fn recovery(&self, _undone: bool) -> String {
         if self.changed {
             "Press the switch’s Factory Defaults button before trying again.".into()
@@ -304,10 +340,33 @@ impl Session for Setup {
             "Nothing was changed on it.".into()
         }
     }
+
     async fn close(&mut self) {
         if self.signed_in {
             let _ = self.get("/logout.cgi").await;
             self.signed_in = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wrenway_adoption::ModelSupport;
+
+    #[test]
+    fn manifest_declares_gs108t_v1_exact_match_and_capabilities() {
+        let driver = Gs108t { web: WebPorts::STANDARD, timing: Timing::REAL, snmp_port: 161 };
+        let manifest = driver.manifest();
+        assert_eq!(manifest.models.len(), 1);
+        let spec = &manifest.models[0];
+        assert!(spec.matches("GS108T v1"));
+        assert!(!spec.matches("GS108T v2"));
+        assert_eq!(spec.support(Some("3.0.4.7")), ModelSupport::Confirmed);
+        assert_eq!(spec.support(Some("3.0.5.0")), ModelSupport::UntestedFirmware);
+        assert_eq!(spec.mac_authentication, MacAuthSupport::Unsupported);
+        assert_eq!(manifest.password_max_length, Some(15));
+        assert!(manifest.provisional_offer);
+        assert!(manifest.preserves_recognised_model);
     }
 }

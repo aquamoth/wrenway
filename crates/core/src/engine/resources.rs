@@ -366,10 +366,12 @@ impl Engine {
             }
             seen
         };
-        // One whose model's driver reads it over its own channel (an OpenWrt switch, #214) is that
-        // switch when the password the router kept signs it in, over the certificate kept with it.
-        if let Some(driver) = self.driver_for(seen.model.as_deref()).filter(|d| d.reads()) {
-            let signed_in = self.signs_in(&seen, driver.as_ref());
+        // One whose model's driver reads it over its own channel (#214) is checked by signing in
+        // with the password the router kept, over the pinned credential if the driver requires one.
+        if let Some((manifest, _, driver)) = self.driver_for(seen.model.as_deref())
+            && manifest.reads_own_channel
+        {
+            let signed_in = self.signs_in(&seen, manifest, driver.as_ref());
             let (signed_in, read) = tokio::join!(signed_in, self.read_item(id));
             if let Err(e) = read {
                 tracing::warn!("{} {id} couldn't be read for its check: {e}", seen.kind.as_str());
@@ -422,7 +424,7 @@ impl Engine {
             (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
-        Ok(crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring), id))
+        Ok(crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring, self.catalog()), id))
     }
 
     /// Keeps how the check of `seen` went, logs it, and tells clients: the item as it is now. Under
@@ -463,6 +465,7 @@ impl Engine {
     async fn signs_in(
         &self,
         seen: &SeenInfrastructure,
+        manifest: &crate::adoption::DriverManifest,
         driver: &dyn crate::adoption::Driver,
     ) -> Result<Result<(), crate::resources::CheckFailure>, Error> {
         use crate::{
@@ -474,15 +477,15 @@ impl Engine {
         let Some(kept) = kept else {
             return fail(CheckReason::NoAnswer, "The router can't sign in to it: adopt it first.");
         };
-        // Its password goes only to the certificate its adoption kept: one kept with none is sent nothing.
-        let Some(certificate) = kept.certificate.clone() else {
+        // When the driver requires a pin, its password goes only to the pinned credential.
+        if manifest.requires_pin && kept.certificate.is_none() {
             return fail(
                 CheckReason::Certificate,
                 "No certificate is kept for it: factory reset it, and adopt it again.",
             );
-        };
+        }
         let Some(address) = seen.address() else { return fail(CheckReason::NoAnswer, "It has no address.") };
-        let reach = Reach { at: address, connector: Connector::direct(), pin: Some(certificate) };
+        let reach = Reach { at: address, connector: Connector::direct(), pin: kept.certificate.clone() };
         match driver.signs_in(&reach, &kept.admin_password).await {
             Ok(()) => Ok(Ok(())),
             Err(Unread::OtherCertificate) => fail(

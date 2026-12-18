@@ -28,8 +28,7 @@ use wrenway_hal::varlink::Endpoint;
 
 use super::*;
 use crate::{
-    adoption::{Reach, http::Connector},
-    profiles,
+    adoption::{FactoryProbe, Reach, from_device_kind, http::Connector},
     state::InfrastructureKind,
     store::HeardItem,
 };
@@ -42,8 +41,8 @@ pub const FIND_WITHIN: Duration = Duration::from_secs(30);
 pub const RECOGNISED_AT_ONCE: usize = 4;
 
 /// What was found at the factory addresses: each recognised device, by hardware address, with its
-/// factory address, optional certificate fingerprint, model and kind.
-type Found = BTreeMap<String, (Ipv4Addr, Option<String>, &'static str, InfrastructureKind)>;
+/// factory probe target, optional pinned credential, model, optional default-name prefix, and kind.
+type Found = BTreeMap<String, (FactoryProbe, Option<String>, String, Option<String>, InfrastructureKind)>;
 
 impl Engine {
     /// The HAL's socket is at `endpoint`: a relay the HAL opens beside it is reached from there. Only
@@ -60,12 +59,15 @@ impl Engine {
         }
     }
 
-    /// A connector to `address` that reaches the device at `hardware_address` there alone, through
-    /// the HAL's relay to its web port.
-    pub(super) async fn relay_to(&self, hardware_address: &str, address: Ipv4Addr) -> Result<Connector, String> {
+    /// A connector to `address` on `port` that reaches the device at `hardware_address` there
+    /// alone, through the HAL's relay.
+    pub(super) async fn relay_to(
+        &self,
+        hardware_address: &str,
+        address: Ipv4Addr,
+        port: u16,
+    ) -> Result<Connector, String> {
         let hal = self.connection.lock().await.hal.clone().ok_or_else(|| "no HAL is connected".to_string())?;
-        let web = self.drivers.get().map_or(adoption::WebPorts::STANDARD, |d| d.web());
-        let port = if address == wrenway_hal::GS108T_FALLBACK { web.http } else { web.https };
         let relay = hal
             .relay(hardware_address.to_string(), address.to_string(), port)
             .await
@@ -75,11 +77,11 @@ impl Engine {
         Ok(Connector::relayed(address, endpoint))
     }
 
-    /// Probes every factory address a model the router adopts sits at as it comes, recognises what
-    /// answers there, and records each recognised as a switch at no LAN address, within
-    /// [`FIND_WITHIN`]. Nothing while no HAL is connected, the engine adopts nothing, or an adoption
-    /// runs: the device it adopts may be between its factory address and its lease, and nothing else
-    /// is offered meanwhile anyway.
+    /// Probes every factory address a registered driver declares, recognises what answers there,
+    /// and records each recognised as infrastructure at no LAN address, within [`FIND_WITHIN`].
+    /// Nothing while no HAL is connected, no drivers are registered, or an adoption runs: the
+    /// device it adopts may be between its factory address and its lease, and nothing else is
+    /// offered meanwhile anyway.
     pub(super) async fn find_at_factory(&self) {
         match tokio::time::timeout(FIND_WITHIN, self.find_at_factory_now()).await {
             Ok(()) => {}
@@ -99,9 +101,9 @@ impl Engine {
         let mut found: Found = BTreeMap::new();
         let mut left_alone: BTreeMap<String, String> = BTreeMap::new();
         let mut probed = BTreeSet::new();
-        for profile in profiles::PROFILES {
-            let Some(adoption) = profile.adoption else { continue };
-            let (Some(at), Some(driver)) = (adoption.found_at, drivers.driver(adoption.driver)) else { continue };
+        for (manifest, probe, driver) in drivers.factory_probes() {
+            let probe = *probe;
+            let at = probe.address;
             let answers = match hal.probe_factory(at.to_string()).await {
                 Ok(answers) => answers,
                 Err(e) => {
@@ -109,7 +111,7 @@ impl Engine {
                     continue;
                 }
             };
-            probed.insert(at);
+            probed.insert(probe);
             let mut asked = std::collections::BTreeSet::new();
             let answers: Vec<(String, String)> = answers
                 .into_iter()
@@ -122,7 +124,7 @@ impl Engine {
             let driver = &driver;
             let recognised: Vec<_> = futures_util::stream::iter(answers)
                 .map(|(address, on)| async move {
-                    let what = match self.relay_to(&address, at).await {
+                    let what = match self.relay_to(&address, probe.address, probe.port).await {
                         Ok(connector) => driver.recognise(&Reach { at, connector, pin: None }).await,
                         Err(e) => Err(format!("it can't be reached there: {e}")),
                     };
@@ -133,13 +135,20 @@ impl Engine {
                 .await;
             for (address, on, what) in recognised {
                 match what {
-                    Ok((pin, kind)) => {
-                        let model =
-                            if kind == InfrastructureKind::AccessPoint { profiles::OPENWRT_AP } else { profile.model };
-                        found.insert(address, (at, pin, model, kind));
+                    Ok(recognised) => {
+                        found.insert(
+                            address,
+                            (
+                                probe,
+                                recognised.pin,
+                                recognised.model,
+                                recognised.name_prefix,
+                                from_device_kind(recognised.kind),
+                            ),
+                        );
                     }
                     Err(why) => {
-                        left_alone.insert(address, format!("answers at {at}{on}, but isn't {}: {why}", profile.model));
+                        left_alone.insert(address, format!("answers at {at}{on}, but isn't {}: {why}", manifest.id));
                     }
                 }
             }
@@ -155,7 +164,7 @@ impl Engine {
         &self,
         hal: &Arc<dyn Hal>,
         found: &Found,
-        probed: &BTreeSet<Ipv4Addr>,
+        probed: &BTreeSet<FactoryProbe>,
         left_alone: BTreeMap<String, String>,
     ) -> Result<(), Error> {
         if found.is_empty() && left_alone.is_empty() && self.adoptions().at_factory.is_empty() {
@@ -169,7 +178,7 @@ impl Engine {
         let before = self.shown()?;
         {
             let mut adoptions = self.adoptions();
-            adoptions.at_factory.retain(|_, at| !probed.contains(at));
+            adoptions.at_factory.retain(|_, probe| !probed.contains(probe));
             for (address, why) in &left_alone {
                 // Once for each device and reason, not at every probe.
                 if adoptions.left_alone.get(address) != Some(why) {
@@ -178,8 +187,9 @@ impl Engine {
             }
             adoptions.left_alone.retain(|address, _| !found.contains_key(address));
             adoptions.left_alone.extend(left_alone);
-            for (address, (at, pin, model, _)) in found {
-                adoptions.at_factory.insert(address.clone(), *at);
+            for (address, (probe, pin, model, _, _)) in found {
+                let at = probe.address;
+                adoptions.at_factory.insert(address.clone(), *probe);
                 let Some(pin) = pin else {
                     adoptions.pins.remove(address);
                     continue;
@@ -199,10 +209,15 @@ impl Engine {
             return Ok(());
         }
         let at = hal.now().await?.now.0;
-        for (address, (factory, _, model, kind)) in found {
-            let item = HeardItem { name: None, model: Some(model), ip_address: None };
+        for (address, (probe, _, model, name_prefix, kind)) in found {
+            let default_name = name_prefix.as_deref().map(|prefix| adoption::default_name_with(prefix, address));
+            let item = HeardItem { name: default_name.as_deref(), model: Some(model.as_str()), ip_address: None };
             if let Some(new) = self.store().record_heard_infrastructure(address, *kind, &item, at)? {
-                tracing::info!("{address} answered at its factory address {factory} as {model}: item {}", new.id);
+                tracing::info!(
+                    "{address} answered at its factory address {} as {model}: item {}",
+                    probe.address,
+                    new.id
+                );
             }
         }
         changed.extend(self.bring_in_wifi()?);

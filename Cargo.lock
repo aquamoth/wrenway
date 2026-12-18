@@ -4200,6 +4200,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrenway-adoption"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "jiff",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "wrenway-hal",
+]
+
+[[package]]
 name = "wrenway-behaviour"
 version = "0.1.0"
 dependencies = [
@@ -4214,7 +4231,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "wrenway-adoption",
  "wrenway-core",
+ "wrenway-driver-openwrt",
  "wrenway-hal",
 ]
 
@@ -4253,6 +4272,10 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "windows-sys 0.61.2",
+ "wrenway-adoption",
+ "wrenway-driver-gs108t",
+ "wrenway-driver-gs1900",
+ "wrenway-driver-openwrt",
  "wrenway-fakes",
  "wrenway-hal",
  "wrenway-snmp",
@@ -4284,6 +4307,45 @@ dependencies = [
  "tracing-subscriber",
  "wrenway-hal",
  "zbus",
+]
+
+[[package]]
+name = "wrenway-driver-gs108t"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "tokio",
+ "tracing",
+ "wrenway-adoption",
+ "wrenway-hal",
+ "wrenway-snmp",
+]
+
+[[package]]
+name = "wrenway-driver-gs1900"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "tokio",
+ "tracing",
+ "wrenway-adoption",
+ "wrenway-fakes",
+ "wrenway-snmp",
+]
+
+[[package]]
+name = "wrenway-driver-openwrt"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "wrenway-adoption",
+ "wrenway-fakes",
 ]
 
 [[package]]

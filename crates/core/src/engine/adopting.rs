@@ -12,10 +12,14 @@ use std::time::Duration;
 
 use super::*;
 use crate::{
-    adoption::{Adoptions, Driver, Drivers, Failure, Reach, http::Connector},
-    profiles,
+    adoption::{
+        Adoptions, Catalog, Driver, DriverManifest, FactoryProbe, Failure, ModelSpec, Reach, Registry, http::Connector,
+    },
     resources::{AdoptionState, AdoptionStep},
 };
+
+/// Empty catalog used when no adoption drivers are registered (e.g., unit tests without drivers).
+static EMPTY_CATALOG: Catalog = Catalog::empty();
 
 /// How often the router looks whether an adopted switch answers on the Infrastructure VLAN yet.
 const REACHED_POLL: Duration = Duration::from_millis(500);
@@ -26,9 +30,10 @@ struct Target {
     hardware_address: String,
     /// The switch's address when it started: on the LAN, or the factory address it sits at (#213).
     address: std::net::Ipv4Addr,
-    /// Whether it sits at a factory address, reached there through the HAL's relay to it alone.
-    at_factory: bool,
-    /// The certificate it showed when it was found there, pinned for the adoption (#218).
+    /// If it sits at a factory address, the address and port reached through the HAL's relay to it
+    /// alone.
+    factory: Option<FactoryProbe>,
+    /// The certificate or host key it showed when it was found there, pinned for the adoption (#218).
     pin: Option<String>,
     own: String,
     station: std::net::Ipv4Addr,
@@ -38,20 +43,35 @@ struct Target {
 }
 
 impl Engine {
-    /// From now on the engine can adopt the switches whose drivers `drivers` has: the core's own
-    /// reach each model on its standard ports, a test's fake ones. Only the first naming counts.
-    pub fn adopts_with(&self, drivers: Arc<dyn Drivers>) {
+    /// From now on the engine can adopt the models whose drivers `drivers` holds: the compiled-in
+    /// drivers on the appliance, or a test's fakes. Only the first naming counts.
+    pub fn adopts_with(&self, drivers: Arc<Registry>) {
         let _ = self.drivers.set(drivers);
+    }
+
+    /// The catalog of model profiles declared by all registered drivers, or an empty catalog when
+    /// no drivers are registered.
+    pub(super) fn catalog(&self) -> &Catalog {
+        self.drivers.get().map_or(&EMPTY_CATALOG, |drivers| drivers.catalog())
     }
 
     pub(super) fn adoptions(&self) -> MutexGuard<'_, Adoptions> {
         lock(&self.adoptions)
     }
 
-    /// The driver for `model`, if the engine adopts it.
-    pub(super) fn driver_for(&self, model: Option<&str>) -> Option<Arc<dyn Driver>> {
-        let profile = profiles::adoption(model)?;
-        self.drivers.get()?.driver(profile.driver)
+    /// The driver for `model`, if a registered driver handles it.
+    pub(super) fn driver_for(&self, model: Option<&str>) -> Option<(&DriverManifest, &ModelSpec, Arc<dyn Driver>)> {
+        self.drivers.get()?.driver_for(model)
+    }
+
+    /// The driver for `model` of `kind`, if a registered driver handles it.
+    pub(super) fn driver_for_kind(
+        &self,
+        kind: state::InfrastructureKind,
+        model: Option<&str>,
+    ) -> Option<(&DriverManifest, &ModelSpec, Arc<dyn Driver>)> {
+        let kind = crate::adoption::to_device_kind(kind)?;
+        self.drivers.get()?.driver_for_kind(kind, model)
     }
 
     /// Starts adopting switch `id` (#205): a job (`kind` `adopt`) that runs on by itself, step by
@@ -88,9 +108,10 @@ impl Engine {
                 .into());
             }
         }
-        let driver = self
-            .driver_for(item.status.model.as_deref())
+        let (manifest, _, driver) = self
+            .driver_for_kind(item.spec.kind, item.status.model.as_deref())
             .ok_or_else(|| not_adoptable("The router has no driver for its model."))?;
+        let password_max_length = manifest.password_max_length;
         let conn = self.connection.lock().await;
         conn.hal.as_ref().ok_or_else(|| no_hal("it can't adopt a switch"))?;
         let at = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
@@ -121,7 +142,7 @@ impl Engine {
         self.announce(Changed::Job(job.clone()));
         self.announce_all(before.changes(self.shown()?));
         drop(conn);
-        tokio::spawn(self.clone().run_adoption(job.id.clone(), id.clone(), driver, target));
+        tokio::spawn(self.clone().run_adoption(job.id.clone(), id.clone(), driver, password_max_length, target));
         Ok(job)
     }
 
@@ -136,7 +157,9 @@ impl Engine {
             setup.infrastructure_vlan.ok_or_else(|| not("The Infrastructure network has no VLAN yet."))?;
         let roles: BTreeMap<u32, crate::resources::PortRole> =
             item.status.ports.iter().filter_map(|p| Some((p.port, p.role?))).collect();
-        if roles.is_empty() && item.status.model.as_deref() != Some(profiles::GS108T) {
+        let provisional_offer =
+            self.catalog().lookup(item.status.model.as_deref()).is_some_and(|(m, _)| m.provisional_offer);
+        if roles.is_empty() && !provisional_offer {
             return Err(not("Its ports' roles aren't known yet: its way up to the router isn't known.").into());
         }
         let hardware_address = item
@@ -151,7 +174,7 @@ impl Engine {
             (adoptions.at_factory.get(&hardware_address).copied(), adoptions.pins.get(&hardware_address).cloned())
         };
         let address = match factory {
-            Some(at) => at,
+            Some(probe) => probe.address,
             None => item
                 .status
                 .ip_address
@@ -162,7 +185,7 @@ impl Engine {
         Ok(Target {
             hardware_address,
             address,
-            at_factory: factory.is_some(),
+            factory,
             pin,
             own,
             station: state
@@ -183,16 +206,17 @@ impl Engine {
         job: JobId,
         id: InfrastructureId,
         driver: Arc<dyn Driver>,
+        password_max_length: Option<usize>,
         mut target: Target,
     ) {
         // At a factory address, through the HAL's relay to it alone; at its lease, once it moved,
         // directly; the certificate it showed when it was found pinned throughout.
-        let (connector, mut unrelayed) = match target.at_factory {
-            true => match self.relay_to(&target.hardware_address, target.address).await {
+        let (connector, mut unrelayed) = match target.factory {
+            Some(probe) => match self.relay_to(&target.hardware_address, probe.address, probe.port).await {
                 Ok(connector) => (connector, None),
                 Err(why) => (Connector::direct(), Some(Failure::new(format!("it can't be reached: {why}")))),
             },
-            false => (Connector::direct(), None),
+            None => (Connector::direct(), None),
         };
         let reach = Reach { at: target.address, connector, pin: target.pin.clone() };
         let mut session = driver.session(&reach).await;
@@ -219,9 +243,13 @@ impl Engine {
                         .collect();
                     session.vlans(&named).await
                 }
-                AdoptionStep::Ports => session.ports(&target.roles, &target.vlans).await,
+                AdoptionStep::Ports => {
+                    let roles: BTreeMap<u32, wrenway_adoption::PortRole> =
+                        target.roles.iter().map(|(&port, &role)| (port, crate::adoption::to_port_role(role))).collect();
+                    session.ports(&roles, &target.vlans).await
+                }
                 AdoptionStep::Password => {
-                    let picked = session.pick_password();
+                    let picked = crate::adoption::admin_password_for(password_max_length, crate::random::below);
                     let set = session.admin_password(&picked).await;
                     if set.is_ok() {
                         password = Some(picked);
@@ -335,7 +363,7 @@ impl Engine {
         let next = self.target(&item).map_err(|e| Failure::new(e.to_string()))?;
         if next.address != target.address
             || next.hardware_address != target.hardware_address
-            || next.at_factory != target.at_factory
+            || next.factory != target.factory
             || next.vlans != target.vlans
             || next.infrastructure_vlan != target.infrastructure_vlan
             || next.station != target.station

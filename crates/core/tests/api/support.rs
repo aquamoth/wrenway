@@ -314,7 +314,7 @@ impl TestCore {
     /// ports of its own, which the core's adoption driver is told of. Its management moving to a VLAN
     /// is heard by the HAL there, at the same address. Gives the switch.
     pub async fn gs1900(&mut self, ip_address: &str, mac: &str, ports: &[Port]) -> wrenway_fakes::gs1900::Gs1900 {
-        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_core::adoption::{Timing, WebPorts};
         use wrenway_fakes::gs1900::{Gs1900, TESTED_FIRMWARE};
         self.answering.push((ip_address.into(), Kind::Switch, mac.into(), "GS1900".into()));
         let at: IpAddr = ip_address.parse().unwrap();
@@ -341,13 +341,13 @@ impl TestCore {
             poll: Duration::from_millis(25),
             answer: Duration::from_millis(500),
         };
-        self.engine.adopts_with(Arc::new(Real { snmp_port: port, web, timing }));
+        self.engine.adopts_with(real_drivers(port, web, timing));
         switch
     }
 
     /// A GS108T without SNMP, either at its fallback address through the HAL or at a lease.
     pub async fn gs108t(&mut self, mac: &str, fallback: bool, uplink: usize) -> wrenway_fakes::gs108t::Gs108t {
-        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_core::adoption::{Timing, WebPorts};
         use wrenway_hal::{FactoryAnswer, GS108T_FALLBACK, Relay};
         let at = "127.0.5.48";
         let switch = wrenway_fakes::gs108t::Gs108t::factory(bytes(mac), uplink);
@@ -366,7 +366,7 @@ impl TestCore {
             read_back: Duration::from_millis(300),
             poll: Duration::from_millis(20),
         };
-        self.engine.adopts_with(Arc::new(Real { snmp_port, web, timing }));
+        self.engine.adopts_with(real_drivers(snmp_port, web, timing));
         let factory = GS108T_FALLBACK.to_string();
         if fallback {
             self.mock.add_factory(&factory, FactoryAnswer { hardware_address: mac.into(), port: Some(2) });
@@ -413,7 +413,7 @@ impl TestCore {
     /// there, which the HAL hears; moving back off it, it is at its factory address alone again.
     /// Nothing is heard yet. Gives the switch.
     pub async fn openwrt(&mut self, ip_address: &str, mac: &str, port: u32) -> wrenway_fakes::openwrt::OpenWrt {
-        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_core::adoption::{Timing, WebPorts};
         use wrenway_hal::{FactoryAnswer, Relay};
         const FACTORY: &str = "192.168.1.1";
         let switch = wrenway_fakes::openwrt::OpenWrt::first_boot();
@@ -449,7 +449,7 @@ impl TestCore {
         };
         let web = WebPorts { http: 0, https: served.port() };
         let snmp_port = self.snmp_port.local_addr().unwrap().port();
-        self.engine.adopts_with(Arc::new(Real { snmp_port, web, timing }));
+        self.engine.adopts_with(real_drivers(snmp_port, web, timing));
         self.engine.sends_bursts_with(self.bursts.clone());
         self.openwrt_https = served.port();
         switch
@@ -863,4 +863,22 @@ pub async fn eventually(what: &str, f: impl Fn() -> bool) {
 pub fn bytes(mac: &str) -> [u8; 6] {
     let bytes: Vec<u8> = mac.split(':').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
     bytes.try_into().unwrap()
+}
+
+/// The compiled-in adoption drivers configured for a test core's ports and timings.
+fn real_drivers(
+    snmp_port: u16,
+    web: wrenway_core::adoption::WebPorts,
+    timing: wrenway_core::adoption::Timing,
+) -> Arc<wrenway_core::adoption::Registry> {
+    Arc::new(
+        wrenway_core::adoption::Registry::new()
+            .with_driver(Arc::new(wrenway_driver_gs108t::Gs108t { web, timing, snmp_port }))
+            .with_driver(Arc::new(wrenway_driver_gs1900::Gs1900 { snmp_port, web, timing }))
+            .with_driver(Arc::new(wrenway_driver_openwrt::OpenWrt {
+                web,
+                timing,
+                rollback: wrenway_driver_openwrt::OpenWrt::ROLLBACK,
+            })),
+    )
 }

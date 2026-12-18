@@ -185,40 +185,48 @@ impl Engine {
         let mut found = match snmp.read(ip_address, Some(address), &communities).await {
             Some((found, _)) => found,
             None => {
-                // A fresh GS108T has no SNMP agent. Only ask an address heard on a served
-                // network, once, and only for its public page. No password or redirect.
+                // Some factory-fresh devices have no SNMP agent yet. Only ask an address heard on a
+                // served network, once, through drivers that declare a LAN probe.
                 let Some(drivers) = self.drivers.get() else { return };
-                let Some(driver) = drivers.driver(crate::profiles::Driver::Gs108t) else { return };
                 let local = self.store().state().ok().is_some_and(|s| {
                     let served = |n: crate::state::LanSubnet| n.contains(ip_address) && n.address() != ip_address;
                     s.lan.is_some_and(served)
                         || s.groups.values().any(|g| g.subnet.is_some_and(served))
                         || s.infrastructure_network.is_some_and(|n| served(n.subnet))
                 });
-                if !(local || (ip_address.is_loopback() && drivers.web().http != 80))
-                    || driver.recognise(&crate::adoption::Reach::direct(ip_address)).await.is_err()
-                {
-                    return;
+                let reach = crate::adoption::Reach::direct(ip_address);
+                let mut recognised = None;
+                for (_, probe, driver) in drivers.lan_probes() {
+                    if !(local || (ip_address.is_loopback() && probe.allow_loopback)) {
+                        continue;
+                    }
+                    if let Ok(found) = driver.recognise(&reach).await {
+                        recognised = Some(found);
+                        break;
+                    }
                 }
+                let Some(recognised) = recognised else { return };
+                let name =
+                    recognised.name_prefix.as_deref().map(|prefix| crate::adoption::default_name_with(prefix, address));
                 Found {
                     ip_address,
                     hardware_address: address.into(),
-                    kind: Some(InfrastructureKind::Switch),
-                    name: None,
-                    model: Some(crate::profiles::GS108T.into()),
+                    kind: Some(crate::adoption::from_device_kind(recognised.kind)),
+                    name,
+                    model: Some(recognised.model),
                 }
             }
         };
-        // Its SNMP description after the move need not include the hardware revision.
+        // Some models' SNMP description after adoption is less specific than what recognition read.
         if communities.trusted()
-            && self.store().seen_infrastructure().is_ok_and(|items| {
-                items
-                    .iter()
-                    .any(|i| i.hardware_address == address && i.model.as_deref() == Some(crate::profiles::GS108T))
+            && let Some(existing) = self.store().seen_infrastructure().ok().and_then(|items| {
+                items.into_iter().find(|i| {
+                    i.hardware_address == address && self.catalog().preserves_recognised_model(i.model.as_deref())
+                })
             })
         {
-            found.model = Some(crate::profiles::GS108T.into());
-            found.kind = Some(InfrastructureKind::Switch);
+            found.model = existing.model;
+            found.kind = Some(existing.kind);
         }
         // Anything but a switch or an access point is the device it was heard as.
         let found = match found.kind {

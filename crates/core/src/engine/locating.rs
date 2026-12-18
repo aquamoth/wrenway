@@ -184,12 +184,12 @@ impl Engine {
         let before = read_all(watched).await;
         let started = tokio::time::Instant::now();
         match &target.toward {
-            Toward::Relayed(at) => {
+            Toward::Relayed(probe) => {
                 let driver = self.driver_toward(&target.hardware_address);
-                match (driver, self.relay_to(&target.hardware_address, *at).await) {
+                match (driver, self.relay_to(&target.hardware_address, probe.address, probe.port).await) {
                     (Some(driver), Ok(connector)) => {
                         let pin = self.adoptions().pins.get(&target.hardware_address).cloned();
-                        driver.burst(&crate::adoption::Reach { at: *at, connector, pin }).await;
+                        driver.burst(&crate::adoption::Reach { at: probe.address, connector, pin }).await;
                     }
                     (_, Err(e)) => tracing::debug!("no burst toward {}: {e}", target.hardware_address),
                     (None, _) => {}
@@ -218,7 +218,7 @@ impl Engine {
     fn driver_toward(&self, hardware_address: &str) -> Option<Arc<dyn Driver>> {
         let seen = self.store().seen_infrastructure().ok()?;
         let seen = seen.iter().find(|s| s.hardware_address.eq_ignore_ascii_case(hardware_address))?;
-        self.driver_for(seen.model.as_deref())
+        self.driver_for(seen.model.as_deref()).map(|(_, _, driver)| driver)
     }
 
     /// Puts what was located into the readings, hands the HAL what follows and tells clients what the
