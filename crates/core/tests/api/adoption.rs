@@ -280,6 +280,7 @@ async fn a_gs108t_with_no_snmp_is_found_before_activate_without_trying_a_passwor
     assert_eq!(item["status"]["online"], true);
     assert_eq!(item["status"]["ip_address"], Value::Null);
     assert_eq!(item["status"]["adoption"]["firmware"], Value::Null);
+    assert_eq!(item["status"]["adoption"]["why"], Value::Null);
     assert_eq!(switch.sign_ins(), 0);
 
     // Another address heard on the port triggers a new probe. The switch
@@ -357,6 +358,8 @@ async fn a_gs108t_that_ignores_a_membership_change_needs_a_factory_reset_not_a_r
     assert_eq!(status["state"], "failed", "{status}");
     let message = status["error"].as_str().unwrap();
     assert!(message.contains("Factory Defaults") && !message.contains("Nothing was saved"), "{status}");
+    let (_, failed) = core.get(&path).await;
+    assert_eq!(failed["status"]["adoption"]["why"], message);
     switch.power_cycle();
     let settings = switch.settings();
     assert!(settings.vlans.len() > 1 && settings.station.is_none() && settings.management == 0);

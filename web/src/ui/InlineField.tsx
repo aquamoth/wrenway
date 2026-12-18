@@ -58,7 +58,7 @@ export function InlineField({ label, value, save, maxLength, className, secret =
   useEffect(() => flush, [flush])
 
   return (
-    <div className={cx('flex items-center gap-2 rounded-xl bg-white px-3 shadow-sm ring-2', failed ? 'ring-red-500' : 'ring-transparent focus-within:ring-blue-500', className)}>
+    <div className={cx('flex items-center gap-2 rounded-xl bg-white px-3 shadow-sm inset-ring-2', failed ? 'inset-ring-red-500' : 'inset-ring-transparent focus-within:inset-ring-blue-500', className)}>
       <input
         ref={input}
         aria-label={label}

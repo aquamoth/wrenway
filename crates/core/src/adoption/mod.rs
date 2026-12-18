@@ -560,11 +560,7 @@ fn adoption_of(
                 && !adoptions.own.contains(&item.id)
                 && (adopted.is_none() || adoptions.silent.contains(&item.id))))
     {
-        let warning = match failed {
-            Some(why) => format!("{why} {}", gs108t::WARNING),
-            None => gs108t::WARNING.into(),
-        };
-        return Some(shown(AdoptionState::Offered, Some(warning)));
+        return Some(shown(AdoptionState::Offered, failed));
     }
     let Some(survey) = survey else {
         return match (failed, adopted) {

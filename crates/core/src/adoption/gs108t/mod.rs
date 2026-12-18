@@ -17,7 +17,6 @@ use crate::{
 };
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
-pub(super) const WARNING: &str = "The GS108T uses plain HTTP and saves each change immediately. The router checks its firmware and factory settings before making changes. If adoption stops, you may need to factory reset the switch.";
 // The published factory setting. Only used after an explicit Adopt.
 const DEFAULT: &str = "password";
 const VLANS: &str = "/vlanConfiguration.html";
@@ -279,7 +278,7 @@ impl Session for Setup {
     }
     fn recovery(&self, _undone: bool) -> String {
         if self.changed {
-            "This switch saves each change immediately. Use its Factory Defaults button before trying again.".into()
+            "Press the switch’s Factory Defaults button before trying again.".into()
         } else {
             "Nothing was changed on it.".into()
         }

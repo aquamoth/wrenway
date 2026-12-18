@@ -4,7 +4,7 @@ The original Netgear GS108T has no separate save step. Power cycling keeps a par
 
 ## Discovery and consent
 
-A factory GS108T v1 has SNMP off. The router checks the public login form when a device heard on a served network gives no SNMP answer. At the DHCP fallback address it uses the HAL’s per-device relay. Discovery sends no password. Firmware and settings are behind the login, so the offer is provisional. The owner sees that HTTP exposes credentials on the setup network and that each change persists. Use an isolated setup network. There is no certificate to pin.
+A factory GS108T v1 has SNMP off. The router checks the public login form when a device heard on a served network gives no SNMP answer. At the DHCP fallback address it uses the HAL’s per-device relay. Discovery sends no password. Firmware and settings are behind the login, so the offer is provisional. The initial offer shows **Adopt** alone. A failed job explains what went wrong and gives recovery steps for the changes already made. HTTP exposes credentials on the setup network. Use an isolated setup network. There is no certificate to pin.
 
 ## What adoption proves
 

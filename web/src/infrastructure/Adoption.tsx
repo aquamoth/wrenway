@@ -2,7 +2,7 @@
 // factory-fresh switch up itself, rather than the owner by hand. Only for a trusted switch reached by
 // cable, of a model the router adopts. The core supplies the state and any warning.
 //
-// - **Offered** shows Adopt and any safety warning before changes are made.
+// - **Offered** shows Adopt. A failed attempt can add its recovery instructions.
 // - **Adopting**: a ring of how far it is, as its job goes (`useLive('jobs')`); the step under way
 //   shows only on hover, or once the ring is tapped.
 // - **Adopted**: "Adopted ✓", the user its own settings page takes (`admin` on a GS1900, `root` on

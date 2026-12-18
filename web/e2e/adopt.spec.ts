@@ -207,7 +207,7 @@ test('a GS108T sharing a router port with an unreadable switch is reachable with
   await expect(unknown(/desktop/)).toBeVisible()
 })
 
-test('a GS108T reached through another switch waits for that switch, warns about persistent changes and adopts without a username', async ({ testbed }) => {
+test('a GS108T waits for the nearer switch and offers just Adopt before any failure', async ({ testbed }) => {
   await testbed.start()
   await testbed.gs1900('127.0.3.41', GS1900)
   await testbed.sim('gs108t', '127.0.3.48', '02:00:00:00:00:48', '--on', GS1900, '--port', '6')
@@ -226,7 +226,7 @@ test('a GS108T reached through another switch waits for that switch, warns about
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
   await page.keyboard.press('Escape')
   await netgear.click()
-  await expect(sheet.getByText(/saves each change immediately/)).toBeVisible({ timeout: 30_000 })
+  await expect(sheet.getByRole('tabpanel')).toHaveText('Adopt', { timeout: 30_000 })
   await button(page, 'Adopt').click()
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
   await expect(sheet.getByLabel('User', { exact: true })).toHaveCount(0)
