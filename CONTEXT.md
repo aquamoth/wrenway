@@ -230,7 +230,7 @@ The part of the core that serves clients the web UI, the REST API and the live u
 _Avoid_: frontend server, proxy
 
 **Plugin**:
-An installable package from one developer that brings one feature, such as Tailscale or the adoption of a family of switches. It is made of up to three parts: an OS component, a plugin service and a plugin UI. A feature becomes a plugin when it brings third-party software, talks to hardware or services outside the box, or only some households want it; what the daily view and first boot need is the core's. New features start in the core and are moved out into plugins only once that pays off. An **official plugin** is one maintained in this project.
+An installable package from one developer that brings one feature, such as Tailscale or the adoption of a family of switches. It is made of up to three parts: an OS component, a plugin service and a plugin UI. A feature becomes a plugin when it brings third-party software, talks to hardware or services outside the box, or only some households want it; what the daily view and first boot need is the core's. New features start in the core and are moved out into plugins only once that pays off; adoption is the exception, kept apart from the core from the start (see **Adoption driver**). An **official plugin** is one maintained in this project.
 _Avoid_: package (taken by the OS's packages), extension, add-on, app, bundle
 
 **OS component**:
@@ -246,8 +246,16 @@ What a plugin adds to the web UI. A plugin whose settings the core can show by i
 _Avoid_: bundle, web part, extension
 
 **Adoption driver**:
-The core's own code that adopts one family of switch or access point models, through their own channels (SNMP, their web UI), named by its models' device profile. It becomes an adoption plugin once that pays off.
+The code that adopts one family of switch or access point models, through their own channels (SNMP, their web UI, their CLI), kept apart from the core, which knows no model and holds only what every adoption shares. Every adoption driver is meant to be an adoption plugin; until plugins can be installed, each is built into the appliance.
 _Avoid_: recipe, infrastructure adapter
+
+**Confirmed model**:
+A model, at a firmware version, that its adoption driver was tested on against a real unit. The appliance offers **Adopt** for it without a warning.
+_Avoid_: supported model, certified
+
+**Untested model**:
+A model an adoption driver says may work, such as a sibling running the same firmware line, or a confirmed model at another firmware version. The owner may adopt one after a warning. Whatever the model, the driver stops before its first change at anything it doesn't recognise, and the owner sets it up by hand instead.
+_Avoid_: unsupported (that is a model with no adoption driver), beta
 
 **Adoption plugin**:
 A plugin that adopts one family of switch or access point models.
