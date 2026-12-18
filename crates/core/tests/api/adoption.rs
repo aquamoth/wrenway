@@ -367,6 +367,23 @@ async fn a_gs108t_that_ignores_a_membership_change_needs_a_factory_reset_not_a_r
 }
 
 #[tokio::test]
+async fn a_gs108t_that_saved_its_new_password_before_failure_can_still_be_managed() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 2).await;
+    switch.ignore_station();
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "failed");
+    let (_, item) = core.get(&path).await;
+    let password = switch.settings().password;
+    assert!(password.len() == 15 && !item.to_string().contains(&password) && !status.to_string().contains(&password));
+    let (code, kept) = core.get(&format!("{path}/admin-password")).await;
+    assert_eq!(code, 200);
+    assert!(kept["admin_password"] == password);
+    assert_eq!(item["status"]["adoption"]["recovery_password_available"], true);
+    assert_ne!(item["status"]["adoption"]["state"], "adopted");
+}
+
+#[tokio::test]
 async fn a_gs108t_with_a_changed_password_is_left_untouched() {
     let mut core = TestCore::signed_in().await;
     let switch = core.gs108t(NETGEAR, true, 8).await;

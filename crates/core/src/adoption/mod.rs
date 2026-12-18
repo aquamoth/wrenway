@@ -246,6 +246,11 @@ pub trait Session: Send {
         admin_password(crate::random::below)
     }
 
+    /// Whether a confirmed password change survives a failed adoption.
+    fn password_persists(&self) -> bool {
+        false
+    }
+
     /// Adds the community `own`, read-only, then removes `public`.
     async fn community(&mut self, own: &str) -> Result<(), Failure>;
 
@@ -374,6 +379,9 @@ pub struct Adoptions {
     pub running: Option<(InfrastructureId, JobId)>,
     /// The last adoption of each switch that ended, with why it failed, if it did.
     pub ended: BTreeMap<InfrastructureId, (JobId, Option<String>)>,
+    /// Verified credentials for switches that saved a password before a later
+    /// failure. Kept only in memory. AdoptedSwitch also redacts its Debug output.
+    pub recovery: BTreeMap<InfrastructureId, Arc<AdoptedSwitch>>,
     /// The switches that answered the router's own community when last read: set up already.
     pub own: BTreeSet<InfrastructureId>,
     /// The switches that answered no community when last read: neither `public`, as at the factory,
@@ -539,6 +547,7 @@ fn adoption_of(
     let shown = |state: AdoptionState, why: Option<String>| Adoption {
         state,
         why,
+        recovery_password_available: adoptions.recovery.contains_key(&item.id) && running.is_none(),
         firmware: survey.and_then(|s| s.firmware.clone()),
         job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),
         user: profile.filter(|p| !p.user.is_empty()).map(|p| p.user.to_string()),

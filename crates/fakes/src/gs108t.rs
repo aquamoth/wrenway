@@ -34,6 +34,7 @@ struct Switch {
     sign_ins: usize,
     moved: Option<Arc<dyn Fn(u16) + Send + Sync>>,
     ignore_membership: bool,
+    ignore_station: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -58,8 +59,15 @@ impl Gs108t {
             station: None,
             management: 0,
         };
-        let inner =
-            Switch { settings, ports: vec![], signed_in: false, sign_ins: 0, moved: None, ignore_membership: false };
+        let inner = Switch {
+            settings,
+            ports: vec![],
+            signed_in: false,
+            sign_ins: 0,
+            moved: None,
+            ignore_membership: false,
+            ignore_station: false,
+        };
         Self { mac, uplink, agent, inner: Arc::new(Mutex::new(inner)) }
     }
 
@@ -90,6 +98,9 @@ impl Gs108t {
     }
     pub fn ignore_membership(&self) {
         self.inner.lock().unwrap().ignore_membership = true;
+    }
+    pub fn ignore_station(&self) {
+        self.inner.lock().unwrap().ignore_station = true;
     }
     pub fn power_cycle(&self) {
         self.inner.lock().unwrap().signed_in = false;
@@ -212,6 +223,9 @@ impl Gs108t {
             }
             ("GET", "/communityConfigurationBasic.html") => Some(s.stations()),
             ("POST", "/snmpset.cgi") => {
+                if s.ignore_station {
+                    return done;
+                }
                 let table = field("input1");
                 let row: Vec<_> = table.split('\\').collect();
                 if row.len() == 7 && row[3..7] == ["0", "0", "0", "1"] && field("input2") == "0" && !row[2].is_empty() {

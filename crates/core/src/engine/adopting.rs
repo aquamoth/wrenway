@@ -4,12 +4,9 @@
 //! on the Infrastructure VLAN.
 //!
 //! It is its own confirm, rather than a revision in the confirm window: nothing of it is the
-//! router's own configuration but the admin password it keeps, and the window's way back (a revert
-//! of the router's revisions) can't undo a switch. The switch's own way back can: every change stays
-//! in its running configuration, unsaved, until the router has proved it answers where it will be
-//! managed from, so a restart (or a power cycle) brings back its last saved settings, its factory
-//! ones. Once proved, the router saves it at once; nobody needs to confirm what the router read
-//! back itself.
+//! router's own configuration but the admin password it keeps, and reverting router revisions
+//! can't undo a switch. Each driver knows how to recover from a failed step. A switch that
+//! saves every change can still need its new password after a later step fails.
 
 use std::time::Duration;
 
@@ -226,7 +223,9 @@ impl Engine {
                 AdoptionStep::Password => {
                     let picked = session.pick_password();
                     let set = session.admin_password(&picked).await;
-                    password = Some(picked);
+                    if set.is_ok() {
+                        password = Some(picked);
+                    }
                     set
                 }
                 AdoptionStep::Snmp => session.community(&target.own).await,
@@ -283,9 +282,15 @@ impl Engine {
             adoptions.running = None;
             adoptions.ended.insert(id.clone(), (job.clone(), error.clone()));
             if error.is_none() {
+                adoptions.recovery.remove(&id);
                 // It left its factory address, and its certificate is kept with it now.
                 adoptions.at_factory.remove(&target.hardware_address);
                 adoptions.pins.remove(&target.hardware_address);
+            } else if session.password_persists()
+                && let Some(admin_password) = password
+            {
+                let credentials = state::AdoptedSwitch { admin_password, certificate: session.pinned() };
+                adoptions.recovery.insert(id.clone(), Arc::new(credentials));
             }
         }
         self.change_job(&job, |status| {
@@ -319,6 +324,8 @@ impl Engine {
             started: self.now().ok_or_else(|| Failure::new("the router's clock isn't available"))?.timestamp(),
         };
         let Some(reading) = session.inspect(&context).await? else { return Ok(()) };
+        // A successful factory inspection proves any previous recovery password is stale.
+        self.adoptions().recovery.remove(id);
         let _conn = self.connection.lock().await;
         let before = self.shown().map_err(|e| Failure::new(e.to_string()))?;
         self.readings().items.insert(id.clone(), reading);

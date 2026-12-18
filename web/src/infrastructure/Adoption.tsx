@@ -51,12 +51,19 @@ export function Adoption({ item }: { item: Infrastructure }) {
   if (!adoption) return null
   const job = jobs?.find((j) => j.id === adoption.job)
   const adopt = () => write(api.POST('/api/v1/infrastructure/{id}/adopt', { params: { path: { id: item.id } } }))
+  const recovery = adoption.recovery_password_available && (
+    <div className="my-3">
+      <p className="text-sm text-slate-600">The switch saved this password. You can copy it until Wrenway restarts.</p>
+      <AdminPassword id={item.id} />
+    </div>
+  )
 
   switch (adoption.state) {
     case 'offered':
       return (
         <>
           {adoption.why && <p className="mb-3 text-sm text-amber-900">{adoption.why}</p>}
+          {recovery}
           <button
             type="button"
             {...blocked(hint)}
@@ -87,6 +94,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
         <>
           <p className="font-bold text-orange-700">Adoption failed</p>
           <p className="mt-2 text-slate-600">{adoption.why}</p>
+          {recovery}
         </>
       )
     case 'needs_factory_reset':

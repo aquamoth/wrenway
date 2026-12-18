@@ -224,6 +224,10 @@ impl Session for Setup {
         super::password_of_length(15, crate::random::below)
     }
 
+    fn password_persists(&self) -> bool {
+        true
+    }
+
     async fn admin_password(&mut self, password: &str) -> Result<(), Failure> {
         self.post(
             "password.cgi",
