@@ -1,6 +1,6 @@
 // The Network tab: the network map (#169), a star of hubs with a fisheye focus, live, filling the
-// screen under the heading, from edge to edge of the window. The household's Wi-Fi is on the Home tab
-// (WifiTile). There is no scan (#168): a switch or an access point plugged in shows up by itself once
+// screen under the heading, from edge to edge of the window. Wi-Fi settings opens the same sheet as the Home
+// tile. There is no scan (#168): a switch or an access point plugged in shows up by itself once
 // the router hears it.
 //
 // A sheet opened from the map can follow to another item (infrastructure/follow.ts): a Wi-Fi client
@@ -30,6 +30,7 @@ import { movingMark } from '../../devices/moving'
 import type { Target } from '../../infrastructure/follow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
+import { WifiSheet } from '../../wifi/WifiSheet'
 import type { Reach } from './art'
 import { useFilter } from './filter'
 import { Funnel } from './Filters'
@@ -38,6 +39,7 @@ import { keyOf, ROUTER, tree, type Node } from './tree'
 
 export function NetworkTab({ go }: TabProps) {
   const wan = useLive('wans')?.[0]
+  const wifi = useLive('wifi')?.[0]
   const infrastructure = useLive('infrastructure')
   const links = useLive('links')
   const anomalies = useLive('anomalies')
@@ -73,6 +75,11 @@ export function NetworkTab({ go }: TabProps) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="mt-6 mb-3 flex items-center justify-between gap-2">
         <h1 className="text-2xl font-bold">Network</h1>
+        {wifi && (
+          <button type="button" className="ml-auto min-h-11 rounded-xl px-2 text-sm font-semibold text-blue-600 active:bg-blue-50" onClick={() => openSheet((sheet) => <WifiSheet {...sheet} />)}>
+            Wi-Fi settings
+          </button>
+        )}
         <Funnel />
       </div>
       {/* From edge to edge of the window, whatever the column's width. */}

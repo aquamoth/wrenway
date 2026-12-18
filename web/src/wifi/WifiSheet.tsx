@@ -1,4 +1,4 @@
-// The household's Wi-Fi in a bottom sheet, opened from its tile on the Home tab (#157): the QR code a
+// The household's Wi-Fi in a bottom sheet, opened from Home, Network or Settings: the QR code a
 // phone's camera joins with, the Wi-Fi's name, and its password with the copy icon right of it, where
 // the browser can copy. Both are shown, since a visitor types what they see. The sheet reads the
 // Wi-Fi live, so it and its QR code follow a change.
@@ -13,7 +13,7 @@
 //
 // Everyone uses the same Wi-Fi and the same password: a visitor's device lands in Untrusted until
 // someone puts it in a group.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, isUnreachable, MAX_WIFI_NAME, MAX_WIFI_PASSWORD, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
@@ -89,7 +89,17 @@ export function WifiSheet({ open, onClose }: SheetProps) {
     : undefined
 
   return (
-    <BottomSheet open={open} onClose={onClose} label="Wi-Fi" actions={actions}>
+    <BottomSheet
+      open={open}
+      onClose={onClose}
+      label="Wi-Fi"
+      actions={actions}
+      bar={change && (
+        <p className="text-sm text-slate-700" role="status">
+          If your connection uses Wi-Fi, even through an extender, reconnect with the new details. A direct cable can stay connected. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.
+        </p>
+      )}
+    >
       <div className="rounded-2xl bg-white p-4 shadow-sm">
         <Code name={saved.name} password={saved.password} />
       </div>
@@ -117,7 +127,6 @@ export function WifiSheet({ open, onClose }: SheetProps) {
         New password
         {pending === 'suggest' && <Spinner className="ml-2" />}
       </button>
-      {change && <p className="mt-2 px-1 text-sm text-slate-600">If your connection uses Wi-Fi, even through an extender, reconnect with the new details. A direct cable can stay connected. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.</p>}
       {accessPoints?.map((item) => (
         <div key={item.id} className="mt-2 rounded-xl bg-white p-3 shadow-sm">
           <p className="font-semibold">{item.spec.name}</p>
@@ -129,7 +138,7 @@ export function WifiSheet({ open, onClose }: SheetProps) {
 }
 
 /**
- * A field of the Wi-Fi, as an inline field looks (ui/InlineField.tsx): a borderless input inside a
+ * A field of the Wi-Fi, as an inline field looks (ui/InlineField.tsx): an input with a visible Edit button in a
  * white card, edited where it stands, outlined red while the appliance refuses its value. It keeps
  * what is typed for the confirm step, rather than saving it. The password is shown, kept exactly as
  * typed, shrunk to fit, and marked for password managers to ignore. Read-only while the router can't
@@ -146,27 +155,45 @@ function Field({ label, value, onChange, refused, maxLength, secret = false, end
   end?: ReactNode
 }) {
   const { hint } = useSend()
+  const id = useId()
   const input = useRef<HTMLInputElement>(null)
   useFitText(secret ? input : NO_FIELD, value, true)
   return (
-    <div className={cx('flex items-center gap-2 rounded-xl bg-white px-3 shadow-sm ring-2', refused ? 'ring-red-500' : 'ring-transparent focus-within:ring-blue-500')}>
-      <input
-        ref={input}
-        aria-label={label}
-        aria-invalid={refused}
-        readOnly={!!hint}
-        {...blocked(hint)}
-        value={value}
-        maxLength={maxLength}
-        autoComplete="off"
-        autoCapitalize={secret ? 'off' : undefined}
-        spellCheck={false}
-        {...(secret ? IGNORED_BY_PASSWORD_MANAGERS : {})}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        className={cx('min-h-12 w-full min-w-0 bg-transparent text-xl font-semibold outline-none', secret && 'font-mono', hint && 'cursor-not-allowed text-slate-400')}
-      />
-      {end}
+    <div>
+      <div className="flex items-center justify-between">
+        <label htmlFor={id} className="text-sm font-semibold text-slate-600">{label}</label>
+        <button
+          type="button"
+          aria-label={`Edit ${label}`}
+          className="min-h-10 rounded-lg px-3 text-sm font-semibold text-blue-600 active:bg-blue-50 disabled:text-slate-400"
+          disabled={!!hint}
+          onClick={() => {
+            input.current?.focus()
+            input.current?.select()
+          }}
+        >
+          Edit
+        </button>
+      </div>
+      <div className={cx('flex items-center gap-2 rounded-xl bg-white px-3 shadow-sm ring-1', refused ? 'ring-2 ring-red-500' : 'ring-slate-200 focus-within:ring-2 focus-within:ring-blue-500')}>
+        <input
+          ref={input}
+          id={id}
+          aria-invalid={refused}
+          readOnly={!!hint}
+          {...blocked(hint)}
+          value={value}
+          maxLength={maxLength}
+          autoComplete="off"
+          autoCapitalize={secret ? 'off' : undefined}
+          spellCheck={false}
+          {...(secret ? IGNORED_BY_PASSWORD_MANAGERS : {})}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+          className={cx('min-h-12 w-full min-w-0 bg-transparent text-xl font-semibold outline-none', secret && 'font-mono', hint && 'cursor-not-allowed text-slate-400')}
+        />
+        {end}
+      </div>
     </div>
   )
 }
