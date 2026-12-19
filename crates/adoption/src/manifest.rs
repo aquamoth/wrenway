@@ -71,23 +71,45 @@ pub struct StepSpec {
     /// Whether this step runs before (`Configure`) or after (`Commit`) the router confirms the
     /// device answers on the Infrastructure network.
     pub phase: StepPhase,
+    /// Whether Try again can read it back on the device, as done or not ([`crate::Session::done`]),
+    /// and skip it when it is (#258).
+    #[serde(default)]
+    pub reads_back: bool,
+    /// Whether running it again on a device it may have run on already is safe. Try again runs again
+    /// a step that may have run and can't be read back only when it is; otherwise it stops there.
+    #[serde(default)]
+    pub repeats: bool,
 }
 
 impl StepSpec {
+    fn new(id: impl Into<String>, label: impl Into<String>, mutates: bool, phase: StepPhase) -> Self {
+        Self { id: id.into(), label: label.into(), mutates, phase, reads_back: false, repeats: false }
+    }
+
     /// A read-only inspection step before the first change.
     pub fn inspect(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { id: id.into(), label: label.into(), mutates: false, phase: StepPhase::Configure }
+        Self::new(id, label, false, StepPhase::Configure)
     }
 
     /// A mutating configuration step run before the device reconnects on the Infrastructure network.
     pub fn configure(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { id: id.into(), label: label.into(), mutates: true, phase: StepPhase::Configure }
+        Self::new(id, label, true, StepPhase::Configure)
     }
 
     /// A finalising step (such as saving settings) run after the device reconnects on the
     /// Infrastructure network.
     pub fn commit(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { id: id.into(), label: label.into(), mutates: true, phase: StepPhase::Commit }
+        Self::new(id, label, true, StepPhase::Commit)
+    }
+
+    /// This step, which Try again reads back on the device ([`StepSpec::reads_back`]).
+    pub fn reads_back(self) -> Self {
+        Self { reads_back: true, ..self }
+    }
+
+    /// This step, which is safe to run again ([`StepSpec::repeats`]).
+    pub fn repeats(self) -> Self {
+        Self { repeats: true, ..self }
     }
 }
 
@@ -299,10 +321,10 @@ mod tests {
         let mut ap = ModelSpec::confirmed(ModelPattern::exact("Example AP"), DeviceKind::AccessPoint, &["1.0.0"]);
         ap.mac_authentication = MacAuthSupport::Unsupported;
         ap.steps = vec![
-            StepSpec::inspect("inspect", "Check settings"),
-            StepSpec::configure("password", "Set admin password"),
+            StepSpec::inspect("inspect", "Check settings").repeats(),
+            StepSpec::configure("password", "Set admin password").reads_back(),
             StepSpec::configure("management", "Move to management network"),
-            StepSpec::commit("save", "Save settings"),
+            StepSpec::commit("save", "Save settings").reads_back().repeats(),
         ];
         ap.wifi = Some(WifiCapabilities {
             group_vlans: FeatureSupport::Unsupported,

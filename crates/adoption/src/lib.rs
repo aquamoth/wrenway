@@ -341,6 +341,20 @@ pub struct StepOutcome {
     pub password_persists: bool,
 }
 
+/// What Try again found where it signed in to a device whose adoption failed (#258).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "found", rename_all = "snake_case")]
+pub enum Resumed {
+    /// As the failed adoption left it, or near: Try again skips each step that reads back as done.
+    /// `password`: it took [`AdoptionPlan::admin_password`], so its password step is done.
+    AsLeft { password: bool },
+    /// Back at its factory settings: the adoption starts over, from its first step.
+    Reset,
+    /// It can't be signed in to for now, such as while it locks sign-in after too many wrong
+    /// passwords: `why`. Nothing is guessed, and Try again stays offered for later.
+    NotNow { why: String },
+}
+
 /// The household Wi-Fi specification as generic, serialisable data handed to an access point driver
 /// for reconciliation. Assumes neither RADIUS nor UCI: drivers that lack RADIUS ignore `radius`
 /// and `group_vlans`.
@@ -505,6 +519,22 @@ pub trait Watch: Send {
 pub trait Session: Send {
     /// Runs one step declared in [`ModelSpec::steps`] by its `step_id`.
     async fn run_step(&mut self, step_id: &str, plan: &AdoptionPlan, at: Ipv4Addr) -> Result<StepOutcome, Failure>;
+
+    /// Try again after a failed adoption (#258): signs in to the device as that adoption left it, with
+    /// [`AdoptionPlan::admin_password`], the password it set (or the one it would have set), over the
+    /// identity key pinned in the session's [`Reach`], and only when the device refuses that one, with
+    /// its factory credentials. `Err` when it doesn't answer, or answers as something this driver
+    /// doesn't recognise: Try again stops there, without guessing.
+    async fn resume(&mut self, _plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        Err(Failure::new("its driver can't pick an adoption up again"))
+    }
+
+    /// Whether step `step_id`, declared [`StepSpec::reads_back`], reads back as done in the session
+    /// [`Session::resume`] signed in to: `Ok(false)` only where running it now is safe, and `Err` where
+    /// it is neither done nor safe to run, such as half done, which stops Try again there.
+    async fn done(&mut self, step_id: &str, _plan: &AdoptionPlan, _at: Ipv4Addr) -> Result<bool, Failure> {
+        Err(Failure::new(format!("its step {step_id} can't be read back")))
+    }
 
     /// Whether the device answers at its new management address `at` after moving.
     async fn answers(&mut self, at: Ipv4Addr, plan: &AdoptionPlan) -> bool;

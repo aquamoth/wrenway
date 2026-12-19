@@ -60,6 +60,9 @@ pub struct JobStep {
     pub id: String,
     /// Plain-words label shown in the UI and logs.
     pub label: String,
+    /// Try again (#258) found it done on the device already, and skipped it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub found_done: bool,
 }
 
 /// What a job does.

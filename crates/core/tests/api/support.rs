@@ -363,14 +363,21 @@ impl TestCore {
 
     /// A GS108T without SNMP, either at its fallback address through the HAL or at a lease.
     pub async fn gs108t(&mut self, mac: &str, fallback: bool, uplink: usize) -> wrenway_fakes::gs108t::Gs108t {
-        use wrenway_core::adoption::{Timing, WebPorts};
-        use wrenway_driver_gs108t::FALLBACK_ADDRESS;
-        use wrenway_hal::{FactoryAnswer, Relay};
-        let at = "127.0.5.48";
         let switch = wrenway_fakes::gs108t::Gs108t::factory(bytes(mac), uplink);
         let mut ports = vec![Port::default(); 8];
         ports[uplink - 1] = crate::links::switch_port(Some(1000), &[crate::links::THE_APPLIANCE], None);
         switch.wire(&ports);
+        self.plug_gs108t(&switch, mac, fallback).await;
+        switch
+    }
+
+    /// `switch` plugged in as [`TestCore::gs108t`] plugs a new one in, as it is: the same one again,
+    /// after the core restarted.
+    pub async fn plug_gs108t(&mut self, switch: &wrenway_fakes::gs108t::Gs108t, mac: &str, fallback: bool) {
+        use wrenway_core::adoption::{Timing, WebPorts};
+        use wrenway_driver_gs108t::FALLBACK_ADDRESS;
+        use wrenway_hal::{FactoryAnswer, Relay};
+        let at = "127.0.5.48";
         let snmp_port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((at, snmp_port)).await.unwrap();
         self.agents.push(tokio::spawn(switch.agent().serve(socket)));
@@ -420,7 +427,6 @@ impl TestCore {
         if !fallback {
             self.mock.report(Observation::presence(Presence::online(mac, Some(at.into()))));
         }
-        switch
     }
 
     /// An OpenWrt switch at its first boot (`wrenway-fakes`), plugged into the box's port `port`: at
@@ -962,6 +968,8 @@ fn real_drivers_with_ssh(
                 web,
                 timing,
                 rollback: wrenway_driver_openwrt::OpenWrt::ROLLBACK,
-            })),
+            }))
+            // The fakes come up on the Infrastructure VLAN at once: a wait that ends is one that fails.
+            .with_reached_within(Duration::from_secs(5)),
     )
 }

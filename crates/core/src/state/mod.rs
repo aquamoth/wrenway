@@ -131,6 +131,14 @@ pub struct State {
     /// are none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub adopted: std::collections::BTreeMap<String, AdoptedSwitch>,
+    /// What Try again needs of each switch or access point whose last adoption changed it before it
+    /// failed (#258), by hardware address (lowercase): above all the admin password that adoption set
+    /// on it, which the device keeps whatever the appliance does, so it is kept as `adopted`'s are,
+    /// across a restart. It tells the device as it is now, so a rollback, a revert or a restore keeps
+    /// the one there is now ([`crate::adoption::kept_from`]). Gone once the device is adopted, or
+    /// found back at its factory settings. Left out of the document while there are none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub retries: std::collections::BTreeMap<String, AdoptionRetry>,
     /// The anomalies the owner accepted as the household's proper configuration, which closes them
     /// (see [`AnomalyKey`]). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -254,6 +262,52 @@ pub struct AdoptedSwitch {
     /// for one adopted before it was kept, or over an unpinned channel.
     #[serde(default, alias = "certificate", skip_serializing_if = "Option::is_none")]
     pub pin: Option<String>,
+}
+
+/// What Try again needs of a switch or access point whose last adoption changed it before it failed
+/// (#258), as the state keeps it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptionRetry {
+    /// Whether Try again is offered: not once one found it lost, unrecognised, or at a step that may
+    /// have run and can be neither read back nor run again. The factory reset is the way out then.
+    pub offered: bool,
+    /// The step the last adoption failed at, by id: every step up to it may have run.
+    pub failed_at: String,
+    /// Why it failed, and what to do, as the sheet tells it.
+    pub why: String,
+    /// Where it was reached: where the last adoption started (through the relay to a factory
+    /// address), and where it answered on the Infrastructure network, once it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<RetryPlace>,
+    /// The admin password the last adoption set on it, or was setting when it failed.
+    pub admin_password: String,
+    /// The identity key (TLS certificate or SSH host key) it showed, pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+    /// What the router last saw of it while it waited for it on the Infrastructure network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<String>,
+}
+
+/// Where an adoption reached a device: at `address`, through the HAL's relay to its factory address
+/// when `factory` says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryPlace {
+    pub address: std::net::Ipv4Addr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factory: Option<wrenway_adoption::FactoryProbe>,
+}
+
+impl std::fmt::Debug for AdoptionRetry {
+    /// Never the password, should the state ever be written out.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdoptionRetry")
+            .field("offered", &self.offered)
+            .field("failed_at", &self.failed_at)
+            .field("places", &self.places)
+            .field("last_seen", &self.last_seen)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for AdoptedSwitch {
