@@ -4,7 +4,9 @@
 use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use tokio::net::{TcpListener, UdpSocket};
-use wrenway_adoption::{Catalog, Driver, Inspection, MacAuthSupport, ModelSupport, Reach, Timing, WebPorts};
+use wrenway_adoption::{
+    AdoptionPlan, Catalog, Credentials, Driver, MacAuthSupport, ModelSupport, Reach, ReadAuth, Timing, WebPorts,
+};
 use wrenway_fakes::gs1900::{FACTORY_PASSWORD, Fault, Gs1900 as Fake, TESTED_FIRMWARE};
 use wrenway_snmp::{Access, in_list};
 
@@ -14,11 +16,32 @@ const AT: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const OWN: &str = "own-community-for-tests";
 const PASSWORD: &str = "k7mq2xv9pt4hn3wa";
 
-fn inspection() -> Inspection {
-    Inspection {
-        hardware_address: "02:00:00:00:00:01".into(),
+fn plan() -> AdoptionPlan {
+    AdoptionPlan {
+        hardware_address: "02:00:00:00:00:21".into(),
         station: Ipv4Addr::LOCALHOST,
+        infrastructure_vlan: 99,
+        vlans: vec![(10, "wrenway-10".into()), (99, "infrastructure".into())],
+        port_roles: BTreeMap::from([
+            (1, PortRole::Untagged),
+            (2, PortRole::Mab),
+            (3, PortRole::Disabled),
+            (10, PortRole::Trunk),
+        ]),
+        admin_password: PASSWORD.into(),
+        snmp_community: Some(OWN.into()),
         started: wrenway_adoption::Timestamp::UNIX_EPOCH,
+    }
+}
+
+fn trusted_creds() -> Credentials {
+    Credentials {
+        trusted: true,
+        at_factory: false,
+        admin_password: None,
+        snmp_community: Some(OWN.into()),
+        hardware_address: "02:00:00:00:00:21".into(),
+        held_by_another: false,
     }
 }
 
@@ -49,14 +72,6 @@ async fn bench(https: bool) -> Bench {
     Bench { switch, driver: Gs1900 { snmp_port, web, timing } }
 }
 
-fn vlans() -> Vec<(u16, String)> {
-    vec![(10, "wrenway-10".into()), (99, "infrastructure".into())]
-}
-
-fn roles() -> BTreeMap<u32, PortRole> {
-    BTreeMap::from([(1, PortRole::Untagged), (2, PortRole::Mab), (3, PortRole::Disabled), (10, PortRole::Trunk)])
-}
-
 #[test]
 fn manifest_declares_confirmed_model_and_untested_siblings() {
     let driver = Gs1900 { snmp_port: 161, web: WebPorts::STANDARD, timing: Timing::REAL };
@@ -65,13 +80,14 @@ fn manifest_declares_confirmed_model_and_untested_siblings() {
         assert_eq!(catalog.mac_authentication(Some(model)), MacAuthSupport::Unsupported, "{model}");
     }
     let (_, spec) = catalog.lookup(Some("GS1900-10HP")).unwrap();
-    assert_eq!(spec.support(Some("V2.90(AAZI.3) | 10/05/2026")), ModelSupport::Confirmed);
-    assert_eq!(spec.support(Some("V2.80(AAZI.0) | 01/02/2024")), ModelSupport::UntestedFirmware);
-    assert_eq!(spec.support(Some("V2.90(AAHH.3) | 10/05/2026")), ModelSupport::UntestedFirmware);
+    assert_eq!(spec.support(Some("V2.90(AAZI.3) | 10/05/2026"), false), ModelSupport::Confirmed);
+    assert_eq!(spec.support(Some("V2.80(AAZI.0) | 01/02/2024"), false), ModelSupport::UntestedFirmware);
+    assert_eq!(spec.support(Some("V2.90(AAHH.3) | 10/05/2026"), false), ModelSupport::UntestedFirmware);
     assert_eq!(catalog.lldp_numeric_ports(Some("GS1900-10HP")), Some(10));
+    assert_eq!(spec.steps.len(), 7);
 
     let (_, sibling) = catalog.lookup(Some("GS1900-24E")).unwrap();
-    assert_eq!(sibling.support(Some("V2.90(AAZI.3)")), ModelSupport::UntestedModel);
+    assert_eq!(sibling.support(Some("V2.90(AAZI.3)"), false), ModelSupport::UntestedModel);
     assert_eq!(catalog.lldp_numeric_ports(Some("GS1900-24E")), None);
 }
 
@@ -90,7 +106,9 @@ fn a_port_s_memberships_follow_its_role_and_leave_the_rest_alone() {
 #[tokio::test]
 async fn a_factory_switch_is_surveyed_fresh_on_its_firmware() {
     let bench = bench(true).await;
-    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("it answers public");
+    let read = bench.driver.read(&Reach::direct(AT), &trusted_creds()).await;
+    assert_eq!(read.auth, ReadAuth::Factory);
+    let survey = read.survey.expect("it answers public");
     assert_eq!(survey.firmware.as_deref(), Some(TESTED_FIRMWARE));
     assert_eq!(survey.fresh, Ok(()));
     assert!(bench.switch.log().is_empty(), "a survey sets nothing: {:?}", bench.switch.log());
@@ -99,12 +117,13 @@ async fn a_factory_switch_is_surveyed_fresh_on_its_firmware() {
 #[tokio::test]
 async fn a_switch_with_another_vlan_or_community_is_not_fresh() {
     let bench = bench(true).await;
-    bench.driver.session(&Reach::direct(AT)).await.vlans(&vlans()).await.unwrap();
-    let survey = bench.driver.survey(&Reach::direct(AT)).await.unwrap();
+    let plan = plan();
+    bench.driver.session(&Reach::direct(AT)).await.run_step("vlans", &plan, AT).await.unwrap();
+    let survey = bench.driver.read(&Reach::direct(AT), &trusted_creds()).await.survey.unwrap();
     assert!(survey.fresh.unwrap_err().contains("VLANs besides VLAN 1"));
 
     let bench = bench_with_community().await;
-    let survey = bench.driver.survey(&Reach::direct(AT)).await.unwrap();
+    let survey = bench.driver.read(&Reach::direct(AT), &trusted_creds()).await.survey.unwrap();
     assert!(survey.fresh.unwrap_err().contains("another SNMP community"));
 }
 
@@ -117,22 +136,24 @@ async fn bench_with_community() -> Bench {
 #[tokio::test]
 async fn a_whole_adoption_sets_it_up_in_order_and_saves_it_at_its_end() {
     let bench = bench(true).await;
+    let plan = plan();
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.inspect(&inspection()).await.unwrap();
-    session.vlans(&vlans()).await.unwrap();
-    session.ports(&roles(), &[10, 99]).await.unwrap();
-    session.admin_password(PASSWORD).await.unwrap();
-    session.community(OWN).await.unwrap();
-    assert!(!session.answers(AT, wrenway_snmp::PUBLIC).await, "public is gone");
-    assert!(session.answers(AT, OWN).await);
+    session.run_step("inspect", &plan, AT).await.unwrap();
+    session.run_step("vlans", &plan, AT).await.unwrap();
+    session.run_step("ports", &plan, AT).await.unwrap();
+    session.run_step("password", &plan, AT).await.unwrap();
+    session.run_step("snmp", &plan, AT).await.unwrap();
+    let public_plan = AdoptionPlan { snmp_community: Some(wrenway_snmp::PUBLIC.into()), ..plan.clone() };
+    assert!(!session.answers(AT, &public_plan).await, "public is gone");
+    assert!(session.answers(AT, &plan).await);
     let (moved_tx, mut moved) = tokio::sync::mpsc::unbounded_channel();
     bench.switch.on_management(move |vlan| {
         let _ = moved_tx.send(vlan);
     });
-    session.management(99).await.unwrap();
+    session.run_step("management", &plan, AT).await.unwrap();
     assert_eq!(moved.recv().await, Some(99));
     assert_eq!(bench.switch.saved().password, FACTORY_PASSWORD, "nothing saved before the save");
-    session.save(AT).await.unwrap();
+    session.run_step("save", &plan, AT).await.unwrap();
 
     let saved = bench.switch.saved();
     assert_eq!(saved.password, PASSWORD);
@@ -187,8 +208,9 @@ async fn its_web_ui_is_reached_over_https_where_it_serves_it_and_plain_http_wher
 #[tokio::test]
 async fn an_undo_before_public_is_gone_restarts_it_over_snmp_back_at_its_factory_settings() {
     let bench = bench(true).await;
+    let plan = plan();
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.vlans(&vlans()).await.unwrap();
+    session.run_step("vlans", &plan, AT).await.unwrap();
     assert!(session.undo(AT).await);
     assert!(bench.switch.log().contains(&"snmp: restart".to_string()));
     assert_eq!(bench.switch.running().vlans.vlans.keys().copied().collect::<Vec<_>>(), [1]);
@@ -197,9 +219,10 @@ async fn an_undo_before_public_is_gone_restarts_it_over_snmp_back_at_its_factory
 #[tokio::test]
 async fn an_undo_after_public_is_gone_restarts_it_by_its_web_ui_with_the_new_password() {
     let bench = bench(true).await;
+    let plan = plan();
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.admin_password(PASSWORD).await.unwrap();
-    session.community(OWN).await.unwrap();
+    session.run_step("password", &plan, AT).await.unwrap();
+    session.run_step("snmp", &plan, AT).await.unwrap();
     assert!(session.undo(AT).await);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(bench.switch.log().contains(&"web: restart".to_string()));
@@ -219,14 +242,13 @@ async fn each_step_the_switch_fails_at_is_a_failure_that_says_what() {
     ] {
         let bench = bench(true).await;
         bench.switch.fail(fault);
+        let plan = plan();
         let mut session = bench.driver.session(&Reach::direct(AT)).await;
         let failure = async {
-            session.vlans(&vlans()).await?;
-            session.ports(&roles(), &[10, 99]).await?;
-            session.admin_password(PASSWORD).await?;
-            session.community(OWN).await?;
-            session.management(99).await?;
-            session.save(AT).await
+            for step in ["vlans", "ports", "password", "snmp", "management", "save"] {
+                session.run_step(step, &plan, AT).await?;
+            }
+            Ok::<_, Failure>(())
         }
         .await
         .expect_err("it fails");
@@ -238,7 +260,7 @@ async fn each_step_the_switch_fails_at_is_a_failure_that_says_what() {
 #[tokio::test]
 async fn an_inspection_signs_in_with_the_factory_password_and_changes_nothing() {
     let bench = bench(true).await;
-    bench.driver.session(&Reach::direct(AT)).await.inspect(&inspection()).await.unwrap();
+    bench.driver.session(&Reach::direct(AT)).await.run_step("inspect", &plan(), AT).await.unwrap();
     assert_eq!(bench.switch.log(), ["web: login"]);
     assert_eq!(bench.switch.running(), bench.switch.saved(), "nothing changed");
     assert_eq!(bench.switch.running().password, FACTORY_PASSWORD);
@@ -247,8 +269,9 @@ async fn an_inspection_signs_in_with_the_factory_password_and_changes_nothing() 
 #[tokio::test]
 async fn one_whose_admin_password_isnt_the_factory_one_fails_its_inspection() {
     let bench = bench(true).await;
-    bench.driver.session(&Reach::direct(AT)).await.admin_password(PASSWORD).await.unwrap();
-    let failure = bench.driver.session(&Reach::direct(AT)).await.inspect(&inspection()).await.unwrap_err();
+    let plan = plan();
+    bench.driver.session(&Reach::direct(AT)).await.run_step("password", &plan, AT).await.unwrap();
+    let failure = bench.driver.session(&Reach::direct(AT)).await.run_step("inspect", &plan, AT).await.unwrap_err();
     assert!(failure.0.contains("refused the factory admin password"), "{failure}");
 }
 
@@ -256,10 +279,11 @@ async fn one_whose_admin_password_isnt_the_factory_one_fails_its_inspection() {
 async fn one_that_encodes_passwords_another_way_is_sent_no_password() {
     let bench = bench(true).await;
     bench.switch.fail(Fault::OtherEncoding);
+    let plan = plan();
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    let failure = session.inspect(&inspection()).await.unwrap_err();
+    let failure = session.run_step("inspect", &plan, AT).await.unwrap_err();
     assert!(failure.0.contains("encodes passwords another way"), "{failure}");
-    let failure = session.admin_password(PASSWORD).await.unwrap_err();
+    let failure = session.run_step("password", &plan, AT).await.unwrap_err();
     assert!(failure.0.contains("encodes passwords another way"), "{failure}");
     assert_eq!(bench.switch.log(), ["web: login", "web: login"], "no form sent");
     assert_eq!(bench.switch.running().password, FACTORY_PASSWORD);
@@ -269,10 +293,11 @@ async fn one_that_encodes_passwords_another_way_is_sent_no_password() {
 async fn a_page_whose_form_lacks_a_field_the_driver_sets_is_sent_nothing() {
     let bench = bench(true).await;
     bench.switch.fail(Fault::OtherIpPage);
+    let plan = plan();
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.admin_password(PASSWORD).await.unwrap();
-    session.community(OWN).await.unwrap();
-    let failure = session.management(99).await.unwrap_err();
+    session.run_step("password", &plan, AT).await.unwrap();
+    session.run_step("snmp", &plan, AT).await.unwrap();
+    let failure = session.run_step("management", &plan, AT).await.unwrap_err();
     assert_eq!(
         failure.0, "its web UI's page 516 isn't as the router knows it (it has no field management_vlan)",
         "{failure}"

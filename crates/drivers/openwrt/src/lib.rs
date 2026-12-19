@@ -11,9 +11,10 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use serde_json::{Value, json};
 use wrenway_adoption::{
-    Counters, DeviceKind, Driver, DriverManifest, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, Inspection,
-    ItemReading, MacAuthSupport, ModelPattern, ModelSpec, PortRole, Reach, Recognised, Session, Survey, Timing, Unread,
-    Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
+    AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
+    DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ModelPattern, ModelSpec,
+    PortRole, Reach, ReadAuth, Recognised, Session, StepOutcome, StepSpec, Survey, Timing, Unread, Watch, WebPorts,
+    WifiApplied, WifiCapabilities, http::Web,
 };
 
 use crate::ubus::Ubus;
@@ -28,6 +29,8 @@ pub const FACTORY_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 1);
 
 /// The user every OpenWrt has, and LuCI signs in as.
 pub const ROOT: &str = "root";
+/// OpenWrt's first-boot root password is empty. Owned by this driver, never assumed by the core.
+const FACTORY_PASSWORD: &str = "";
 /// The VLAN the LAN is on: every port untagged on it at its first boot.
 const LAN: u16 = 1;
 /// The interface OpenWrt's first boot puts on the bridge of the switch's ports.
@@ -51,13 +54,24 @@ pub struct OpenWrt {
     pub rollback: Duration,
 }
 
+fn steps() -> Vec<StepSpec> {
+    vec![
+        StepSpec::inspect("inspect", "Check settings"),
+        StepSpec::configure("vlans", "Configure networks"),
+        StepSpec::configure("ports", "Configure ports"),
+        StepSpec::configure("password", "Set admin password"),
+        StepSpec::configure("management", "Move to management network"),
+        StepSpec::commit("save", "Save settings"),
+    ]
+}
+
 impl OpenWrt {
     /// How long OpenWrt waits for the save: the 90 seconds the router waits to reach an adopted
     /// switch, with time to spare for the save.
     pub const ROLLBACK: Duration = Duration::from_secs(180);
 
     /// A client of the ubus `reach` reaches: over HTTPS alone, through its connector, to the
-    /// certificate pinned for it, if one is.
+    /// identity key pinned for it, if one is.
     fn ubus(&self, reach: &Reach) -> Ubus {
         Ubus::new(
             Web::https_only(self.web, self.timing.answer).through(reach.connector.clone()).pinned_to(reach.pin.clone()),
@@ -70,9 +84,20 @@ impl OpenWrt {
         match ubus.login(reach.at, ROOT, password).await {
             Ok(Some(_)) => Ok(ubus),
             Ok(None) => Err(Unread::Password),
-            Err(ubus::Error::OtherCertificate) => Err(Unread::OtherCertificate),
+            Err(ubus::Error::OtherPin) => Err(Unread::OtherPin),
             Err(e) => Err(Unread::NoAnswer(e.failure("its ubus couldn't be reached").0)),
         }
+    }
+
+    /// Surveys an already-signed-in factory session for its firmware and first-boot layout.
+    async fn survey_in(&self, ubus: &mut Ubus, at: Ipv4Addr) -> Survey {
+        let board = ubus.call(at, "system", "board", json!({})).await.ok();
+        let firmware = board.as_ref().and_then(firmware_of);
+        let fresh = first_boot(ubus, at)
+            .await
+            .map(|_| ())
+            .map_err(|f| format!("It isn't at its first-boot settings: {f}."));
+        Survey { firmware, deferred: false, fresh }
     }
 }
 
@@ -82,6 +107,7 @@ impl Driver for OpenWrt {
         // Access point entry comes first so exact `"OpenWrt access point"` wins over prefix `"OpenWrt"`.
         let mut ap = ModelSpec::confirmed(ModelPattern::exact(MODEL_AP), DeviceKind::AccessPoint, CONFIRMED_FIRMWARE);
         ap.mac_authentication = MacAuthSupport::Unknown;
+        ap.steps = steps();
         ap.wifi = Some(WifiCapabilities {
             group_vlans: FeatureSupport::DependsOnDevice,
             fast_handover: FeatureSupport::DependsOnDevice,
@@ -92,35 +118,68 @@ impl Driver for OpenWrt {
         let mut switch =
             ModelSpec::confirmed(ModelPattern::prefix(MODEL_SWITCH), DeviceKind::Switch, CONFIRMED_FIRMWARE);
         switch.mac_authentication = MacAuthSupport::Unsupported;
+        switch.steps = steps();
 
         DriverManifest {
             admin_user: Some(ROOT.into()),
-            factory_probe: Some(FactoryProbe { address: FACTORY_ADDRESS, port: self.web.https }),
-            reads_own_channel: true,
+            factory_probes: vec![FactoryProbe { address: FACTORY_ADDRESS, port: self.web.https }],
             requires_pin: true,
             ..DriverManifest::new("openwrt", vec![ap, switch])
         }
     }
 
-    async fn survey(&self, reach: &Reach) -> Option<Survey> {
-        let at = reach.at;
-        let mut ubus = self.ubus(reach);
-        // At its first boot root has no password; one with a password set refuses the empty one.
-        let fresh = match ubus.login(at, ROOT, "").await {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => Err("It isn't at its first-boot settings: root has a password.".to_string()),
-            Err(_) => return None,
+    async fn read(&self, reach: &Reach, creds: &Credentials) -> DriverRead {
+        if !creds.trusted {
+            return DriverRead::no_answer("not trusted yet");
+        }
+        let (password, own) = match (creds.at_factory, creds.admin_password.as_deref()) {
+            (false, Some(password)) => (password, true),
+            _ => (FACTORY_PASSWORD, false),
         };
-        let board = ubus.call(at, "system", "board", json!({})).await.ok();
-        let firmware = board.as_ref().and_then(firmware_of);
-        let fresh = match fresh {
-            Ok(()) => first_boot(&mut ubus, at)
-                .await
-                .map(|_| ())
-                .map_err(|f| format!("It isn't at its first-boot settings: {f}.")),
-            no => no,
+        let mut ubus = match self.signed_in(reach, password).await {
+            Ok(ubus) => ubus,
+            Err(Unread::Password) => {
+                let why = if own {
+                    "It refuses the password the router gave it.".into()
+                } else {
+                    "It isn't at its first-boot settings: root has a password.".into()
+                };
+                return DriverRead { reading: None, survey: None, auth: ReadAuth::Refused(why) };
+            }
+            Err(Unread::OtherPin) => return DriverRead { reading: None, survey: None, auth: ReadAuth::OtherPin },
+            Err(Unread::NoAnswer(why)) => return DriverRead::no_answer(why),
         };
-        Some(Survey { firmware, fresh })
+        let reading = match read::read(&mut ubus, reach.at).await {
+            Ok(reading) => reading,
+            Err(failure) => return DriverRead::no_answer(failure.0),
+        };
+        let survey = if !own { Some(self.survey_in(&mut ubus, reach.at).await) } else { None };
+        DriverRead { reading: Some(reading), survey, auth: if own { ReadAuth::Own } else { ReadAuth::Factory } }
+    }
+
+    async fn check(&self, reach: &Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
+        let fail = |reason, why: String| Err(DriverCheckFailure { reason, why });
+        let Some(password) = creds.admin_password.as_deref() else {
+            return fail(DriverCheckReason::NoAnswer, "The router can't sign in to it: adopt it first.".into());
+        };
+        if reach.pin.is_none() {
+            return fail(
+                DriverCheckReason::Pin,
+                "No identity key is kept for it: factory reset it, and adopt it again.".into(),
+            );
+        }
+        match self.signed_in(reach, password).await {
+            Ok(_) => Ok(()),
+            Err(Unread::OtherPin) => fail(
+                DriverCheckReason::Pin,
+                "It shows a different identity key than the device that was adopted: replaced or reset?".into(),
+            ),
+            Err(Unread::Password) => fail(
+                DriverCheckReason::Password,
+                "It refuses the password the router gave it: factory reset it, and adopt it again.".into(),
+            ),
+            Err(Unread::NoAnswer(_)) => fail(DriverCheckReason::NoAnswer, format!("Nothing answers at {}.", reach.at)),
+        }
     }
 
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {
@@ -141,11 +200,11 @@ impl Driver for OpenWrt {
         let mut ubus = self.ubus(reach);
         match ubus.call(at, "session", "access", json!({})).await {
             Ok(_) | Err(ubus::Error::AccessDenied | ubus::Error::Refused(..) | ubus::Error::Status(_)) => {}
-            Err(ubus::Error::NoAnswer(_) | ubus::Error::OtherCertificate) => {
+            Err(ubus::Error::NoAnswer(_) | ubus::Error::OtherPin) => {
                 return Err("no ubus answers there".into());
             }
         }
-        match ubus.login(at, ROOT, "").await {
+        match ubus.login(at, ROOT, FACTORY_PASSWORD).await {
             Ok(Some(_)) => {}
             Ok(None) => return Err("it is OpenWrt, but root has a password".into()),
             Err(e) => return Err(e.failure("it is OpenWrt, but root couldn't sign in").0),
@@ -159,7 +218,7 @@ impl Driver for OpenWrt {
             Err(_) if first_boot(&mut ubus, at).await.is_ok_and(|b| b.is_ap()) => (DeviceKind::AccessPoint, MODEL_AP),
             Err(f) => return Err(format!("it is OpenWrt, but {f}")),
         };
-        let pin = ubus.web.pinned().ok_or_else(|| "it showed no certificate".to_string())?;
+        let pin = ubus.web.pinned().ok_or_else(|| "it showed no identity key".to_string())?;
         Ok(Recognised { model: model.into(), kind, pin: Some(pin), name_prefix: None })
     }
 
@@ -180,17 +239,12 @@ impl Driver for OpenWrt {
         wifi::reconcile(&mut ubus, reach.at, house).await.map(Some)
     }
 
-    async fn signs_in(&self, reach: &Reach, password: &str) -> Result<(), Unread> {
-        self.signed_in(reach, password).await.map(|_| ())
-    }
-
-    async fn read(&self, reach: &Reach, password: &str) -> Result<ItemReading, Unread> {
-        let mut ubus = self.signed_in(reach, password).await?;
-        read::read(&mut ubus, reach.at).await.map_err(|f| Unread::NoAnswer(f.0))
-    }
-
-    async fn watch(&self, reach: &Reach, password: &str) -> Result<Box<dyn Watch>, Unread> {
-        Ok(Box::new(Watching { ubus: self.signed_in(reach, password).await?, at: reach.at }))
+    async fn watch(&self, reach: &Reach, creds: &Credentials) -> Result<Option<Box<dyn Watch>>, Unread> {
+        let password = match (creds.at_factory, creds.admin_password.as_deref()) {
+            (false, Some(password)) => password,
+            _ => FACTORY_PASSWORD,
+        };
+        Ok(Some(Box::new(Watching { ubus: self.signed_in(reach, password).await?, at: reach.at })))
     }
 
     /// As the uplink's burst: [`read::BURST`] calls anyone may make, each a connection of its own.
@@ -275,7 +329,7 @@ struct OpenWrtSession {
     timing: Timing,
     rollback: Duration,
     ubus: Ubus,
-    /// Its bridge, once [`Session::inspect`] read it.
+    /// Its bridge, once `inspect` read it.
     bridge: Option<Bridge>,
     factory: Option<Vec<Value>>,
     /// Its new root password, from the moment it was sent: it may have taken it even when no
@@ -471,7 +525,7 @@ pub fn port_name(port: u32) -> String {
 
 impl OpenWrtSession {
     async fn sign_in(&mut self, at: Ipv4Addr) -> Result<Value, Failure> {
-        let password = self.password.clone().unwrap_or_default();
+        let password = self.password.clone().unwrap_or_else(|| FACTORY_PASSWORD.into());
         match self.ubus.login(at, ROOT, &password).await {
             Ok(Some(acls)) => Ok(acls),
             Ok(None) if self.password.is_some() => Err(Failure::new("its ubus refused its new root password")),
@@ -515,19 +569,20 @@ impl OpenWrtSession {
     }
 
     async fn reset_password(&mut self, at: Ipv4Addr) -> bool {
-        let reset = self.ubus.call(at, "luci", "setPassword", json!({ "username": ROOT, "password": "" })).await;
-        if reset.is_ok() && self.takes(at, "").await.unwrap_or(false) {
+        let reset =
+            self.ubus.call(at, "luci", "setPassword", json!({ "username": ROOT, "password": FACTORY_PASSWORD })).await;
+        if reset.is_ok() && self.takes(at, FACTORY_PASSWORD).await.unwrap_or(false) {
             self.password = None;
-            tracing::info!("adoption: the root password of the OpenWrt at {at} was set back to the empty one");
+            tracing::info!("adoption: the root password of the OpenWrt at {at} was set back to its first-boot setting");
             return true;
         }
         false
     }
-}
 
-#[async_trait::async_trait]
-impl Session for OpenWrtSession {
-    async fn inspect(&mut self, _context: &Inspection) -> Result<Option<ItemReading>, Failure> {
+    async fn inspect(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
+        if plan.port_roles.is_empty() {
+            return Err(Failure::new("its ports' roles aren't known yet: its way up to the router isn't known"));
+        }
         let at = self.at;
         let acls = self.sign_in(at).await?;
         granted(&acls)?;
@@ -546,10 +601,10 @@ impl Session for OpenWrtSession {
             self.factory = Some(router_settings(&mut self.ubus, at).await?);
         }
         self.bridge = Some(bridge);
-        Ok(None)
+        Ok(StepOutcome::default())
     }
 
-    async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {
+    async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<StepOutcome, Failure> {
         let bridge = self.bridge()?;
         let at = self.at;
         for vlan in bridge.is_ap().then_some(LAN).into_iter().chain(vlans.iter().map(|(v, _)| *v).filter(|v| *v != LAN))
@@ -570,10 +625,10 @@ impl Session for OpenWrtSession {
             .await?;
             tracing::info!("adoption: VLAN {vlan} staged on the OpenWrt at {at}");
         }
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<(), Failure> {
+    async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<StepOutcome, Failure> {
         let bridge = self.bridge()?;
         if let Some(port) = roles.keys().find(|p| !bridge.ports.contains(&bridge.port(**p))) {
             return Err(Failure::new(format!("its bridge has no port {}", port_name(*port))));
@@ -599,32 +654,24 @@ impl Session for OpenWrtSession {
             }
             tracing::info!("adoption: VLAN {vlan}'s ports staged on the OpenWrt at {}", self.at);
         }
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn admin_password(&mut self, password: &str) -> Result<(), Failure> {
+    async fn admin_password(&mut self, password: &str) -> Result<StepOutcome, Failure> {
         let at = self.at;
         self.password = Some(password.to_string());
         self.ubus
             .call(at, "luci", "setPassword", json!({ "username": ROOT, "password": password }))
             .await
             .map_err(|e| e.failure("it refused the new root password"))?;
-        if !self.takes(at, password).await? || self.takes(at, "").await? {
+        if !self.takes(at, password).await? || self.takes(at, FACTORY_PASSWORD).await? {
             return Err(Failure::new("it didn't take the new root password"));
         }
         tracing::info!("adoption: the root password of the OpenWrt at {at} was set");
-        Ok(())
+        Ok(StepOutcome { reading: None, password_set: true, password_persists: false })
     }
 
-    async fn community(&mut self, _own: &str) -> Result<(), Failure> {
-        tracing::warn!(
-            "adoption: the OpenWrt at {} has no SNMP agent the router may set up: it gets no community",
-            self.at
-        );
-        Ok(())
-    }
-
-    async fn management(&mut self, vlan: u16) -> Result<(), Failure> {
+    async fn management(&mut self, vlan: u16) -> Result<StepOutcome, Failure> {
         let at = self.at;
         if self.bridge()?.is_ap() {
             self.retire_router().await?;
@@ -654,14 +701,10 @@ impl Session for OpenWrtSession {
             "adoption: the OpenWrt at {at} applied its changes, its management onto VLAN {vlan}: it puts them back \
              unless they are saved within {seconds} seconds"
         );
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn answers(&mut self, at: Ipv4Addr, _own: &str) -> bool {
-        self.ubus.call(at, "uci", "changes", json!({})).await.is_ok()
-    }
-
-    async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure> {
+    async fn save(&mut self, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
         let Some((vlan, _)) = self.applied else { return Err(Failure::new("nothing was applied to save")) };
         let bridge = self.bridge()?.name;
         let lan = section(&mut self.ubus, at, "network", INTERFACE).await?.unwrap_or(Value::Null);
@@ -679,7 +722,27 @@ impl Session for OpenWrtSession {
         }
         self.applied = None;
         tracing::info!("adoption: the OpenWrt at {at} saved its changes");
-        Ok(())
+        Ok(StepOutcome::default())
+    }
+}
+
+#[async_trait::async_trait]
+impl Session for OpenWrtSession {
+    async fn run_step(&mut self, step_id: &str, plan: &AdoptionPlan, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
+        let vlan_ids: Vec<u16> = plan.vlans.iter().map(|(v, _)| *v).collect();
+        match step_id {
+            "inspect" => self.inspect(plan).await,
+            "vlans" => self.vlans(&plan.vlans).await,
+            "ports" => self.ports(&plan.port_roles, &vlan_ids).await,
+            "password" => self.admin_password(&plan.admin_password).await,
+            "management" => self.management(plan.infrastructure_vlan).await,
+            "save" => self.save(at).await,
+            other => Err(Failure::new(format!("unknown adoption step {other:?}"))),
+        }
+    }
+
+    async fn answers(&mut self, at: Ipv4Addr, _plan: &AdoptionPlan) -> bool {
+        self.ubus.call(at, "uci", "changes", json!({})).await.is_ok()
     }
 
     async fn undo(&mut self, at: Ipv4Addr) -> bool {

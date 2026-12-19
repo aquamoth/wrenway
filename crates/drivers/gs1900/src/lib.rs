@@ -8,10 +8,10 @@
 //!
 //! **Built to survive a firmware upgrade** (#210). Standard SNMP wherever it serves; the web UI only
 //! for what SNMP can't set, and there only through its pages' own forms and links, so a field a
-//! firmware adds goes back as the page gave it. Before its first change, [`Session::inspect`] signs
-//! in with the factory admin password and checks the one page it can see then, the forced password
-//! change: its form and the script that encodes passwords, which the driver copies. Every later page
-//! is checked as it is reached, before its form is sent: one that differs stops the adoption, and the
+//! firmware adds goes back as the page gave it. Before its first change, `inspect` signs in with
+//! the factory admin password and checks the one page it can see then, the forced password change:
+//! its form and the script that encodes passwords, which the driver copies. Every later page is
+//! checked as it is reached, before its form is sent: one that differs stops the adoption, and the
 //! switch is restarted, back at its factory settings. Each firmware it was tested on has its real
 //! pages in `pages/`, which its tests and the fake switch use.
 
@@ -24,8 +24,9 @@ use std::{
 };
 
 use wrenway_adoption::{
-    DeviceKind, Driver, DriverManifest, Factory, FactorySigns, Failure, Inspection, ItemReading, MacAuthSupport,
-    ModelPattern, ModelSpec, PortRole, Reach, Session, Survey, Timing, WebPorts, http::Web,
+    AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, Factory, Failure,
+    MacAuthSupport, ModelPattern, ModelSpec, PortRole, Reach, ReadAuth, Session, StepOutcome, StepSpec, Timing,
+    WebPorts, http::Web, snmp,
 };
 use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
 
@@ -46,8 +47,6 @@ const FACTORY_PASSWORD: &str = "1234";
 const OCTETS: usize = 128;
 /// The VLAN every port is on untagged as it comes: the LAN.
 const LAN: u16 = 1;
-/// At most this many rows of a table are read.
-const MOST: usize = 4096;
 /// The access right `comm_access` takes for a community that may only read.
 const READ_ONLY: &str = "0";
 /// The `mode` that has it take its address by DHCP.
@@ -60,6 +59,18 @@ pub struct Gs1900 {
     pub timing: Timing,
 }
 
+fn steps() -> Vec<StepSpec> {
+    vec![
+        StepSpec::inspect("inspect", "Check settings"),
+        StepSpec::configure("vlans", "Configure networks"),
+        StepSpec::configure("ports", "Configure ports"),
+        StepSpec::configure("password", "Set admin password"),
+        StepSpec::configure("snmp", "Enable monitoring"),
+        StepSpec::configure("management", "Move to management network"),
+        StepSpec::commit("save", "Save settings"),
+    ]
+}
+
 #[async_trait::async_trait]
 impl Driver for Gs1900 {
     fn manifest(&self) -> DriverManifest {
@@ -69,60 +80,34 @@ impl Driver for Gs1900 {
             ModelSpec::confirmed(ModelPattern::exact(CONFIRMED_MODEL), DeviceKind::Switch, CONFIRMED_FIRMWARE);
         confirmed.mac_authentication = MacAuthSupport::Unsupported;
         confirmed.lldp_numeric_ports = Some(10);
+        confirmed.steps = steps();
 
         let mut siblings = ModelSpec::untested_sibling(ModelPattern::prefix(FAMILY_PREFIX), DeviceKind::Switch);
         siblings.mac_authentication = MacAuthSupport::Unsupported;
+        siblings.steps = steps();
 
         DriverManifest { admin_user: Some("admin".into()), ..DriverManifest::new("gs1900", vec![confirmed, siblings]) }
     }
 
-    async fn survey(&self, reach: &Reach) -> Option<Survey> {
-        let at = reach.at;
-        let client = Client::connect(SocketAddr::from((at, self.snmp_port)), PUBLIC, self.timing.answer).await.ok()?;
-        let asked =
-            [mib::SYS_NAME, mib::SYS_LOCATION, mib::SYS_CONTACT, mib::ZYXEL_SYS_SW_VERSION_STRING].map(Oid::new);
-        let answers = client.get(&asked).await.ok()?;
-        let text = |n: usize| match answers.get(n) {
-            Some(Answer::Value(_, Value::Bytes(b))) => Some(String::from_utf8_lossy(b).into_owned()),
-            _ => None,
+    async fn read(&self, reach: &Reach, creds: &Credentials) -> DriverRead {
+        let (reading, auth) = snmp::read(reach.at, self.snmp_port, self.timing.answer, creds).await;
+        let survey = if auth == ReadAuth::Factory && creds.trusted {
+            snmp::survey_factory(
+                reach.at,
+                self.snmp_port,
+                self.timing.answer,
+                &FACTORY,
+                Some(mib::ZYXEL_SYS_SW_VERSION_STRING),
+            )
+            .await
+        } else {
+            None
         };
-        let mut signs = FactorySigns { name: text(0), location: text(1), contact: text(2), ..FactorySigns::default() };
-        let firmware = text(3);
-        signs.communities = client
-            .walk(&Oid::new(mib::SNMP_COMMUNITY_NAME), MOST)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(_, v)| match v {
-                Value::Bytes(b) => Some(String::from_utf8_lossy(&b).into_owned()),
-                _ => None,
-            })
-            .collect();
-        signs.vlans = client
-            .walk(&Oid::new(mib::DOT1Q_VLAN_STATIC_ROW_STATUS), MOST)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(oid, _)| oid.0.last().and_then(|v| u16::try_from(*v).ok()))
-            .collect();
-        signs.pvids = client
-            .walk(&Oid::new(mib::DOT1Q_PVID), MOST)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(_, v)| number(&v).and_then(|n| u16::try_from(n).ok()))
-            .collect();
-        // The last sign, and the only write: its location written as it is, which changes nothing.
-        // Only for one that shows every other sign.
-        let others_fresh = FactorySigns { public_writes: Some(true), ..signs.clone() }.fresh(&FACTORY).is_ok();
-        if others_fresh && let Some(location) = &signs.location {
-            signs.public_writes = match client.set(&[(Oid::new(mib::SYS_LOCATION), Value::text(location))]).await {
-                Ok(_) => Some(true),
-                Err(wrenway_snmp::Error::Status(_)) => Some(false),
-                Err(_) => None,
-            };
-        }
-        Some(Survey { firmware, fresh: signs.fresh(&FACTORY) })
+        DriverRead { reading, survey, auth }
+    }
+
+    async fn check(&self, reach: &Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
+        snmp::check(reach.at, self.snmp_port, self.timing.answer, creds).await
     }
 
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {
@@ -193,26 +178,14 @@ impl Gs1900Session {
             }
         }
     }
-}
 
-/// The forced password change's form on `page` (`cmd=30`), once its page is as the driver knows it:
-/// its form takes the fields the driver sets, and its script encodes them as [`web::obfuscated`] does.
-fn password_form(page: &str) -> Result<web::Form, Failure> {
-    let form = web::form_on(page, 30, 31)?;
-    let set = ["usrOldPass", "usrPass", "usrPass2", "usrPassEncode"].map(|name| (name, ""));
-    web::fill(&form, 30, &set, None)?;
-    if let Some(line) = web::ENCODE_SCRIPT.iter().find(|line| !page.contains(*line)) {
-        tracing::warn!("adoption: its password page's script lacks: {line}");
-        return Err(Failure::new(
-            "its web UI encodes passwords another way than on the firmware adoption was tested on",
-        ));
-    }
-    Ok(form)
-}
-
-#[async_trait::async_trait]
-impl Session for Gs1900Session {
-    async fn inspect(&mut self, _context: &Inspection) -> Result<Option<ItemReading>, Failure> {
+    async fn inspect(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
+        if plan.snmp_community.is_none() {
+            return Err(Failure::new("the router has no SNMP community yet"));
+        }
+        if plan.port_roles.is_empty() {
+            return Err(Failure::new("its ports' roles aren't known yet: its way up to the router isn't known"));
+        }
         let at = self.at;
         self.factory_login().await?;
         // Every page is the forced change while the password is the factory one: the one page there
@@ -221,10 +194,10 @@ impl Session for Gs1900Session {
         self.ui.logout(at).await;
         password_form(&page?)?;
         tracing::info!("adoption: the web UI of the switch at {at} is as on its tested firmware");
-        Ok(None)
+        Ok(StepOutcome::default())
     }
 
-    async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {
+    async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<StepOutcome, Failure> {
         let client = self.snmp(self.at, PUBLIC).await?;
         for (vlan, name) in vlans {
             let row = u32::from(*vlan);
@@ -258,10 +231,10 @@ impl Session for Gs1900Session {
             }
             tracing::info!("adoption: VLAN {vlan} made on the switch at {}", self.at);
         }
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<(), Failure> {
+    async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<StepOutcome, Failure> {
         let client = self.snmp(self.at, PUBLIC).await?;
         // The LAN last: every other VLAN's ports first, then the LAN's, which a trunk keeps.
         for vlan in vlans.iter().copied().filter(|v| *v != LAN).chain([LAN]) {
@@ -345,10 +318,10 @@ impl Session for Gs1900Session {
                 }
             }
         }
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn admin_password(&mut self, password: &str) -> Result<(), Failure> {
+    async fn admin_password(&mut self, password: &str) -> Result<StepOutcome, Failure> {
         let at = self.at;
         self.factory_login().await?;
         if self.ui.web.over_https() == Some(false) {
@@ -371,10 +344,12 @@ impl Session for Gs1900Session {
             return Err(Failure::new("its web UI didn't take the new admin password"));
         }
         tracing::info!("adoption: the admin password of the switch at {at} was changed");
-        Ok(())
+        Ok(StepOutcome { reading: None, password_set: true, password_persists: false })
     }
 
-    async fn community(&mut self, own: &str) -> Result<(), Failure> {
+    async fn community(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
+        let own =
+            plan.snmp_community.as_deref().ok_or_else(|| Failure::new("the router has no SNMP community yet"))?;
         let at = self.at;
         self.login(at).await?;
         // Its Add, then the page that leads to, as the owner would.
@@ -409,10 +384,10 @@ impl Session for Gs1900Session {
         }
         self.public_gone = true;
         tracing::info!("adoption: the SNMP community public was removed from the switch at {at}");
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn management(&mut self, vlan: u16) -> Result<(), Failure> {
+    async fn management(&mut self, vlan: u16) -> Result<StepOutcome, Failure> {
         let at = self.at;
         self.login(at).await?;
         let (page, _) = self.ui.page(at, 516).await?;
@@ -423,17 +398,10 @@ impl Session for Gs1900Session {
         // It moves at once: the request gets no answer, and isn't asked again.
         let _ = self.ui.send(at, &form, &fields).await;
         tracing::info!("adoption: the management of the switch at {at} was moved onto VLAN {vlan}");
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn answers(&mut self, at: Ipv4Addr, own: &str) -> bool {
-        match self.snmp(at, own).await {
-            Ok(client) => client.get(&[Oid::new(mib::SYS_NAME)]).await.is_ok(),
-            Err(_) => false,
-        }
-    }
-
-    async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure> {
+    async fn save(&mut self, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
         // A new session at its new address: the old one stayed behind.
         self.login(at).await?;
         // Once: a GET of it saves, so it is never asked again blindly.
@@ -442,10 +410,50 @@ impl Session for Gs1900Session {
         match answer {
             Some(body) if !body.to_ascii_lowercase().contains("fail") && !body.contains("Error") => {
                 tracing::info!("adoption: the switch at {at} saved its settings");
-                Ok(())
+                Ok(StepOutcome::default())
             }
             Some(_) => Err(Failure::new("its web UI refused to save")),
             None => Err(Failure::new("its web UI didn't answer the save")),
+        }
+    }
+}
+
+/// The forced password change's form on `page` (`cmd=30`), once its page is as the driver knows it:
+/// its form takes the fields the driver sets, and its script encodes them as [`web::obfuscated`] does.
+fn password_form(page: &str) -> Result<web::Form, Failure> {
+    let form = web::form_on(page, 30, 31)?;
+    let set = ["usrOldPass", "usrPass", "usrPass2", "usrPassEncode"].map(|name| (name, ""));
+    web::fill(&form, 30, &set, None)?;
+    if let Some(line) = web::ENCODE_SCRIPT.iter().find(|line| !page.contains(*line)) {
+        tracing::warn!("adoption: its password page's script lacks: {line}");
+        return Err(Failure::new(
+            "its web UI encodes passwords another way than on the firmware adoption was tested on",
+        ));
+    }
+    Ok(form)
+}
+
+#[async_trait::async_trait]
+impl Session for Gs1900Session {
+    async fn run_step(&mut self, step_id: &str, plan: &AdoptionPlan, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
+        let vlan_ids: Vec<u16> = plan.vlans.iter().map(|(v, _)| *v).collect();
+        match step_id {
+            "inspect" => self.inspect(plan).await,
+            "vlans" => self.vlans(&plan.vlans).await,
+            "ports" => self.ports(&plan.port_roles, &vlan_ids).await,
+            "password" => self.admin_password(&plan.admin_password).await,
+            "snmp" => self.community(plan).await,
+            "management" => self.management(plan.infrastructure_vlan).await,
+            "save" => self.save(at).await,
+            other => Err(Failure::new(format!("unknown adoption step {other:?}"))),
+        }
+    }
+
+    async fn answers(&mut self, at: Ipv4Addr, plan: &AdoptionPlan) -> bool {
+        let Some(own) = plan.snmp_community.as_deref() else { return false };
+        match self.snmp(at, own).await {
+            Ok(client) => client.get(&[Oid::new(mib::SYS_NAME)]).await.is_ok(),
+            Err(_) => false,
         }
     }
 

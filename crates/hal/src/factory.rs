@@ -2,11 +2,32 @@
 //! [`Hal::probe_factory`](crate::Hal::probe_factory) answers and what
 //! [`Hal::relay`](crate::Hal::relay) gives.
 
-use std::path::Path;
+use std::{net::Ipv4Addr, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{HalError, varlink::Endpoint};
+use crate::{HalError, Networks, varlink::Endpoint};
+
+/// Whether `address` may be probed as a device's factory or fallback address on the LAN untagged
+/// ([`crate::Hal::probe_factory`]): an RFC 1918 private host address (neither `.0` nor `.255` in
+/// its `/24`) outside every subnet the box serves on its LAN side (`networks`). Why not, if not.
+pub fn probable_factory_address(address: Ipv4Addr, networks: Option<&Networks>) -> Result<(), String> {
+    if !address.is_private() || matches!(address.octets()[3], 0 | 255) {
+        return Err(format!("{address} isn't a private host address the HAL probes"));
+    }
+    let served = networks.into_iter().flat_map(|n| {
+        let groups = n.groups.iter().map(|g| (g.address.as_str(), g.prefix));
+        std::iter::once((n.lan_address.as_str(), n.lan_prefix)).chain(groups)
+    });
+    for (own, prefix) in served {
+        let Ok(own) = own.parse::<Ipv4Addr>() else { continue };
+        let mask = u32::MAX.checked_shl(32 - u32::from(prefix.min(32))).unwrap_or(0);
+        if u32::from(own) & mask == u32::from(address) & mask {
+            return Err(format!("{address} is in {own}/{prefix}, a subnet the box serves"));
+        }
+    }
+    Ok(())
+}
 
 /// One device that answered for a factory address: a fresh switch at its first-boot address
 /// (OpenWrt's `192.168.1.1`), say. Several may answer for the same address, each with its own
@@ -76,5 +97,35 @@ mod tests {
         assert!(relay(None, None).endpoint(&hal).is_err());
         assert!(relay(Some("relay-1.sock"), Some("127.0.0.1:40001")).endpoint(&hal).is_err());
         assert!(relay(Some("relay-1.sock"), None).endpoint(&Endpoint::loopback(8441)).is_err());
+    }
+
+    #[test]
+    fn only_rfc1918_host_addresses_outside_served_subnets_are_probable() {
+        use crate::GroupNetwork;
+        let lan = |address: &str, prefix| Networks {
+            wan: None,
+            lan_address: address.into(),
+            lan_prefix: prefix,
+            groups: vec![],
+            trunks: vec![],
+        };
+        assert_eq!(probable_factory_address(Ipv4Addr::new(192, 168, 1, 1), None), Ok(()));
+        assert_eq!(probable_factory_address(Ipv4Addr::new(192, 168, 0, 239), None), Ok(()));
+        assert_eq!(probable_factory_address(Ipv4Addr::new(192, 168, 1, 2), None), Ok(()));
+        assert_eq!(probable_factory_address(Ipv4Addr::new(10, 0, 0, 1), None), Ok(()));
+        assert_eq!(probable_factory_address(Ipv4Addr::new(172, 16, 1, 1), None), Ok(()));
+        assert!(probable_factory_address(Ipv4Addr::new(198, 51, 100, 1), None).is_err(), "public");
+        assert!(probable_factory_address(Ipv4Addr::new(127, 0, 0, 1), None).is_err(), "loopback");
+        assert!(probable_factory_address(Ipv4Addr::new(169, 254, 1, 1), None).is_err(), "link-local");
+        assert!(probable_factory_address(Ipv4Addr::new(192, 168, 1, 0), None).is_err(), "network address");
+        assert!(probable_factory_address(Ipv4Addr::new(192, 168, 1, 255), None).is_err(), "broadcast address");
+        assert!(probable_factory_address(Ipv4Addr::new(192, 168, 1, 1), Some(&lan("192.168.1.1", 24))).is_err());
+        assert!(probable_factory_address(Ipv4Addr::new(192, 168, 1, 1), Some(&lan("192.168.0.1", 16))).is_err());
+        let group = GroupNetwork { id: "home".into(), address: "192.168.1.129".into(), prefix: 25, vlan: Some(10) };
+        let with_group = Networks { groups: vec![group], ..lan("192.168.37.1", 24) };
+        assert_eq!(probable_factory_address(Ipv4Addr::new(192, 168, 1, 1), Some(&with_group)), Ok(()));
+        let group = GroupNetwork { id: "home".into(), address: "192.168.1.1".into(), prefix: 24, vlan: Some(10) };
+        let with_group = Networks { groups: vec![group], ..lan("192.168.37.1", 24) };
+        assert!(probable_factory_address(Ipv4Addr::new(192, 168, 1, 1), Some(&with_group)).is_err());
     }
 }

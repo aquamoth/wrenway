@@ -2,8 +2,8 @@
 //! profiles ([`Catalog`]).
 //!
 //! The core holds no table of models of its own: every model fact (MAC authentication support,
-//! LLDP port-ID rules, confirmed vs untested models, Wi-Fi capabilities, probes) comes from the
-//! manifests registered here.
+//! LLDP port-ID rules, confirmed vs untested models, adoption steps, Wi-Fi capabilities, probes)
+//! comes from the manifests registered here.
 
 use std::{sync::Arc, time::Duration};
 
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DeviceKind, Driver,
-    manifest::{DriverManifest, FactoryProbe, LanProbe, MacAuthSupport, ModelSpec, WifiCapabilities},
+    manifest::{DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ModelSpec, WifiCapabilities},
 };
 
 /// How long the appliance waits by default for an adopted device to answer on the Infrastructure
@@ -68,9 +68,17 @@ impl Catalog {
         self.lookup(model).filter(|(_, spec)| spec.kind == kind)
     }
 
-    /// Whether `model` is known to lack wired MAC authentication (MAB).
+    /// Whether `model` is known to lack MAC authentication (MAB) or per-group Wi-Fi VLANs.
     pub fn mac_authentication(&self, model: Option<&str>) -> MacAuthSupport {
-        self.lookup(model).map_or(MacAuthSupport::Unknown, |(_, spec)| spec.mac_authentication)
+        self.lookup(model).map_or(MacAuthSupport::Unknown, |(_, spec)| {
+            if spec.mac_authentication == MacAuthSupport::Unsupported
+                || spec.wifi.as_ref().is_some_and(|w| w.group_vlans == FeatureSupport::Unsupported)
+            {
+                MacAuthSupport::Unsupported
+            } else {
+                MacAuthSupport::Unknown
+            }
+        })
     }
 
     /// If `model`'s local LLDP port ID is the printed port number `1..=N`, `Some(N)`.
@@ -83,12 +91,6 @@ impl Catalog {
     pub fn wifi_capabilities(&self, model: Option<&str>) -> Option<(&DriverManifest, &WifiCapabilities)> {
         let (manifest, spec) = self.lookup_for_kind(DeviceKind::AccessPoint, model)?;
         Some((manifest, spec.wifi.as_ref()?))
-    }
-
-    /// Whether a previously recognised `model` should be preserved when SNMP later answers with a
-    /// less specific description.
-    pub fn preserves_recognised_model(&self, model: Option<&str>) -> bool {
-        self.lookup(model).is_some_and(|(manifest, _)| manifest.preserves_recognised_model)
     }
 }
 
@@ -170,20 +172,20 @@ impl Registry {
         Some((manifest, wifi, driver))
     }
 
-    /// Every registered driver that probes a fixed factory or fallback address via the HAL.
-    pub fn factory_probes(&self) -> impl Iterator<Item = (&DriverManifest, &FactoryProbe, Arc<dyn Driver>)> {
-        self.catalog.manifests.iter().zip(&self.drivers).filter_map(|(manifest, driver)| {
-            let probe = manifest.factory_probe.as_ref()?;
-            Some((manifest, probe, driver.clone()))
+    /// Every factory/fallback probe declared by registered drivers.
+    pub fn factory_probes(&self) -> impl Iterator<Item = (&DriverManifest, FactoryProbe, Arc<dyn Driver>)> {
+        self.catalog.manifests.iter().zip(&self.drivers).flat_map(|(manifest, driver)| {
+            manifest.factory_probes.iter().copied().map(move |probe| (manifest, probe, driver.clone()))
         })
     }
 
     /// Every registered driver that probes a served LAN address when SNMP does not answer.
-    pub fn lan_probes(&self) -> impl Iterator<Item = (&DriverManifest, &LanProbe, Arc<dyn Driver>)> {
-        self.catalog.manifests.iter().zip(&self.drivers).filter_map(|(manifest, driver)| {
-            let probe = manifest.lan_probe.as_ref()?;
-            Some((manifest, probe, driver.clone()))
-        })
+    pub fn lan_probes(&self) -> impl Iterator<Item = (&DriverManifest, Arc<dyn Driver>)> {
+        self.catalog
+            .manifests
+            .iter()
+            .zip(&self.drivers)
+            .filter_map(|(manifest, driver)| manifest.probes_lan.then(|| (manifest, driver.clone())))
     }
 }
 
@@ -207,7 +209,7 @@ mod tests {
 
         let catalog = Catalog::from_manifests(vec![DriverManifest::new("acme", vec![ap, switch])]);
 
-        assert_eq!(catalog.mac_authentication(Some("Acme AP")), MacAuthSupport::Unknown);
+        assert_eq!(catalog.mac_authentication(Some("Acme AP")), MacAuthSupport::Unsupported);
         assert_eq!(catalog.mac_authentication(Some("Acme Switch")), MacAuthSupport::Unsupported);
         assert_eq!(catalog.lldp_numeric_ports(Some("Acme Switch")), Some(8));
         assert!(catalog.wifi_capabilities(Some("Acme AP")).is_some());

@@ -43,6 +43,9 @@ pub type AtFactory = (FactoryAnswer, BTreeMap<u16, SocketAddr>);
 /// The factory address a fresh OpenWrt switch sits at, on the LAN untagged.
 pub const OPENWRT_FACTORY_ADDRESS: &str = "192.168.1.1";
 
+/// The DHCP fallback address a fresh GS108T v1 falls back to.
+pub const GS108T_FALLBACK_ADDRESS: &str = "192.168.0.239";
+
 /// Where the first OpenWrt switch `openwrt` runs listens on the computer's loopback; each next one
 /// at the next address. The relay to one at its factory address leads there, and its lease is there
 /// once its management moved onto a VLAN: the core reads it there directly, as at a real lease.
@@ -482,7 +485,7 @@ impl World {
                 &mut inner,
                 &hardware_address,
                 address,
-                &wrenway_hal::GS108T_FALLBACK.to_string(),
+                GS108T_FALLBACK_ADDRESS,
                 self.switch_web.1,
             );
         } else {
@@ -554,7 +557,7 @@ impl World {
                     &item,
                     address,
                     vlan,
-                    &wrenway_hal::GS108T_FALLBACK.to_string(),
+                    GS108T_FALLBACK_ADDRESS,
                     None,
                 );
             }
@@ -901,7 +904,7 @@ impl World {
         let inner = self.lock();
         let leases = inner.leases.iter().cloned().map(Observation::lease);
         // A GS108T at its fallback address never appeared in the LAN neighbour table.
-        let relayed = inner.factory.get(&wrenway_hal::GS108T_FALLBACK.to_string());
+        let relayed = inner.factory.get(GS108T_FALLBACK_ADDRESS);
         let online = inner.online.iter().filter_map(|(address, at)| {
             if relayed.is_some_and(|there| there.iter().any(|(a, _)| a.hardware_address == *address)) {
                 return None;

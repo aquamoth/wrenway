@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 wrenway-adoption.workspace = true
-wrenway-hal.workspace = true
 wrenway-snmp.workspace = true
 async-trait.workspace = true
 tokio.workspace = true

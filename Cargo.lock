@@ -4214,6 +4214,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "wrenway-hal",
+ "wrenway-snmp",
 ]
 
 [[package]]
@@ -4317,7 +4318,6 @@ dependencies = [
  "tokio",
  "tracing",
  "wrenway-adoption",
- "wrenway-hal",
  "wrenway-snmp",
 ]
 
