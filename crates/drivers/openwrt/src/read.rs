@@ -60,7 +60,8 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure>
         tracing::info!("the OpenWrt at {at}: no port stood out under a burst of calls, so its uplink isn't known");
     }
     let vlans = vlans(ubus, at, &ports).await?;
-    let stations = if status.contains_key("br-lan") { stations(ubus, at).await? } else { Vec::new() };
+    let stations =
+        if status.contains_key("br-lan") { stations(ubus, at).await.unwrap_or_default() } else { Vec::new() };
     Ok(ItemReading { ports, stations, vlans: Some(vlans), uplink, ..ItemReading::default() })
 }
 

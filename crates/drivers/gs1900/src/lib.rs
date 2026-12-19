@@ -21,6 +21,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     net::{Ipv4Addr, SocketAddr},
+    time::Duration,
 };
 
 use wrenway_adoption::{
@@ -51,6 +52,8 @@ const LAN: u16 = 1;
 const READ_ONLY: &str = "0";
 /// The `mode` that has it take its address by DHCP.
 const DHCP: &str = "1";
+/// How long an SNMP read or check waits for one answer on the LAN.
+const SNMP_WAIT: Duration = Duration::from_secs(1);
 
 /// The GS1900 driver, reached on these ports, waiting this long.
 pub struct Gs1900 {
@@ -90,16 +93,10 @@ impl Driver for Gs1900 {
     }
 
     async fn read(&self, reach: &Reach, creds: &Credentials) -> DriverRead {
-        let (reading, auth) = snmp::read(reach.at, self.snmp_port, self.timing.answer, creds).await;
+        let wait = self.timing.answer.min(SNMP_WAIT);
+        let (reading, auth) = snmp::read(reach.at, self.snmp_port, wait, creds).await;
         let survey = if auth == ReadAuth::Factory && creds.trusted {
-            snmp::survey_factory(
-                reach.at,
-                self.snmp_port,
-                self.timing.answer,
-                &FACTORY,
-                Some(mib::ZYXEL_SYS_SW_VERSION_STRING),
-            )
-            .await
+            snmp::survey_factory(reach.at, self.snmp_port, wait, &FACTORY, Some(mib::ZYXEL_SYS_SW_VERSION_STRING)).await
         } else {
             None
         };
@@ -107,7 +104,8 @@ impl Driver for Gs1900 {
     }
 
     async fn check(&self, reach: &Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
-        snmp::check(reach.at, self.snmp_port, self.timing.answer, creds).await
+        let wait = self.timing.answer.min(SNMP_WAIT);
+        snmp::check(reach.at, self.snmp_port, wait, creds).await
     }
 
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {

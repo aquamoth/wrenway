@@ -148,11 +148,14 @@ impl Driver for OpenWrt {
             Err(Unread::NoAnswer(why)) => return DriverRead::no_answer(why),
         };
         let reading = match read::read(&mut ubus, reach.at).await {
-            Ok(reading) => reading,
-            Err(failure) => return DriverRead::no_answer(failure.0),
+            Ok(reading) => Some(reading),
+            Err(failure) => {
+                tracing::debug!("OpenWrt at {} signed in, but wiring read failed: {failure}", reach.at);
+                None
+            }
         };
         let survey = if !own { Some(self.survey_in(&mut ubus, reach.at).await) } else { None };
-        DriverRead { reading: Some(reading), survey, auth: if own { ReadAuth::Own } else { ReadAuth::Factory } }
+        DriverRead { reading, survey, auth: if own { ReadAuth::Own } else { ReadAuth::Factory } }
     }
 
     async fn check(&self, reach: &Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
