@@ -1,0 +1,1434 @@
+#!/usr/bin/env bash
+# What the onboard radio of a Raspberry Pi can do as an access point (#262).
+#
+# Run from the dev host against a board booted from a stock Raspberry Pi OS card and reached over
+# its wired port. The script copies itself to the board and runs there as root; nothing else is
+# installed on the dev host. Results land in target/pi-radio/<date>-<board>/, which is not committed.
+#
+#   radio-check measure HOST KEY --country CC   everything that needs no Wi-Fi device, per firmware variant
+#   radio-check devices HOST KEY --country CC   the steps that need a person with two Wi-Fi devices
+#   radio-check restore HOST KEY                put the board back after a run that was cut short
+#   radio-check scrub   RESULT_DIR OUT_DIR      a copy of the results that may go in the repo
+#
+# It never touches the wired interface, and leaves the board as it found it: hostapd stopped, the
+# bridge removed, the firmware variant, the soft block and what it installed put back.
+set -u
+
+RUN=/run/wrenway-radio-check      # on the board: this script and working files; gone at a reboot
+KEEP=/var/lib/wrenway-radio-check # on the board: how it was found, the step log, results; survives a crash
+BRIDGE=lan                        # the bridge the HAL writes; made here, the wired port never joins it
+SECOND=wwcheck1                   # the interface of a second network on the radio
+ALT=cyfmac43455-sdio.bin
+FWDIR=/usr/lib/firmware/cypress
+NET=192.0.2                       # the test network's addresses, on the bridge only
+
+say() { printf '%s\n' "$*" >&2; }
+die() {
+  say "radio-check: $*"
+  exit 1
+}
+
+usage() {
+  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+
+Options:
+  --country CC        the country the board is in (two letters); the radio is given it for the 5 GHz steps
+  --user NAME         the login on the board (default: pi)
+  --variants WHICH    measure: both (default) or current
+  --variant WHICH     devices: minimal (default), standard or current
+  --network LIST      devices: plain,isolate (default), or any of open ft owe-alone two-networks owe-pair
+                      hal-household hal-setup, to see whether a device can join it
+  --hostapd WHICH     debian (default, what the image ships) or rpi (Raspberry Pi's build)
+  --skip-survey       measure: skip the step that loads the driver with its channel survey switched on
+  --skip-no-country   measure: skip the last phase, which starts access points with no country set
+  --skip LIST         leave out the named hostapd runs (for one the board did not survive)
+  --ssh-config FILE   an SSH configuration to use (ssh -F), for a board behind a jump host; HOST is a name in it
+
+Exit codes: 0 done and the board as found; 1 a step failed; 3 the board did not answer; 4 the board went down during a step.
+EOF
+  exit 2
+}
+
+# ---------------------------------------------------------------------------------------------
+# On the dev host
+# ---------------------------------------------------------------------------------------------
+
+remote_raw() { # remote_raw SECONDS COMMAND...
+  local limit=$1
+  shift
+  timeout "$limit" "${SSH[@]}" "$LOGIN" "$@"
+}
+
+remote() { # remote SECONDS PHASE ARGS...   (runs this script on the board, as root; what it says is kept in run.log)
+  local limit=$1 run="sudo -n env COUNTRY=$COUNTRY HOSTAPD_KIND=$HOSTAPD_KIND SKIP=$SKIP bash $RUN/radio-check @board"
+  shift
+  if [ -n "${RESULT:-}" ]; then
+    remote_raw "$limit" "$run $*" 2> >(tee -a "$RESULT/run.log" >&2)
+  else
+    remote_raw "$limit" "$run $*"
+  fi
+}
+
+reach() { # reach TOTAL_SECONDS: until the board answers SSH
+  local end=$((SECONDS + $1))
+  while :; do
+    timeout 14 "${SSH[@]}" "$LOGIN" true 2>/dev/null && return 0
+    [ $SECONDS -ge "$end" ] && return 1
+    sleep 4
+  done
+}
+
+push() {
+  remote_raw 30 "sudo -n mkdir -p $RUN && sudo -n tee $RUN/radio-check >/dev/null" <"$0"
+}
+
+fetch() { # the results so far; they are kept on the card, so a board that went down still has them
+  [ -n "${RESULT:-}" ] || return 0
+  remote_raw 90 "sudo -n sh -c 'test -d $KEEP/out && tar -C $KEEP/out -cz .'" 2>/dev/null | tar -xz -C "$RESULT" 2>/dev/null
+}
+
+reboot_and_wait() {
+  say "== The board reboots (waiting up to 4 minutes)"
+  remote_raw 20 "sudo -n systemctl reboot" 2>/dev/null
+  sleep 15
+  if ! reach 225; then
+    say "The board did not answer within 4 minutes of its reboot. When it is back: $0 restore HOST KEY"
+    return 1
+  fi
+  push
+}
+
+put_back() { # restore what outlives a reboot, reboot, check the board is as it was found
+  say "== Putting the board back"
+  push && remote 600 restore
+  fetch
+  if [ "${1:-reboot}" = reboot ]; then
+    reboot_and_wait || return 1
+  fi
+  remote 120 verify
+  local same=$?
+  fetch
+  remote 30 forget
+  return $same
+}
+
+bail() { # a phase failed and the board still answers
+  trap - INT TERM
+  say "radio-check: $*"
+  fetch
+  put_back reboot
+  exit 1
+}
+
+last_step() { grep -a '^-> ' "$RESULT/run.log" 2>/dev/null | tail -1 | sed 's/^-> //'; }
+
+gone() { # the board stopped answering in the middle of a phase
+  trap - INT TERM
+  local at
+  at=$(last_step)
+  say "!! The board stopped answering. The last step it began: ${at:-none recorded}"
+  say "   It was told to reboot by itself on a kernel panic or a hang. Waiting up to 4 minutes for it."
+  if reach 240; then
+    say "   It is back."
+    push && remote 90 postmortem
+    fetch
+    put_back reboot
+    summary
+    say "!! The board went down at: ${at:-none recorded}. What was measured before is kept. To run again without that step: --skip NAME"
+  else
+    summary
+    say "!! The board is down and did not come back. It went down at: ${at:-none recorded}."
+    say "   Power-cycle it. When it answers again: $0 restore HOST KEY   (fetches what was measured, and puts the board back)"
+  fi
+  exit 4
+}
+
+phase() { # phase SECONDS NAME ARGS...: one phase on the board. A board that went down is told apart from a phase that failed.
+  remote "$@" && return 0
+  local rc=$?
+  reach 30 || gone
+  fetch
+  return $rc
+}
+
+switch_to() { # switch_to standard|minimal
+  remote 60 switch "$1" || bail "the firmware variant could not be switched to $1"
+  fetch
+  reboot_and_wait || exit 3
+  local now
+  now=$(remote 30 loaded)
+  [ "$now" = "$1" ] || bail "after the reboot the radio runs the $now firmware, not $1"
+}
+
+measure_variant() {
+  phase 2400 measure "$1" || bail "measuring the $1 firmware stopped early"
+  fetch
+  if [ "$1" = standard ] && [ "$SURVEY" = yes ]; then
+    phase 900 survey-on || say "(the step with the driver's survey switched on stopped early)"
+    fetch
+  fi
+}
+
+other_of() { [ "$1" = standard ] && echo minimal || echo standard; }
+
+connect() {
+  [ -n "${HOST:-}" ] && [ -n "${KEY:-}" ] || usage
+  [ -r "$KEY" ] || die "no readable key at the path given"
+  LOGIN="$USER_NAME@$HOST"
+  ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
+  mkdir -p "$ROOT/target/pi-radio"
+  # Never a shared connection: one that outlived a reboot would hang every later step.
+  SSH=(ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3
+    -o ControlMaster=no -o ControlPath=none -o LogLevel=ERROR)
+  if [ -n "$SSH_CONFIG" ]; then
+    # The board behind a jump host: the file names the way there, and HOST is a name in it.
+    [ -r "$SSH_CONFIG" ] || die "no readable SSH configuration at the path given"
+    SSH+=(-F "$SSH_CONFIG")
+  else
+    SSH+=(-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$ROOT/target/pi-radio/known_hosts")
+  fi
+  say "== Looking for the board (up to ${REACH:-120} seconds)"
+  reach "${REACH:-120}" || {
+    say "No answer from the board over SSH. Is it powered, on the wired lab network, and booted from the stock card?"
+    [ -n "$SSH_CONFIG" ] || say "(A card flashed again has a new host key: remove $ROOT/target/pi-radio/known_hosts.)"
+    exit 3
+  }
+  remote_raw 20 "sudo -n true" || die "the login on the board has no sudo without a password"
+  push || die "could not copy the script to the board"
+}
+
+new_result_dir() { # new_result_dir [SUFFIX]
+  local model
+  model=$(remote 30 model) || die "the board did not say which model it is"
+  RESULT="$ROOT/target/pi-radio/$(date -u +%Y%m%dT%H%MZ)-$(printf '%s' "$model" | tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/-$//')${1:-}"
+  mkdir -p "$RESULT"
+  say "== $model. Results: $RESULT"
+  # A run before this one that the board did not survive: say so, and keep what it left.
+  remote 90 postmortem
+  fetch
+}
+
+local_measure() {
+  connect
+  new_result_dir
+  trap 'bail "interrupted"' INT TERM
+  phase 600 stock || bail "the board is not as this check expects (see above)"
+  fetch
+  local first
+  first=$(remote 30 loaded)
+  case $first in standard | minimal) ;; *) bail "could not tell which firmware variant the radio runs" ;; esac
+  measure_variant "$first"
+  if [ "$VARIANTS" = both ]; then
+    switch_to "$(other_of "$first")"
+    measure_variant "$(other_of "$first")"
+  fi
+  if [ "$NO_COUNTRY" = yes ]; then
+    # Last, and after a reboot: the radio's firmware keeps a country until then. This is the start
+    # a Pi 5 once did not survive, so everything else is measured and fetched before it.
+    if [ "$VARIANTS" = both ]; then switch_to "$first"; else reboot_and_wait || exit 3; fi
+    phase 600 no-country || bail "the steps without a country stopped early"
+    fetch
+  fi
+  trap - INT TERM
+  put_back reboot
+  local same=$?
+  summary
+  [ $same -eq 0 ] || say "!! The board is not quite as it was found: see $RESULT/after/verify.txt"
+  return $same
+}
+
+local_devices() {
+  connect
+  new_result_dir
+  trap 'bail "interrupted"' INT TERM
+  phase 600 stock || bail "the board is not as this check expects (see above)"
+  fetch
+  local now switched=no
+  now=$(remote 30 loaded)
+  if [ "$VARIANT" != current ] && [ "$VARIANT" != "$now" ]; then
+    switch_to "$VARIANT"
+    now=$VARIANT
+    switched=yes
+  fi
+  # A terminal on the board, for the questions; no timeout on a step but its own.
+  timeout --foreground 3600 "${SSH[@]}" -tt "$LOGIN" \
+    "sudo -n env COUNTRY=$COUNTRY HOSTAPD_KIND=$HOSTAPD_KIND SKIP=$SKIP bash $RUN/radio-check @board devices $now $NETWORKS"
+  if ! reach 30; then
+    echo "-> the steps with devices (see the board's own step log)" >>"$RESULT/run.log"
+    gone
+  fi
+  fetch
+  trap - INT TERM
+  if [ $switched = yes ]; then put_back reboot; else put_back stay; fi
+  local same=$?
+  summary
+  [ $same -eq 0 ] || say "!! The board is not quite as it was found: see $RESULT/after/verify.txt"
+  return $same
+}
+
+local_restore() {
+  REACH=30
+  connect
+  new_result_dir -restored
+  put_back reboot
+  local same=$?
+  summary
+  return $same
+}
+
+summary() {
+  {
+    for f in "$RESULT"/*/summary.tsv; do
+      [ -e "$f" ] || continue
+      printf '\n## %s\n' "$(basename "$(dirname "$f")")"
+      column -t -s "$(printf '\t')" "$f" 2>/dev/null || cat "$f"
+    done
+  } >"$RESULT/summary.txt"
+  cat "$RESULT/summary.txt"
+  say ""
+  say "== Results: $RESULT (summary.txt first). For a copy that may go in the repo: $0 scrub $RESULT OUT_DIR"
+}
+
+# A copy without what identifies the hardware or the place: hardware addresses become made-up ones
+# (the same real address always the same made-up one), the country becomes XX, the disk's
+# identifier and the SSH host keys go. Lines that still look like an address are listed to check.
+scrub() {
+  local src=${1:-} dst=${2:-} country
+  [ -d "$src" ] && [ -n "$dst" ] || usage
+  [ ! -e "$dst" ] || die "$dst already exists"
+  mkdir -p "$dst"
+  (cd "$src" && tar -c --exclude=known_hosts --exclude='*.pcap' .) | tar -x -C "$dst"
+  country=$(cat "$src"/*/country 2>/dev/null | head -1)
+  local map="$dst/.map"
+  grep -rhoiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' "$dst" | tr 'A-F' 'a-f' | sort -u |
+    grep -v -E '^(ff:ff:ff:ff:ff:ff|00:00:00:00:00:00|02:00:00:00:00:..)$' |
+    awk '{ printf "s/%s/02:00:00:00:01:%02x/Ig\n", $0, NR }' >"$map"
+  {
+    echo 's/PARTUUID=[^ ]*/PARTUUID=(removed)/g'
+    echo '/^Serial[[:space:]]*:/d'
+    [ -z "$country" ] || echo "s/\\b$country\\b/XX/g"
+  } >>"$map"
+  find "$dst" -type f ! -name .map -exec sed -i -f "$map" {} +
+  rm -f "$map" "$dst"/*/country
+  say "Scrubbed copy: $dst"
+  local left
+  left=$(grep -rnoE '([0-9]{1,3}\.){3}[0-9]{1,3}|fe80:[0-9a-f:]*|[A-Za-z0-9-]+\.local' "$dst" |
+    grep -v -E ":($NET\.[0-9]+|0\.0\.0\.0|127\.0\.0\.1|255\.255\.255\.[0-9]+)\$")
+  if [ -n "$left" ]; then
+    say "Read these before committing (file:line:what looks like an address or a name):"
+    say "$left"
+  fi
+}
+
+local_main() {
+  local cmd=${1:-help}
+  [ $# -gt 0 ] && shift
+  HOST="" KEY="" COUNTRY="" USER_NAME=pi VARIANTS=both VARIANT=minimal NETWORKS=plain,isolate HOSTAPD_KIND=debian SURVEY=yes
+  SSH_CONFIG="" SKIP="" NO_COUNTRY=yes
+  case $cmd in
+    scrub)
+      scrub "$@"
+      return
+      ;;
+    selftest)
+      selftest
+      return
+      ;;
+    measure | devices | restore) ;;
+    *) usage ;;
+  esac
+  HOST=${1:-} KEY=${2:-}
+  [ $# -ge 2 ] || usage
+  shift 2
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --country) COUNTRY=${2:-} && shift ;;
+      --user) USER_NAME=${2:-} && shift ;;
+      --variants) VARIANTS=${2:-} && shift ;;
+      --variant) VARIANT=${2:-} && shift ;;
+      --network) NETWORKS=${2:-} && shift ;;
+      --hostapd) HOSTAPD_KIND=${2:-} && shift ;;
+      --skip-survey) SURVEY=no ;;
+      --skip-no-country) NO_COUNTRY=no ;;
+      --skip) SKIP=${2:-} && shift ;;
+      --ssh-config) SSH_CONFIG=${2:-} && shift ;;
+      *) usage ;;
+    esac
+    shift
+  done
+  [ -z "$SKIP" ] || printf '%s' "$SKIP" | grep -qE '^[a-z0-9,-]+$' || usage
+  case $VARIANTS in both | current) ;; *) usage ;; esac
+  case $VARIANT in minimal | standard | current) ;; *) usage ;; esac
+  case $HOSTAPD_KIND in debian | rpi) ;; *) usage ;; esac
+  printf '%s' "$NETWORKS" | grep -qE '^[a-z0-9,-]+$' || usage
+  printf '%s' "$USER_NAME" | grep -qE '^[a-z_][a-z0-9_-]*$' || usage
+  if [ "$cmd" != restore ]; then
+    printf '%s' "$COUNTRY" | grep -qE '^[A-Z]{2}$' || die "--country CC is needed: the two letters of the country the board is in"
+  else
+    COUNTRY=00
+  fi
+  "local_$cmd"
+}
+
+# ---------------------------------------------------------------------------------------------
+# On the board, as root
+# ---------------------------------------------------------------------------------------------
+
+now_ms() { date +%s%3N; }
+
+note() { # note KEY VALUE: one line of the phase's summary
+  printf '%s\t%s\n' "$1" "$2" >>"$OUT/summary.tsv"
+  say "   $1: $2"
+}
+
+cap() { # cap FILE COMMAND...: the command, its output and its exit code, appended to FILE
+  local f=$1
+  shift
+  {
+    printf '$ %s\n' "$*"
+    timeout 30 "$@" 2>&1
+    printf '[exit %s]\n\n' "$?"
+  } >>"$f"
+}
+
+# A board has gone down at an access point's start. So: every step is written to the card before it
+# begins, the results are on the card too, and the board is told to reboot by itself if its kernel
+# panics or hangs. Both settings are gone at a reboot, and restore puts them back before that.
+step_begin() { # step_begin NAME
+  STEP=${OUT##*/}/$1
+  say "-> $STEP"
+  echo "$(date -u +%H:%M:%S) BEGIN $STEP" >>"$KEEP/steps.log"
+  sync
+}
+
+step_end() { # step_end [REMARK]
+  [ -n "${STEP:-}" ] || return 0
+  echo "$(date -u +%H:%M:%S) END $STEP${1:+ ($1)}" >>"$KEEP/steps.log"
+  STEP=""
+  sync
+}
+
+throttled() { vcgencmd get_throttled 2>/dev/null | sed 's/^throttled=//'; }
+
+armor() {
+  sysctl -q -w kernel.panic=10 kernel.panic_on_oops=1 2>/dev/null
+  busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 20000000 2>/dev/null
+  note safety "reboots by itself $(sysctl -n kernel.panic)s after a kernel panic (panic_on_oops=$(sysctl -n kernel.panic_on_oops)); watchdog: $(busctl get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec 2>/dev/null | awk '{ print $2 / 1000000 "s" }') on $(ls /dev/watchdog0 2>/dev/null || echo 'no watchdog device'); under-voltage and throttling flags: $(throttled)"
+}
+
+postmortem() { # a step of an earlier run that began and never ended: the board went down in it. Keep what is left of it.
+  [ -e "$KEEP/steps.log" ] || return 0
+  local open
+  open=$(awk '$2 == "BEGIN" { o = $3 } $2 == "END" { o = "" } END { print o }' "$KEEP/steps.log")
+  [ -n "$open" ] || return 0
+  OUT=$KEEP/out/postmortem
+  mkdir -p "$OUT"
+  echo "$(date -u +%H:%M:%S) END $open (the board went down in it)" >>"$KEEP/steps.log"
+  cp "$KEEP/steps.log" "$OUT/steps.txt"
+  note went-down-at "$open"
+  note flags-now "under-voltage and throttling flags since this boot: $(throttled)"
+  cap "$OUT/previous-boot-kernel.txt" journalctl -k -b -1 -n 300 --no-pager -o cat
+  cap "$OUT/previous-boot-kernel.txt" journalctl --list-boots --no-pager
+}
+
+find_radio() {
+  local d
+  for d in /sys/class/net/*; do
+    [ -e "$d/phy80211" ] || continue
+    [ "$(basename "$d")" != "$SECOND" ] || continue
+    case "$(basename "$(readlink -f "$d/device/driver" 2>/dev/null)")" in brcmfmac*) ;; *) continue ;; esac
+    IFACE=$(basename "$d")
+    PHY=$(cat "$d/phy80211/name")
+    return 0
+  done
+  return 1
+}
+
+model() { tr -d '\0' </proc/device-tree/model; }
+
+loaded_variant() { # which variant the running firmware is, by the build identifier it reported
+  local id v
+  id=$(journalctl -k -b -o cat --no-pager 2>/dev/null | sed -n 's/.*brcmf.*FWID \(01-[0-9a-f]*\).*/\1/p' | tail -1)
+  [ -n "$id" ] || id=$(dmesg | sed -n 's/.*brcmf.*FWID \(01-[0-9a-f]*\).*/\1/p' | tail -1)
+  [ -n "$id" ] || id=$(ethtool -i "${IFACE:-wlan0}" 2>/dev/null | sed -n 's/^firmware-version: //p')
+  for v in standard minimal; do
+    if [ -n "$id" ] && grep -a -q -F "FWID $id" "$FWDIR/cyfmac43455-sdio-$v.bin" 2>/dev/null; then
+      echo $v
+      return
+    fi
+  done
+  echo unknown
+}
+
+rfkill_soft() { # 1 when the radio is soft blocked, 0 when not
+  local d
+  for d in /sys/class/rfkill/rfkill*; do
+    [ "$(cat "$d/type" 2>/dev/null)" = wlan ] && [ "$(cat "$d/name" 2>/dev/null)" = "${PHY:-}" ] && cat "$d/soft" && return
+  done
+  echo none
+}
+
+regdom() { iw reg get | sed -n '0,/^country/s/^country \([^:]*\):.*/\1/p'; }
+
+# What the HAL's radios() makes of `iw phy … info`: the "* AP" mode, a combination with two access
+# points at once ("pair"), and the band from "2412 MHz". As crates/debian-hal/src/hal/wifi.rs reads it.
+hal_reads() {
+  awk '
+    /^[ \t]*\* AP[ \t]*$/ { ap = 1 }
+    /2412 MHz/ { g = 1 }
+    {
+      line = $0
+      while (match(line, /#\{[^}]*\} <= [0-9]+/)) {
+        clause = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH)
+        modes = clause; sub(/^#\{/, "", modes); sub(/\}.*/, "", modes)
+        limit = clause; sub(/.*<= /, "", limit)
+        n = split(modes, m, ",")
+        for (i = 1; i <= n; i++) {
+          gsub(/^[ \t]+|[ \t]+$/, "", m[i])
+          if (m[i] == "AP" && limit + 0 > most) most = limit + 0
+        }
+      }
+    }
+    END { printf("ap=%s pair=%s band=%s access_points_at_once=%d\n", (ap ? "yes" : "no"), ((most >= 2) ? "yes" : "no"), (g ? "g" : "a"), most) }'
+}
+
+selftest() {
+  local got
+  got=$(printf '\t\t * AP\n\t\t * 2412.0 MHz [1] (20.0 dBm)\n\t\t * #{ managed } <= 1, #{ P2P-device } <= 1, #{ P2P-client, P2P-GO } <= 1,\n\t\t * #{ AP } <= 4,\n' | hal_reads)
+  [ "$got" = "ap=yes pair=yes band=a access_points_at_once=4" ] || die "selftest 1: $got"
+  got=$(printf '\t\t * AP\n\t\t * 2412 MHz [1] (20.0 dBm)\n\t\t * #{ managed } <= 1, #{ AP } <= 1, #{ AP/VLAN } <= 3\n' | hal_reads)
+  [ "$got" = "ap=yes pair=no band=g access_points_at_once=1" ] || die "selftest 2: $got"
+  got=$(printf '\t\t * managed\n\t\t * #{ managed } <= 1, #{ AP, mesh point } <= 8\n' | hal_reads)
+  [ "$got" = "ap=no pair=yes band=a access_points_at_once=8" ] || die "selftest 3: $got"
+  [ "$(meaning yes 0 0 0)" != "$(meaning yes 2 2 2)" ] || die "selftest 4"
+  echo ok
+}
+
+# ---- how the board was found, and putting it back -------------------------------------------
+
+remember() { # once: what a later restore puts back
+  mkdir -p "$KEEP"
+  [ ! -e "$KEEP/original" ] || return 0
+  {
+    echo "alt_status=$(update-alternatives --query $ALT 2>/dev/null | sed -n 's/^Status: //p')"
+    echo "alt_value=$(update-alternatives --query $ALT 2>/dev/null | sed -n 's/^Value: //p')"
+    echo "rfkill_soft=$(rfkill_soft)"
+    echo "nm_wifi=$(timeout 10 nmcli radio wifi 2>/dev/null || echo none)"
+    echo "wpa_supplicant=$(systemctl is-active wpa_supplicant.service 2>/dev/null)"
+    echo "regdom=$(regdom)"
+    echo "panic=$(sysctl -n kernel.panic)"
+    echo "panic_on_oops=$(sysctl -n kernel.panic_on_oops)"
+    echo "watchdog_usec=$(busctl get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec 2>/dev/null | awk '{ print $2 }')"
+  } >"$KEEP/original"
+}
+
+original() { sed -n "s/^$1=//p" "$KEEP/original" 2>/dev/null; }
+
+quiet_radio() { # NetworkManager and wpa_supplicant leave the radio alone; the wired port is not touched
+  if systemctl -q is-active NetworkManager 2>/dev/null; then
+    timeout 10 nmcli device set "$IFACE" managed no >/dev/null 2>&1
+  fi
+  timeout 15 systemctl stop wpa_supplicant.service 2>/dev/null
+  # NetworkManager keeps off the interfaces this check makes, too. In /run: gone at a reboot.
+  mkdir -p /run/udev/rules.d
+  printf 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="%s|%s", ENV{NM_UNMANAGED}="1"\n' "$SECOND" "$BRIDGE" >/run/udev/rules.d/89-wwcheck.rules
+  udevadm control --reload 2>/dev/null
+  return 0
+}
+
+tidy() { # everything of this run that lives in memory: runs at the end of every phase, however it ends
+  exec 2>/dev/null
+  local p f
+  step_end "stopped early, the board still up"
+  for f in "$RUN"/*.pid; do
+    [ -e "$f" ] || continue
+    p=$(cat "$f")
+    kill "$p" 2>/dev/null
+    rm -f "$f"
+  done
+  [ -z "${HPID:-}" ] || kill "$HPID" 2>/dev/null
+  pkill -f "$KEEP/hostapd-.*/usr/sbin/hostapd" 2>/dev/null
+  sleep 1
+  nft delete table inet wwcheck
+  nft delete table netdev wwcheck
+  if [ -n "${IFACE:-}" ]; then
+    iw dev "$SECOND" del
+    ip link set "$IFACE" down
+    ip link set "$IFACE" nomaster
+    iw dev "$IFACE" set type managed
+  fi
+  if [ -e "$RUN/bridge-ours" ]; then
+    ip link del "$BRIDGE"
+    rm -f "$RUN/bridge-ours"
+  fi
+  return 0
+}
+
+restore() { # what outlives a reboot, back to how the board was found
+  pkill -f 'radio-check @board (stock|measure|no-country|survey-on|devices)' 2>/dev/null && sleep 2
+  find_radio || say "   (no radio interface just now)"
+  tidy 2>/dev/null
+  rm -f /run/udev/rules.d/89-wwcheck.rules
+  udevadm control --reload 2>/dev/null
+  iw reg set 00 2>/dev/null
+  sleep 1
+  if [ -e "$KEEP/original" ]; then
+    if [ "$(original alt_status)" = auto ]; then
+      update-alternatives --quiet --auto $ALT
+    elif [ -n "$(original alt_value)" ]; then
+      update-alternatives --quiet --set $ALT "$(original alt_value)"
+    fi
+    if [ -s "$KEEP/packages" ]; then
+      # shellcheck disable=SC2046
+      DEBIAN_FRONTEND=noninteractive timeout 300 apt-get purge -y $(sort -u "$KEEP/packages") >/dev/null 2>&1
+      DEBIAN_FRONTEND=noninteractive timeout 300 apt-get autoremove -y --purge >/dev/null 2>&1
+      rm -f "$KEEP/packages"
+    fi
+    [ -z "${IFACE:-}" ] || timeout 10 nmcli device set "$IFACE" managed yes >/dev/null 2>&1
+    [ "$(original wpa_supplicant)" != active ] || timeout 15 systemctl start wpa_supplicant.service 2>/dev/null
+    case "$(original nm_wifi)" in
+      disabled) timeout 10 nmcli radio wifi off >/dev/null 2>&1 ;;
+      enabled) timeout 10 nmcli radio wifi on >/dev/null 2>&1 ;;
+    esac
+    case "$(original rfkill_soft)" in
+      1) rfkill block wlan ;;
+      0) rfkill unblock wlan ;;
+    esac
+    [ -z "$(original panic)" ] || sysctl -q -w "kernel.panic=$(original panic)" "kernel.panic_on_oops=$(original panic_on_oops)" 2>/dev/null
+    [ -z "$(original watchdog_usec)" ] || busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+      org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t "$(original watchdog_usec)" 2>/dev/null
+  fi
+  say "   put back: firmware variant, packages, NetworkManager, soft block"
+}
+
+verify() { # is the board as it was found? One line per fact, and exit 1 when one differs
+  OUT=$KEEP/out/after
+  mkdir -p "$OUT"
+  find_radio
+  if [ ! -e "$KEEP/original" ]; then
+    say "   nothing of this check is recorded on the board: nothing to compare"
+    return 0
+  fi
+  snapshot "$OUT"
+  local same=0 k was is
+  check() {
+    k=$1 was=$2 is=$3
+    if [ "$was" = "$is" ]; then echo "same       $k: $is"; else
+      echo "DIFFERENT  $k: was '$was', is '$is'"
+      same=1
+    fi
+  }
+  {
+    check "firmware alternative" "$(original alt_status) $(original alt_value)" \
+      "$(update-alternatives --query $ALT | sed -n 's/^Status: //p') $(update-alternatives --query $ALT | sed -n 's/^Value: //p')"
+    check "firmware loaded" "$(basename "$(original alt_value)" .bin | sed 's/.*-//')" "$(loaded_variant)"
+    check "soft block" "$(original rfkill_soft)" "$(rfkill_soft)"
+    check "NetworkManager's Wi-Fi switch" "$(original nm_wifi)" "$(timeout 10 nmcli radio wifi 2>/dev/null || echo none)"
+    check "regulatory domain" "$(original regdom)" "$(regdom)"
+    check "bridge $BRIDGE" absent "$([ -e /sys/class/net/$BRIDGE ] && echo present || echo absent)"
+    check "hostapd running" no "$(pgrep -x hostapd >/dev/null && echo yes || echo no)"
+    check "packages this check installed" "" "$(sort -u "$KEEP/packages" 2>/dev/null | tr '\n' ' ')"
+  } >"$OUT/verify.txt"
+  cat "$OUT/verify.txt" >&2
+  return $same
+}
+
+# ---- what the board is ------------------------------------------------------------------------
+
+snapshot() { # snapshot DIR: the board, the firmware, the radio and the regulatory state, as they are now
+  local d=$1 f dbg
+  f=$d/board.txt
+  {
+    echo "model: $(model)"
+    echo "compatible: $(tr '\0' ' ' </proc/device-tree/compatible)"
+    grep -E '^(Revision|Model)' /proc/cpuinfo
+    echo "kernel: $(uname -srvm)"
+    grep -E '^(PRETTY_NAME|VERSION_CODENAME)=' /etc/os-release
+    echo "command line: $(cat /proc/cmdline)"
+  } >"$f"
+  cap "$f" vcgencmd version
+  cap "$f" vcgencmd bootloader_version
+  # The power the board gets: the flags for under-voltage and throttling, and on a Pi 5 its supply's readings.
+  cap "$f" vcgencmd get_throttled
+  cap "$f" vcgencmd pmic_read_adc
+  cap "$f" od -An -tu1 /proc/device-tree/chosen/power/max_current
+  cap "$f" dpkg-query -W -f '${Package} ${Version}\n' firmware-brcm80211 raspi-firmware raspberrypi-sys-mods raspberrypi-net-mods \
+    raspi-config hostapd wpasupplicant iw wireless-regdb network-manager nftables tcpdump dnsmasq-base rpi-eeprom
+  cap "$f" sh -c "dpkg-query -W -f '\${Package} \${Version}\n' 'linux-image-*' | grep -v '^linux-image-rpi'"
+  cap "$f" apt-cache madison hostapd
+  [ -z "${HOSTAPD:-}" ] || cap "$f" "$HOSTAPD" -v
+
+  f=$d/firmware.txt
+  : >"$f"
+  echo "loaded: $(loaded_variant)" >>"$f"
+  cap "$f" update-alternatives --display $ALT
+  cap "$f" sh -c "ls -l /usr/lib/firmware/brcm/ | grep -E '43455-sdio(\.raspberrypi,[35]-model-b(-plus)?)?\.(bin|txt|clm_blob)'"
+  cap "$f" sh -c "cd $FWDIR && sha256sum cyfmac43455-sdio-standard.bin cyfmac43455-sdio-minimal.bin"
+  cap "$f" sh -c "cd $FWDIR && for v in standard minimal; do echo \$v; grep -a -o '43455c0-roml[ -~]*FWID 01-[0-9a-f]*' cyfmac43455-sdio-\$v.bin | tail -1; done"
+  cap "$f" sh -c "journalctl -k -b -o cat --no-pager | grep -i -E 'brcmf|cfg80211|regulatory' | tail -60"
+  cap "$f" ethtool -i "${IFACE:-wlan0}"
+  cap "$f" sh -c "grep -r . /sys/module/brcmfmac/parameters/ 2>/dev/null"
+  cap "$f" sh -c "grep -rs -E 'brcmfmac|rfkill|cfg80211' /etc/modprobe.d /usr/lib/modprobe.d /run/modprobe.d"
+  dbg=$(find /sys/kernel/debug -maxdepth 4 -name fwcap 2>/dev/null | head -1)
+  if [ -n "$dbg" ]; then
+    cap "$f" cat "$(dirname "$dbg")/features"
+    cap "$f" cat "$dbg"
+    cap "$f" cat "$(dirname "$dbg")/revinfo"
+  else
+    echo "(no driver files under /sys/kernel/debug)" >>"$f"
+  fi
+
+  if [ -n "${PHY:-}" ]; then
+    iw phy "$PHY" info >"$d/iw-phy.txt" 2>&1
+    cap "$d/iw-dev.txt" iw dev
+    cap "$d/iw-dev.txt" iw --version
+  fi
+
+  f=$d/regulatory.txt
+  : >"$f"
+  cap "$f" iw reg get
+  cap "$f" sh -c "cat /sys/module/cfg80211/parameters/ieee80211_regdom"
+  cap "$f" sh -c "grep -o 'cfg80211.ieee80211_regdom=[^ ]*' /proc/cmdline /boot/firmware/cmdline.txt"
+  cap "$f" rfkill list
+  cap "$f" sh -c "for r in /sys/class/rfkill/rfkill*; do echo \$r \$(cat \$r/name \$r/type) soft=\$(cat \$r/soft) hard=\$(cat \$r/hard); done"
+  cap "$f" sh -c "cat /sys/module/rfkill/parameters/default_state; grep -o 'rfkill[^ ]*' /proc/cmdline"
+  cap "$f" sh -c "for s in /var/lib/systemd/rfkill/*; do echo \"\$s: \$(cat \"\$s\")\"; done"
+  cap "$f" dpkg -S /etc/modprobe.d/rfkill_default.conf /etc/profile.d/wifi-check.sh
+  cap "$f" nmcli radio
+  cap "$f" nmcli -t -f DEVICE,TYPE,STATE device
+  cap "$f" sh -c "grep -s Enabled /var/lib/NetworkManager/NetworkManager.state"
+  cap "$f" systemctl is-active NetworkManager wpa_supplicant systemd-rfkill.socket
+  cap "$f" sysctl net.ipv4.ip_forward
+}
+
+# ---- tools: hostapd without installing it, and the rest only when missing ---------------------
+
+apt_lists() {
+  [ -e "$RUN/apt-updated" ] && return 0
+  timeout 180 apt-get update >"$RUN/apt-update.log" 2>&1 || return 1
+  touch "$RUN/apt-updated"
+}
+
+install_pkg() { # install_pkg PACKAGE: installed now, purged again by restore
+  apt_lists || return 1
+  DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y --no-install-recommends "$1" >>"$RUN/apt-install.log" 2>&1 || return 1
+  echo "$1" >>"$KEEP/packages"
+}
+
+need() { # need COMMAND PACKAGE
+  command -v "$1" >/dev/null 2>&1 && return 0
+  say "   installing $2 (removed again at the end)"
+  install_pkg "$2" || die "$2 is missing and could not be installed: can the board reach its package archive?"
+}
+
+# hostapd is unpacked from its package beside the system, never installed: Debian's build is what
+# the image ships; Raspberry Pi's archive carries its own (+rpt), which stock apt would pick.
+get_hostapd() {
+  local kind=${HOSTAPD_KIND:-debian} dir ver
+  dir=$KEEP/hostapd-$kind
+  if [ ! -x "$dir/usr/sbin/hostapd" ]; then
+    ver=$(apt-cache madison hostapd 2>/dev/null | awk -F'|' '{ gsub(/ /, "", $2); print $2 }' | sort -u |
+      { if [ "$kind" = rpi ]; then grep rpt; else grep -v rpt; fi; } | sort -V | tail -1)
+    if [ -z "$ver" ]; then
+      apt_lists
+      ver=$(apt-cache madison hostapd 2>/dev/null | awk -F'|' '{ gsub(/ /, "", $2); print $2 }' | sort -u |
+        { if [ "$kind" = rpi ]; then grep rpt; else grep -v rpt; fi; } | sort -V | tail -1)
+    fi
+    [ -n "$ver" ] || die "no $kind build of hostapd in the board's package sources"
+    rm -rf "$KEEP/deb" && mkdir -p "$KEEP/deb"
+    (cd "$KEEP/deb" && timeout 180 apt-get download "hostapd=$ver" >"$RUN/apt-download.log" 2>&1) ||
+      { apt_lists && (cd "$KEEP/deb" && timeout 180 apt-get download "hostapd=$ver" >>"$RUN/apt-download.log" 2>&1); } ||
+      die "hostapd $ver could not be fetched: can the board reach its package archive?"
+    mkdir -p "$dir" && dpkg-deb -x "$KEEP"/deb/hostapd_*.deb "$dir" || die "hostapd's package did not unpack"
+    rm -rf "$KEEP/deb"
+    echo "$ver" >"$dir/version"
+  fi
+  HOSTAPD=$dir/usr/sbin/hostapd
+  HOSTAPD_CLI=$dir/usr/sbin/hostapd_cli
+  local p
+  if ldd "$HOSTAPD" 2>&1 | grep -q 'not found'; then
+    # The libraries hostapd's package depends on; a stock card has them for wpa_supplicant.
+    for p in libnl-3-200 libnl-genl-3-200 libnl-route-3-200 libssl3t64; do
+      dpkg -s $p >/dev/null 2>&1 || install_pkg $p
+    done
+  fi
+  if ldd "$HOSTAPD" 2>&1 | grep -q 'not found'; then
+    die "hostapd lacks a library on this board: $(ldd "$HOSTAPD" | grep 'not found' | tr -s ' \t\n' ' ')"
+  fi
+}
+
+tools() {
+  need iw iw
+  need nft nftables
+  need rfkill rfkill
+  get_hostapd
+}
+
+# ---- the bridge and the guard -----------------------------------------------------------------
+
+bridge_up() {
+  if [ -e "/sys/class/net/$BRIDGE" ] && [ ! -e "$RUN/bridge-ours" ]; then
+    die "the board already has an interface named $BRIDGE"
+  fi
+  ip link add "$BRIDGE" type bridge stp_state 0 forward_delay 0 2>/dev/null
+  touch "$RUN/bridge-ours"
+  timeout 10 nmcli device set "$BRIDGE" managed no >/dev/null 2>&1
+  ip link set "$BRIDGE" up
+  # Nobody on the test network reaches the board itself, but for an address and a ping.
+  nft -f - <<EOF
+table inet wwcheck {
+  chain in {
+    type filter hook input priority -10;
+    iifname "$BRIDGE" udp dport 67 accept
+    iifname "$BRIDGE" meta l4proto { icmp, icmpv6 } accept
+    iifname "$BRIDGE" drop
+  }
+}
+EOF
+}
+
+# ---- one hostapd run ----------------------------------------------------------------------------
+
+CTRL=$RUN/ctrl
+
+conf_base() { # conf_base HW_MODE CHANNEL: the lines the HAL writes first, with a control socket to ask hostapd its state
+  printf 'interface=%s\ndriver=nl80211\nbridge=%s\nhw_mode=%s\nchannel=%s\nwmm_enabled=1\nctrl_interface=%s\n' "$IFACE" "$BRIDGE" "$1" "$2" "$CTRL"
+}
+conf_wpa2() { # conf_wpa2 NAME [KEY_MGMT]
+  printf 'ssid=%s\nwpa=2\nwpa_passphrase=%s\nwpa_key_mgmt=%s\nrsn_pairwise=CCMP\n' "$1" "$PASS" "${2:-WPA-PSK}"
+}
+conf_ft() { printf 'mobility_domain=5752\nnas_identifier=020000000001\nft_over_ds=0\nft_psk_generate_local=1\n'; }
+conf_owe_pair() { # conf_owe_pair NAME [EXTRA_LINE]: the open network and its hidden Enhanced Open one, as the HAL pairs them
+  printf 'ssid=%s\nowe_transition_ifname=%s\nbss=%s\nbridge=%s\n%sssid=%s-owe\nignore_broadcast_ssid=1\nwpa=2\nwpa_key_mgmt=OWE\nrsn_pairwise=CCMP\nieee80211w=2\nowe_transition_ifname=%s\n' \
+    "$1" "$SECOND" "$SECOND" "$BRIDGE" "${2:-}" "$1" "$IFACE"
+}
+
+conf_for() { # conf_for TEST: the configuration of a named test
+  local name=wrenway-check
+  case $1 in
+    asfound-open-2g | open-2g | open-2g-no-country | open) conf_base g 6 && printf 'ssid=%s-open\n' $name ;;
+    wpa2-2g | wpa2-2g-no-country | control | plain) conf_base g 6 && conf_wpa2 $name ;;
+    wpa2-5g-no-country | wpa2-5g) conf_base a 36 && conf_wpa2 $name ;;
+    wpa2-5g-country-in-conf) conf_base a 36 && printf 'country_code=%s\nieee80211d=1\n' "$COUNTRY" && conf_wpa2 $name ;;
+    acs) conf_base g acs_survey && printf 'acs_num_scans=1\n' && conf_wpa2 $name ;;
+    ft) conf_base g 6 && conf_wpa2 $name 'WPA-PSK FT-PSK' && conf_ft ;;
+    owe-alone) conf_base g 6 && printf 'ssid=%s-owe\nwpa=2\nwpa_key_mgmt=OWE\nrsn_pairwise=CCMP\nieee80211w=2\n' $name ;;
+    two-networks) conf_base g 6 && printf 'ssid=%s-open\nbss=%s\nbridge=%s\n' $name "$SECOND" "$BRIDGE" && conf_wpa2 $name ;;
+    owe-pair) conf_base g 6 && conf_owe_pair $name ;;
+    isolate) conf_base g 6 && printf 'ap_isolate=1\n' && conf_wpa2 $name ;;
+    # The two configurations the HAL writes today, line for line but for the names and the control socket.
+    hal-household | hal-household-g)
+      conf_base "$([ "$1" = hal-household ] && echo "$HAL_BAND" || echo g)" acs_survey
+      printf 'ap_isolate=1\nacs_num_scans=1\n' && conf_wpa2 $name 'WPA-PSK FT-PSK' && conf_ft
+      ;;
+    hal-setup | hal-setup-g)
+      conf_base "$([ "$1" = hal-setup ] && echo "$HAL_BAND" || echo g)" acs_survey
+      printf 'ap_isolate=1\nacs_num_scans=1\n' && conf_owe_pair $name $'ap_isolate=1\n'
+      ;;
+    n-2g) conf_base g 6 && printf 'ieee80211n=1\n' && conf_wpa2 $name ;;
+    ac-5g) conf_base a 36 && printf 'ieee80211n=1\nieee80211ac=1\nht_capab=[HT40+]\nvht_oper_chwidth=1\nvht_oper_centr_freq_seg0_idx=42\n' && conf_wpa2 $name ;;
+    *) return 1 ;;
+  esac
+}
+
+networks_of() { grep -q '^bss=' "$1" && echo "$IFACE $SECOND" || echo "$IFACE"; }
+
+hal_ready() { # what apply() in the HAL waits for, up to 7 seconds: "type AP" and a channel on every network's interface
+  local i info
+  for i in "$@"; do
+    info=$(iw dev "$i" info 2>/dev/null)
+    printf '%s\n' "$info" | grep -q '^[[:space:]]*type AP$' || return 1
+    printf '%s\n' "$info" | grep -q '^[[:space:]]*channel ' || return 1
+  done
+}
+
+radio_idle() { # between runs: no second interface, the radio down, out of the bridge, a station again
+  iw dev "$SECOND" del 2>/dev/null
+  ip link set "$IFACE" down 2>/dev/null
+  ip link set "$IFACE" nomaster 2>/dev/null
+  iw dev "$IFACE" set type managed 2>/dev/null
+  sleep 1
+}
+
+ap_up() { # ap_up DIR SECONDS LOG [HOSTAPD_FLAGS]: start hostapd and watch it. Sets T_ENABLED T_HAL HEXIT.
+  local d=$1 secs=$2 log=$3 flags=${4:-} start t gone=""
+  T_ENABLED="" T_HAL="" HEXIT="" T_DISABLED=""
+  mkdir -p "$CTRL"
+  # shellcheck disable=SC2086
+  "$HOSTAPD" -t $flags "$d/hostapd.conf" >"$d/$log" 2>&1 9>&- &
+  HPID=$!
+  echo $HPID >"$RUN/hostapd.pid"
+  start=$(now_ms)
+  while :; do
+    t=$(($(now_ms) - start))
+    if ! kill -0 $HPID 2>/dev/null; then
+      wait $HPID
+      HEXIT=$?
+      HPID=""
+      rm -f "$RUN/hostapd.pid"
+      break
+    fi
+    [ -n "$T_ENABLED" ] || ! grep -q 'AP-ENABLED' "$d/$log" || T_ENABLED=$t
+    [ -n "$T_DISABLED" ] || ! grep -q -E 'AP-DISABLED|Interface initialization failed' "$d/$log" || T_DISABLED=$t
+    # shellcheck disable=SC2046
+    [ -n "$T_HAL" ] || ! hal_ready $(networks_of "$d/hostapd.conf") || T_HAL=$t
+    [ -n "$T_ENABLED" ] && [ -n "$T_HAL" ] && break
+    [ -n "$T_ENABLED" ] && [ $((t - T_ENABLED)) -ge 8000 ] && break
+    [ -n "$T_DISABLED" ] && [ $((t - T_DISABLED)) -ge 4000 ] && break
+    [ "$t" -ge $((secs * 1000)) ] && break
+    sleep 0.25
+  done
+}
+
+ap_state() { # ap_state FILE: what a program can read of a running hostapd
+  local f=$1 i
+  cap "$f" iw dev
+  # shellcheck disable=SC2046
+  for i in $(networks_of "$(dirname "$f")/hostapd.conf"); do
+    cap "$f" iw dev "$i" info
+    cap "$f" timeout 3 "$HOSTAPD_CLI" -p "$CTRL" -i "$i" status
+  done
+  cap "$f" bridge -d link show
+  cap "$f" iw reg get
+  cap "$f" systemctl is-active wpa_supplicant.service
+}
+
+ap_down() { # stop hostapd if it still runs. Sets HTERM, its exit code when asked to stop.
+  HTERM=""
+  [ -n "${HPID:-}" ] || return 0
+  kill -TERM "$HPID" 2>/dev/null
+  (sleep 5 && kill -KILL "$HPID" 2>/dev/null) 9>&- &
+  local dog=$!
+  wait "$HPID"
+  HTERM=$?
+  kill $dog 2>/dev/null
+  wait $dog 2>/dev/null
+  HPID=""
+  rm -f "$RUN/hostapd.pid"
+}
+
+kernel_since() { dmesg | awk -v m="$1" 'f { print } index($0, m) { f = 1 }'; }
+
+# run_ap TEST SECONDS [HOOK]: one configuration, start to stop. Writes TEST/result.txt and a summary line:
+#   up                 hostapd announced AP-ENABLED
+#   refused            hostapd ended by itself with an exit code other than 0
+#   gave-up-exit-0     hostapd ended by itself with exit code 0, never enabled
+#   running-not-up     hostapd still ran when the wait ended, never enabled
+run_ap() {
+  local t=$1 secs=$2 hook=${3:-} d=$OUT/$1 verdict mark state why kerr
+  case ",${SKIP:-}," in *",$t,"*)
+    note "$t" "skipped (--skip)"
+    return 0
+    ;;
+  esac
+  mkdir -p "$d"
+  conf_for "$t" >"$d/hostapd.conf" || die "no test named $t"
+  radio_idle
+  mark="wwcheck: $t $(now_ms)"
+  echo "$mark" >/dev/kmsg
+  step_begin "$t"
+  ap_up "$d" "$secs" hostapd.log
+  if [ -n "$T_ENABLED" ]; then verdict=up; elif [ -n "$HEXIT" ] && [ "$HEXIT" != 0 ]; then verdict=refused; elif [ -n "$HEXIT" ]; then verdict=gave-up-exit-0; else verdict=running-not-up; fi
+  ap_state "$d/state.txt"
+  state=$(timeout 3 "$HOSTAPD_CLI" -p "$CTRL" -i "$IFACE" status 2>/dev/null | sed -n 's/^state=//p')
+  local enabled=$T_ENABLED hal=$T_HAL ended=$HEXIT
+  [ -z "$hook" ] || [ $verdict != up ] || "$hook" "$d"
+  ap_down
+  T_ENABLED=$enabled T_HAL=$hal HEXIT=$ended
+  kernel_since "$mark" >"$d/kernel.log"
+  kerr=$(grep -c -i -E 'brcmf.*(fail|err|invalid|unsupported|reject)' "$d/kernel.log")
+  why=$(grep -v -E "AP-ENABLED|interface state|Using interface|^[0-9.]+: *\$$([ $verdict != up ] || echo '|AP-DISABLED')" "$d/hostapd.log" | sed 's/^[0-9.]*: //' | grep -i -E 'fail|error|invalid|not allowed|not supported|unable|could not|rfkill|ACS|DISABLED' | head -4 | tr '\n' '|')
+  {
+    echo "test=$t"
+    echo "verdict=$verdict"
+    echo "ended_by_itself=$([ -n "$HEXIT" ] && echo yes || echo no)"
+    echo "exit_code=$HEXIT"
+    echo "exit_code_when_stopped=$HTERM"
+    echo "ap_enabled_after_ms=$T_ENABLED"
+    echo "hal_criterion_after_ms=$T_HAL"
+    echo "hostapd_state=$state"
+    echo "iw_info=$(grep -A12 "^\\\$ iw dev $IFACE info" "$d/state.txt" | grep -E '^[[:space:]]*(type|channel|ssid) ' | tr -s ' \t\n' ' ')"
+    echo "kernel_error_lines=$kerr"
+    echo "hostapd_said=$why"
+    echo "under_voltage_and_throttling_flags=$(throttled)"
+  } >"$d/result.txt"
+  note "$t" "$verdict${HEXIT:+ exit=$HEXIT}${T_ENABLED:+ enabled=${T_ENABLED}ms}${T_HAL:+ hal-criterion=${T_HAL}ms}${state:+ state=$state} kernel-errors=$kerr${why:+ said: $why}"
+  if [ $verdict != up ]; then
+    # Once more with hostapd's debug output, for the reason.
+    radio_idle
+    ap_up "$d" "$secs" hostapd-debug.log -dd
+    ap_down
+    echo "debug_run_exit_code=$HEXIT" >>"$d/result.txt"
+  fi
+  radio_idle
+  step_end
+}
+
+# ---- the steps of a measurement ---------------------------------------------------------------
+
+survey() { # survey DIR: does a channel survey come back after a scan?
+  local f=$1/survey.txt found entries noise busy
+  : >"$f"
+  step_begin scan-and-survey
+  cap "$f" ip link set "$IFACE" up
+  # The scan's own output names the neighbours' networks: only its exit code and a count are kept.
+  timeout 40 iw dev "$IFACE" scan >"$RUN/scan.tmp" 2>&1
+  echo "\$ iw dev $IFACE scan: exit $?, $(grep -c '^BSS ' "$RUN/scan.tmp") networks heard, $(grep -v -c -E '^(BSS|[[:space:]])' "$RUN/scan.tmp") other lines" >>"$f"
+  grep -v -E '^(BSS|[[:space:]])' "$RUN/scan.tmp" | head -5 >>"$f"
+  found=$(grep -c '^BSS ' "$RUN/scan.tmp")
+  rm -f "$RUN/scan.tmp"
+  cap "$f" iw dev "$IFACE" survey dump
+  entries=$(grep -c '^Survey data' "$f")
+  noise=$(grep -c 'noise:' "$f")
+  busy=$(grep -c 'channel busy time:' "$f")
+  note survey "channels=$entries with-noise=$noise with-busy-time=$busy (scan heard $found networks)$(grep -m1 -i -E 'not supported|failed|error' "$f" | sed 's/^/ said: /')"
+  ip link set "$IFACE" down
+  step_end
+}
+
+isolation_hook() { # with the isolating network up: hairpin, hostapd restarted behind it, taking a device off, the firewall hooks
+  local d=$1 f=$1/isolation.txt rc
+  : >"$f"
+  bridge link set dev "$IFACE" hairpin on >>"$f" 2>&1
+  rc=$?
+  cap "$f" bridge -d link show dev "$IFACE"
+  note hairpin "bridge link set dev $IFACE hairpin on: exit $rc; reads back: $(bridge -d link show dev "$IFACE" | grep -o 'hairpin [a-z]*' | head -1)"
+  note ap-isolate "hostapd took ap_isolate=1 and came up; the kernel log has $(dmesg | grep -c 'ap_isolate iovar failed') 'ap_isolate iovar failed' lines since boot; hostapd said: $(grep -i -E 'isolat|set bss' "$d/hostapd.log" | sed 's/^[0-9.]*: //' | head -2 | tr '\n' '|')"
+  iw dev "$IFACE" station del 02:00:00:00:00:66 >"$RUN/del.tmp" 2>&1
+  rc=$?
+  cat "$RUN/del.tmp" >>"$f"
+  note station-del-nobody "iw dev $IFACE station del (an address that is not on it): exit $rc $(tr '\n' ' ' <"$RUN/del.tmp")"
+  cap "$f" iw dev "$IFACE" station dump
+  nft -f - >"$RUN/nft.tmp" 2>&1 <<EOF
+table netdev wwcheck {
+  chain in { type filter hook ingress device "$IFACE" priority 0; ether saddr 02:00:00:00:00:66 counter drop; }
+  chain out { type filter hook egress device "$IFACE" priority 0; ether daddr 02:00:00:00:00:66 counter drop; }
+}
+EOF
+  rc=$?
+  cat "$RUN/nft.tmp" >>"$f"
+  cap "$f" nft list table netdev wwcheck
+  note netdev-hooks "ingress and egress chains on $IFACE: exit $rc $(tr '\n' ' ' <"$RUN/nft.tmp")"
+  nft delete table netdev wwcheck 2>/dev/null
+  # hostapd restarted behind the HAL: is the hairpin still on?
+  ap_down
+  cap "$f" bridge -d link show
+  ap_up "$d" 20 hostapd-restarted.log
+  cap "$f" bridge -d link show dev "$IFACE"
+  note hairpin-after-restart "$(bridge -d link show dev "$IFACE" 2>/dev/null | grep -o 'hairpin [a-z]*' | head -1) (hostapd restarted${T_ENABLED:+, enabled again after ${T_ENABLED}ms})"
+}
+
+open_radio() { # the soft block off and, when asked, the country set: recorded, both undone by restore and the reboot
+  if [ "$(rfkill_soft)" = 1 ]; then
+    rfkill unblock wlan
+    note soft-block "was on; taken off with rfkill unblock wlan for the steps below"
+  fi
+}
+
+set_country() {
+  iw reg set "$COUNTRY"
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$(regdom)" = "$COUNTRY" ] && break
+    sleep 0.5
+  done
+  note country "iw reg set: the regulatory domain now reads $(regdom)"
+}
+
+begin_phase() { # begin_phase DIR: every phase starts here
+  mkdir -p "$RUN"
+  exec 9>"$RUN/lock"
+  flock -n 9 || die "another run of this check is on the board"
+  find_radio || die "no interface of the onboard radio (driver brcmfmac) on this board"
+  local via
+  via=$(ip -o route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+  [ "$via" != "$IFACE" ] || die "the board reaches the network over its radio: plug in the cable, and forget the Wi-Fi network"
+  OUT=$KEEP/out/$1
+  [ ! -e "$OUT" ] || mv "$OUT" "$OUT-earlier-$(date -u +%H%M%S)"
+  mkdir -p "$OUT"
+  echo "$COUNTRY" >"$OUT/country"
+  PASS=$(tr -dc 'a-z0-9' </dev/urandom | head -c 12)
+  remember
+  trap tidy EXIT
+  trap 'exit 129' HUP INT TERM
+  trap 'exit 141' PIPE
+}
+
+phase_stock() { # the board as found; nothing of the radio is changed here
+  begin_phase stock
+  say "== The board as found"
+  snapshot "$OUT"
+  note model "$(model)"
+  note kernel "$(uname -r)"
+  note firmware-loaded "$(loaded_variant)"
+  note soft-block "$(rfkill_soft) (1 = soft blocked)"
+  note regulatory-domain "$(regdom)"
+  note ip-forward "$(sysctl -n net.ipv4.ip_forward)"
+  [ "$(sysctl -n net.ipv4.ip_forward)" = 0 ] || die "the board forwards packets: the test network would reach the lab. Not a stock card?"
+  tools
+  note hostapd "$(cat "$KEEP/hostapd-${HOSTAPD_KIND:-debian}/version") (${HOSTAPD_KIND:-debian} build, unpacked, not installed)"
+  armor
+  quiet_radio
+  bridge_up
+  HAL_BAND=g
+  cap "$OUT/as-found.txt" ip link set "$IFACE" up
+  ip link set "$IFACE" down 2>/dev/null
+  note link-up-as-found "$(grep -A2 'ip link set' "$OUT/as-found.txt" | tail -2 | tr '\n' ' ')"
+  if [ "$(rfkill_soft)" = 1 ]; then
+    # hostapd against the soft block, as a stock card has it: it can't send, so nothing is at stake.
+    run_ap asfound-open-2g 15
+  else
+    note asfound-open-2g "not run: the radio is not soft blocked as found, and the first start is to be one with a country set"
+  fi
+}
+
+phase_measure() { # phase_measure VARIANT: everything that needs no Wi-Fi device, with the country set from the start
+  local variant=$1 reads
+  begin_phase "$variant"
+  [ "$(loaded_variant)" = "$variant" ] || die "the radio runs the $(loaded_variant) firmware, not $variant"
+  say "== Measuring with the $variant firmware (a few minutes)"
+  tools
+  armor
+  quiet_radio
+  snapshot "$OUT"
+  reads=$(hal_reads <"$OUT/iw-phy.txt")
+  HAL_BAND=$(printf '%s' "$reads" | sed 's/.*band=\([ag]\).*/\1/')
+  note firmware "$(grep -a -o '43455c0-roml[ -~]*FWID 01-[0-9a-f]*' "$FWDIR/cyfmac43455-sdio-$variant.bin" | tail -1)"
+  note combinations "$(sed -n '/valid interface combinations/,/^[[:space:]]*[A-Z]/p' "$OUT/iw-phy.txt" | grep -E '#\{|total' | tr -s ' \t\n' ' ')"
+  note hal-reads "$reads"
+  note band-line "$(grep -m1 -E '^[[:space:]]*\* 2412' "$OUT/iw-phy.txt" | tr -s ' \t' ' ')"
+  note driver-features "$(cat "$(dirname "$(find /sys/kernel/debug -maxdepth 4 -name fwcap 2>/dev/null | head -1)")/features" 2>/dev/null | tr -s ' \t\n' ' ')"
+  bridge_up
+  open_radio
+  set_country
+  survey "$OUT"
+  # The plain networks first: the one everybody runs on this radio, then open, then 5 GHz.
+  run_ap wpa2-2g 15
+  run_ap open-2g 15
+  run_ap wpa2-5g 20
+  # The HAL's present settings, each alone.
+  run_ap acs 60
+  run_ap ft 15
+  run_ap owe-alone 15
+  run_ap two-networks 15
+  run_ap owe-pair 15
+  run_ap isolate 15 isolation_hook
+  # And together, as the HAL writes them today.
+  run_ap hal-household 60
+  run_ap hal-setup 60
+  if [ "$HAL_BAND" != g ]; then
+    run_ap hal-household-g 60
+    run_ap hal-setup-g 60
+  fi
+  # What the radio does beyond the HAL's lines, and whether it is still sound after all the above.
+  run_ap n-2g 15
+  run_ap ac-5g 20
+  run_ap control 15
+}
+
+phase_no_country() { # after a reboot, so that the radio's firmware has no country: what may start, and what hostapd's own country line does
+  begin_phase no-country
+  say "== With no country set (the start a Pi 5 once did not survive: everything else is already kept)"
+  tools
+  armor
+  quiet_radio
+  HAL_BAND=g
+  note firmware-loaded "$(loaded_variant)"
+  note regulatory-domain "$(regdom)"
+  iw phy "$PHY" info >"$OUT/iw-phy.txt" 2>&1
+  note channel-36 "$(grep -m1 -E '^[[:space:]]*\* 5180' "$OUT/iw-phy.txt" | tr -s ' \t' ' ')"
+  bridge_up
+  open_radio
+  run_ap wpa2-2g-no-country 15
+  run_ap open-2g-no-country 15
+  run_ap wpa2-5g-no-country 15
+  run_ap wpa2-5g-country-in-conf 20
+  note country-after-hostapd "with country_code in hostapd's file only, the regulatory domain read $(regdom) afterwards"
+}
+
+phase_survey_on() { # the standard firmware with the driver's survey feature, which the stock module options switch off
+  local cur new
+  begin_phase standard-survey
+  say "== The driver loaded again with its channel survey switched on"
+  tools
+  armor
+  quiet_radio
+  cur=$(cat /sys/module/brcmfmac/parameters/feature_disable 2>/dev/null || echo 0)
+  new=$((cur & ~0x200000))
+  note feature-disable "was $(printf '0x%x' "$cur"); loaded again with $(printf '0x%x' "$new") (DUMP_OBSS, 0x200000, no longer switched off)"
+  step_begin reload-driver
+  ip link set "$IFACE" down 2>/dev/null
+  modprobe -r brcmfmac_wcc brcmfmac_cyw brcmfmac_bca 2>/dev/null
+  if ! modprobe -r brcmfmac 2>"$OUT/reload.txt" || ! modprobe brcmfmac "feature_disable=$new" 2>>"$OUT/reload.txt"; then
+    step_end
+    note reload "the driver would not load again: $(tr '\n' ' ' <"$OUT/reload.txt")"
+    return 0
+  fi
+  local i
+  for i in $(seq 1 40); do
+    find_radio && [ -e "/sys/class/net/$IFACE" ] && break
+    sleep 0.5
+  done
+  step_end
+  if ! find_radio; then
+    note reload "the radio's interface did not come back within 20 seconds (the reboot that follows brings it back)"
+    return 0
+  fi
+  sleep 2
+  quiet_radio
+  snapshot "$OUT"
+  HAL_BAND=g
+  note driver-features "$(cat "$(dirname "$(find /sys/kernel/debug -maxdepth 4 -name fwcap 2>/dev/null | head -1)")/features" 2>/dev/null | tr -s ' \t\n' ' ')"
+  bridge_up
+  open_radio
+  set_country
+  survey "$OUT"
+  run_ap acs 60
+  run_ap hal-household-g 60
+  run_ap control 15
+}
+
+# ---- the steps that need a person with Wi-Fi devices ---------------------------------------------
+
+stations() { iw dev "$IFACE" station dump 2>/dev/null | awk '/^Station/ { print tolower($2) }'; }
+lease_ip() { awk -v m="$1" 'tolower($2) == m { print $3 }' "$RUN/leases" 2>/dev/null | tail -1; }
+
+wait_join() { # wait_join SECONDS KNOWN...: a device not in KNOWN that is on the network and has an address. Prints "ADDRESS IP".
+  local end=$((SECONDS + $1)) m ip
+  shift
+  while [ $SECONDS -lt $end ]; do
+    for m in $(stations); do
+      case " $* " in *" $m "*) continue ;; esac
+      ip=$(lease_ip "$m")
+      [ -n "$ip" ] && echo "$m $ip" && return 0
+    done
+    sleep 1
+  done
+  return 1
+}
+
+wait_back() { # wait_back SECONDS ADDRESS: until that device is on the network again. Prints the seconds it took.
+  local start=$SECONDS
+  while [ $((SECONDS - start)) -lt "$1" ]; do
+    stations | grep -q -x "$2" && echo $((SECONDS - start)) && return 0
+    sleep 1
+  done
+  return 1
+}
+
+captures_start() { # captures_start DIR A B: what passes between A and B on the bridge, and on the radio's interface each way
+  local d=$1 f="(ether src $2 and ether dst $3) or (ether src $3 and ether dst $2) or (arp and (ether src $2 or ether src $3))"
+  tcpdump -i "$BRIDGE" -e -n -l "$f" >"$d/bridge.txt" 2>/dev/null 9>&- &
+  echo $! >"$RUN/tcpdump-bridge.pid"
+  tcpdump -i "$IFACE" -Q in -e -n -l "$f" >"$d/radio-in.txt" 2>/dev/null 9>&- &
+  echo $! >"$RUN/tcpdump-in.pid"
+  tcpdump -i "$IFACE" -Q out -e -n -l "$f" >"$d/radio-out.txt" 2>/dev/null 9>&- &
+  echo $! >"$RUN/tcpdump-out.pid"
+  sleep 1
+}
+
+captures_stop() {
+  local f
+  for f in "$RUN"/tcpdump-*.pid; do
+    [ -e "$f" ] || continue
+    kill "$(cat "$f")" 2>/dev/null
+    rm -f "$f"
+  done
+}
+
+meaning() { # meaning ANSWERED RADIO_IN BRIDGE RADIO_OUT: what one attempt from A to B shows
+  case "$1:$([ "$2" -gt 0 ] && echo in || echo none):$([ "$4" -gt 0 ] && echo out || echo none)" in
+    yes:none:*) echo "The radio passed it itself: the bridge saw nothing, so no rule of the box applies between the two." ;;
+    yes:in:out) echo "It went through the bridge: up from the radio and back out of it. The box's rules apply between the two." ;;
+    yes:in:none) echo "The radio passed it itself and the box saw a copy: the box's rules don't stop it." ;;
+    no:in:out) echo "It came up, the bridge sent it back out, and the radio did not deliver it." ;;
+    no:in:none) echo "It came up to the bridge and was not sent back out: the two don't reach each other." ;;
+    no:none:*) echo "Nothing came up to the box and nothing arrived: the radio dropped it itself." ;;
+  esac
+}
+
+ask_reach() { # ask_reach DIR LABEL A B B_IP: the person sends from A to B; count what the box saw of it
+  local d=$1 label=$2 a=$3 b=$4 bip=$5 b0 i0 o0 answer rin br rout arp
+  b0=$(wc -l <"$d/bridge.txt") i0=$(wc -l <"$d/radio-in.txt") o0=$(wc -l <"$d/radio-out.txt")
+  echo
+  echo ">> On device A: ping $bip (a computer), or open http://$bip/ in its browser (a phone). Then press Enter here."
+  read -r -t 900 _
+  printf ">> Did A get an answer? Ping replies, or the browser said at once it can't connect (y). No replies, or the browser kept waiting (n): "
+  answer=""
+  read -r -t 900 answer
+  case $answer in y* | Y*) answer=yes ;; *) answer=no ;; esac
+  sleep 2
+  rin=$(tail -n +$((i0 + 1)) "$d/radio-in.txt" | grep -c -i "$a > $b")
+  br=$(tail -n +$((b0 + 1)) "$d/bridge.txt" | grep -c -i "$a > $b")
+  rout=$(tail -n +$((o0 + 1)) "$d/radio-out.txt" | grep -c -i "$a > $b")
+  arp=$(tail -n +$((i0 + 1)) "$d/radio-in.txt" | grep -c -i -E "$a > (ff:ff:ff:ff:ff:ff|Broadcast).*ARP")
+  note "$label" "answered=$answer frames A-to-B: up-from-radio=$rin on-bridge=$br back-out-of-radio=$rout (A's broadcast questions that came up: $arp). $(meaning $answer "$rin" "$br" "$rout")"
+}
+
+join_two() { # asks the person to join two devices; sets A A_IP B B_IP
+  local got
+  echo
+  echo ">> Computers are best. On a phone, switch mobile data off first, and stay on the network if it asks."
+  echo ">> Join the Wi-Fi network \"wrenway-check\" with device A. Password: $PASS   (waiting up to 3 minutes)"
+  got=$(wait_join 180) || { note join-a "no device joined and got an address within 3 minutes; on the radio: $(stations | wc -l)" && return 1; }
+  A=${got% *} A_IP=${got#* }
+  echo "   Device A is on, with the address $A_IP."
+  echo ">> Now join the same network with device B.   (waiting up to 3 minutes)"
+  got=$(wait_join 180 "$A") || { note join-b "no second device joined within 3 minutes" && return 1; }
+  B=${got% *} B_IP=${got#* }
+  echo "   Device B is on, with the address $B_IP."
+  note joined "two devices on the radio, each with an address"
+}
+
+devices_network() { # devices_network NAME: bring a named network up for the person's devices
+  local t=$1 d=$OUT/$1
+  mkdir -p "$d"
+  conf_for "$t" >"$d/hostapd.conf" || die "no network named $t"
+  radio_idle
+  echo "wwcheck: devices $t" >/dev/kmsg
+  step_begin "$t"
+  ap_up "$d" 60 hostapd.log
+  ap_state "$d/state.txt"
+  if [ -z "$T_ENABLED" ]; then
+    note "$t" "the network did not come up (exit ${HEXIT:-none}): nothing for a device to join"
+    ap_down
+    step_end
+    return 1
+  fi
+}
+
+devices_close() { # devices_close NAME: stop it and keep what was said
+  local d=$OUT/$1
+  cap "$d/stations.txt" iw dev "$IFACE" station dump
+  ap_down
+  kernel_since "wwcheck: devices $1" >"$d/kernel.log"
+  grep -E 'AP-STA-|handshake|deauth|disassoc|Station .* (not allowed|denied)' "$d/hostapd.log" >"$d/joins.txt" 2>/dev/null
+  step_end
+}
+
+phase_devices() { # phase_devices VARIANT NETWORKS: a person, two devices, a few minutes
+  local variant=$1 nets=$2 t rc secs most n
+  begin_phase "devices-$variant"
+  say "== With devices, on the $variant firmware"
+  tools
+  need tcpdump tcpdump
+  need dnsmasq dnsmasq-base
+  armor
+  quiet_radio
+  bridge_up
+  open_radio
+  set_country
+  HAL_BAND=g
+  ip addr add $NET.1/24 dev "$BRIDGE"
+  # Addresses for the devices, and nothing else: no gateway, no name server, so they stay on their own internet.
+  dnsmasq --conf-file=/dev/null --port=0 --interface="$BRIDGE" --bind-interfaces --dhcp-range=$NET.10,$NET.99,10m \
+    --dhcp-option=3 --dhcp-option=6 --dhcp-leasefile="$RUN/leases" --pid-file="$RUN/dnsmasq.pid" --log-facility=/dev/null --user=root 9>&- ||
+    die "the address server did not start on the bridge"
+  A="" B=""
+  for t in $(printf '%s' "$nets" | tr ',' ' '); do
+    echo
+    echo "==== Network: $t"
+    devices_network "$t" || continue
+    case $t in
+      plain | isolate)
+        if [ -z "$A" ]; then
+          join_two || { devices_close "$t" && continue; }
+        else
+          echo ">> The network was restarted. Waiting up to 90 seconds for devices A and B to be back (join them again if they don't)."
+          wait_back 90 "$A" >/dev/null && wait_back 90 "$B" >/dev/null || { note "$t-rejoin" "A and B did not both come back within 90 seconds" && devices_close "$t" && continue; }
+        fi
+        ping -c 2 -W 1 "$A_IP" >/dev/null 2>&1 && ping -c 2 -W 1 "$B_IP" >/dev/null 2>&1
+        note "$t-box-reaches-both" "$([ $? -eq 0 ] && echo yes || echo no)"
+        note "$t-signal" "station dump shows a signal for $(iw dev "$IFACE" station dump | grep -c 'signal:') of $(stations | wc -l) devices"
+        captures_start "$OUT/$t" "$A" "$B"
+        if [ "$t" = plain ]; then
+          ask_reach "$OUT/$t" plain-a-to-b "$A" "$B" "$B_IP"
+        else
+          ask_reach "$OUT/$t" isolate-no-hairpin-a-to-b "$A" "$B" "$B_IP"
+          bridge link set dev "$IFACE" hairpin on
+          note isolate-hairpin "exit $?; reads back: $(bridge -d link show dev "$IFACE" | grep -o 'hairpin [a-z]*' | head -1)"
+          ask_reach "$OUT/$t" isolate-hairpin-a-to-b "$A" "$B" "$B_IP"
+          # What #275 left for the hardware: dropped at the radio, taken off it, and back on it while dropped.
+          nft -f - 2>"$OUT/$t/nft.txt" <<EOF
+table netdev wwcheck {
+  chain in { type filter hook ingress device "$IFACE" priority 0; ether saddr $A counter drop; }
+  chain out { type filter hook egress device "$IFACE" priority 0; ether daddr $A counter drop; }
+}
+EOF
+          rc=$?
+          ping -c 3 -W 1 "$A_IP" >/dev/null 2>&1
+          note isolate-drop-at-radio "chains loaded: exit $rc; the box reaches A while dropped: $([ $? -eq 0 ] && echo yes || echo no); $(nft list table netdev wwcheck 2>/dev/null | grep -o 'counter packets [0-9]*' | tr '\n' ' ')"
+          iw dev "$IFACE" station del "$A" >"$RUN/del.tmp" 2>&1
+          rc=$?
+          sleep 1
+          n=$(stations | grep -c -x "$A")
+          secs=$(wait_back 45 "$A") || secs=""
+          note isolate-station-del "exit $rc $(tr '\n' ' ' <"$RUN/del.tmp"); off the radio a second later: $([ "$n" = 0 ] && echo yes || echo no); back by itself, while still dropped: ${secs:+after ${secs}s}${secs:-not within 45s}"
+          nft delete table netdev wwcheck 2>/dev/null
+        fi
+        captures_stop
+        if [ "$t" = "$(printf '%s' "$nets" | tr ',' '\n' | grep -E '^(plain|isolate)$' | tail -1)" ]; then
+          echo
+          echo ">> Last: join every other Wi-Fi device you have at hand to \"wrenway-check\" (password $PASS). Press Enter when no more will join."
+          most=0 secs=$((SECONDS + 900))
+          while [ $SECONDS -lt $secs ]; do
+            read -r -t 2 _
+            [ $? -gt 128 ] || break
+            n=$(stations | wc -l)
+            [ "$n" -le "$most" ] || { most=$n && echo "   $most on the radio"; }
+          done
+          n=$(stations | wc -l)
+          [ "$n" -le "$most" ] || most=$n
+          note devices-at-once "$most on the radio at once ($variant firmware); refusals hostapd logged: $(grep -c -i -E 'denied|not allowed|no room|AP-STA-POSSIBLE-PSK-MISMATCH' "$OUT/$t/hostapd.log")"
+        fi
+        ;;
+      *)
+        echo ">> Try to join \"$(sed -n 's/^ssid=//p' "$OUT/$t/hostapd.conf" | head -1)\" with one device$(grep -q wpa_passphrase "$OUT/$t/hostapd.conf" && echo ". Password: $PASS").   (waiting up to 2 minutes)"
+        if wait_join 120 >/dev/null; then
+          note "$t-join" "a device joined and got an address: the network serves"
+        else
+          note "$t-join" "no device got on within 2 minutes; on the radio: $(stations | wc -l); hostapd said: $(grep -i -E 'AP-STA|mismatch|fail' "$OUT/$t/hostapd.log" | sed 's/^[0-9.]*: //' | tail -3 | tr '\n' '|')"
+        fi
+        ;;
+    esac
+    devices_close "$t"
+  done
+  echo
+  echo "== Done. The devices can forget the network \"wrenway-check\"."
+}
+
+board_main() {
+  local phase=${1:-}
+  [ $# -gt 0 ] && shift
+  [ "$(id -u)" = 0 ] || die "the board's part runs as root"
+  PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin # iw, rfkill and bridge are in /usr/sbin
+  COUNTRY=${COUNTRY:-00}
+  mkdir -p "$RUN" "$KEEP"
+  case $phase in
+    model) model ;;
+    loaded) find_radio && loaded_variant ;;
+    postmortem) postmortem ;;
+    stock) phase_stock ;;
+    measure) phase_measure "$1" ;;
+    no-country) phase_no_country ;;
+    survey-on) phase_survey_on ;;
+    devices) phase_devices "$1" "$2" ;;
+    switch)
+      find_radio
+      remember
+      update-alternatives --set $ALT "$FWDIR/cyfmac43455-sdio-$1.bin" >&2
+      ;;
+    restore) restore ;;
+    verify) verify ;;
+    forget) rm -rf "$KEEP" "$RUN" ;;
+    *) die "unknown phase" ;;
+  esac
+}
+
+if [ "${1:-}" = @board ]; then
+  shift
+  board_main "$@"
+else
+  local_main "$@"
+fi
