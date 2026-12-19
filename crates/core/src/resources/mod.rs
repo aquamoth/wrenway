@@ -24,7 +24,7 @@ pub use changesets::{
     AppliedChangeset, AppliedStatus, CONFIRM_WITHIN, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference,
     Preview, PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
-pub use devices::{Device, DeviceStatus, Lockout, Moving};
+pub use devices::{AttachmentPoint, Device, DeviceStatus, Lockout, Moving};
 pub use groups::{Access, Group, GroupStatus};
 pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{

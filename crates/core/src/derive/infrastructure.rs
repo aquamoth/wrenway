@@ -337,6 +337,7 @@ pub fn wiring(
         wan: super::wan_port(state, Some(&ports.leases)),
         heard: &heard,
         speeds: &ports.speeds,
+        online: &ports.answers_on.keys().cloned().collect(),
         devices,
         known: &known,
         untrusted: &untrusted,

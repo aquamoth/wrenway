@@ -567,3 +567,61 @@ async fn a_device_first_heard_behind_a_trusted_switch_is_at_its_port_within_seco
 
     attached_within_seconds(&core, e_reader["id"].as_str().unwrap(), json!({ "item": hall_id, "port": 2 })).await;
 }
+
+/// A desktop with two network cards, each plugged into a port of the box: one device with two
+/// hardware addresses, which the store knows as one (the appliance has no way to learn that yet,
+/// #287), so the test puts it there.
+#[tokio::test]
+async fn a_device_on_the_network_in_several_places_at_once_lists_each_and_is_no_anomaly() {
+    const FIRST_CARD: &str = "02:00:00:00:00:31";
+    const SECOND_CARD: &str = "02:00:00:00:00:32";
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    {
+        let core = TestCore::start_on(&db).await;
+        core.report_lease(FIRST_CARD, "desktop").await;
+        core.report_lease(SECOND_CARD, "desktop").await;
+    }
+    let one = rusqlite::Connection::open(&db).unwrap();
+    one.execute_batch(&format!(
+        "UPDATE seen_hardware_addresses SET device_id =
+             (SELECT device_id FROM seen_hardware_addresses WHERE hardware_address = '{FIRST_CARD}')
+         WHERE hardware_address = '{SECOND_CARD}';
+         DELETE FROM seen_devices WHERE id NOT IN (SELECT device_id FROM seen_hardware_addresses);"
+    ))
+    .unwrap();
+    drop(one);
+    let core = TestCore::start_on(&db).await;
+    core.mock.report(running(2, 1000, 1000));
+    core.mock.report(running(3, 100, 100));
+    for address in [FIRST_CARD, SECOND_CARD] {
+        core.mock.report(Observation::presence(Presence::online(address, None)));
+    }
+    core.mock.report(heard(&[(FIRST_CARD, 2), (SECOND_CARD, 3)]));
+
+    let list = core
+        .get_until("/api/v1/devices", |list| {
+            list["items"][0]["status"]["attachment_points"].as_array().is_some_and(|a| a.len() == 2)
+        })
+        .await;
+
+    let devices = list["items"].as_array().unwrap();
+    assert_eq!(devices.len(), 1, "one device: {list}");
+    let status = &devices[0]["status"];
+    assert_eq!(
+        status["attachment_points"],
+        json!([
+            { "at": { "item": "appliance", "port": 3 }, "separation": "strong", "link_speed_mbps": 100, "signal_dbm": null },
+            { "at": { "item": "appliance", "port": 2 }, "separation": "strong", "link_speed_mbps": 1000, "signal_dbm": null },
+        ]),
+        "its newest card's port first"
+    );
+    assert_eq!(status["attachment_point"], json!({ "item": "appliance", "port": 3 }));
+    assert_eq!(status["separation"], "strong");
+    let (_, router) = core.get("/api/v1/infrastructure/appliance").await;
+    assert_eq!(router["status"]["ports"][1]["device"], devices[0]["id"]);
+    assert_eq!(router["status"]["ports"][2]["device"], devices[0]["id"]);
+    assert_eq!(core.get("/api/v1/links").await.1["items"], json!([]), "no inferred switch");
+    let (_, anomalies) = core.get("/api/v1/anomalies").await;
+    assert_eq!(anomalies["items"], json!([]));
+}

@@ -36,6 +36,7 @@ async fn a_device_reported_after_activate_is_listed_in_untrusted() {
                 "shown": false,
                 "lockout": null,
                 "attachment_point": null,
+                "attachment_points": [],
                 "separation": null,
                 "link_speed_mbps": null,
                 "signal_dbm": null,

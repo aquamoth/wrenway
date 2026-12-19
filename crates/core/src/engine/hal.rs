@@ -462,7 +462,14 @@ impl Engine {
         let ports = self.ports().clone();
         let readings = self.readings().clone();
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings, self.catalog());
-        let Some(attachment) = wiring.attachments.get(&device.id) else { return Ok(None) };
+        // The place that address put it, where it is in several (#256).
+        let mut places = wiring.attachment_points(&device.id);
+        let Some(attachment) = places
+            .find(|a| a.hardware_addresses.iter().any(|h| h == address))
+            .or_else(|| wiring.attachments.get(&device.id))
+        else {
+            return Ok(None);
+        };
         let asked = derive::doing_radius(&state, &infrastructure);
         // Only a reported one: what is on one nobody trusted yet only places it (#175).
         let unasked = infrastructure.iter().find(|seen| {

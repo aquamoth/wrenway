@@ -1316,6 +1316,27 @@ export interface components {
             pending?: components["schemas"]["ConfirmWindow"] | null;
             revision?: components["schemas"]["Revision"] | null;
         };
+        /** @description One place a device is on the network now (#256), and how it is there. */
+        AttachmentPoint: {
+            /**
+             * @description Where: one of the appliance's ports, or a switch, an access point or an inferred switch, with
+             *     the port where the appliance can tell.
+             */
+            at: components["schemas"]["ItemPort"];
+            /**
+             * Format: int32
+             * @description The speed of the cable it is on there, in Mbit/s, where the appliance can tell.
+             */
+            link_speed_mbps?: number | null;
+            /** @description How strongly it is kept apart from other access groups' devices there. */
+            separation: components["schemas"]["Separation"];
+            /**
+             * Format: int32
+             * @description Its Wi-Fi signal there, in dBm, while it is online, where the access point tells.
+             * @example -62
+             */
+            signal_dbm?: number | null;
+        };
         /** @description Who made a change: the account, and the kind of client it came through. */
         Author: {
             account: components["schemas"]["AccountId"];
@@ -1833,6 +1854,13 @@ export interface components {
         DeviceStatus: {
             attachment_point?: components["schemas"]["ItemPort"] | null;
             /**
+             * @description Every place it is on the network now, `attachment_point`'s first (#256): a laptop with its
+             *     cable and its Wi-Fi both up is on a port and on an access point's Wi-Fi. One for each of its
+             *     hardware addresses online, by where that was last heard (two at one place are one); with none
+             *     online, where its newest was last heard. Empty with no attachment point.
+             */
+            attachment_points: components["schemas"]["AttachmentPoint"][];
+            /**
              * Format: date-time
              * @description When the appliance first saw it.
              */
@@ -1860,7 +1888,7 @@ export interface components {
             /**
              * Format: int32
              * @description The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
-             *     appliance's ports, the speed that port runs at.
+             *     appliance's ports, the speed that port runs at. In several places, at `attachment_point`.
              */
             link_speed_mbps?: number | null;
             lockout?: components["schemas"]["Lockout"] | null;
@@ -1877,7 +1905,8 @@ export interface components {
              * Format: int32
              * @description Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the
              *     access point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every
-             *     few minutes; null on a cable, offline, or where the access point doesn't tell.
+             *     few minutes; null on a cable, offline, or where the access point doesn't tell. In several
+             *     places, at `attachment_point`.
              * @example -62
              */
             signal_dbm?: number | null;
