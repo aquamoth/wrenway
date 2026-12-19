@@ -365,3 +365,82 @@ fn while_a_switch_on_the_same_box_port_is_placed_nowhere_none_there_is_offered()
     assert_eq!(hall, wait("Desk switch"));
     assert_eq!(desk, wait("it"));
 }
+
+#[test]
+fn one_placed_nowhere_makes_none_wait_while_it_is_offline_or_once_it_passed_its_check() {
+    let wiring = wired(&["1"], &["2"]);
+    let mut gone = named("2", "Desk switch");
+    gone.status.online = false;
+    let mut items = [named("1", "Hall switch"), gone];
+    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &wiring, &catalog());
+    let hall = items[0].status.adoption.as_ref().unwrap();
+    assert_eq!((hall.state, hall.why.as_deref()), (AdoptionState::Offered, None), "it is unplugged");
+
+    let mut passed = named("2", "Desk switch");
+    passed.status.check = Some(crate::resources::Check::Passed);
+    let mut items = [named("1", "Hall switch"), passed];
+    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &wiring, &catalog());
+    let hall = items[0].status.adoption.as_ref().unwrap();
+    assert_eq!((hall.state, hall.why.as_deref()), (AdoptionState::Offered, None), "it would make none wait");
+}
+
+/// The hall switch, read and checked, on the box's port 2; the desk switch, which the router can't
+/// read, on its port 6, linked there or (`linked` false) placed there too; and the attic switch, which
+/// no link reaches, learned on the hall switch's port 6. Gives the attic switch's state and why.
+fn behind_an_unread_switch(desk: Infrastructure, linked: bool) -> (AdoptionState, Option<String>) {
+    use crate::resources::{ItemPort, LinkSource};
+    let mut wiring = wired(&["1"], &[]);
+    let six = ItemPort { item: InfrastructureId("1".into()), port: Some(6) };
+    match linked {
+        true => wiring.links.push(crate::wiring::Link {
+            ends: [six.clone(), ItemPort { item: InfrastructureId("2".into()), port: None }],
+            source: LinkSource::ForwardingTable,
+            speed_mbps: None,
+            both_can_mbps: None,
+            signal_dbm: None,
+        }),
+        false => {
+            wiring.learned_at.insert(InfrastructureId("2".into()), six.clone());
+        }
+    }
+    wiring.learned_at.insert(InfrastructureId("3".into()), six);
+    let mut hall = named("1", "Hall switch");
+    hall.status.check = Some(crate::resources::Check::Passed);
+    let mut adoptions = both_fresh();
+    adoptions.surveys.insert(
+        InfrastructureId("3".into()),
+        Survey { firmware: Some(FIRMWARE.into()), deferred: false, fresh: Ok(()) },
+    );
+    let mut items = [hall, desk, named("3", "Attic switch")];
+    annotate(&mut items, &State::default(), &adoptions, &BTreeSet::new(), &wiring, &catalog());
+    let attic = items[2].status.adoption.as_ref().unwrap();
+    (attic.state, attic.why.clone())
+}
+
+#[test]
+fn one_placed_no_further_than_a_port_where_a_switch_the_router_cant_read_is_comes_after_that_switch() {
+    let set_up = AdoptionState::AfterAnother;
+    for linked in [true, false] {
+        // Set up already: its factory settings back first.
+        let mut desk = named("2", "Desk switch");
+        desk.status.model = Some("Example GS-8".into());
+        assert_eq!(
+            behind_an_unread_switch(desk, linked),
+            (set_up, Some("Set up Desk switch first.".into())),
+            "linked: {linked}"
+        );
+        // One the router adopts.
+        assert_eq!(
+            behind_an_unread_switch(named("2", "Desk switch"), linked),
+            (set_up, Some("Adopt Desk switch first.".into())),
+            "linked: {linked}"
+        );
+    }
+    // Nothing there the router can't read: it waits while the router places it.
+    let mut read = named("2", "Desk switch");
+    read.spec.kind = InfrastructureKind::AccessPoint;
+    assert_eq!(
+        behind_an_unread_switch(read, true),
+        (AdoptionState::Placing, Some("Wait while the router finds where it is cabled.".into()))
+    );
+}

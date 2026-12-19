@@ -214,4 +214,10 @@ test('an access point adopted after Activate is adopted once the Wi-Fi runs on i
   await expect(apSheet.getByText('Shared Wi-Fi running.')).toBeVisible({ timeout: 60_000 })
   await expect(apSheet.getByText(/Couldn't update the Wi-Fi/)).toHaveCount(0)
   expect(((await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item).status.adoption.radio.current).toBe(true)
+
+  // Unplugged, it says Offline and nothing of its Wi-Fi (#260).
+  await testbed.sim('leave', '02:00:00:00:00:61')
+  await expect(apSheet.getByText('Shared Wi-Fi running.')).toHaveCount(0, { timeout: 20_000 })
+  await expect(apSheet.getByText('Adopted ✓')).toBeVisible()
+  await expect(apSheet.getByText(/Updating the Wi-Fi|Couldn't update the Wi-Fi|Wi-Fi starts at Activate/)).toHaveCount(0)
 })

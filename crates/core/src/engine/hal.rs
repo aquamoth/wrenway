@@ -557,6 +557,10 @@ impl Engine {
         };
         let now = self.now();
         let (state, devices, infrastructure) = seen?;
+        // An adopted access point back online has its Wi-Fi brought up to date at once (#260).
+        if after.difference(&before).any(|address| state.adopted.contains_key(address)) {
+            self.wifi_changed.notify_one();
+        }
         let shown = |online: &Online| {
             Shown::of(
                 &state,

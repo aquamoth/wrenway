@@ -1,6 +1,7 @@
 // The shared Wi-Fi on an access point's sheet: one line for how it is (radioLine.ts), then what it
 // does with groups and roaming. The router starts it on an access point as the last step of its
-// adoption, from Activate on; before Activate there is none yet.
+// adoption, from Activate on; before Activate there is none yet. While it is offline, no line: the
+// sheet says Offline already.
 import type { Infrastructure } from '../api/client'
 import { Spinner } from '../ui/Spinner'
 import { radioLine } from './radioLine'
@@ -9,6 +10,7 @@ export function RadioStatus({ item }: { item: Infrastructure }) {
   if (item.spec.kind === 'appliance') return <p>Built-in Wi-Fi shares one network across groups.</p>
   const adoption = item.status.adoption
   if (adoption?.state !== 'adopted') return <p>Set Wi-Fi on this access point by hand, or adopt it.</p>
+  if (!item.status.online) return null
   const radio = adoption.radio
   if (!radio) return <p>Wi-Fi starts at Activate.</p>
   const caps = radio.capabilities

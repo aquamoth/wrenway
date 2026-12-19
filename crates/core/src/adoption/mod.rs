@@ -203,6 +203,11 @@ impl Adoptions {
 /// ([`AdoptionState::Placing`]) while `wiring` places it, or another item on its box port,
 /// nowhere, and comes after another ([`AdoptionState::AfterAnother`]) while an item between it and
 /// the router hasn't passed its check, named nearest the router first.
+///
+/// Waiting must be able to settle it (#260): another placed nowhere makes none wait while it is
+/// offline, since one between the router and this one would cut it off too, nor once it passed its
+/// check, as it would make none wait where it placed. And one the readings place no further than a
+/// port where a switch the router can't read is comes after that switch.
 pub fn annotate(
     items: &mut [Infrastructure],
     state: &State,
@@ -243,6 +248,10 @@ fn in_order(
     };
     let placing =
         |what: String| Some((AdoptionState::Placing, format!("Wait while the router finds where {what} is cabled.")));
+    // Another placed nowhere matters only while it is online and hasn't passed its check.
+    let in_the_way = |id: &InfrastructureId| {
+        items.iter().find(|i| i.id == *id).is_none_or(|i| i.status.online && i.status.check != Some(Check::Passed))
+    };
     // Both switches can be heard on one router port without knowing their
     // order. If a previously configured switch hides its forwarding table,
     // waiting alone won't settle it. Don't guess which switch is upstream.
@@ -260,6 +269,9 @@ fn in_order(
         } else {
             continue;
         };
+        if !in_the_way(other) {
+            continue;
+        }
         if let Some(switch) = items.iter().find(|i| i.id == *other)
             && switch.status.ports.is_empty()
             && switch.status.adoption.as_ref().is_some_and(|a| a.state == AdoptionState::NeedsFactoryReset)
@@ -274,7 +286,12 @@ fn in_order(
     let mut way = Vec::new();
     let mut at = item.id.clone();
     let port = loop {
-        let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == at) else { return placing("it".into()) };
+        let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == at) else {
+            return match unread_before(item, items, wiring) {
+                Some(first) if at == item.id => Some((AdoptionState::AfterAnother, first_do(first))),
+                _ => placing("it".into()),
+            };
+        };
         let up = &link.ends[0];
         if up.item == crate::wiring::appliance() {
             break up.port;
@@ -285,13 +302,36 @@ fn in_order(
         way.push(up.item.clone());
         at = up.item.clone();
     };
-    if let Some((other, _)) = wiring.unplaced.iter().find(|(_, on)| Some(*on) == port) {
+    if let Some((other, _)) = wiring.unplaced.iter().find(|(other, on)| Some(*on) == port && in_the_way(other)) {
         return placing(named(other));
     }
     let first = way.iter().rev().find_map(|id| {
         let up = items.iter().find(|i| i.id == *id)?;
         (up.status.check != Some(Check::Passed)).then_some(up)
     })?;
+    Some((AdoptionState::AfterAnother, first_do(first)))
+}
+
+/// The switch the router can't read on the port furthest from the router that `wiring` places `item`
+/// at, while no link reaches `item` ([`crate::wiring::Wiring::learned_at`]): linked from that port,
+/// or placed there too.
+fn unread_before<'a>(
+    item: &Infrastructure,
+    items: &'a [Infrastructure],
+    wiring: &crate::wiring::Wiring,
+) -> Option<&'a Infrastructure> {
+    let point = wiring.learned_at.get(&item.id)?;
+    items.iter().find(|other| {
+        other.id != item.id
+            && other.spec.kind == InfrastructureKind::Switch
+            && other.status.ports.is_empty()
+            && (wiring.links.iter().any(|l| l.ends[0] == *point && l.ends[1].item == other.id)
+                || wiring.learned_at.get(&other.id) == Some(point))
+    })
+}
+
+/// What to do about `first`, which another comes after, by its adoption state.
+fn first_do(first: &Infrastructure) -> String {
     let what = match first.status.adoption.as_ref().map(|a| a.state) {
         Some(AdoptionState::Adopted) => "Check",
         Some(
@@ -303,7 +343,7 @@ fn in_order(
         ) => "Adopt",
         _ => "Set up",
     };
-    Some((AdoptionState::AfterAnother, format!("{what} {} first.", first.spec.name)))
+    format!("{what} {} first.", first.spec.name)
 }
 
 /// `tagged`: the hardware addresses the box drops tagged frames from now (#192), lowercase.
@@ -334,7 +374,8 @@ fn adoption_of(
     let failed = ended.and_then(|(_, why)| why.clone());
     let running = adoptions.running.as_ref().filter(|(id, _)| *id == item.id).map(|(_, job)| job.clone());
     let wifi_caps = matched.and_then(|(_, spec)| spec.wifi.as_ref());
-    let radio = wifi_caps.filter(|_| adopted.is_some() && state.activated).map(|caps| {
+    // Offline, it has no Wi-Fi to tell of, and the Wi-Fi loop leaves it until it is back (#260).
+    let radio = wifi_caps.filter(|_| adopted.is_some() && state.activated && item.status.online).map(|caps| {
         let last = adoptions.radios.get(&item.id);
         let mut status = last.map(|(_, s)| s.clone()).unwrap_or(RadioStatus {
             current: false,
