@@ -5,9 +5,59 @@ use std::time::Duration;
 
 use super::*;
 use crate::{
-    adoption::{FeatureSupport, MovedStation, Reach, from_wifi_capabilities, household_wifi},
+    adoption::{
+        FeatureSupport, MovedStation, Reach, WifiApplied, WifiCapabilities, from_wifi_capabilities, household_wifi,
+    },
     resources::RadioStatus,
+    state::WifiSpec,
 };
+
+/// How long setting the shared Wi-Fi on one access point may take, its adoption's first time too:
+/// a backstop, since each driver bounds its own commands, and some units take long to reconfigure
+/// their radios (a Zyxel NWA took 10 to 20 seconds each time it left a radio's settings).
+pub(super) const WIFI_WITHIN: Duration = Duration::from_secs(300);
+
+/// What an access point's radios show after an attempt to set the shared Wi-Fi `spec` on it, with
+/// its model's `caps`: `applied` when it answered, why not otherwise; `previous` is what they showed
+/// before, for the same Wi-Fi or another.
+pub(super) fn radio_status(
+    caps: &WifiCapabilities,
+    previous: Option<&(WifiSpec, RadioStatus)>,
+    spec: &WifiSpec,
+    applied: Result<&WifiApplied, &str>,
+) -> RadioStatus {
+    let current = previous.is_some_and(|(was, _)| was == spec);
+    let before = previous.map(|(_, status)| status);
+    let mut status = RadioStatus {
+        current: applied.is_ok(),
+        updating: false,
+        failure: applied.err().map(str::to_string),
+        group_vlans: if caps.group_vlans == FeatureSupport::Unsupported {
+            Some(false)
+        } else {
+            before.and_then(|s| s.group_vlans)
+        },
+        fast_handover: if caps.fast_handover == FeatureSupport::Unsupported {
+            Some(false)
+        } else {
+            before.and_then(|s| s.fast_handover)
+        },
+        restored: caps.restores_hand_edits && current && before.is_some_and(|s| s.restored),
+        capabilities: Some(from_wifi_capabilities(caps)),
+    };
+    if let Ok(result) = applied {
+        if caps.group_vlans != FeatureSupport::Unsupported {
+            status.group_vlans = Some(result.group_vlans);
+        }
+        if caps.fast_handover != FeatureSupport::Unsupported {
+            status.fast_handover = Some(result.fast_handover);
+        }
+        if caps.restores_hand_edits && result.changed && current && before.is_some_and(|s| s.current) {
+            status.restored = true;
+        }
+    }
+    status
+}
 
 impl Engine {
     pub(super) fn wifi_in(&self, state: &state::State, seen: &[SeenInfrastructure]) -> Option<Wifi> {
@@ -119,10 +169,8 @@ impl Engine {
             Some(async move {
                 let Some(at) = ap.address() else { return (&ap.id, caps, Ok(None), moved_deadlines) };
                 let reach = Reach { pin, ..Reach::direct(at) };
-                let result =
-                    tokio::time::timeout(Duration::from_secs(25), driver.configure_wifi(&reach, &password, &house))
-                        .await;
-                let result = result.unwrap_or_else(|_| Err(adoption::Failure::new("timed out checking Wi-Fi")));
+                let result = tokio::time::timeout(WIFI_WITHIN, driver.configure_wifi(&reach, &password, &house)).await;
+                let result = result.unwrap_or_else(|_| Err(adoption::Failure::new("it took too long")));
                 (&ap.id, caps, result, moved_deadlines)
             })
         });
@@ -145,43 +193,18 @@ impl Engine {
                             pending.retain(|mac, until| moved.get(mac) != Some(until));
                         }
                         live.rejected_wifi.remove(id);
-                        applied
+                        applied.ok_or_else(|| "it didn't answer".to_string())
                     }
                     Err(e) => {
                         tracing::warn!("access point {id}: {e}");
                         live.rejected_wifi.insert(id.clone());
-                        None
+                        Err(e.to_string())
                     }
                 };
                 let previous = live.radios.get(id);
-                let current = previous.is_some_and(|(spec, _)| *spec == wifi_spec);
-                let mut status = RadioStatus {
-                    current: applied.is_some(),
-                    group_vlans: if caps.group_vlans == FeatureSupport::Unsupported {
-                        Some(false)
-                    } else {
-                        previous.and_then(|(_, s)| s.group_vlans)
-                    },
-                    fast_handover: if caps.fast_handover == FeatureSupport::Unsupported {
-                        Some(false)
-                    } else {
-                        previous.and_then(|(_, s)| s.fast_handover)
-                    },
-                    restored: caps.restores_hand_edits && current && previous.is_some_and(|(_, s)| s.restored),
-                    capabilities: Some(from_wifi_capabilities(caps)),
-                };
-                if let Some(result) = applied {
-                    if caps.group_vlans != FeatureSupport::Unsupported {
-                        status.group_vlans = Some(result.group_vlans);
-                    }
-                    if caps.fast_handover != FeatureSupport::Unsupported {
-                        status.fast_handover = Some(result.fast_handover);
-                    }
-                    if caps.restores_hand_edits && result.changed && current && previous.is_some_and(|(_, s)| s.current)
-                    {
-                        status.restored = true;
-                        tracing::warn!("restored the shared Wi-Fi on access point {id}");
-                    }
+                let status = radio_status(caps, previous, &wifi_spec, applied.as_ref().map_err(String::as_str));
+                if status.restored && !previous.is_some_and(|(_, s)| s.restored) {
+                    tracing::warn!("restored the shared Wi-Fi on access point {id}");
                 }
                 live.radios.insert(id.clone(), (wifi_spec.clone(), status));
             }

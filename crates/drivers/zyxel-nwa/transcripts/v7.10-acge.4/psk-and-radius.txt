@@ -1,0 +1,512 @@
+wlan-security-profile LabPSK
+Router(config-wlan-security LabPSK)#
+mode wpa2
+Router(config-wlan-security LabPSK)#
+wpa-psk REDACTED
+Router(config-wlan-security LabPSK)#
+
+mac-auth activate
+Router(config-wlan-security LabPSK)#
+exit
+Router(config)#
+
+wlan-security-profile LabPSK
+Router(config-wlan-security LabPSK)#
+server-auth 1 ip address 192.0.2.20 port 38127 secret REDACTED
+Router(config-wlan-security LabPSK)#
+server-auth 1 activate
+Router(config-wlan-security LabPSK)#
+exit
+Router(config)#
+
+wlan-ssid-profile LabWiFi
+Router(config-wlan-ssid LabWiFi)#
+ssid Wrenway-249-Lab
+Router(config-wlan-ssid LabWiFi)#
+security LabPSK
+Router(config-wlan-ssid LabWiFi)#
+data-forward localbridge
+Router(config-wlan-ssid LabWiFi)#
+vlan-id 1
+Router(config-wlan-ssid LabWiFi)#
+exit
+Router(config)#
+wlan slot1
+Router(config-wlan-slot)#
+ssid profile 1 LabWiFi
+Router(config-wlan-slot)#
+exit
+[radio setup output omitted]
+Router(config)#
+
+show wlan slot1 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wlan-security-profile LabPSK
+
+security profile: LabPSK
+  reference: 1
+  Description:
+  Security: wpa2
+  Transition_mode: no
+  Open_Share: open
+  WEP_Enc: 64
+  ReAuth_timer: 0
+  Idle_timeout: 300
+  WPA_enc: aes
+  WPA2_PreAuth: no
+  EAP_auth: no
+  EAP_internal_external: external
+  EAP_internal_method: default
+  Internal_eap_proxy: no
+  Inner_Radius_IP_addr: 192.0.2.40
+  Radius_acct_activate: no
+  Radius_acct_interim_interval: 10
+  MAC_auth: yes
+  MAC_auth_account_delimiter: dash
+  MAC_auth_account_case: upper
+  MAC_auth_calling_station_id_delimiter: dash
+  MAC_auth_calling_station_id_case: upper
+  MAC_auth_method: default
+  MAC_auth_cloud_disconnect_behavior: open
+  MAC_auth_fallback: no
+  Dot11w: no
+  Dot11w_op: 1
+  Radius_switch_1: yes
+  Radius_IP_addr_1: 192.0.2.20
+  Radius_port_1: 38127
+  Radius_require_ma_1: no
+  Account_switch_1: no
+  Account_IP_addr_1:
+  Account_port_1:
+  Radius_switch_2: no
+  Radius_IP_addr_2:
+  Radius_port_2:
+  Radius_require_ma_2: no
+  Account_switch_2: no
+  Account_IP_addr_2:
+  Account_port_2:
+  Radius_attr_nas_ip:
+  Radius_attr_nas_id:
+
+Router(config)#
+show running-config [test profile sections]
+wlan-security-profile LabPSK
+ mode wpa2
+ encrypted-wpa-psk REDACTED
+ mac-auth activate
+ server-auth 1 ip address 192.0.2.20 port 38127 secret-encrypted REDACTED
+ server-auth 1 activate
+wlan-ssid-profile LabWiFi
+ ssid Wrenway-249-Lab
+ security LabPSK
+ data-forward localbridge
+ vlan-id 1
+wlan slot1
+ activate
+ ap profile default
+ output-power 30dBm
+ ssid profile 1 LabWiFi
+show aaa authentication default
+No.  Method
+===============================================================================
+0    local
+Router(config)#
+show wireless-hal current channel
+Slot1: 6 (20 MHz)
+Slot2: 44 (80 MHz)
+Router(config)#
+show wireless-hal station info
+Router(config)#
+show wlan slot1 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+radius-server host 192.0.2.20 auth-port 38127
+Router(config)#
+radius-server key REDACTED
+Router(config)#
+aaa authentication LabAuth group radius
+Router(config)#
+show aaa authentication LabAuth
+No.  Method
+===============================================================================
+0    radius
+Router(config)#
+wlan-security-profile LabPSK
+Router(config-wlan-security LabPSK)#
+mac-auth auth-method LabAuth
+Router(config-wlan-security LabPSK)#
+exit
+[radio setup output omitted]
+Router(config)#
+show wlan slot1 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wireless-hal station info
+Router(config)#
+
+wlan-security-profile LabControl
+Router(config-wlan-security LabControl)#
+mode wpa2
+Router(config-wlan-security LabControl)#
+wpa-psk REDACTED
+Router(config-wlan-security LabControl)#
+exit
+Router(config)#
+wlan-ssid-profile LabBase
+Router(config-wlan-ssid LabBase)#
+ssid Wrenway-249-Lab
+Router(config-wlan-ssid LabBase)#
+security LabControl
+Router(config-wlan-ssid LabBase)#
+data-forward localbridge
+Router(config-wlan-ssid LabBase)#
+vlan-id 1
+Router(config-wlan-ssid LabBase)#
+exit
+Router(config)#
+wlan slot2
+Router(config-wlan-slot)#
+ssid profile 1 LabBase
+Router(config-wlan-slot)#
+exit
+[radio setup output omitted]
+Reload DCS Configuration file
+[radio setup output omitted]
+
+[radio setup output omitted]
+Router(config)#
+show wlan slot2 detail
+
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wireless-hal station info
+Router(config)#
+show wireless-hal station info
+index: 0
+  MAC: REDACTED
+  IPv4: 192.0.2.30
+  Slot: 2
+  SSID: Wrenway-249-Lab
+  Security: WPA2-PSK
+  TxRate: 1201M
+  RxRate: 108M
+  RSSI: 100
+  RSSI dBm: -36
+  Time: 2026/12/19 10:30:16
+  VapIdx: 1
+  Capability: 802.11ax
+  DOT11 features: 11v
+  Display SSID: Wrenway-249-Lab
+  Band: 5GHz
+Router(config)#
+wlan slot2
+Router(config-wlan-slot)#
+ssid profile 1 LabWiFi
+Router(config-wlan-slot)#
+exit
+[radio setup output omitted]
+
+[radio setup output omitted]
+Router(config)#
+show wlan slot2 detail
+
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wireless-hal station info
+Router(config)#
+show aaa authentication LabAuth
+No.  Method
+===============================================================================
+0    radius
+Router(config)#
+show radius-server
+
+host               : 192.0.2.20
+authentication port: 38127
+timeout            : 5
+description        :
+group attribute    : 11
+
+Router(config)#
+wlan-security-profile LabPSK
+Router(config-wlan-security LabPSK)#
+no server-auth 1 activate
+Router(config-wlan-security LabPSK)#
+exit
+[radio setup output omitted]
+Router(config)#
+show wlan slot2 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wireless-hal station info
+Router(config)#
+
+wlan slot2
+Router(config-wlan-slot)#
+ssid profile 1 LabBase
+Router(config-wlan-slot)#
+exit
+[radio setup output omitted]
+Router(config)#
+wlan-security-profile LabControl
+
+Router(config-wlan-security LabControl)#
+mac-auth auth-method LabAuth
+Router(config-wlan-security LabControl)#
+mac-auth activate
+Router(config-wlan-security LabControl)#
+exit
+[radio setup output omitted]
+Router(config)#
+show wlan slot2 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wlan-security-profile LabControl
+
+security profile: LabControl
+  reference: 1
+  Description:
+  Security: wpa2
+  Transition_mode: no
+  Open_Share: open
+  WEP_Enc: 64
+  ReAuth_timer: 0
+  Idle_timeout: 300
+  WPA_enc: aes
+  WPA2_PreAuth: no
+  EAP_auth: no
+  EAP_internal_external: external
+  EAP_internal_method: default
+  Internal_eap_proxy: no
+  Inner_Radius_IP_addr: 192.0.2.40
+  Radius_acct_activate: no
+  Radius_acct_interim_interval: 10
+  MAC_auth: yes
+  MAC_auth_account_delimiter: dash
+  MAC_auth_account_case: upper
+  MAC_auth_calling_station_id_delimiter: dash
+  MAC_auth_calling_station_id_case: upper
+  MAC_auth_method: LabAuth
+  MAC_auth_cloud_disconnect_behavior: open
+  MAC_auth_fallback: no
+  Dot11w: no
+  Dot11w_op: 1
+  Radius_switch_1: no
+  Radius_IP_addr_1:
+  Radius_port_1:
+  Radius_require_ma_1: no
+  Account_switch_1: no
+  Account_IP_addr_1:
+  Account_port_1:
+  Radius_switch_2: no
+  Radius_IP_addr_2:
+  Radius_port_2:
+  Radius_require_ma_2: no
+  Account_switch_2: no
+  Account_IP_addr_2:
+  Account_port_2:
+  Radius_attr_nas_ip:
+  Radius_attr_nas_id:
+
+Router(config)#
+show wireless-hal station info
+Router(config)#
+
+show wlan slot2 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wireless-hal station info
+Router(config)#
+wlan-security-profile LabControl
+Router(config-wlan-security LabControl)#
+no mac-auth activate
+Router(config-wlan-security LabControl)#
+exit
+[radio setup output omitted]
+Reload DCS Configuration file
+[radio setup output omitted]
+Router(config)#
+show wlan slot2 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wireless-hal station info
+index: 0
+  MAC: REDACTED
+  IPv4: 192.0.2.30
+  Slot: 2
+  SSID: Wrenway-249-Lab
+  Security: WPA2-PSK
+  TxRate: 1M
+  RxRate: 1201M
+  RSSI: 100
+  RSSI dBm: -37
+  Time: 2026/12/19 10:32:59
+  VapIdx: 1
+  Capability: 802.11ax
+  DOT11 features: 11v
+  Display SSID: Wrenway-249-Lab
+  Band: 5GHz
+Router(config)#
+
+radius-server host 192.0.2.20 auth-port 1812
+Router(config)#
+
+wlan-security-profile LabControl
+Router(config-wlan-security LabControl)#
+mac-auth activate
+Router(config-wlan-security LabControl)#
+exit
+[radio setup output omitted]
+Router(config)#
+show radius-server
+
+host               : 192.0.2.20
+authentication port: 1812
+timeout            : 5
+description        :
+group attribute    : 11
+
+Router(config)#
+show wireless-hal station info
+Router(config)#
+show wlan slot2 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wireless-hal station info
+Router(config)#
+show wireless-hal current channel
+Slot1: 6 (20 MHz)
+Slot2: 48 (80 MHz)
+Router(config)#
+show wlan slot1 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wireless-hal station info
+Router(config)#
+wlan-security-profile LabControl
+Router(config-wlan-security LabControl)#
+server-auth 1 ip address 192.0.2.20 port 1812 secret REDACTED
+Router(config-wlan-security LabControl)#
+server-auth 1 activate
+Router(config-wlan-security LabControl)#
+exit
+[radio setup output omitted]
+Router(config)#
+show wlan slot2 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: WPA2-PSK
+Router(config)#
+show wlan-security-profile LabControl
+
+security profile: LabControl
+  reference: 1
+  Description:
+  Security: wpa2
+  Transition_mode: no
+  Open_Share: open
+  WEP_Enc: 64
+  ReAuth_timer: 0
+  Idle_timeout: 300
+  WPA_enc: aes
+  WPA2_PreAuth: no
+  EAP_auth: no
+  EAP_internal_external: external
+  EAP_internal_method: default
+  Internal_eap_proxy: no
+  Inner_Radius_IP_addr: 192.0.2.40
+  Radius_acct_activate: no
+  Radius_acct_interim_interval: 10
+  MAC_auth: yes
+  MAC_auth_account_delimiter: dash
+  MAC_auth_account_case: upper
+  MAC_auth_calling_station_id_delimiter: dash
+  MAC_auth_calling_station_id_case: upper
+  MAC_auth_method: LabAuth
+  MAC_auth_cloud_disconnect_behavior: open
+  MAC_auth_fallback: no
+  Dot11w: no
+  Dot11w_op: 1
+  Radius_switch_1: yes
+  Radius_IP_addr_1: 192.0.2.20
+  Radius_port_1: 1812
+  Radius_require_ma_1: no
+  Account_switch_1: no
+  Account_IP_addr_1:
+  Account_port_1:
+  Radius_switch_2: no
+  Radius_IP_addr_2:
+  Radius_port_2:
+  Radius_require_ma_2: no
+  Account_switch_2: no
+  Account_IP_addr_2:
+  Account_port_2:
+  Radius_attr_nas_ip:
+  Radius_attr_nas_id:
+
+Router(config)#
+show wireless-hal station info
+Router(config)#
+wlan-security-profile LabControl
+Router(config-wlan-security LabControl)#
+no server-auth 1 activate
+Router(config-wlan-security LabControl)#
+no mac-auth activate
+Router(config-wlan-security LabControl)#
+exit
+[radio setup output omitted]
+Router(config)#
+wlan-ssid-profile LabBase
+Router(config-wlan-ssid LabBase)#
+vlan-id 20
+Router(config-wlan-ssid LabBase)#
+exit
+[radio setup output omitted]
+Reload DCS Configuration file
+[radio setup output omitted]
+Router(config)#
+show wlan slot2 detail
+index: 1
+  SSID: Wrenway-249-Lab
+  BSSID: REDACTED
+  Vlan: 20,  SecMode: WPA2-PSK
+Router(config)#
+show wireless-hal station info
+Router(config)#
+show wireless-hal station info
+Router(config)#

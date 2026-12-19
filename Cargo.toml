@@ -8,6 +8,7 @@ members = [
     "crates/drivers/gs108t",
     "crates/drivers/gs1900",
     "crates/drivers/openwrt",
+    "crates/drivers/zyxel-nwa",
     "crates/fakes",
     "crates/core",
     "crates/simulator",
@@ -24,6 +25,7 @@ default-members = [
     "crates/drivers/gs108t",
     "crates/drivers/gs1900",
     "crates/drivers/openwrt",
+    "crates/drivers/zyxel-nwa",
     "crates/fakes",
     "crates/core",
     "crates/simulator",
@@ -41,6 +43,7 @@ wrenway-adoption = { path = "crates/adoption" }
 wrenway-driver-gs108t = { path = "crates/drivers/gs108t" }
 wrenway-driver-gs1900 = { path = "crates/drivers/gs1900" }
 wrenway-driver-openwrt = { path = "crates/drivers/openwrt" }
+wrenway-driver-zyxel-nwa = { path = "crates/drivers/zyxel-nwa" }
 wrenway-core = { path = "crates/core" }
 wrenway-snmp = { path = "crates/snmp" }
 wrenway-fakes = { path = "crates/fakes" }
@@ -100,6 +103,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The OS trust store, which the Debian HAL's internet check verifies against.
 rustls-native-certs = "0.8"
 ring = "0.17"
+# SSH, for the access points whose only channel is their CLI (the Zyxel NWA driver and its fake):
+# client and server, on Tokio, its cryptography on `ring` like every TLS crate here. Only the
+# algorithms such a unit may offer: AES, Diffie-Hellman and ECDH, RSA and ECDSA host keys.
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "hash-sha1"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tower-http = { version = "0.6", features = ["fs"] }
 

@@ -1,0 +1,42 @@
+apply /conf/system-default.conf
+% Already started hardware watchdog.
+Set software watchdog timeout to 30 secs
+Total 0 user has been forced logout
+[radio setup output omitted]
+
+[radio setup output omitted]
+
+System-log suppression: enable
+mail server '1' log_category(all) is:all
+mail server '2' log_category(all) is:all
+Router(config)#
+show running-config [selected factory lines]
+hybrid-mode standalone
+username admin use-unique-default-password user-type admin
+wlan-security-profile default
+wlan-ssid-profile default
+ ssid profile 1 default
+ ssid profile 1 default
+write
+Router(config)#
+dir /conf
+File Name                                          Size     Modified Time
+===============================================================================
+startup-config.conf                                4486     2026-12-19 10:36:02
+system-default.conf                                4194     2026-12-19 10:25:34
+lastgood.conf.md5                                  68       2026-12-19 10:26:09
+startup-config.conf.md5                            74       2026-12-19 10:36:02
+lastgood.conf                                      4859     2026-12-19 10:26:09
+Router(config)#
+show wizard status
+status: default
+wizard: default
+Router(config)#
+show version
+Zyxel Communications Corp.
+model           : NWA50AX PRO
+firmware version: V7.10(ACGE.4)
+build date      : 2026-01-12 11:50:12
+Router(config)#
+For enhanced security, you are required to change the admin default password.
+New password:

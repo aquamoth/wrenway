@@ -2,7 +2,9 @@
 // so it is a tile beside Family and History, there once there is Wi-Fi. The tile opens the Wi-Fi's
 // sheet: the QR code a phone's camera joins with, the Wi-Fi's name, and its password with the copy
 // icon right of it. The owner changes the name and the password
-// there (#162), confirmed in the action bar, since a change disconnects every Wi-Fi device.
+// there (#162), confirmed in the action bar, since a change disconnects every Wi-Fi device. An access
+// point adopted after Activate is adopted once the Wi-Fi runs on it (#251); a change of the Wi-Fi
+// then shows on its sheet as under way, not as a warning.
 import type { Page } from '@playwright/test'
 import { qrCode } from '../src/wifi/wifiCode'
 import { expect, test, type Testbed } from './testbed'
@@ -180,4 +182,36 @@ test('a Wi-Fi password the appliance refuses outlines its field red, and Change 
   await expect(password).toHaveAttribute('aria-invalid', 'false')
   await sheet(page).getByRole('button', { name: 'Change Wi-Fi', exact: true }).click()
   await expect.poll(async () => ((await testbed.get('/api/v1/wifi')).body as Wifi).spec.password).toBe('long enough now')
+})
+
+test('an access point adopted after Activate is adopted once the Wi-Fi runs on it, and a change of the Wi-Fi is a task under way, not a warning', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.zyxelNwa('02:00:00:00:00:61', 2, 'label-pass-61')
+  await testbed.activate()
+  const ap = await testbed.found('NWA50AX PRO 00:61')
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Network' }).click()
+  // On the map, a tap centres the access point, and the next opens its sheet.
+  const nwa = page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /NWA50AX PRO/ })
+  await nwa.click()
+  await expect(nwa).toHaveAttribute('aria-current', 'true')
+  await nwa.click()
+  const apSheet = page.getByRole('dialog')
+  await apSheet.getByRole('textbox', { name: 'Password on its label' }).fill('label-pass-61')
+  await apSheet.getByRole('button', { name: 'Adopt', exact: true }).click()
+  await expect(apSheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  // Adopted only once its Wi-Fi runs: starting it was adoption's last step.
+  await expect(apSheet.getByText('Shared Wi-Fi running.')).toBeVisible()
+  type Item = { status: { adoption: { job: string; radio: { current: boolean } } } }
+  type Job = { status: { steps: { label: string }[] } }
+  const adopted = (await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item
+  const job = (await testbed.get(`/api/v1/jobs/${adopted.status.adoption.job}`)).body as Job
+  expect(job.status.steps.at(-1)?.label).toBe('Start the household Wi-Fi')
+
+  // Renamed, it is updated on the access point: under way, in no warning's colour, until it runs.
+  expect((await testbed.request('PATCH', '/api/v1/wifi', { spec: { name: 'Attic Loft' } })).status).toBe(200)
+  await expect(apSheet.getByText('Shared Wi-Fi running.')).toBeVisible({ timeout: 60_000 })
+  await expect(apSheet.getByText(/Couldn't update the Wi-Fi/)).toHaveCount(0)
+  expect(((await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item).status.adoption.radio.current).toBe(true)
 })

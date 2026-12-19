@@ -1,0 +1,245 @@
+//! A Zyxel NWA access point at its factory settings (#251): recognised by the hostname it asks for
+//! an address with, offered, adopted over SSH with the password on its label, here a fake one on
+//! the computer's loopback.
+
+use serde_json::{Value, json};
+use wrenway_hal::{Observation, Presence};
+
+use crate::support::TestCore;
+
+const NWA: &str = "02:00:00:00:00:61";
+const LABEL: &str = "label-password";
+
+/// A factory NWA on the box's port 2, at `127.0.5.61` on the LAN, moving to `127.0.5.62` with its
+/// management: gives the core, the unit and its id, once it is offered.
+async fn an_nwa() -> (TestCore, wrenway_fakes::zyxel_nwa::ZyxelNwa, String) {
+    let mut core = TestCore::signed_in().await;
+    let unit = core.zyxel_nwa("127.0.5.61", "127.0.5.62", NWA, 2, LABEL).await;
+    let list = until(&core, "/api/v1/infrastructure", |l| {
+        l["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["status"]["hardware_address"] == NWA && i["status"]["adoption"]["state"] == "offered")
+    })
+    .await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == NWA).unwrap();
+    (core, unit, item["id"].as_str().unwrap().to_string())
+}
+
+/// `GET path` again and again, for up to 20 seconds, until its answer passes `check`.
+async fn until(core: &TestCore, path: &str, check: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..400 {
+        let (_, answer) = core.get(path).await;
+        if check(&answer) {
+            return answer;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{path} never answered as expected: {}", core.get(path).await.1);
+}
+
+/// Adopts `id` with the password on its label and waits for its job's end: the job.
+async fn adopt(core: &TestCore, id: &str) -> Value {
+    adopt_with(core, id, LABEL).await
+}
+
+/// Adopts `id` with `label` for the password on its label and waits for its job's end: the job.
+async fn adopt_with(core: &TestCore, id: &str, label: &str) -> Value {
+    let (status, job) =
+        core.post(&format!("/api/v1/infrastructure/{id}/adopt"), json!({ "label_password": label })).await;
+    assert_eq!(status, 202, "{job}");
+    until(core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running").await
+}
+
+#[tokio::test]
+async fn a_factory_nwa_is_recognised_by_its_hostname_and_adopted_with_the_password_on_its_label() {
+    let (core, unit, id) = an_nwa().await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    let (_, item) = core.get(&path).await;
+    assert_eq!(item["spec"]["kind"], "access_point");
+    assert_eq!(item["status"]["model"], "NWA50AX PRO");
+    assert!(item["spec"]["name"].as_str().unwrap().starts_with("NWA50AX PRO"), "{item}");
+    assert_eq!(item["status"]["adoption"]["asks_label_password"], true);
+    assert!(unit.log().is_empty(), "nothing sent before Adopt");
+
+    let (status, refused) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(status, 422, "{refused}");
+    assert!(refused.to_string().contains("label_password"), "{refused}");
+    assert!(unit.log().is_empty() && unit.password().is_none());
+
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    assert!(unit.saved(), "saved once reached on the management VLAN");
+    assert!(!unit.saved_config().contains("manager ap login-ip"), "no Wi-Fi client held at its login page");
+    assert!(
+        unit.saved_config().contains(&format!("manager ap vlan vlan-id {} tag", crate::support::INFRASTRUCTURE_VLAN))
+    );
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    assert_eq!(item["status"]["ip_address"], "127.0.5.62", "at its lease on the management VLAN");
+    let (_, kept) = core.get(&format!("{path}/admin-password")).await;
+    assert_eq!(Some(kept["admin_password"].clone()), unit.password().map(Value::from), "the router's, kept");
+    assert!(!job.to_string().contains(LABEL), "the label's password is never kept: {job}");
+}
+
+#[tokio::test]
+async fn an_nwa_that_refuses_a_change_is_restarted_and_keeps_only_its_new_password() {
+    let (core, unit, id) = an_nwa().await;
+    unit.fail_at(wrenway_fakes::zyxel_nwa::Fault::Refuse(wrenway_driver_zyxel_nwa::NO_LOGIN_ADDRESS.into()));
+    let path = format!("/api/v1/infrastructure/{id}");
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "failed", "{job}");
+    let why = job["status"]["error"].as_str().unwrap();
+    assert!(why.contains("Parse error"), "{job}");
+    assert!(why.contains("Only its new admin password was saved"), "{job}");
+    assert_eq!(unit.reboots(), 1, "restarted without the adoption's changes");
+    assert!(unit.running_config().contains("manager ap vlan vlan-id 1 untag"));
+    let item = until(&core, &path, |i| i["status"]["adoption"]["recovery_password_available"] == true).await;
+    assert_ne!(item["status"]["adoption"]["state"], "adopted");
+}
+
+/// Waits until `id` is offered again, as after a failed adoption once it is read again.
+async fn offered(core: &TestCore, id: &str) -> Value {
+    until(core, &format!("/api/v1/infrastructure/{id}"), |i| i["status"]["adoption"]["state"] == "offered").await
+}
+
+#[tokio::test]
+async fn a_label_password_it_refused_is_refused_again_at_once_until_it_may_have_changed() {
+    let (core, unit, id) = an_nwa().await;
+    let adopt_path = format!("/api/v1/infrastructure/{id}/adopt");
+    let job = adopt_with(&core, &id, "not-the-label").await;
+    assert_eq!(job["status"]["state"], "failed", "{job}");
+    assert_eq!(unit.sign_ins(), 1);
+    offered(&core, &id).await;
+
+    // The same again: refused at once, the unit never asked, so it counts nothing toward its lockout.
+    let (status, refused) = core.post(&adopt_path, json!({ "label_password": "not-the-label" })).await;
+    assert_eq!(
+        (status, refused["code"].as_str(), refused["message"].as_str()),
+        (422, Some("label_password"), Some("That password was already refused. Check the label."))
+    );
+    assert_eq!(unit.sign_ins(), 1, "not sent");
+    // Another one is always sent.
+    assert_eq!(adopt_with(&core, &id, "another-guess").await["status"]["state"], "failed");
+    assert_eq!(unit.sign_ins(), 2);
+    offered(&core, &id).await;
+
+    // It drops off and comes back: it may have been reset, so nothing refused is remembered.
+    core.mock.report(Observation::presence(Presence::offline(NWA)));
+    until(&core, &format!("/api/v1/infrastructure/{id}"), |i| i["status"]["online"] == false).await;
+    core.mock.report(Observation::presence(Presence::online(NWA, Some("127.0.5.61".into()))));
+    offered(&core, &id).await;
+    assert_eq!(adopt_with(&core, &id, "not-the-label").await["status"]["state"], "failed");
+    assert_eq!(unit.sign_ins(), 3, "sent again");
+}
+
+/// An activated core with a factory NWA, offered, and the household Wi-Fi suggested.
+async fn an_nwa_once_activated() -> (TestCore, wrenway_fakes::zyxel_nwa::ZyxelNwa, String) {
+    let (core, unit, id) = an_nwa().await;
+    let (status, wifi) = core.get("/api/v1/wifi").await;
+    assert_eq!(status, 200, "{wifi}");
+    let (status, revision) = core.post("/api/v1/setup/activate", json!({})).await;
+    assert_eq!(status, 201, "{revision}");
+    offered(&core, &id).await;
+    (core, unit, id)
+}
+
+#[tokio::test]
+async fn once_activated_an_access_points_adoption_ends_with_the_household_wifi_running() {
+    let (core, unit, id) = an_nwa_once_activated().await;
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let steps: Vec<&str> =
+        job["status"]["steps"].as_array().unwrap().iter().map(|s| s["label"].as_str().unwrap()).collect();
+    assert_eq!(steps.last(), Some(&"Start the household Wi-Fi"), "{steps:?}");
+    let (_, wifi) = core.get("/api/v1/wifi").await;
+    let config = unit.saved_config();
+    assert!(config.contains(&format!("ssid {}", wifi["spec"]["name"].as_str().unwrap())), "{config}");
+    let path = format!("/api/v1/infrastructure/{id}");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "adopted").await;
+    let radio = &item["status"]["adoption"]["radio"];
+    assert_eq!((&radio["current"], &radio["updating"]), (&json!(true), &json!(false)), "running as adopted: {radio}");
+    assert_eq!(radio.get("failure"), None);
+
+    // A new name: under way, not failed, until it runs.
+    unit.fail_at(wrenway_fakes::zyxel_nwa::Fault::SlowRadios(300));
+    let (status, renamed) = core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await;
+    assert_eq!(status, 200, "{renamed}");
+    let radio = core.get(&path).await.1["status"]["adoption"]["radio"].clone();
+    assert_eq!((&radio["current"], &radio["updating"]), (&json!(false), &json!(true)), "{radio}");
+    assert_eq!(radio.get("failure"), None);
+    until(&core, &path, |i| i["status"]["adoption"]["radio"]["current"] == true).await;
+
+    // One that fails says why.
+    unit.fail_at(wrenway_fakes::zyxel_nwa::Fault::Refuse("ssid".into()));
+    core.patch("/api/v1/wifi", json!({ "spec": { "name": "Cellar Nook" } })).await;
+    let item = until(&core, &path, |i| i["status"]["adoption"]["radio"]["failure"].is_string()).await;
+    let radio = &item["status"]["adoption"]["radio"];
+    assert_eq!((&radio["current"], &radio["updating"]), (&json!(false), &json!(false)), "{radio}");
+    assert!(radio["failure"].as_str().unwrap().contains("refused `ssid"), "{radio}");
+}
+
+#[tokio::test]
+async fn an_access_point_whose_wifi_doesnt_start_isnt_adopted_and_says_why() {
+    let (core, unit, id) = an_nwa_once_activated().await;
+    unit.fail_at(wrenway_fakes::zyxel_nwa::Fault::Refuse("wpa-psk".into()));
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "failed", "{job}");
+    let why = job["status"]["error"].as_str().unwrap();
+    assert!(why.starts_with("Start the household Wi-Fi failed: "), "{why}");
+    assert!(why.ends_with("Its settings were saved on it: factory reset it to adopt it again."), "{why}");
+    assert_eq!(unit.reboots(), 0, "nothing put back: its settings are saved");
+    let item = until(&core, &format!("/api/v1/infrastructure/{id}"), |i| {
+        i["status"]["adoption"]["recovery_password_available"] == true
+    })
+    .await;
+    assert_ne!(item["status"]["adoption"]["state"], "adopted");
+}
+
+#[tokio::test]
+async fn before_activate_an_access_points_adoption_leaves_its_wifi_for_then() {
+    let (core, unit, id) = an_nwa().await;
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let steps = job["status"]["steps"].to_string();
+    assert!(!steps.contains("Start the household Wi-Fi"), "{steps}");
+    assert!(!unit.saved_config().contains("wlan-ssid-profile wrenway"));
+    let item =
+        until(&core, &format!("/api/v1/infrastructure/{id}"), |i| i["status"]["adoption"]["state"] == "adopted").await;
+    assert!(item["status"]["adoption"].get("radio").is_none_or(Value::is_null), "Wi-Fi starts at Activate");
+}
+
+#[tokio::test]
+async fn a_unit_that_locked_sign_in_is_said_to_and_its_lockout_neither_records_a_refusal_nor_holds_the_next_try() {
+    use wrenway_fakes::zyxel_nwa::Lockout;
+    let (core, unit, id) = an_nwa().await;
+    let adopt_path = format!("/api/v1/infrastructure/{id}/adopt");
+    let locked = "it is refusing sign-ins for now after too many wrong passwords: wait a while, then try again";
+
+    // The wrong password that locks it: its lockout, not a refusal of that password.
+    unit.locks_after(1, Lockout::PublicKeyOnly);
+    let job = adopt_with(&core, &id, "not-the-label").await;
+    assert_eq!(job["status"]["state"], "failed", "{job}");
+    assert!(job["status"]["error"].as_str().unwrap().contains(locked), "{job}");
+    let item = offered(&core, &id).await;
+    assert!(item["status"]["adoption"]["why"].as_str().unwrap().contains(locked), "{item}");
+
+    // Locked, it shows a line in place of its SSH banner: the label is no more refused than before.
+    unit.lock_out(Some(Lockout::Banner));
+    let job = adopt(&core, &id).await;
+    assert!(job["status"]["error"].as_str().unwrap().contains(locked), "{job}");
+    offered(&core, &id).await;
+    assert_eq!(unit.sign_ins(), 1, "no password tried at a banner it never showed");
+
+    // Its lockout over, the same wrong password is sent again: refused now, and only then held.
+    unit.lock_out(None);
+    unit.locks_after(5, Lockout::Banner);
+    let job = adopt_with(&core, &id, "not-the-label").await;
+    assert!(job["status"]["error"].as_str().unwrap().contains("refused the password on its label"), "{job}");
+    assert_eq!(unit.sign_ins(), 2);
+    offered(&core, &id).await;
+    let (status, _) = core.post(&adopt_path, json!({ "label_password": "not-the-label" })).await;
+    assert_eq!(status, 422);
+    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+}

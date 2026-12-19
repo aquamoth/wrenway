@@ -1160,6 +1160,11 @@ export interface components {
         AdoptRequest: {
             /** @description Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set). */
             confirm_untested?: boolean;
+            /**
+             * @description The password on the device's label, for a model whose adoption asks for it
+             *     (`status.adoption.asks_label_password`). Used once, to sign in; never kept.
+             */
+            label_password?: string | null;
         };
         /**
          * @description Adoption of a switch or access point the appliance can adopt (#205): it sets the device up
@@ -1167,6 +1172,8 @@ export interface components {
          *     the router reaches it on the Infrastructure network.
          */
         Adoption: {
+            /** @description Adopt asks for the password on its label (`label_password`): each unit has its own. */
+            asks_label_password?: boolean;
             /**
              * @description Its firmware, as it tells it, where it does.
              * @example V2.90(AAZI.3)
@@ -2790,10 +2797,15 @@ export interface components {
          */
         RadioStatus: {
             capabilities?: components["schemas"]["WifiCapabilities"] | null;
+            /** @description It broadcasts the shared Wi-Fi as it is now. */
             current: boolean;
+            /** @description Why the last attempt to set the shared Wi-Fi on it failed, if it did. */
+            failure?: string | null;
             fast_handover?: boolean | null;
             group_vlans?: boolean | null;
             restored: boolean;
+            /** @description The shared Wi-Fi changed, or was never set on it, and setting it is under way: no failure. */
+            updating: boolean;
         };
         /**
          * @description The recovery, as the device asking sees it: whether it may regain access with proof that someone
@@ -3370,7 +3382,7 @@ export interface components {
         /** @description A change to the Wi-Fi, as a client writes it. A field left out stays as it is. */
         WifiSpecPatch: {
             /**
-             * @description A new name: 1 to 32 bytes, without leading or trailing spaces.
+             * @description A new name: 1 to 32 bytes, without leading or trailing spaces, line breaks or tabs.
              * @example Copper Den
              */
             name?: string | null;
@@ -4493,7 +4505,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Optional confirmation for an untested model or firmware */
+        /** @description Optional confirmation for an untested model or firmware, and the password on its label where it asks for one */
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["AdoptRequest"] | null;
@@ -4526,7 +4538,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
+            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

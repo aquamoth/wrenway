@@ -18,9 +18,16 @@ export function wifiChange(saved: Schemas['WifiSpec'], fields: Schemas['WifiSpec
   return Object.keys(patch).length > 0 ? patch : null
 }
 
-/** What a value of `field` the appliance refused needs: a name, or a shorter one; a password of the right length, or plain characters. */
+/**
+ * What a value of `field` the appliance refused needs: a name, one without tabs (an access point's
+ * CLI takes it as the rest of a line), or a shorter one; a password of the right length, or plain
+ * characters.
+ */
 export function needs(field: WifiField, value: string): string {
-  if (field === 'name') return value.trim() ? 'a shorter name' : 'a name'
+  if (field === 'name') {
+    if (!value.trim()) return 'a name'
+    return /\p{Cc}/u.test(value) ? 'a name without tabs' : 'a shorter name'
+  }
   const length = value.length
   return length < MIN_WIFI_PASSWORD || length > MAX_WIFI_PASSWORD ? `${MIN_WIFI_PASSWORD} to ${MAX_WIFI_PASSWORD} characters` : 'letters without accents'
 }

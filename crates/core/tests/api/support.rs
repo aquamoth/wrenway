@@ -165,6 +165,8 @@ impl TestCore {
         });
         // It reads its switches and access points as the program does.
         let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
+        // And sets the shared Wi-Fi on its access points as the program does.
+        let wifi = tokio::spawn(engine.clone().keep_wifi());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = api::router(engine.clone());
@@ -177,7 +179,7 @@ impl TestCore {
         let core = TestCore {
             mock,
             client,
-            tasks: vec![link, reading, server],
+            tasks: vec![link, reading, wifi, server],
             agents: vec![],
             served: vec![],
             answering: vec![],
@@ -454,6 +456,61 @@ impl TestCore {
         self.engine.sends_bursts_with(self.bursts.clone());
         self.openwrt_https = served.port();
         switch
+    }
+
+    /// A Zyxel NWA access point at its factory settings (`wrenway-fakes`), the password on its
+    /// label `label`, cabled to the box's port `port`: it asks for an address on the LAN as
+    /// `NWA50AX-PRO` and gets `ip_address` (`127.0.5.x`), where its SSH answers. Its management
+    /// moving to a VLAN takes a lease at `moved_to` there, where its SSH answers too. Gives it.
+    pub async fn zyxel_nwa(
+        &mut self,
+        ip_address: &str,
+        moved_to: &str,
+        mac: &str,
+        port: u32,
+        label: &str,
+    ) -> wrenway_fakes::zyxel_nwa::ZyxelNwa {
+        use wrenway_core::adoption::{Timing, WebPorts};
+        let unit = wrenway_fakes::zyxel_nwa::ZyxelNwa::factory(label, 3);
+        let ssh = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
+        let ssh_port = ssh.local_addr().unwrap().port();
+        let moved = tokio::net::TcpListener::bind((moved_to.parse::<IpAddr>().unwrap(), ssh_port)).await.unwrap();
+        self.agents.push(tokio::spawn(unit.clone().serve(ssh)));
+        self.agents.push(tokio::spawn(unit.clone().serve(moved)));
+        let (mock, hardware_address, moved_to) = (self.mock.clone(), mac.to_string(), moved_to.to_string());
+        unit.on_management(move |vlan| {
+            if let Some(vlan) = vlan {
+                mock.report(Observation::lease(Lease {
+                    hardware_address: hardware_address.clone(),
+                    ip_address: moved_to.clone(),
+                    hostname: Some("NWA50AX-PRO".into()),
+                    granted: None,
+                    asked_again: false,
+                    client: None,
+                }));
+                mock.report(Observation::presence(
+                    Presence::online(hardware_address.as_str(), Some(moved_to.clone())).on_vlan(Some(vlan)),
+                ));
+            }
+        });
+        let timing = Timing {
+            answer: Duration::from_secs(2),
+            read_back: Duration::from_millis(300),
+            poll: Duration::from_millis(20),
+        };
+        let snmp_port = self.snmp_port.local_addr().unwrap().port();
+        self.engine.adopts_with(real_drivers_with_ssh(snmp_port, WebPorts { http: 0, https: 0 }, timing, ssh_port));
+        self.mock.report(crate::links::heard(&[(mac, port)]));
+        self.mock.report(Observation::presence(Presence::online(mac, Some(ip_address.into()))));
+        self.mock.report(Observation::lease(Lease {
+            hardware_address: mac.into(),
+            ip_address: ip_address.into(),
+            hostname: Some("NWA50AX-PRO".into()),
+            granted: None,
+            asked_again: false,
+            client: None,
+        }));
+        unit
     }
 
     /// The device at `ip_address` is cabled to port `port` of the fake OpenWrt `switch` (#221): a
@@ -872,8 +929,19 @@ fn real_drivers(
     web: wrenway_core::adoption::WebPorts,
     timing: wrenway_core::adoption::Timing,
 ) -> Arc<wrenway_core::adoption::Registry> {
+    real_drivers_with_ssh(snmp_port, web, timing, 0)
+}
+
+/// [`real_drivers`], the Zyxel NWA's SSH on `ssh_port`.
+fn real_drivers_with_ssh(
+    snmp_port: u16,
+    web: wrenway_core::adoption::WebPorts,
+    timing: wrenway_core::adoption::Timing,
+    ssh_port: u16,
+) -> Arc<wrenway_core::adoption::Registry> {
     Arc::new(
         wrenway_core::adoption::Registry::new()
+            .with_driver(Arc::new(wrenway_driver_zyxel_nwa::ZyxelNwa::new(ssh_port, timing)))
             .with_driver(Arc::new(wrenway_driver_gs108t::Gs108t { web, timing, snmp_port }))
             .with_driver(Arc::new(wrenway_driver_gs1900::Gs1900 { snmp_port, web, timing }))
             .with_driver(Arc::new(wrenway_driver_openwrt::OpenWrt {

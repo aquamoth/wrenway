@@ -1,0 +1,168 @@
+For enhanced security, you are required to change the admin default password.
+New password:
+Confirm password:
+Password changed successfully.
+
+Router>
+enable
+Router#
+configure terminal
+Router(config)#
+show version
+Zyxel Communications Corp.
+model           : NWA50AX PRO
+firmware version: V7.10(ACGE.4)
+build date      : 2026-01-12 11:50:12
+Router(config)#
+dir /conf
+File Name                                          Size     Modified Time
+===============================================================================
+startup-config.conf                                4863     2026-12-19 10:22:33
+system-default.conf                                4194     2026-12-18 21:05:38
+lastgood.conf.md5                                  68       2026-12-18 21:06:18
+startup-config.conf.md5                            74       2026-12-19 10:22:33
+lastgood.conf                                      4486     2026-12-18 21:06:18
+Router(config)#
+show hybrid-mode
+mode: standalone
+Router(config)#
+show wizard status
+status: default
+wizard: default
+Router(config)#
+
+show running-config [SSID section]
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+startup-config.conf GET, 4863 bytes
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+wlan-ssid-profile default
+Router(config-wlan-ssid default)#
+description TrialUnsaved
+Router(config-wlan-ssid default)#
+exit
+[radio setup output omitted]
+Router(config)#
+show running-config [SSID section]
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+ description TrialUnsaved
+startup-config.conf GET, 4863 bytes, byte-identical to reference: True
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+reboot
+% EnterpriseWLAN is going to reboot!
+SSH went down and returned after 90 s of polling.
+Router>
+enable
+Router#
+configure terminal
+Router(config)#
+show version
+Zyxel Communications Corp.
+model           : NWA50AX PRO
+firmware version: V7.10(ACGE.4)
+build date      : 2026-01-12 11:50:12
+Router(config)#
+show running-config [SSID section]
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+startup-config.conf GET, 4863 bytes, byte-identical to reference: False
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+---
+
++++
+
+-! saved at 2026-12-19 10:22:33
++! saved at 2026-12-19 10:24:10
+dir /conf
+File Name                                          Size     Modified Time
+===============================================================================
+startup-config.conf                                4863     2026-12-19 10:24:10
+system-default.conf                                4194     2026-12-19 10:23:31
+lastgood.conf.md5                                  68       2026-12-19 10:24:10
+startup-config.conf.md5                            74       2026-12-19 10:24:10
+lastgood.conf                                      4863     2026-12-19 10:24:10
+Router(config)#
+startup-config.conf bytes after first LF match original: True
+wlan-ssid-profile default
+Router(config-wlan-ssid default)#
+description TrialSaved
+Router(config-wlan-ssid default)#
+exit
+[radio setup output omitted]
+Router(config)#
+write
+Router(config)#
+show running-config [SSID section]
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+ description TrialSaved
+startup-config.conf GET, 4888 bytes, byte-identical to reference: False
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+ description TrialSaved
+reboot
+% EnterpriseWLAN is going to reboot!
+SSH went down and returned after 93 s of polling.
+Router>
+enable
+Router#
+configure terminal
+Router(config)#
+show version
+Zyxel Communications Corp.
+model           : NWA50AX PRO
+firmware version: V7.10(ACGE.4)
+build date      : 2026-01-12 11:50:12
+Router(config)#
+show running-config [SSID section]
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+ description TrialSaved
+startup-config.conf GET, 4859 bytes, byte-identical to reference: False
+wlan-ssid-profile default
+ ssid Zyxel-XXXX
+ data-forward nat
+ qos wmm
+ security default
+ description TrialSaved
+---
+
++++
+
+-! saved at 2026-12-19 10:25:10
++! saved at 2026-12-19 10:26:09
+-manager ap login-ip 192.0.2.50
+startup-config.conf bytes after first LF match written file: False
+
+All lines except timestamp and manager ap login-ip identical after saved reboot: True

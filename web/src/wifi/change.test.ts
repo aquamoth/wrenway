@@ -30,9 +30,10 @@ describe('what a change of the Wi-Fi sends', () => {
 })
 
 describe('what a value the appliance refused needs', () => {
-  it('is a name, or a shorter one', () => {
+  it('is a name, one without tabs, or a shorter one', () => {
     expect(needs('name', '')).toBe('a name')
     expect(needs('name', 'x'.repeat(33))).toBe('a shorter name')
+    expect(needs('name', 'Copper\tDen')).toBe('a name without tabs')
   })
 
   it('is the right length for a password, or plain characters', () => {

@@ -306,6 +306,10 @@ pub struct AdoptionPlan {
     pub snmp_community: Option<String>,
     /// When the adoption started, from the HAL's clock.
     pub started: jiff::Timestamp,
+    /// The password on the device's label, as the owner typed it at Adopt, for drivers that declare
+    /// [`DriverManifest::asks_label_password`]; `None` otherwise.
+    #[serde(default)]
+    pub label_password: Option<String>,
 }
 
 impl fmt::Debug for AdoptionPlan {
@@ -319,6 +323,7 @@ impl fmt::Debug for AdoptionPlan {
             .field("admin_password", &"[redacted]")
             .field("snmp_community", &self.snmp_community.as_ref().map(|_| "[redacted]"))
             .field("started", &self.started)
+            .field("label_password", &self.label_password.as_ref().map(|_| "[redacted]"))
             .finish()
     }
 }
@@ -459,6 +464,12 @@ pub trait Driver: Send + Sync {
         Err("its driver finds nothing without SNMP".into())
     }
 
+    /// Recognises a device by the hostname it asked DHCP for alone, sending it nothing: for models
+    /// with nothing to ask before sign-in. `None` for a hostname that names none of its models.
+    fn recognise_hostname(&self, _hostname: &str) -> Option<Recognised> {
+        None
+    }
+
     /// Reconciles the household Wi-Fi on an adopted access point. Returns `Ok(None)` when the
     /// access point did not answer right now.
     async fn configure_wifi(
@@ -523,6 +534,12 @@ pub trait Session: Send {
     /// Releases an exclusive management session, including after a failed step.
     async fn close(&mut self) {}
 
+    /// Whether the device refused the password on its label ([`AdoptionPlan::label_password`]) in
+    /// this adoption: the core refuses that password again at once, without asking the device.
+    fn label_refused(&self) -> bool {
+        false
+    }
+
     /// The fingerprint of the identity key (TLS certificate or SSH host key) pinned during
     /// adoption, if any.
     fn pinned(&self) -> Option<String> {
@@ -570,9 +587,11 @@ mod tests {
             admin_password: "plan-password".into(),
             snmp_community: Some("plan-community".into()),
             started: Timestamp::UNIX_EPOCH,
+            label_password: Some("label-secret".into()),
         };
         let printed = format!("{plan:?}");
         assert!(!printed.contains("plan-password"), "{printed}");
         assert!(!printed.contains("plan-community"), "{printed}");
+        assert!(!printed.contains("label-secret"), "{printed}");
     }
 }

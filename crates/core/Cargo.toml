@@ -14,6 +14,7 @@ compiled-in-drivers = [
     "dep:wrenway-driver-gs108t",
     "dep:wrenway-driver-gs1900",
     "dep:wrenway-driver-openwrt",
+    "dep:wrenway-driver-zyxel-nwa",
 ]
 
 [[bin]]
@@ -26,6 +27,7 @@ wrenway-adoption.workspace = true
 wrenway-driver-gs108t = { workspace = true, optional = true }
 wrenway-driver-gs1900 = { workspace = true, optional = true }
 wrenway-driver-openwrt = { workspace = true, optional = true }
+wrenway-driver-zyxel-nwa = { workspace = true, optional = true }
 wrenway-hal.workspace = true
 wrenway-snmp.workspace = true
 age.workspace = true

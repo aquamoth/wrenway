@@ -1,0 +1,10 @@
+wlan-ssid-profile LabSSID
+Router(config-wlan-ssid LabSSID)#
+ssid Ww Test A
+Router(config-wlan-ssid LabSSID)#
+exit
+Router(config)#
+show running-config [SSID section]
+wlan-ssid-profile LabSSID
+ ssid Ww Test A
+Router(config)#

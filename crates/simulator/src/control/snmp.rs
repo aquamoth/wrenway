@@ -99,6 +99,22 @@ pub struct PluggedOpenWrt {
     pub on_port: Option<u32>,
 }
 
+/// What `zyxel_nwa` plugged in.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct PluggedZyxelNwa {
+    pub hardware_address: String,
+    // Where its lease is on the computer's loopback, and where it serves its CLI over SSH, on the
+    // access point SSH port.
+    pub listens_at: String,
+    // The box's port it is heard on.
+    pub port: u32,
+    // The switch or access point it is plugged into, and that one's port; null on the box's port.
+    #[serde(default)]
+    pub on: Option<String>,
+    #[serde(default)]
+    pub on_port: Option<u32>,
+}
+
 /// What `power_cycle` did.
 #[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct PowerCycled {
@@ -331,6 +347,48 @@ impl SnmpInterface {
         Ok(plugged)
     }
 
+    /// A Zyxel NWA50AX PRO at its factory settings, with the hardware address `hardware_address` and
+    /// the password on its label `label`, is plugged in as `answer` plugs something in (#251): it asks
+    /// for a lease with its hostname at an address of the loopback of its own, where it serves its CLI
+    /// over SSH on the simulator's access point SSH port, and the core offers to adopt it. Plugged in
+    /// again, it moves.
+    async fn zyxel_nwa(
+        &self,
+        hardware_address: String,
+        label: String,
+        box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
+    ) -> Result<PluggedZyxelNwa, SnmpError> {
+        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+            return Err(SnmpError::InvalidPort { port });
+        }
+        let hardware_address =
+            normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
+        let on = match on {
+            Some(on) => Some(normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on })?),
+            None => None,
+        };
+        if let Some(on) = &on {
+            self.0.plug_check(&hardware_address, &(on.clone(), on_port)).map_err(SnmpError::from)?;
+        }
+        let behind = on.clone().map(|on| (on, on_port));
+        let (address, port) = self
+            .0
+            .answer_zyxel_nwa(&hardware_address, &label, box_port, behind)
+            .await
+            .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
+        let plugged = PluggedZyxelNwa {
+            hardware_address,
+            listens_at: address.to_string(),
+            port,
+            on_port: on.as_ref().and(on_port),
+            on,
+        };
+        println!("a Zyxel NWA at its factory settings: {}", serde_json::to_string(&plugged).unwrap_or_default());
+        Ok(plugged)
+    }
+
     /// Restart the switch with the settings it has saved, including partial changes on a GS108T.
     async fn power_cycle(&self, on: String) -> Result<PowerCycled, SnmpError> {
         let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
@@ -463,6 +521,14 @@ pub trait SnmpProxy {
         on: Option<&str>,
         on_port: Option<u32>,
     ) -> zlink::Result<Result<PluggedOpenWrt, SnmpError>>;
+    async fn zyxel_nwa(
+        &mut self,
+        hardware_address: &str,
+        label: &str,
+        box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
+    ) -> zlink::Result<Result<PluggedZyxelNwa, SnmpError>>;
     async fn power_cycle(&mut self, on: &str) -> zlink::Result<Result<PowerCycled, SnmpError>>;
 }
 

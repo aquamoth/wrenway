@@ -332,6 +332,9 @@ pub struct Adoption {
     /// can retrieve it from the admin-password endpoint until the core restarts.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub recovery_password_available: bool,
+    /// Adopt asks for the password on its label (`label_password`): each unit has its own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks_label_password: bool,
     /// Why it isn't offered, or why the last adoption failed and what to do, for people; null while
     /// it is offered, under way or adopted.
     #[schema(example = "It isn't at its factory settings.")]
@@ -377,7 +380,13 @@ pub struct WifiCapabilities {
 /// be broadcasting the previous password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct RadioStatus {
+    /// It broadcasts the shared Wi-Fi as it is now.
     pub current: bool,
+    /// The shared Wi-Fi changed, or was never set on it, and setting it is under way: no failure.
+    pub updating: bool,
+    /// Why the last attempt to set the shared Wi-Fi on it failed, if it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
     pub group_vlans: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fast_handover: Option<bool>,

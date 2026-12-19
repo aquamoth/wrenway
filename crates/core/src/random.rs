@@ -19,6 +19,13 @@ pub fn below(n: usize) -> usize {
     }
 }
 
+/// `N` random bytes.
+pub fn bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    SystemRandom::new().fill(&mut bytes).expect("the OS gives random bytes");
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,18 @@
+Router>
+
+enable
+Router#
+
+show version
+Zyxel Communications Corp.
+model           : NWA50AX PRO
+firmware version: V7.10(ACGE.4)
+build date      : 2026-01-12 11:50:12
+Router#
+
+show running-config
+% Insufficient privilege
+Router#
+
+configure terminal
+Router(config)#

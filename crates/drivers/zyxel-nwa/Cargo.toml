@@ -1,0 +1,17 @@
+[package]
+name = "wrenway-driver-zyxel-nwa"
+description = "Adoption driver for Zyxel NWA access points on their standalone firmware (the CLI over SSH)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wrenway-adoption.workspace = true
+async-trait.workspace = true
+ring.workspace = true
+russh.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+wrenway-fakes.workspace = true

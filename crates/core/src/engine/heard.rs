@@ -171,6 +171,37 @@ impl Engine {
         });
     }
 
+    /// Keeps `address`, leased `ip_address` under `hostname`, as the switch or access point a
+    /// registered driver takes that hostname for (#244), in a task of its own, stamped `at`: nothing
+    /// is sent to it. A hostname no driver knows does nothing.
+    pub(super) fn recognise_hostname_soon(
+        &self,
+        address: &str,
+        ip_address: Ipv4Addr,
+        hostname: &str,
+        at: jiff::Timestamp,
+    ) {
+        let Some(recognised) = self.drivers.get().and_then(|drivers| drivers.recognise_hostname(hostname)) else {
+            return;
+        };
+        let Some(engine) = self.me.upgrade() else { return };
+        tracing::info!("{address} asked for an address as {hostname}: a {}, by its hostname", recognised.model);
+        let found = Found {
+            ip_address,
+            hardware_address: address.into(),
+            kind: Some(crate::adoption::from_device_kind(recognised.kind)),
+            name: recognised.name_prefix.as_deref().map(|prefix| crate::adoption::default_name_with(prefix, address)),
+            model: Some(recognised.model),
+        };
+        let asking = Asking::start(&self.asking);
+        tokio::spawn(async move {
+            let _asking = asking;
+            if let Err(e) = engine.found(&found, at).await {
+                tracing::error!("what asked for {ip_address} wasn't kept: {e}");
+            }
+        });
+    }
+
     /// Reads what answers at `ip_address`, heard by `address`, and keeps it: over SNMP (with
     /// `public`, or for a trusted device the router's community first, #194), and when SNMP doesn't
     /// answer, through any registered driver that declares `probes_lan`.

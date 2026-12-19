@@ -125,14 +125,19 @@ export class Testbed {
     return this.snmp.ports[0]
   }
 
-  /** The ports a GS1900 the simulator runs serves its web UI on (`gs1900`), HTTPS and HTTP, and the core reaches it on: held on 127.0.0.1 for the testbed's life, as the SNMP port. */
+  /**
+   * The ports a GS1900 the simulator runs serves its web UI on (`gs1900`), HTTPS and HTTP, and the
+   * port a Zyxel NWA it runs serves its CLI on over SSH (`zyxel-nwa`), which the core reaches them on:
+   * held on 127.0.0.1 for the testbed's life, as the SNMP port.
+   */
   get switchWebPorts() {
-    return ['--switch-https-port', String(this.switchWeb.ports[0]), '--switch-http-port', String(this.switchWeb.ports[1])]
+    const [https, http, ssh] = this.switchWeb.ports
+    return ['--switch-https-port', String(https), '--switch-http-port', String(http), '--access-point-ssh-port', String(ssh)]
   }
 
   static async create(out: string, transport: Transport = DEFAULT_TRANSPORT, timeZone = DEFAULT_TIME_ZONE, shared?: WorkerBrowser) {
     fs.mkdirSync(out, { recursive: true })
-    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), await holdPorts(2), timeZone, shared)
+    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), await holdPorts(3), timeZone, shared)
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -416,6 +421,16 @@ export class Testbed {
    */
   async openwrt(hardwareAddress: string, port: number) {
     await this.sim('openwrt', hardwareAddress, '--port', String(port))
+  }
+
+  /**
+   * A Zyxel NWA50AX PRO at its factory settings, with the hardware address `hardwareAddress` and the
+   * password on its label `label`, is plugged into the box's port `port` (`wrenway-sim zyxel-nwa`): it
+   * asks for a lease with its hostname, by which the core recognises it, and serves its CLI over SSH
+   * there on the access point SSH port.
+   */
+  async zyxelNwa(hardwareAddress: string, port: number, label: string) {
+    await this.sim('zyxel-nwa', hardwareAddress, '--port', String(port), '--label', label)
   }
 
   /**

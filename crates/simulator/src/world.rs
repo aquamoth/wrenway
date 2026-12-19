@@ -51,6 +51,31 @@ pub const GS108T_FALLBACK_ADDRESS: &str = "192.168.0.239";
 /// once its management moved onto a VLAN: the core reads it there directly, as at a real lease.
 const FIRST_OPENWRT_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 7, 10);
 
+/// Where the first Zyxel NWA `zyxel-nwa` runs listens on the computer's loopback; each next one at the
+/// next address. Its lease is there, untagged at first and on the Infrastructure VLAN once its
+/// management moved: the core reaches it there directly, on the access point SSH port.
+const FIRST_ZYXEL_NWA_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 8, 10);
+
+/// The hostname a Zyxel NWA50AX PRO asks its lease with, by which the core recognises one.
+pub const ZYXEL_NWA_HOSTNAME: &str = "NWA50AX-PRO";
+
+/// A Zyxel NWA access point the simulator runs (`zyxel-nwa`, #251): the fake, where it listens on
+/// the loopback (its CLI over SSH, on the access point SSH port), and the task that serves the fake.
+struct ZyxelUnit {
+    hardware_address: String,
+    address: Ipv4Addr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl std::fmt::Debug for ZyxelUnit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZyxelUnit")
+            .field("hardware_address", &self.hardware_address)
+            .field("address", &self.address)
+            .finish()
+    }
+}
+
 /// An OpenWrt switch the simulator runs (`openwrt`, #213): the fake, where it listens on the
 /// loopback (its ubus over HTTPS, on the switch HTTPS port), and the task that serves it.
 #[derive(Debug)]
@@ -109,6 +134,8 @@ pub struct World {
     /// The ports a GS1900 serves its web UI on, HTTPS and HTTP: the core's `--switch-https-port`
     /// and `--switch-http-port`.
     switch_web: (u16, u16),
+    /// The port a Zyxel NWA serves its CLI on over SSH: the core's `--access-point-ssh-port`.
+    access_point_ssh: u16,
     /// Observations as they happen, to every core that is observing.
     live: broadcast::Sender<Observation>,
     /// Told whenever the alarm or the clock changes, so the alarm is set again (`run_alarm`).
@@ -195,6 +222,10 @@ struct Inner {
     probed: BTreeMap<String, Vec<String>>,
     /// The OpenWrt switches it runs (`openwrt`), in the order they started.
     openwrt: Vec<OpenWrtSwitch>,
+    /// The Zyxel NWA access points it runs (`zyxel-nwa`), in the order they started.
+    zyxel_nwa: Vec<ZyxelUnit>,
+    /// How many Zyxel NWAs it started: the next one listens at the address after theirs.
+    zyxel_started: u32,
 }
 
 impl Default for Inner {
@@ -228,6 +259,8 @@ impl Default for Inner {
             factory: BTreeMap::new(),
             probed: BTreeMap::new(),
             openwrt: Vec::new(),
+            zyxel_nwa: Vec::new(),
+            zyxel_started: 0,
         }
     }
 }
@@ -288,6 +321,7 @@ impl World {
             core_https,
             snmp_port,
             switch_web: (1443, 1080),
+            access_point_ssh: 1022,
             live: broadcast::channel(256).0,
             rearm: Notify::new(),
             power: watch::channel(Power::On).0,
@@ -384,8 +418,17 @@ impl World {
                 .into_iter()
                 .partition::<Vec<_>, _>(|o| o.hardware_address == hardware_address);
             inner.openwrt = running;
+            // A Zyxel NWA stops serving: plugged in again, it is another at its factory settings.
+            let (gone, running) = std::mem::take(&mut inner.zyxel_nwa)
+                .into_iter()
+                .partition::<Vec<_>, _>(|z| z.hardware_address == hardware_address);
+            inner.zyxel_nwa = running;
             for there in inner.factory.values_mut() {
                 there.retain(|(answer, _)| answer.hardware_address != hardware_address);
+            }
+            for unit in gone {
+                inner.management.remove(&unit.hardware_address);
+                unit.task.abort();
             }
             if !leased && stopped.is_empty() && unplugged.is_empty() {
                 return None;
@@ -546,7 +589,7 @@ impl World {
         switch.on_management(move |vlan| {
             if let Some(world) = world.upgrade() {
                 let mut inner = world.lock();
-                world.management_lease(&mut inner, &item, address, vlan, GS108T_FALLBACK_ADDRESS, None);
+                world.management_lease(&mut inner, &item, address, Some(vlan), GS108T_FALLBACK_ADDRESS, None);
             }
         });
         self.answer_as(
@@ -662,19 +705,81 @@ impl World {
             self.at_its_factory_address(&mut inner, item, address);
             return;
         };
-        self.management_lease(&mut inner, item, address, vlan, OPENWRT_FACTORY_ADDRESS, Some("OpenWrt".into()));
+        self.management_lease(&mut inner, item, address, Some(vlan), OPENWRT_FACTORY_ADDRESS, Some("OpenWrt".into()));
     }
 
+    /// A Zyxel NWA50AX PRO at its factory settings (`wrenway-fakes`), with the hardware address
+    /// `hardware_address` and the password on its label `label`, is plugged in, into `box_port` or
+    /// behind a switch or an access point (`on`), as a device is (#251). It asks for a lease with its
+    /// hostname at once, at an address of the loopback of its own, where it serves its CLI over SSH
+    /// on the access point SSH port: the core recognises it by that hostname and offers to adopt it.
+    /// Its management moving onto a VLAN, its lease is heard there. Gives where it listens, and the
+    /// box's port it is heard on. Plugged in again, it moves.
+    pub async fn answer_zyxel_nwa(
+        self: &Arc<Self>,
+        hardware_address: &str,
+        label: &str,
+        box_port: Option<u32>,
+        on: Option<Behind>,
+    ) -> std::io::Result<(Ipv4Addr, u32)> {
+        let running = {
+            let inner = self.lock();
+            inner.zyxel_nwa.iter().find(|z| z.hardware_address == hardware_address).map(|z| z.address)
+        };
+        let address = match running {
+            Some(address) => address,
+            None => {
+                let n = self.lock().zyxel_started;
+                self.lock().zyxel_started += 1;
+                let address = Ipv4Addr::from(u32::from(FIRST_ZYXEL_NWA_ADDRESS) + n);
+                let listener = tokio::net::TcpListener::bind((address, self.access_point_ssh)).await?;
+                let unit = wrenway_fakes::zyxel_nwa::ZyxelNwa::factory(label, n as u8 + 1);
+                let task = tokio::spawn(unit.clone().serve(listener));
+                let (world, item) = (Arc::downgrade(self), hardware_address.to_string());
+                unit.on_management(move |vlan| {
+                    if let Some(world) = world.upgrade() {
+                        world.zyxel_nwa_moved(&item, vlan);
+                    }
+                });
+                let at = ZyxelUnit { hardware_address: hardware_address.to_string(), address, task };
+                self.lock().zyxel_nwa.push(at);
+                address
+            }
+        };
+        let mut inner = self.lock();
+        self.plug(&mut inner, hardware_address, box_port, on);
+        let port = box_port_of(&inner, hardware_address);
+        if !inner.management.contains_key(hardware_address) {
+            self.management_lease(&mut inner, hardware_address, address, None, "", Some(ZYXEL_NWA_HOSTNAME.into()));
+        }
+        self.settle(&mut inner);
+        Ok((address, port))
+    }
+
+    /// The Zyxel NWA `item` moved its management onto `vlan`, or back onto the LAN untagged (`None`).
+    fn zyxel_nwa_moved(&self, item: &str, vlan: Option<u16>) {
+        let mut inner = self.lock();
+        let Some(address) = inner.zyxel_nwa.iter().find(|z| z.hardware_address == item).map(|z| z.address) else {
+            return;
+        };
+        self.management_lease(&mut inner, item, address, vlan, "", Some(ZYXEL_NWA_HOSTNAME.into()));
+    }
+
+    /// `item` is at a lease at `address`, its management on `vlan` (`None`: untagged), and no longer
+    /// at its `factory` address.
     fn management_lease(
         &self,
         inner: &mut Inner,
         item: &str,
         address: Ipv4Addr,
-        vlan: u16,
+        vlan: Option<u16>,
         factory: &str,
         hostname: Option<String>,
     ) {
-        inner.management.insert(item.to_string(), vlan);
+        match vlan {
+            Some(vlan) => inner.management.insert(item.to_string(), vlan),
+            None => inner.management.remove(item),
+        };
         if let Some(there) = inner.factory.get_mut(factory) {
             there.retain(|(answer, _)| answer.hardware_address != item);
         }
@@ -709,6 +814,12 @@ impl World {
         }
         // Other switches learn it, even when only the factory relay can reach it.
         inner.online.insert(item.to_string(), None);
+    }
+
+    /// Its Zyxel NWAs serve their CLI over SSH on this port.
+    pub fn with_access_point_ssh(mut self, port: u16) -> Self {
+        self.access_point_ssh = port;
+        self
     }
 
     /// Its GS1900s serve their web UI on these ports, HTTPS and HTTP.

@@ -87,6 +87,11 @@ struct Cli {
     #[arg(long, value_name = "PORT", default_value_t = wrenway_core::adoption::WebPorts::DEVELOPMENT.http)]
     switch_http_port: u16,
 
+    /// The port the core reaches an access point's CLI on over SSH, such as a Zyxel NWA's: 22, as on
+    /// real hardware, unless given; the hardware simulator's Zyxel NWAs serve theirs on 1022.
+    #[arg(long, value_name = "PORT", default_value_t = wrenway_driver_zyxel_nwa::SSH_PORT)]
+    access_point_ssh_port: u16,
+
     /// Development only: keep the admin password readable too, beside the store, and serve the
     /// channel that fetches or resets it (`debug-admin-password`). A debug image's core does so
     /// without it, from the marker in its `/usr`; the shipped image's never does (ADR 0008).
@@ -246,7 +251,8 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
             web,
             timing,
             rollback: wrenway_driver_openwrt::OpenWrt::ROLLBACK,
-        }));
+        }))
+        .with_driver(std::sync::Arc::new(wrenway_driver_zyxel_nwa::ZyxelNwa::new(cli.access_point_ssh_port, timing)));
     engine.adopts_with(std::sync::Arc::new(drivers));
     // The HAL's relays to a switch at its factory address are beside its socket (#213).
     engine.reaches_hal_at(cli.hal.clone());

@@ -160,6 +160,13 @@ impl Engine {
                 .find(|i| i.hardware_address == address)
                 .map(|i| i.ip_address);
             let recorded = self.store().record_lease(lease, now)?;
+            // A model a driver knows by the hostname it asked for, which is asked nothing (#244).
+            if item_at.is_none()
+                && let Some(hostname) = lease.hostname.as_deref()
+                && let Ok(ip_address) = lease.ip_address.parse()
+            {
+                self.recognise_hostname_soon(&address, ip_address, hostname, now);
+            }
             if had.is_none() && !self.store().seen_infrastructure()?.iter().any(|i| i.hardware_address == address) {
                 tracing::info!("{address} got a lease of {}: it is new, device {}", lease.ip_address, recorded.id);
             }

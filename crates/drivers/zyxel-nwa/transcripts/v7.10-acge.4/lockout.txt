@@ -1,0 +1,9 @@
+Authentications that can continue: publickey,password,keyboard-interactive
+Authentications that can continue: publickey,password,keyboard-interactive
+Authentications that can continue: publickey
+Permission denied (publickey).
+
+Not allowed at this time
+
+Authentications that can continue: publickey
+Permission denied (publickey).
