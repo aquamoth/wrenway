@@ -348,8 +348,7 @@ impl Gs1900Session {
     }
 
     async fn community(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
-        let own =
-            plan.snmp_community.as_deref().ok_or_else(|| Failure::new("the router has no SNMP community yet"))?;
+        let own = plan.snmp_community.as_deref().ok_or_else(|| Failure::new("the router has no SNMP community yet"))?;
         let at = self.at;
         self.login(at).await?;
         // Its Add, then the page that leads to, as the owner would.

@@ -47,8 +47,8 @@ export function checkFailed(item: Infrastructure): string {
       return 'public on'
     case 'writes':
       return 'can write'
-    case 'certificate':
-      return 'another certificate'
+    case 'pin':
+      return 'identity changed'
     case 'password':
       return 'password refused'
     case 'ports': {

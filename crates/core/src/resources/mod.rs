@@ -29,9 +29,10 @@ pub use groups::{Access, Group, GroupStatus};
 pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{
     Adoption, AdoptionState, Check, CheckFailure, CheckReason, HandSetup, Infrastructure, InfrastructureStatus,
-    MacAuthentication, Port, PortRole, RadioStatus, Spec as ItemSpec,
+    MacAuthentication, Port, PortRole, RadioStatus, Spec as ItemSpec, UntestedAdoption, UntestedKind, WifiCapabilities,
+    WifiFeatureSupport,
 };
-pub use jobs::{AdoptionStep, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Progress};
+pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};

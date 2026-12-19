@@ -65,11 +65,13 @@ describe('why a check failed, on Check settings itself', () => {
   })
 
   it('names each reason in a word or two', () => {
-    expect(['no_answer', 'something_else', 'public', 'writes'].map((r) => checkFailed(failed(r as Schemas['CheckReason'])))).toEqual([
+    expect(['no_answer', 'something_else', 'public', 'writes', 'pin', 'password'].map((r) => checkFailed(failed(r as Schemas['CheckReason'])))).toEqual([
       'no answer',
       'another device',
       'public on',
       'can write',
+      'identity changed',
+      'password refused',
     ])
   })
 

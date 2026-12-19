@@ -481,13 +481,7 @@ impl World {
         }
         if matches!(switch, Some(SimulatedSwitch::Netgear(..))) {
             inner.management.remove(&hardware_address);
-            self.factory_device(
-                &mut inner,
-                &hardware_address,
-                address,
-                GS108T_FALLBACK_ADDRESS,
-                self.switch_web.1,
-            );
+            self.factory_device(&mut inner, &hardware_address, address, GS108T_FALLBACK_ADDRESS, self.switch_web.1);
         } else {
             self.heard_at(&mut inner, hardware_address, address.to_string());
         }
@@ -552,14 +546,7 @@ impl World {
         switch.on_management(move |vlan| {
             if let Some(world) = world.upgrade() {
                 let mut inner = world.lock();
-                world.management_lease(
-                    &mut inner,
-                    &item,
-                    address,
-                    vlan,
-                    GS108T_FALLBACK_ADDRESS,
-                    None,
-                );
+                world.management_lease(&mut inner, &item, address, vlan, GS108T_FALLBACK_ADDRESS, None);
             }
         });
         self.answer_as(

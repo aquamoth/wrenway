@@ -138,7 +138,8 @@ pub async fn check(at: Ipv4Addr, port: u16, wait: Duration, creds: &Credentials)
     let own_read = async {
         let own = own?;
         let client = Client::connect(SocketAddr::from((at, port)), own, wait).await.ok()?;
-        let _ = client.get(&[Oid::new(mib::SYS_DESCR), Oid::new(mib::SYS_NAME), Oid::new(mib::SYS_SERVICES)]).await.ok()?;
+        let _ =
+            client.get(&[Oid::new(mib::SYS_DESCR), Oid::new(mib::SYS_NAME), Oid::new(mib::SYS_SERVICES)]).await.ok()?;
         Some(lists_hardware_address(&client, &creds.hardware_address).await)
     };
     let public_read = answers(at, port, wait, PUBLIC);

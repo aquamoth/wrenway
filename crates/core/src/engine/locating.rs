@@ -56,7 +56,8 @@ impl Engine {
         let uplinks: BTreeMap<InfrastructureId, Option<u32>> =
             self.readings().items.iter().map(|(id, r)| (id.clone(), r.uplink)).collect();
 
-        // The switches read over their own channel and read since, by the box port they are on.
+        // The driver-managed devices read since, by the box port they are on: only drivers that
+        // support counter-burst locating return a Watch handle.
         let found: Vec<&SeenInfrastructure> = infrastructure
             .iter()
             .filter(|seen| !derive::forgot_infrastructure(&state, seen) && !derive::black_holed(&state, seen))
@@ -68,7 +69,7 @@ impl Engine {
             }
             let communities = super::readings::communities_for(&state, seen);
             let via = self.via(&state, seen, &communities);
-            if let (Via::Own(_), Some(port)) = (&via, port_of(&seen.hardware_address)) {
+            if let (Via::Driver(_), Some(port)) = (&via, port_of(&seen.hardware_address)) {
                 observers.entry(port).or_default().push((seen, via));
             }
         }
@@ -103,14 +104,14 @@ impl Engine {
                 .collect();
             let mut watched = Vec::new();
             for (seen, via) in on {
-                let Via::Own(own) = via else { continue };
-                match self.watch(seen, &own).await {
+                let Via::Driver(via) = via else { continue };
+                match self.watch(seen, &via).await {
                     Some(watch) => watched.push(Watched {
                         id: seen.id.clone(),
                         watch,
                         uplink: uplinks.get(&seen.id).copied().flatten(),
                     }),
-                    None => tracing::debug!("switch {}'s counters couldn't be read: nothing is located on it", seen.id),
+                    None => tracing::debug!("device {}'s counters aren't watched: nothing is located on it", seen.id),
                 }
             }
             let mut carriers = BTreeMap::new();
@@ -163,14 +164,14 @@ impl Engine {
         self.put_located().await
     }
 
-    /// A session that reads `seen`'s counters, signed in the first of `own`'s ways that signs in.
-    async fn watch(&self, seen: &SeenInfrastructure, own: &super::readings::Own) -> Option<Box<dyn Watch>> {
-        for way in &own.ways {
+    /// A session that reads `seen`'s counters, over the first of `via`'s ways that supports it.
+    async fn watch(&self, seen: &SeenInfrastructure, via: &super::readings::DriverVia) -> Option<Box<dyn Watch>> {
+        for way in &via.ways {
             let Ok(Some(reach)) = self.reach_by(&seen.hardware_address.to_ascii_lowercase(), seen.address(), way).await
             else {
                 continue;
             };
-            if let Ok(watch) = own.driver.watch(&reach, &way.password).await {
+            if let Ok(Some(watch)) = via.driver.watch(&reach, &way.creds).await {
                 return Some(watch);
             }
         }

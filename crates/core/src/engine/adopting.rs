@@ -1,11 +1,11 @@
 //! Adoption in the engine (#205, ADR 0005): `POST /infrastructure/{id}/adopt` starts a job that
-//! sets a factory-fresh switch up step by step through its model's driver ([`crate::adoption`]),
-//! each step read back before the next, and saves it on the switch only once the router reaches it
-//! on the Infrastructure VLAN.
+//! sets a factory-fresh switch or access point up step by step through its model's driver
+//! ([`crate::adoption`]), running the steps the driver declares and committing only once the router
+//! reaches the device on the Infrastructure network.
 //!
 //! It is its own confirm, rather than a revision in the confirm window: nothing of it is the
 //! router's own configuration but the admin password it keeps, and reverting router revisions
-//! can't undo a switch. Each driver knows how to recover from a failed step. A switch that
+//! can't undo a device. Each driver knows how to recover from a failed step. A device that
 //! saves every change can still need its new password after a later step fails.
 
 use std::time::Duration;
@@ -13,33 +13,84 @@ use std::time::Duration;
 use super::*;
 use crate::{
     adoption::{
-        Adoptions, Catalog, Driver, DriverManifest, FactoryProbe, Failure, ModelSpec, Reach, Registry, http::Connector,
+        AdoptionPlan, Adoptions, Catalog, Driver, DriverManifest, FactoryProbe, Failure, ModelSpec, Reach, ReadAuth,
+        Registry, StepPhase, StepSpec, http::Connector,
     },
-    resources::{AdoptionState, AdoptionStep},
+    resources::{AdoptionState, JobStep},
 };
 
 /// Empty catalog used when no adoption drivers are registered (e.g., unit tests without drivers).
 static EMPTY_CATALOG: Catalog = Catalog::empty();
 
-/// How often the router looks whether an adopted switch answers on the Infrastructure VLAN yet.
+/// How often the router looks whether an adopted device answers on the Infrastructure VLAN yet.
 const REACHED_POLL: Duration = Duration::from_millis(500);
 
-/// What an adoption sets a switch up as, from the plan as it is when the adoption starts.
+/// Core-owned step id: verify the path from the router carries the Infrastructure network.
+const STEP_WAY_UP: &str = "way_up";
+/// Core-owned step id: wait until the device answers on the Infrastructure network.
+const STEP_REACHED: &str = "reached";
+
+/// What an adoption sets a device up as, from the plan as it is when the adoption starts.
 struct Target {
     /// Lowercase.
     hardware_address: String,
-    /// The switch's address when it started: on the LAN, or the factory address it sits at (#213).
+    /// The device's address when it started: on the LAN, or the factory address it sits at (#213).
     address: std::net::Ipv4Addr,
     /// If it sits at a factory address, the address and port reached through the HAL's relay to it
     /// alone.
     factory: Option<FactoryProbe>,
-    /// The certificate or host key it showed when it was found there, pinned for the adoption (#218).
+    /// The identity key (TLS certificate or SSH host key) it showed when it was found, pinned for
+    /// the adoption (#218).
     pin: Option<String>,
-    own: String,
+    /// The router's SNMP community, when one has been picked.
+    own: Option<String>,
     station: std::net::Ipv4Addr,
     infrastructure_vlan: u16,
     vlans: Vec<u16>,
     roles: BTreeMap<u32, crate::resources::PortRole>,
+}
+
+/// One step in the full ordered execution plan of an adoption job.
+#[derive(Clone)]
+enum RunStep {
+    WayUp,
+    Driver(StepSpec),
+    Reached,
+}
+
+impl RunStep {
+    fn id(&self) -> &str {
+        match self {
+            RunStep::WayUp => STEP_WAY_UP,
+            RunStep::Driver(s) => &s.id,
+            RunStep::Reached => STEP_REACHED,
+        }
+    }
+
+    fn label(&self) -> &str {
+        match self {
+            RunStep::WayUp => "Check connection to router",
+            RunStep::Driver(s) => &s.label,
+            RunStep::Reached => "Wait for device on management network",
+        }
+    }
+
+    fn job_step(&self) -> JobStep {
+        JobStep { id: self.id().to_string(), label: self.label().to_string() }
+    }
+}
+
+fn build_steps(driver_steps: &[StepSpec]) -> Vec<RunStep> {
+    let mut steps = Vec::with_capacity(driver_steps.len() + 2);
+    steps.push(RunStep::WayUp);
+    for step in driver_steps.iter().filter(|s| s.phase == StepPhase::Configure) {
+        steps.push(RunStep::Driver(step.clone()));
+    }
+    steps.push(RunStep::Reached);
+    for step in driver_steps.iter().filter(|s| s.phase == StepPhase::Commit) {
+        steps.push(RunStep::Driver(step.clone()));
+    }
+    steps
 }
 
 impl Engine {
@@ -74,17 +125,29 @@ impl Engine {
         self.drivers.get()?.driver_for_kind(kind, model)
     }
 
-    /// Starts adopting switch `id` (#205): a job (`kind` `adopt`) that runs on by itself, step by
-    /// step ([`AdoptionStep`]). Refused for one that doesn't exist (404), one that waits while the
-    /// router finds where it, or another on its box port, is cabled (422 `placing`), one farther from
-    /// the router than a switch not adopted or set up yet, naming that one (422 `out_of_order`, #221),
-    /// one not offered for adoption, with why (422 `not_adoptable`), while no HAL is connected (422 `no_hal`), and while
-    /// another adoption runs (409 `adopting`).
-    pub async fn adopt(self: &Arc<Self>, id: &InfrastructureId, by: Option<Author>) -> Result<Job, Error> {
+    /// Starts adopting `id` (#205): a job (`kind` `adopt`) that runs on by itself, step by step,
+    /// using the steps declared by its driver. Refused for one that doesn't exist (404), one that
+    /// waits while the router finds where it, or another on its box port, is cabled (422 `placing`),
+    /// one farther from the router than a device not adopted or set up yet, naming that one (422
+    /// `out_of_order`, #221), an untested model or firmware without `confirm_untested: true` (422
+    /// `confirm_untested`), one not offered for adoption, with why (422 `not_adoptable`), while no
+    /// HAL is connected (422 `no_hal`), and while another adoption runs (409 `adopting`).
+    pub async fn adopt(
+        self: &Arc<Self>,
+        id: &InfrastructureId,
+        by: Option<Author>,
+        confirm_untested: bool,
+    ) -> Result<Job, Error> {
         let item = self.infrastructure_item(id)?;
         let not_adoptable = |why: &str| Refusal::invalid("not_adoptable", why.to_string());
         match &item.status.adoption {
-            Some(adoption) if adoption.state == AdoptionState::Offered => {}
+            Some(adoption) if adoption.state == AdoptionState::Offered => {
+                if let Some(untested) = &adoption.untested
+                    && !confirm_untested
+                {
+                    return Err(Refusal::invalid("confirm_untested", untested.warning.clone()).into());
+                }
+            }
             Some(adoption) if adoption.state == AdoptionState::Adopting => {
                 return Err(Refusal::conflict("adopting", "It is being adopted already.").into());
             }
@@ -102,20 +165,22 @@ impl Engine {
             }
             None => {
                 return Err(not_adoptable(
-                    "Only a trusted switch reached by cable, of a model the router adopts and at its factory settings, \
+                    "Only a trusted device reached by cable, of a model the router adopts and at its factory settings, \
                      can be adopted.",
                 )
                 .into());
             }
         }
-        let (manifest, _, driver) = self
+        let (manifest, model_spec, driver) = self
             .driver_for_kind(item.spec.kind, item.status.model.as_deref())
             .ok_or_else(|| not_adoptable("The router has no driver for its model."))?;
         let password_max_length = manifest.password_max_length;
+        let run_steps = build_steps(&model_spec.steps);
+        let job_steps: Vec<JobStep> = run_steps.iter().map(RunStep::job_step).collect();
         let conn = self.connection.lock().await;
-        conn.hal.as_ref().ok_or_else(|| no_hal("it can't adopt a switch"))?;
+        conn.hal.as_ref().ok_or_else(|| no_hal("it can't adopt a device"))?;
         let at = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
-        let at = at.ok_or_else(|| no_hal("it can't adopt a switch"))?.timestamp();
+        let at = at.ok_or_else(|| no_hal("it can't adopt a device"))?.timestamp();
         let target = self.target(&item)?;
         let before = self.shown()?;
         let job = {
@@ -123,45 +188,50 @@ impl Engine {
             if let Some((other, _)) = &adoptions.running {
                 return Err(Refusal::conflict(
                     "adopting",
-                    format!("The router is adopting switch {other} already: one at a time."),
+                    format!("The router is adopting device {other} already: one at a time."),
                 )
                 .into());
             }
-            let mut job = self.held_jobs().start(JobKind::Adopt, AdoptionStep::ALL.len() as u32, by, at);
+            let mut job = self.held_jobs().start(JobKind::Adopt, job_steps.len() as u32, by, at);
             adoptions.running = Some((id.clone(), job.id.clone()));
             adoptions.surveys.remove(id);
             adoptions.ended.remove(id);
             job.status.item = Some(id.clone());
+            job.status.steps = job_steps.clone();
             job
         };
         self.change_job(&job.id, |status| {
             status.item = Some(id.clone());
+            status.steps = job_steps;
             false
         });
-        tracing::warn!("adopting switch {id} at {}: the router sets it up itself", target.address);
+        tracing::warn!("adopting device {id} at {}: the router sets it up itself", target.address);
         self.announce(Changed::Job(job.clone()));
         self.announce_all(before.changes(self.shown()?));
         drop(conn);
-        tokio::spawn(self.clone().run_adoption(job.id.clone(), id.clone(), driver, password_max_length, target));
+        tokio::spawn(self.clone().run_adoption(
+            job.id.clone(),
+            id.clone(),
+            driver,
+            run_steps,
+            password_max_length,
+            at,
+            target,
+        ));
         Ok(job)
     }
 
-    /// What adopting `item` sets it up as: the plan's VLANs and its ports by role, the router's
-    /// community, the Infrastructure VLAN.
+    /// What adopting `item` sets it up as: the plan's VLANs and its ports by role (if any), the
+    /// router's SNMP community (if picked), and the Infrastructure network.
     fn target(&self, item: &Infrastructure) -> Result<Target, Error> {
         let not = |why: &str| Refusal::invalid("not_adoptable", why.to_string());
         let state = self.store().state()?;
-        let own = state.snmp_community.clone().ok_or_else(|| not("The router has no SNMP community yet."))?;
+        let own = state.snmp_community.clone();
         let setup = item.status.hand_setup.as_ref().ok_or_else(|| not("Its setup isn't worked out yet."))?;
         let infrastructure_vlan =
             setup.infrastructure_vlan.ok_or_else(|| not("The Infrastructure network has no VLAN yet."))?;
         let roles: BTreeMap<u32, crate::resources::PortRole> =
             item.status.ports.iter().filter_map(|p| Some((p.port, p.role?))).collect();
-        let provisional_offer =
-            self.catalog().lookup(item.status.model.as_deref()).is_some_and(|(m, _)| m.provisional_offer);
-        if roles.is_empty() && !provisional_offer {
-            return Err(not("Its ports' roles aren't known yet: its way up to the router isn't known.").into());
-        }
         let hardware_address = item
             .status
             .hardware_address
@@ -201,16 +271,19 @@ impl Engine {
 
     /// Stop at the first failed step. Each driver reports whether it can undo its
     /// changes or needs the owner to restore factory settings.
+    #[expect(clippy::too_many_arguments, reason = "background adoption job context")]
     async fn run_adoption(
         self: Arc<Self>,
         job: JobId,
         id: InfrastructureId,
         driver: Arc<dyn Driver>,
+        steps: Vec<RunStep>,
         password_max_length: Option<usize>,
+        started: jiff::Timestamp,
         mut target: Target,
     ) {
         // At a factory address, through the HAL's relay to it alone; at its lease, once it moved,
-        // directly; the certificate it showed when it was found pinned throughout.
+        // directly; the identity key it showed when it was found pinned throughout.
         let (connector, mut unrelayed) = match target.factory {
             Some(probe) => match self.relay_to(&target.hardware_address, probe.address, probe.port).await {
                 Ok(connector) => (connector, None),
@@ -220,87 +293,105 @@ impl Engine {
         };
         let reach = Reach { at: target.address, connector, pin: target.pin.clone() };
         let mut session = driver.session(&reach).await;
-        let mut password = None;
+        let picked_password = crate::adoption::admin_password_for(password_max_length, crate::random::below);
+        let named_vlans: Vec<(u16, String)> =
+            target.vlans.iter().map(|v| (*v, crate::adoption::vlan_name(*v, target.infrastructure_vlan))).collect();
+        let port_roles: BTreeMap<u32, wrenway_adoption::PortRole> =
+            target.roles.iter().map(|(&port, &role)| (port, crate::adoption::to_port_role(role))).collect();
+        let mut plan = AdoptionPlan {
+            hardware_address: target.hardware_address.clone(),
+            station: target.station,
+            infrastructure_vlan: target.infrastructure_vlan,
+            vlans: named_vlans,
+            port_roles,
+            admin_password: picked_password,
+            snmp_community: target.own.clone(),
+            started,
+        };
+
+        let mut password_set = false;
+        let mut password_persists = false;
+        let mut mutated = false;
         let mut at = target.address;
-        let mut failed = None;
-        for step in AdoptionStep::ALL {
+        let mut failed: Option<(RunStep, Failure)> = None;
+
+        for (index, step) in steps.iter().enumerate() {
             self.change_job(&job, |status| {
-                status.step = Some(step);
+                status.step = Some(step.id().to_string());
+                status.step_label = Some(step.label().to_string());
                 true
             });
-            tracing::info!("adopting switch {id}: {}", lowered(step.doing()));
+            tracing::info!("adopting device {id}: {}", lowered(step.label()));
             let done = match step {
-                AdoptionStep::WayUp => match unrelayed.take() {
+                RunStep::WayUp => match unrelayed.take() {
                     Some(failure) => Err(failure),
                     None => self.way_up(&id),
                 },
-                AdoptionStep::Inspect => self.inspect(&id, &mut target, session.as_mut()).await,
-                AdoptionStep::Vlans => {
-                    let named: Vec<(u16, String)> = target
-                        .vlans
-                        .iter()
-                        .map(|v| (*v, crate::adoption::vlan_name(*v, target.infrastructure_vlan)))
-                        .collect();
-                    session.vlans(&named).await
-                }
-                AdoptionStep::Ports => {
-                    let roles: BTreeMap<u32, wrenway_adoption::PortRole> =
-                        target.roles.iter().map(|(&port, &role)| (port, crate::adoption::to_port_role(role))).collect();
-                    session.ports(&roles, &target.vlans).await
-                }
-                AdoptionStep::Password => {
-                    let picked = crate::adoption::admin_password_for(password_max_length, crate::random::below);
-                    let set = session.admin_password(&picked).await;
-                    if set.is_ok() {
-                        password = Some(picked);
+                RunStep::Driver(spec) => {
+                    if spec.mutates {
+                        mutated = true;
                     }
-                    set
+                    match session.run_step(&spec.id, &plan, at).await {
+                        Ok(outcome) => {
+                            if outcome.password_set {
+                                password_set = true;
+                            }
+                            if outcome.password_persists {
+                                password_persists = true;
+                            }
+                            if let Some(reading) = outcome.reading {
+                                self.apply_inspect_reading(&id, &mut target, &mut plan, reading).await
+                            } else {
+                                Ok(())
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
-                AdoptionStep::Snmp => session.community(&target.own).await,
-                AdoptionStep::Management => session.management(target.infrastructure_vlan).await,
-                AdoptionStep::Reached => match self.reached(&id, &target, session.as_mut()).await {
+                RunStep::Reached => match self.reached(&id, &target, &plan, session.as_mut()).await {
                     Ok(now) => {
                         at = now;
                         Ok(())
                     }
                     Err(e) => Err(e),
                 },
-                AdoptionStep::Save => match session.save(at).await {
-                    Ok(()) => self.keep_password(
-                        &target.hardware_address,
-                        password.as_deref().unwrap_or_default(),
-                        session.pinned(),
-                    ),
-                    Err(e) => Err(e),
-                },
             };
             if let Err(why) = done {
-                failed = Some((step, why));
+                failed = Some((step.clone(), why));
                 break;
             }
             self.change_job(&job, |status| {
-                status.progress.done = step.number();
+                status.progress.done = (index + 1) as u32;
                 true
             });
         }
+
+        // Persist the new admin password and pinned identity key once every step succeeded.
+        if failed.is_none()
+            && let Err(why) = self.keep_password(
+                &target.hardware_address,
+                if password_set { &plan.admin_password } else { "" },
+                session.pinned(),
+            )
+            && let Some(last) = steps.last()
+        {
+            failed = Some((last.clone(), why));
+        }
+
         let error = match failed {
             None => {
                 tracing::warn!(
-                    "switch {id} is adopted: set up and saved, managed on VLAN {}",
+                    "device {id} is adopted: set up and saved, managed on VLAN {}",
                     target.infrastructure_vlan
                 );
                 None
             }
             Some((step, why)) => {
-                tracing::warn!("adopting switch {id} failed at \"{}\": {why}", lowered(step.doing()));
-                // Nothing to undo before its first change.
-                let undone = !step.changes_the_switch() || session.undo(at).await;
-                let back = if step.changes_the_switch() {
-                    session.recovery(undone)
-                } else {
-                    "Nothing was changed on it.".to_string()
-                };
-                Some(format!("{} failed: {why}. {back}", step.doing()))
+                tracing::warn!("adopting device {id} failed at \"{}\": {why}", lowered(step.label()));
+                // Nothing to undo before the first mutating step.
+                let undone = !mutated || session.undo(at).await;
+                let back = if mutated { session.recovery(undone) } else { "Nothing was changed on it.".to_string() };
+                Some(format!("{} failed: {why}. {back}", step.label()))
             }
         };
         session.close().await;
@@ -311,13 +402,12 @@ impl Engine {
             adoptions.ended.insert(id.clone(), (job.clone(), error.clone()));
             if error.is_none() {
                 adoptions.recovery.remove(&id);
-                // It left its factory address, and its certificate is kept with it now.
+                // It left its factory address, and its identity key is kept with it now.
                 adoptions.at_factory.remove(&target.hardware_address);
                 adoptions.pins.remove(&target.hardware_address);
-            } else if session.password_persists()
-                && let Some(admin_password) = password
-            {
-                let credentials = state::AdoptedSwitch { admin_password, certificate: session.pinned() };
+            } else if password_persists && password_set {
+                let credentials =
+                    state::AdoptedSwitch { admin_password: plan.admin_password.clone(), pin: session.pinned() };
                 adoptions.recovery.insert(id.clone(), Arc::new(credentials));
             }
         }
@@ -332,27 +422,23 @@ impl Engine {
         if error.is_none() {
             // Its check confirms what the router set, as it would a hand setup.
             if let Err(e) = self.check(&id).await {
-                tracing::warn!("switch {id} couldn't be checked after its adoption: {e}");
+                tracing::warn!("device {id} couldn't be checked after its adoption: {e}");
             }
         }
         self.wifi_changed.notify_one();
         self.read_soon();
     }
 
-    /// The GS108T has no public forwarding table. After the owner asks to adopt it, use
-    /// its authenticated reading to work out the same plan as for a switch with SNMP.
-    async fn inspect(
+    /// Records a wiring reading returned by a driver's inspection step (e.g. a device with no
+    /// public forwarding table before sign-in), recomputes the adoption plan from it, and verifies
+    /// the device and its path didn't change during inspection.
+    async fn apply_inspect_reading(
         &self,
         id: &InfrastructureId,
         target: &mut Target,
-        session: &mut dyn crate::adoption::Session,
+        plan: &mut AdoptionPlan,
+        reading: crate::readings::ItemReading,
     ) -> Result<(), Failure> {
-        let context = crate::adoption::Inspection {
-            hardware_address: target.hardware_address.clone(),
-            station: target.station,
-            started: self.now().ok_or_else(|| Failure::new("the router's clock isn't available"))?.timestamp(),
-        };
-        let Some(reading) = session.inspect(&context).await? else { return Ok(()) };
         // A successful factory inspection proves any previous recovery password is stale.
         self.adoptions().recovery.remove(id);
         let _conn = self.connection.lock().await;
@@ -372,19 +458,16 @@ impl Engine {
             || item.status.over_wifi
             || item.spec.black_hole == Some(true)
         {
-            return Err(Failure::new("the switch or its path changed during inspection"));
+            return Err(Failure::new("the device or its path changed during inspection"));
         }
         self.way_up(id)?;
         target.roles = next.roles;
-        if !target.roles.values().any(|r| *r == crate::resources::PortRole::Trunk)
-            || target.roles.values().any(|r| *r == crate::resources::PortRole::Disabled)
-        {
-            return Err(Failure::new("its uplink is unknown or a port must be disabled. Check the wiring first"));
-        }
+        plan.port_roles =
+            target.roles.iter().map(|(&port, &role)| (port, crate::adoption::to_port_role(role))).collect();
         Ok(())
     }
 
-    /// Whether the way from the router to switch `id` carries the Infrastructure VLAN: the router's
+    /// Whether the way from the router to device `id` carries the Infrastructure VLAN: the router's
     /// own port toward it is a trunk, and every switch or access point between them passed its check.
     fn way_up(&self, id: &InfrastructureId) -> Result<(), Failure> {
         let failure = |e: Error| Failure::new(format!("the router's settings couldn't be read: {e}"));
@@ -409,7 +492,7 @@ impl Engine {
                 return match up.port {
                     Some(port) if wiring.trunks.contains(&port) => Ok(()),
                     Some(port) => Err(Failure::new(format!(
-                        "the router's port {port} toward it doesn't carry the Infrastructure VLAN"
+                        "the router's port {port} toward it doesn't carry the management network"
                     ))),
                     None => Err(Failure::new("the router's port toward it isn't known")),
                 };
@@ -425,12 +508,13 @@ impl Engine {
         Err(Failure::new("its way up to the router isn't known yet"))
     }
 
-    /// Waits until switch `id` answers through the router on the Infrastructure VLAN: the router hears
-    /// it there, and it answers the router's community at its address there. Its new address.
+    /// Waits until device `id` answers through the router on the Infrastructure VLAN: the router
+    /// hears it there, and its driver session confirms it answers there. Returns its new address.
     async fn reached(
         &self,
         id: &InfrastructureId,
         target: &Target,
+        plan: &AdoptionPlan,
         session: &mut dyn crate::adoption::Session,
     ) -> Result<std::net::Ipv4Addr, Failure> {
         let within = self.drivers.get().map_or(Duration::from_secs(90), |d| d.reached_within());
@@ -442,15 +526,14 @@ impl Engine {
             let address = self.store().seen_infrastructure_item(id).ok().flatten().and_then(|s| s.address());
             if on_vlan
                 && let Some(address) = address
-                && session.answers(address, &target.own).await
+                && session.answers(address, plan).await
             {
-                tracing::info!("switch {id} answers at {address} on VLAN {}", target.infrastructure_vlan);
+                tracing::info!("device {id} answers at {address} on VLAN {}", target.infrastructure_vlan);
                 return Ok(address);
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(Failure::new(format!(
-                    "it didn't answer on VLAN {} within {} seconds",
-                    target.infrastructure_vlan,
+                    "it didn't answer on the management network within {} seconds",
                     within.as_secs()
                 )));
             }
@@ -458,53 +541,55 @@ impl Engine {
         }
     }
 
-    /// Keeps the admin password the router gave the switch at `hardware_address` (never logged), and
-    /// the certificate the adoption pinned, if any (#218).
-    fn keep_password(
-        &self,
-        hardware_address: &str,
-        password: &str,
-        certificate: Option<String>,
-    ) -> Result<(), Failure> {
+    /// Keeps the admin password the router gave the device at `hardware_address` (never logged),
+    /// and the identity key the adoption pinned, if any (#218).
+    fn keep_password(&self, hardware_address: &str, password: &str, pin: Option<String>) -> Result<(), Failure> {
         let mut store = self.store();
         let mut state = store.state().map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
-        crate::adoption::adopt(&mut state, hardware_address, password, certificate);
+        crate::adoption::adopt(&mut state, hardware_address, password, pin);
         store.save_state(&state).map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
         Ok(())
     }
 
-    /// Takes what the reading of `id` found for adoption: with `public` and a driver, what `survey`
-    /// read; with the router's own community, that it is set up already.
-    pub(super) fn note_surveyed(
-        &self,
-        id: &InfrastructureId,
-        answered: Option<crate::snmp::Community>,
-        survey: Option<crate::adoption::Survey>,
-    ) {
+    /// Records the authentication outcome and optional adoption survey from reading `id`.
+    pub(super) fn note_read(&self, id: &InfrastructureId, auth: &ReadAuth, survey: Option<crate::adoption::Survey>) {
         let mut adoptions = self.adoptions();
-        match (answered, survey) {
-            (Some(crate::snmp::Community::Public), Some(survey)) => {
-                adoptions.surveys.insert(id.clone(), survey);
+        match auth {
+            ReadAuth::Factory => {
+                if let Some(survey) = survey {
+                    adoptions.surveys.insert(id.clone(), survey);
+                } else {
+                    adoptions.surveys.remove(id);
+                }
                 adoptions.own.remove(id);
                 adoptions.silent.remove(id);
+                adoptions.refused.remove(id);
             }
-            (Some(crate::snmp::Community::Own), _) => {
+            ReadAuth::Own => {
                 adoptions.surveys.remove(id);
                 adoptions.own.insert(id.clone());
                 adoptions.silent.remove(id);
+                adoptions.refused.remove(id);
             }
-            (None, _) => {
+            ReadAuth::Refused(why) => {
                 adoptions.surveys.remove(id);
                 adoptions.own.remove(id);
                 adoptions.silent.insert(id.clone());
+                adoptions.refused.insert(id.clone(), why.clone());
             }
-            _ => {}
+            ReadAuth::NoAnswer(_) => {
+                adoptions.surveys.remove(id);
+                adoptions.own.remove(id);
+                adoptions.silent.insert(id.clone());
+                adoptions.refused.remove(id);
+            }
+            ReadAuth::OtherPin => {}
         }
     }
 }
 
-/// `text` with its first letter lowercase, to go mid-sentence: "Setting its SNMP community" as
-/// "setting its SNMP community".
+/// `text` with its first letter lowercase, to go mid-sentence: "Set admin password" as
+/// "set admin password".
 fn lowered(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|first| first.to_lowercase().chain(chars).collect()).unwrap_or_default()

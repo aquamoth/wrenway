@@ -16,7 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wrenway_adoption::{DeviceKind, Driver, Inspection, PortRole, Reach, Session, Timing, WebPorts};
+use wrenway_adoption::{
+    AdoptionPlan, Credentials, DeviceKind, Driver, PortRole, Reach, ReadAuth, Session, Timing, WebPorts,
+};
 use wrenway_behaviour::{Core, OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Probe, Testbed};
 use wrenway_driver_openwrt::OpenWrt;
 use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks};
@@ -96,23 +98,33 @@ fn roles() -> BTreeMap<u32, PortRole> {
     ])
 }
 
-/// Every step of the adoption up to its management, in the core's order, each one passing, its ports
-/// by `roles`.
-pub(crate) async fn adopt_up_to_management(session: &mut dyn Session, roles: &BTreeMap<u32, PortRole>) {
+/// Builds an [`AdoptionPlan`] for adopting an OpenWrt switch/AP with `roles`.
+pub(crate) fn plan_for(roles: BTreeMap<u32, PortRole>) -> AdoptionPlan {
     let vlans = [HOME_VLAN, VISITORS_VLAN, INFRASTRUCTURE_VLAN];
     let named: Vec<(u16, String)> =
         vlans.iter().map(|v| (*v, wrenway_core::adoption::vlan_name(*v, INFRASTRUCTURE_VLAN))).collect();
-    let context = Inspection {
+    AdoptionPlan {
         hardware_address: OPENWRT_HARDWARE.into(),
         station: INFRASTRUCTURE.parse().unwrap(),
+        infrastructure_vlan: INFRASTRUCTURE_VLAN,
+        vlans: named,
+        port_roles: roles,
+        admin_password: PASSWORD.into(),
+        snmp_community: None,
         started: jiff::Timestamp::UNIX_EPOCH,
-    };
-    session.inspect(&context).await.expect("it is at its first-boot settings");
-    session.vlans(&named).await.expect("its VLANs");
-    session.ports(roles, &vlans).await.expect("its ports");
-    session.admin_password(PASSWORD).await.expect("its root password");
-    session.community("own-community-for-tests").await.expect("its community");
-    session.management(INFRASTRUCTURE_VLAN).await.expect("its management");
+    }
+}
+
+/// Every step of the adoption up to its management, in the core's order, each one passing.
+pub(crate) async fn adopt_up_to_management(session: &mut dyn Session, plan: &AdoptionPlan) {
+    for step in ["inspect", "vlans", "ports", "password", "management"] {
+        session.run_step(step, plan, AT).await.unwrap_or_else(|e| panic!("step {step}: {e}"));
+    }
+}
+
+/// Factory credentials for surveying a switch at its first-boot settings.
+pub(crate) fn factory_creds() -> Credentials {
+    Credentials { trusted: true, at_factory: true, ..Credentials::default() }
 }
 
 /// Its address on the Infrastructure VLAN once it has one, waiting up to `within`.
@@ -134,12 +146,14 @@ async fn an_openwrt_switch_at_its_first_boot_is_adopted_and_a_client_behind_it_i
     let (bed, _core) = the_box().await;
     let switch = bed.plug_openwrt(2).await;
     let driver = driver(&switch, Duration::from_secs(120));
-    let survey = driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
+    let read = driver.read(&Reach::direct(AT), &factory_creds()).await;
+    let survey = read.survey.expect("its ubus answers");
     assert_eq!(survey.fresh, Ok(()), "at its first-boot settings");
     assert!(survey.firmware.as_deref().is_some_and(|f| f.starts_with("25.12.6 ")), "{:?}", survey.firmware);
 
+    let plan = plan_for(roles());
     let mut session = driver.session(&Reach::direct(AT)).await;
-    adopt_up_to_management(&mut *session, &roles()).await;
+    adopt_up_to_management(&mut *session, &plan).await;
     let address = infrastructure_address(&switch, Duration::from_secs(60))
         .await
         .expect("its lease on the Infrastructure VLAN, through the box");
@@ -153,13 +167,13 @@ async fn an_openwrt_switch_at_its_first_boot_is_adopted_and_a_client_behind_it_i
     assert!(!in_subnet_of(&tablets, VISITORS));
     assert_eq!(bed.answered(&[(&tablet, Probe::Tcp(format!("{address}:80")))]).await, [true]);
 
-    assert!(session.answers(AT, "own-community-for-tests").await);
-    session.save(AT).await.expect("saved");
+    assert!(session.answers(AT, &plan).await);
+    session.run_step("save", &plan, AT).await.expect("saved");
     assert_eq!(switch.setting("network.lan.proto").await.as_deref(), Some("dhcp"));
     assert_eq!(switch.setting("network.lan.device").await.as_deref(), Some("switch.99"));
     assert_eq!(switch.setting("dhcp.lan").await, None, "a switch has no DHCP server");
-    let survey = driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
-    assert!(survey.fresh.is_err(), "adopted: root has a password");
+    let read = driver.read(&Reach::direct(AT), &factory_creds()).await;
+    assert!(matches!(read.auth, ReadAuth::Refused(_)), "adopted: root has a password: {read:?}");
 }
 
 #[tokio::test]
@@ -168,8 +182,9 @@ async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_sett
     let switch = bed.plug_openwrt(2).await;
     let rollback = Duration::from_secs(10);
     let driver = driver(&switch, rollback);
+    let plan = plan_for(roles());
     let mut session = driver.session(&Reach::direct(AT)).await;
-    adopt_up_to_management(&mut *session, &roles()).await;
+    adopt_up_to_management(&mut *session, &plan).await;
     assert_eq!(switch.setting("network.lan.proto").await.as_deref(), Some("dhcp"), "applied");
 
     // The router never reaches it: no save, and the undo.
@@ -182,7 +197,7 @@ async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_sett
     assert_eq!(switch.setting("network.lan.device").await, Some(format!("{OPENWRT_BRIDGE}.1")), "the LAN's VLAN");
     assert_eq!(switch.setting("network.lan_vlan.ports").await.as_deref(), Some("lan1 lan2 lan3 lan4"));
     assert_eq!(switch.setting("network.wrenway_vlan99").await, None, "no bridge VLAN");
-    let survey = driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
+    let survey = driver.read(&Reach::direct(AT), &factory_creds()).await.survey.expect("its ubus answers");
     assert_eq!(survey.fresh, Ok(()), "at its first-boot settings again, root's password none");
 }
 
@@ -206,11 +221,12 @@ async fn an_adopted_openwrt_switch_is_reached_on_the_infrastructure_vlan_alone()
     // Its port 2 a trunk too, for the access point.
     let mut roles = roles();
     roles.insert(2, PortRole::Trunk);
-    adopt_up_to_management(&mut *session, &roles).await;
+    let plan = plan_for(roles);
+    adopt_up_to_management(&mut *session, &plan).await;
     let address = infrastructure_address(&switch, Duration::from_secs(60))
         .await
         .expect("its lease on the Infrastructure VLAN, through the box");
-    session.save(AT).await.expect("saved");
+    session.run_step("save", &plan, AT).await.expect("saved");
 
     let tablet = bed.plug_dhcp_client_into_openwrt(&switch, 1, "tablet", TABLET).await;
     bed.turn_on_link_local(&tablet).await;
@@ -283,8 +299,8 @@ async fn factory_ap_moves_management_retires_servers_and_carries_a_station_vlan(
     let reach = Reach::direct(AT);
     assert_eq!(driver.recognise(&reach).await.unwrap().kind, DeviceKind::AccessPoint);
     let mut session = driver.session(&reach).await;
-    let uplink = BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk)]);
-    adopt_up_to_management(&mut *session, &uplink).await;
+    let plan = plan_for(BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk)]));
+    adopt_up_to_management(&mut *session, &plan).await;
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
         if let Some(ip) = ap.address_on("br-lan.99").await {
@@ -294,8 +310,8 @@ async fn factory_ap_moves_management_retires_servers_and_carries_a_station_vlan(
         assert!(Instant::now() < deadline, "management never reached Infrastructure");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert!(session.answers(AT, "own-community-for-tests").await);
-    session.save(AT).await.unwrap();
+    assert!(session.answers(AT, &plan).await);
+    session.run_step("save", &plan, AT).await.unwrap();
     for (setting, expected) in [
         ("network.lan.device", "br-lan.99"),
         ("dhcp.lan.ignore", "1"),
@@ -320,10 +336,10 @@ async fn factory_ap_that_never_reaches_management_recovers_its_original_settings
     let driver = driver(&ap, Duration::from_secs(8));
     let reach = Reach::direct(AT);
     let mut session = driver.session(&reach).await;
-    let uplink = BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk)]);
-    adopt_up_to_management(&mut *session, &uplink).await;
+    let plan = plan_for(BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk)]));
+    adopt_up_to_management(&mut *session, &plan).await;
     assert!(session.undo(AT).await);
     assert_eq!(ap.setting("network.lan.device").await.as_deref(), Some("br-lan"));
     assert_eq!(ap.setting("dhcp.@dnsmasq[0].port").await.as_deref(), Some("53"));
-    assert_eq!(driver.survey(&reach).await.unwrap().fresh, Ok(()));
+    assert_eq!(driver.read(&reach, &factory_creds()).await.survey.unwrap().fresh, Ok(()));
 }

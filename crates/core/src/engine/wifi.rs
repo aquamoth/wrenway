@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::{
-    adoption::{MovedStation, Reach, household_wifi},
+    adoption::{FeatureSupport, MovedStation, Reach, from_wifi_capabilities, household_wifi},
     resources::RadioStatus,
 };
 
@@ -34,7 +34,7 @@ impl Engine {
                 && state
                     .adopted
                     .get(&ap.hardware_address.to_ascii_lowercase())
-                    .is_some_and(|a| !manifest.requires_pin || a.certificate.is_some())
+                    .is_some_and(|a| !manifest.requires_pin || a.pin.is_some())
                 && (live.rejected_wifi.contains(&ap.id) || live.radios.get(&ap.id).is_none_or(|(spec, _)| spec != wifi))
         }))
     }
@@ -65,7 +65,9 @@ impl Engine {
         let catalog = self.catalog();
         let mut live = self.adoptions();
         for ap in aps.iter().filter(|ap| {
-            catalog.wifi_capabilities(ap.model.as_deref()).is_some()
+            catalog
+                .wifi_capabilities(ap.model.as_deref())
+                .is_some_and(|(_, caps)| caps.group_vlans != FeatureSupport::Unsupported)
                 && after.adopted.contains_key(&ap.hardware_address.to_ascii_lowercase())
         }) {
             live.moved_stations.entry(ap.id.clone()).or_default().extend(moved.clone());
@@ -97,12 +99,12 @@ impl Engine {
         let trusted = derive::wifi_access_points(&state, &seen);
         let now = tokio::time::Instant::now();
         let work = seen.iter().filter(|ap| trusted.contains(&ap.id) && !ap.over_wifi).filter_map(|ap| {
-            let (manifest, _, driver) = registry.wifi_driver(ap.model.as_deref())?;
+            let (manifest, caps, driver) = registry.wifi_driver(ap.model.as_deref())?;
             let adopted = state.adopted.get(&ap.hardware_address.to_ascii_lowercase())?;
-            if manifest.requires_pin && adopted.certificate.is_none() {
+            if manifest.requires_pin && adopted.pin.is_none() {
                 return None;
             }
-            let pin = adopted.certificate.clone();
+            let pin = adopted.pin.clone();
             let moved_deadlines = self.adoptions().moved_stations.get(&ap.id).cloned().unwrap_or_default();
             let moved_stations: Vec<MovedStation> = moved_deadlines
                 .iter()
@@ -115,17 +117,17 @@ impl Engine {
             house.moved_stations = moved_stations;
             let password = adopted.admin_password.clone();
             Some(async move {
-                let Some(at) = ap.address() else { return (&ap.id, Ok(None), moved_deadlines) };
+                let Some(at) = ap.address() else { return (&ap.id, caps, Ok(None), moved_deadlines) };
                 let reach = Reach { pin, ..Reach::direct(at) };
                 let result =
                     tokio::time::timeout(Duration::from_secs(25), driver.configure_wifi(&reach, &password, &house))
                         .await;
                 let result = result.unwrap_or_else(|_| Err(adoption::Failure::new("timed out checking Wi-Fi")));
-                (&ap.id, result, moved_deadlines)
+                (&ap.id, caps, result, moved_deadlines)
             })
         });
         futures_util::future::try_join_all(work.map(|job| async {
-            let (id, applied, moved) = job.await;
+            let (id, caps, applied, moved) = job.await;
             let _conn = self.connection.lock().await;
             if !base_house.active {
                 self.adoptions().radios.remove(id);
@@ -155,12 +157,28 @@ impl Engine {
                 let current = previous.is_some_and(|(spec, _)| *spec == wifi_spec);
                 let mut status = RadioStatus {
                     current: applied.is_some(),
-                    group_vlans: previous.and_then(|(_, s)| s.group_vlans),
-                    restored: current && previous.is_some_and(|(_, s)| s.restored),
+                    group_vlans: if caps.group_vlans == FeatureSupport::Unsupported {
+                        Some(false)
+                    } else {
+                        previous.and_then(|(_, s)| s.group_vlans)
+                    },
+                    fast_handover: if caps.fast_handover == FeatureSupport::Unsupported {
+                        Some(false)
+                    } else {
+                        previous.and_then(|(_, s)| s.fast_handover)
+                    },
+                    restored: caps.restores_hand_edits && current && previous.is_some_and(|(_, s)| s.restored),
+                    capabilities: Some(from_wifi_capabilities(caps)),
                 };
                 if let Some(result) = applied {
-                    status.group_vlans = Some(result.group_vlans);
-                    if result.changed && current && previous.is_some_and(|(_, s)| s.current) {
+                    if caps.group_vlans != FeatureSupport::Unsupported {
+                        status.group_vlans = Some(result.group_vlans);
+                    }
+                    if caps.fast_handover != FeatureSupport::Unsupported {
+                        status.fast_handover = Some(result.fast_handover);
+                    }
+                    if caps.restores_hand_edits && result.changed && current && previous.is_some_and(|(_, s)| s.current)
+                    {
                         status.restored = true;
                         tracing::warn!("restored the shared Wi-Fi on access point {id}");
                     }

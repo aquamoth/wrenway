@@ -290,8 +290,7 @@ impl Setup {
     }
 
     async fn community(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
-        let own =
-            plan.snmp_community.as_deref().ok_or_else(|| Failure::new("the router has no SNMP community yet"))?;
+        let own = plan.snmp_community.as_deref().ok_or_else(|| Failure::new("the router has no SNMP community yet"))?;
         let station = plan.station;
         self.community = own.into();
         // A single row: station, community, write access, two traps, enabled.

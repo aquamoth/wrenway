@@ -185,7 +185,8 @@ impl Registry {
             .manifests
             .iter()
             .zip(&self.drivers)
-            .filter_map(|(manifest, driver)| manifest.probes_lan.then(|| (manifest, driver.clone())))
+            .filter(|(manifest, _)| manifest.probes_lan)
+            .map(|(manifest, driver)| (manifest, driver.clone()))
     }
 }
 

@@ -355,7 +355,7 @@ impl Engine {
         if let Some(refusal) = changeset::not_set_up_by_hand(id) {
             return Err(refusal.into());
         }
-        let seen = {
+        let (state, seen) = {
             let store = self.store();
             let state = store.state()?;
             let seen = store.seen_infrastructure_item(id)?.filter(|seen| !derive::forgot_infrastructure(&state, seen));
@@ -364,26 +364,23 @@ impl Engine {
             if !spec.trusted {
                 return Err(changeset::not_trusted(&spec).into());
             }
-            seen
+            (state, seen)
         };
-        // One whose model's driver reads it over its own channel (#214) is checked by signing in
-        // with the password the router kept, over the pinned credential if the driver requires one.
-        if let Some((manifest, _, driver)) = self.driver_for(seen.model.as_deref())
-            && manifest.reads_own_channel
-        {
-            let signed_in = self.signs_in(&seen, manifest, driver.as_ref());
-            let (signed_in, read) = tokio::join!(signed_in, self.read_item(id));
+        // One whose model has a registered driver is checked through its driver.
+        if let Some((manifest, _, driver)) = self.driver_for(seen.model.as_deref()) {
+            let checked = self.driver_check(&state, &seen, manifest, driver.as_ref());
+            let (checked, read) = tokio::join!(checked, self.read_item(id));
             if let Err(e) = read {
                 tracing::warn!("{} {id} couldn't be read for its check: {e}", seen.kind.as_str());
             }
             let _conn = self.connection.lock().await;
-            let outcome = match signed_in? {
+            let outcome = match checked? {
                 Ok(()) => self.plan_verdict(id)?,
                 failed => failed,
             };
             return self.checked(id, &seen, outcome);
         }
-        let own = self.store().state()?.snmp_community;
+        let own = state.snmp_community;
         if own.is_none() {
             tracing::warn!(
                 "the router has no SNMP community yet, so {} {id} is checked with public alone",
@@ -459,44 +456,53 @@ impl Engine {
         Ok(item)
     }
 
-    /// Whether the switch `seen`, read over `driver`'s own channel (#214), is the one the router
-    /// adopted: the password the router kept for it signs it in at its address, over the certificate
-    /// kept with it, so one that shows another is sent nothing.
-    async fn signs_in(
+    /// Checks `seen` through its registered `driver`, using the credentials and identity-key pin
+    /// kept for it. When the driver requires a pin and none is kept for an adopted device, no
+    /// password is sent.
+    async fn driver_check(
         &self,
+        state: &state::State,
         seen: &SeenInfrastructure,
         manifest: &crate::adoption::DriverManifest,
         driver: &dyn crate::adoption::Driver,
     ) -> Result<Result<(), crate::resources::CheckFailure>, Error> {
         use crate::{
-            adoption::{Reach, Unread, http::Connector},
+            adoption::{Credentials, DriverCheckReason, Reach, http::Connector},
             resources::{CheckFailure, CheckReason},
         };
         let fail = |reason, why: &str| Ok(Err(CheckFailure::new(reason, why.to_string())));
-        let kept = self.store().state()?.adopted.get(&seen.hardware_address.to_ascii_lowercase()).cloned();
-        let Some(kept) = kept else {
-            return fail(CheckReason::NoAnswer, "The router can't sign in to it: adopt it first.");
-        };
-        // When the driver requires a pin, its password goes only to the pinned credential.
-        if manifest.requires_pin && kept.certificate.is_none() {
-            return fail(
-                CheckReason::Certificate,
-                "No certificate is kept for it: factory reset it, and adopt it again.",
-            );
+        let mac = seen.hardware_address.to_ascii_lowercase();
+        let kept = state.adopted.get(&mac);
+        if let Some(kept) = kept
+            && manifest.requires_pin
+            && kept.pin.is_none()
+        {
+            return fail(CheckReason::Pin, "No identity key is kept for it: factory reset it, and adopt it again.");
         }
         let Some(address) = seen.address() else { return fail(CheckReason::NoAnswer, "It has no address.") };
-        let reach = Reach { at: address, connector: Connector::direct(), pin: kept.certificate.clone() };
-        match driver.signs_in(&reach, &kept.admin_password).await {
+        let held_by_another = self.held_by_another(seen)?;
+        let reach = Reach { at: address, connector: Connector::direct(), pin: kept.and_then(|k| k.pin.clone()) };
+        let creds = Credentials {
+            trusted: true,
+            at_factory: false,
+            hardware_address: mac,
+            snmp_community: state.snmp_community.clone(),
+            admin_password: kept.map(|k| k.admin_password.clone()),
+            held_by_another,
+        };
+        match driver.check(&reach, &creds).await {
             Ok(()) => Ok(Ok(())),
-            Err(Unread::OtherCertificate) => fail(
-                CheckReason::Certificate,
-                "It shows another certificate than the switch that was adopted: replaced or reset?",
-            ),
-            Err(Unread::Password) => fail(
-                CheckReason::Password,
-                "It refuses the password the router gave it: factory reset it, and adopt it again.",
-            ),
-            Err(Unread::NoAnswer(_)) => fail(CheckReason::NoAnswer, &format!("Nothing answers at {address}.")),
+            Err(failed) => {
+                let reason = match failed.reason {
+                    DriverCheckReason::NoAnswer => CheckReason::NoAnswer,
+                    DriverCheckReason::SomethingElse => CheckReason::SomethingElse,
+                    DriverCheckReason::Public => CheckReason::Public,
+                    DriverCheckReason::Writes => CheckReason::Writes,
+                    DriverCheckReason::Pin => CheckReason::Pin,
+                    DriverCheckReason::Password => CheckReason::Password,
+                };
+                Ok(Err(CheckFailure::new(reason, failed.why)))
+            }
         }
     }
 }

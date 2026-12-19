@@ -93,10 +93,8 @@ impl OpenWrt {
     async fn survey_in(&self, ubus: &mut Ubus, at: Ipv4Addr) -> Survey {
         let board = ubus.call(at, "system", "board", json!({})).await.ok();
         let firmware = board.as_ref().and_then(firmware_of);
-        let fresh = first_boot(ubus, at)
-            .await
-            .map(|_| ())
-            .map_err(|f| format!("It isn't at its first-boot settings: {f}."));
+        let fresh =
+            first_boot(ubus, at).await.map(|_| ()).map_err(|f| format!("It isn't at its first-boot settings: {f}."));
         Survey { firmware, deferred: false, fresh }
     }
 }

@@ -21,15 +21,19 @@ use std::{
 };
 
 pub use wrenway_adoption::{
-    Catalog, DeviceKind, Driver, DriverManifest, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport,
-    HouseholdWifi, Inspection, LanProbe, MacAuthSupport, ModelPattern, ModelSpec, ModelSupport, MovedStation,
-    RadiusServer, Reach, Recognised, Registry, Session, Survey, Timing, Unread, Watch, WebPorts, WifiApplied,
-    WifiCapabilities, form, http,
+    AdoptionPlan, Catalog, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
+    DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport,
+    ModelPattern, ModelSpec, ModelSupport, MovedStation, RadiusServer, Reach, ReadAuth, Recognised, Registry, Session,
+    StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, form,
+    http,
 };
 
 use crate::{
     derive,
-    resources::{Adoption, AdoptionState, Infrastructure, JobId, MacAuthentication, PortRole, RadioStatus},
+    resources::{
+        Adoption, AdoptionState, Infrastructure, JobId, MacAuthentication, PortRole, RadioStatus, UntestedAdoption,
+        UntestedKind, WifiCapabilities as ResourceWifiCapabilities, WifiFeatureSupport,
+    },
     state::{AdoptedSwitch, InfrastructureId, InfrastructureKind, State, WifiSpec},
 };
 
@@ -69,6 +73,25 @@ pub fn from_mac_auth(support: MacAuthSupport) -> MacAuthentication {
     match support {
         MacAuthSupport::Unknown => MacAuthentication::Unknown,
         MacAuthSupport::Unsupported => MacAuthentication::Unsupported,
+    }
+}
+
+/// Converts a driver [`FeatureSupport`] into a core [`WifiFeatureSupport`].
+pub fn from_feature_support(support: FeatureSupport) -> WifiFeatureSupport {
+    match support {
+        FeatureSupport::Supported => WifiFeatureSupport::Supported,
+        FeatureSupport::DependsOnDevice => WifiFeatureSupport::DependsOnDevice,
+        FeatureSupport::Unsupported => WifiFeatureSupport::Unsupported,
+    }
+}
+
+/// Converts a driver [`WifiCapabilities`] into a core [`ResourceWifiCapabilities`].
+pub fn from_wifi_capabilities(caps: &WifiCapabilities) -> ResourceWifiCapabilities {
+    ResourceWifiCapabilities {
+        group_vlans: from_feature_support(caps.group_vlans),
+        fast_handover: from_feature_support(caps.fast_handover),
+        restores_hand_edits: caps.restores_hand_edits,
+        reads_clients: caps.reads_clients,
     }
 }
 
@@ -120,9 +143,10 @@ pub struct Adoptions {
     /// Verified credentials for devices that saved a password before a later failure. Kept only in
     /// memory. `AdoptedSwitch` also redacts its Debug output.
     pub recovery: BTreeMap<InfrastructureId, Arc<AdoptedSwitch>>,
-    /// The items that answered the router's own community or password when last read: set up
-    /// already.
+    /// The items that answered the router's own credentials when last read: set up already.
     pub own: BTreeSet<InfrastructureId>,
+    /// The items whose credentials were explicitly refused when last read, with the driver's reason.
+    pub refused: BTreeMap<InfrastructureId, String>,
     /// The items that answered neither their factory credentials nor the router's when last read.
     pub silent: BTreeSet<InfrastructureId>,
     /// The hardware addresses (lowercase) recognised at a factory address by the latest probe of
@@ -206,10 +230,7 @@ fn in_order(
         {
             return Some((
                 AdoptionState::Placing,
-                format!(
-                    "The router hears both switches on port {port} but can't read the ports on {}. Check its setup to locate this switch.",
-                    switch.spec.name
-                ),
+                format!("Check {}'s setup so the router can locate this device on port {port}.", switch.spec.name),
             ));
         }
     }
@@ -276,20 +297,36 @@ fn adoption_of(
     let ended = adoptions.ended.get(&item.id);
     let failed = ended.and_then(|(_, why)| why.clone());
     let running = adoptions.running.as_ref().filter(|(id, _)| *id == item.id).map(|(_, job)| job.clone());
-    let managed_ap = matched.is_some_and(|(_, spec)| spec.wifi.is_some());
-    let radio = (managed_ap && adopted.is_some() && state.activated).then(|| {
+    let wifi_caps = matched.and_then(|(_, spec)| spec.wifi.as_ref());
+    let radio = wifi_caps.filter(|_| adopted.is_some() && state.activated).map(|caps| {
         let last = adoptions.radios.get(&item.id);
-        let mut status =
-            last.map(|(_, s)| s.clone()).unwrap_or(RadioStatus { current: false, group_vlans: None, restored: false });
+        let mut status = last.map(|(_, s)| s.clone()).unwrap_or(RadioStatus {
+            current: false,
+            group_vlans: None,
+            fast_handover: None,
+            restored: false,
+            capabilities: None,
+        });
+        status.capabilities = Some(from_wifi_capabilities(caps));
+        if caps.group_vlans == FeatureSupport::Unsupported {
+            status.group_vlans = Some(false);
+        }
+        if caps.fast_handover == FeatureSupport::Unsupported {
+            status.fast_handover = Some(false);
+        }
+        if !caps.restores_hand_edits {
+            status.restored = false;
+        }
         if last.map(|(spec, _)| spec) != state.wifi.as_ref() {
             status.current = false;
             status.restored = false;
         }
         status
     });
-    let shown = |state: AdoptionState, why: Option<String>| Adoption {
+    let shown = |state: AdoptionState, why: Option<String>, untested: Option<UntestedAdoption>| Adoption {
         radio: radio.clone(),
         state,
+        untested,
         why,
         recovery_password_available: adoptions.recovery.contains_key(&item.id) && running.is_none(),
         firmware: survey.and_then(|s| s.firmware.clone()),
@@ -297,53 +334,31 @@ fn adoption_of(
         user: matched.and_then(|(manifest, _)| manifest.admin_user.clone()),
     };
     if running.is_some() {
-        return Some(shown(AdoptionState::Adopting, None));
+        return Some(shown(AdoptionState::Adopting, None, None));
     }
     // Adopted, and it still signs in at its address with what the router kept: whatever answers at a
     // factory address with its hardware address isn't offered in its place (#213).
     if adopted.is_some() && adoptions.own.contains(&item.id) && failed.is_none() {
-        return Some(shown(AdoptionState::Adopted, None));
-    }
-    // A driver with provisional offer exposes no pre-adopt survey; its firmware, factory state,
-    // and wiring are checked during Inspect, before its first write.
-    if matched.is_some_and(|(manifest, _)| manifest.provisional_offer)
-        && (adoptions.at_factory.contains_key(&hardware_address)
-            || (item.status.online
-                && item.status.ip_address.is_some()
-                && !adoptions.own.contains(&item.id)
-                && (adopted.is_none() || adoptions.silent.contains(&item.id))))
-    {
-        return Some(shown(AdoptionState::Offered, failed));
+        return Some(shown(AdoptionState::Adopted, None, None));
     }
     let Some(survey) = survey else {
         return match (failed, adopted) {
-            (Some(why), _) => Some(shown(AdoptionState::Failed, Some(why))),
-            (None, Some(_)) => Some(shown(AdoptionState::Adopted, None)),
-            (None, None) if adoptions.own.contains(&item.id) => Some(shown(
-                AdoptionState::NeedsFactoryReset,
-                Some("It is set up already: it answers the router's SNMP community.".into()),
-            )),
-            // Found at its factory address (#213), read over its driver's own channel, but took
-            // neither its first boot's password nor the router's.
-            (None, None)
-                if adoptions.silent.contains(&item.id)
-                    && matched.is_some_and(|(manifest, _)| manifest.reads_own_channel) =>
-            {
-                Some(shown(
-                    AdoptionState::NeedsFactoryReset,
-                    Some(
-                        "It isn't at its first boot: it takes neither its first boot's password nor the router's."
-                            .into(),
-                    ),
-                ))
+            (Some(why), _) => Some(shown(AdoptionState::Failed, Some(why), None)),
+            (None, Some(_)) => Some(shown(AdoptionState::Adopted, None, None)),
+            (None, None) if adoptions.own.contains(&item.id) => {
+                Some(shown(AdoptionState::NeedsFactoryReset, Some("It is set up already.".into()), None))
+            }
+            (None, None) if let Some(why) = adoptions.refused.get(&item.id) => {
+                Some(shown(AdoptionState::NeedsFactoryReset, Some(why.clone()), None))
             }
             // At no address, only once it sends tagged on a VLAN its port doesn't carry, which a
-            // switch at its factory settings never does: one heard by its LLDP alone may be one at its
-            // factory settings that has no lease yet.
+            // device at its factory settings never does: one heard by its LLDP alone may be one at
+            // its factory settings that has no lease yet.
             (None, None) if item.status.ip_address.is_none() => tagged.contains(&hardware_address).then(|| {
                 shown(
                     AdoptionState::NeedsFactoryReset,
                     Some("It has no address on the LAN, and sends on a VLAN its port doesn't carry.".into()),
+                    None,
                 )
             }),
             (None, None)
@@ -351,31 +366,41 @@ fn adoption_of(
             {
                 Some(shown(
                     AdoptionState::NeedsFactoryReset,
-                    Some("It doesn't answer the SNMP community public, as it does at its factory settings.".into()),
+                    Some("It doesn't answer at its factory settings.".into()),
+                    None,
                 ))
             }
             (None, None) => None,
         };
     };
-    let untested = match survey.firmware.as_deref() {
-        None => {
-            Some("Its firmware version can't be read, so the router can't adopt it: set it up by hand.".to_string())
+    let untested = match matched.map(|(_, spec)| spec.support(survey.firmware.as_deref(), survey.deferred)) {
+        Some(ModelSupport::Confirmed) => None,
+        Some(ModelSupport::UntestedModel) => Some(UntestedAdoption {
+            kind: UntestedKind::UntestedModel,
+            warning: "Untested model: adopt anyway, or set it up by hand.".into(),
+        }),
+        Some(ModelSupport::UntestedFirmware) | None => {
+            let warning = match survey.firmware.as_deref() {
+                Some(firmware) => {
+                    let version = firmware.split('|').next().unwrap_or(firmware).trim();
+                    format!("Untested firmware ({version}): adopt anyway, or set it up by hand.")
+                }
+                None => "Untested firmware: adopt anyway, or set it up by hand.".into(),
+            };
+            Some(UntestedAdoption { kind: UntestedKind::UntestedFirmware, warning })
         }
-        Some(firmware) => match matched.map(|(_, spec)| spec.support(Some(firmware))) {
-            Some(ModelSupport::Confirmed) => None,
-            Some(ModelSupport::UntestedFirmware | ModelSupport::UntestedModel) | None => {
-                let version = firmware.split('|').next().unwrap_or(firmware).trim();
-                Some(format!("Its firmware {version} isn't tested for adoption: set it up by hand."))
-            }
-        },
     };
-    Some(match (&survey.fresh, untested, failed, adopted) {
-        (_, Some(why), ..) => shown(AdoptionState::UntestedFirmware, Some(why)),
-        (Ok(()), None, ..) => shown(AdoptionState::Offered, None),
-        (Err(_), None, Some(why), _) => shown(AdoptionState::Failed, Some(why)),
-        (Err(_), None, None, Some(_)) => shown(AdoptionState::Adopted, None),
-        (Err(why), None, None, None) => shown(AdoptionState::NeedsFactoryReset, Some(why.clone())),
-    })
+    let reachable = item.status.ip_address.is_some() || adoptions.at_factory.contains_key(&hardware_address);
+    match (&survey.fresh, failed, adopted) {
+        (Ok(()), failed, _) if reachable && survey.deferred => Some(shown(AdoptionState::Offered, failed, untested)),
+        (Ok(()), ..) if reachable => Some(shown(AdoptionState::Offered, None, untested)),
+        (Ok(()), Some(why), _) => Some(shown(AdoptionState::Failed, Some(why), None)),
+        (Ok(()), None, Some(_)) => Some(shown(AdoptionState::Adopted, None, None)),
+        (Ok(()), None, None) => None,
+        (Err(_), Some(why), _) => Some(shown(AdoptionState::Failed, Some(why), None)),
+        (Err(_), None, Some(_)) => Some(shown(AdoptionState::Adopted, None, None)),
+        (Err(why), None, None) => Some(shown(AdoptionState::NeedsFactoryReset, Some(why.clone()), None)),
+    }
 }
 
 /// How many characters the admin password the appliance gives a switch has: 16, about 79 bits.
@@ -419,13 +444,12 @@ pub fn kept_from(mut state: State, current: &State) -> State {
     state
 }
 
-/// `state` with `hardware_address` adopted, with `password`, and the certificate or host key the
-/// adoption pinned, if any (#218).
-pub fn adopt(state: &mut State, hardware_address: &str, password: &str, certificate: Option<String>) {
-    state.adopted.insert(
-        hardware_address.to_ascii_lowercase(),
-        AdoptedSwitch { admin_password: password.to_string(), certificate },
-    );
+/// `state` with `hardware_address` adopted, with `password`, and the identity key (TLS certificate
+/// or SSH host key) the adoption pinned, if any (#218).
+pub fn adopt(state: &mut State, hardware_address: &str, password: &str, pin: Option<String>) {
+    state
+        .adopted
+        .insert(hardware_address.to_ascii_lowercase(), AdoptedSwitch { admin_password: password.to_string(), pin });
 }
 
 #[cfg(test)]

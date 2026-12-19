@@ -10,11 +10,10 @@ use std::{
 use wrenway_hal::{FactoryAnswer, varlink::Endpoint};
 
 use super::*;
-use crate::readings::ItemReading;
 use crate::{
     adoption::{
-        self, DeviceKind, Driver, DriverManifest, FactoryProbe, ModelPattern, ModelSpec, Recognised, Registry, Session,
-        Survey,
+        self, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest, DriverRead,
+        FactoryProbe, ModelPattern, ModelSpec, Recognised, Registry, Session,
     },
     engine::factory::{FIND_WITHIN, RECOGNISED_AT_ONCE},
 };
@@ -41,12 +40,16 @@ impl Driver for SlowDriver {
             "slow-test",
             vec![ModelSpec::confirmed(ModelPattern::prefix("OpenWrt"), DeviceKind::Switch, &["25.12.6"])],
         );
-        manifest.factory_probe = Some(FactoryProbe { address: std::net::Ipv4Addr::new(192, 168, 1, 1), port: 443 });
+        manifest.factory_probes = vec![FactoryProbe { address: std::net::Ipv4Addr::new(192, 168, 1, 1), port: 443 }];
         manifest
     }
 
-    async fn survey(&self, _reach: &adoption::Reach) -> Option<Survey> {
-        None
+    async fn read(&self, _reach: &adoption::Reach, _creds: &Credentials) -> DriverRead {
+        DriverRead::no_answer("not read")
+    }
+
+    async fn check(&self, _reach: &adoption::Reach, _creds: &Credentials) -> Result<(), DriverCheckFailure> {
+        Err(DriverCheckFailure { reason: DriverCheckReason::NoAnswer, why: "not checked".into() })
     }
 
     async fn session(&self, _reach: &adoption::Reach) -> Box<dyn Session> {
@@ -125,14 +128,19 @@ impl Driver for SigningDriver {
             "signing-test",
             vec![ModelSpec::confirmed(ModelPattern::prefix("OpenWrt"), DeviceKind::Switch, &["25.12.6"])],
         );
-        manifest.factory_probe = Some(FactoryProbe { address: std::net::Ipv4Addr::new(192, 168, 1, 1), port: 443 });
-        manifest.reads_own_channel = true;
+        manifest.factory_probes = vec![FactoryProbe { address: std::net::Ipv4Addr::new(192, 168, 1, 1), port: 443 }];
         manifest.requires_pin = true;
         manifest
     }
 
-    async fn survey(&self, _reach: &adoption::Reach) -> Option<Survey> {
-        None
+    async fn read(&self, _reach: &adoption::Reach, creds: &Credentials) -> DriverRead {
+        self.0.asked.lock().unwrap().push(format!("read with {:?}", creds.admin_password));
+        DriverRead::no_answer("not here")
+    }
+
+    async fn check(&self, _reach: &adoption::Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
+        self.0.asked.lock().unwrap().push(format!("check with {:?}", creds.admin_password));
+        Ok(())
     }
 
     async fn session(&self, _reach: &adoption::Reach) -> Box<dyn Session> {
@@ -146,16 +154,6 @@ impl Driver for SigningDriver {
             pin: Some("pinned".into()),
             name_prefix: None,
         })
-    }
-
-    async fn signs_in(&self, _reach: &adoption::Reach, password: &str) -> Result<(), adoption::Unread> {
-        self.0.asked.lock().unwrap().push(format!("sign in with {password:?}"));
-        Ok(())
-    }
-
-    async fn read(&self, _reach: &adoption::Reach, password: &str) -> Result<ItemReading, adoption::Unread> {
-        self.0.asked.lock().unwrap().push(format!("read with {password:?}"));
-        Err(adoption::Unread::NoAnswer("not here".into()))
     }
 }
 
@@ -188,7 +186,7 @@ async fn an_adopted_switch_with_no_certificate_kept_is_sent_no_password_and_fail
 
     assert_eq!(checked.status.check, Some(crate::resources::Check::Failed));
     let failure = checked.status.check_failure.expect("why");
-    assert_eq!(failure.reason, crate::resources::CheckReason::Certificate);
-    assert_eq!(failure.why, "No certificate is kept for it: factory reset it, and adopt it again.");
+    assert_eq!(failure.reason, crate::resources::CheckReason::Pin);
+    assert_eq!(failure.why, "No identity key is kept for it: factory reset it, and adopt it again.");
     assert!(signing.asked.lock().unwrap().iter().all(|a| !a.contains("kept-password")), "{:?}", signing.asked);
 }

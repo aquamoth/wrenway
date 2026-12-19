@@ -1306,19 +1306,37 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only\nfor a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory\nsettings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and\n`status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`\ntopic), step by step (`status.step`), each read back before the next: the router's port toward\nit carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin\npassword, the router's SNMP community, read-only, and `public` removed, through its web UI; its\nmanagement on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and\nonly then has it save its settings. A step that fails stops it with why (`status.error`), nothing\nsaved on the switch, which the router brings back to its factory settings where it can, and where\nit can't, the error says what the owner does instead (a power cycle, or a factory reset for one\nwhose password holds through a restart). Once adopted, the router keeps the admin password it gave\nit (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.",
+        "summary": "Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by\nhand. Offered for a trusted device reached by cable whose model has a registered driver and is\nat its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).\nModels or firmware not yet tested carry `status.adoption.untested` and require\n`{ \"confirm_untested\": true }`.",
+        "description": "It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step\n(`status.steps`, `status.step`, `status.step_label`), committing only once the device answers\non the management network. A step that fails stops it with why (`status.error`) and recovers\nwhere the driver can. Once adopted, the router keeps the admin password it gave it\n(`GET /infrastructure/{id}/admin-password`), and checks it.",
         "operationId": "adopt",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "The switch's id",
+            "description": "The switch's or access point's id",
             "required": true,
             "schema": {
               "type": "string"
             }
           }
         ],
+        "requestBody": {
+          "description": "Optional confirmation for an untested model or firmware",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AdoptRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "description": "The adoption, running",
@@ -1350,7 +1368,7 @@
             }
           },
           "422": {
-            "description": "It isn't offered for adoption, with why (`not_adoptable`), it waits while the appliance finds where it or another switch on its port is cabled (`placing`), a switch nearer the router is to be adopted or set up first, named in the message (`out_of_order`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "description": "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2719,9 +2737,20 @@
           }
         }
       },
+      "AdoptRequest": {
+        "type": "object",
+        "description": "Optional body for `POST /infrastructure/{id}/adopt`.",
+        "properties": {
+          "confirm_untested": {
+            "type": "boolean",
+            "description": "Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set)."
+          }
+        },
+        "additionalProperties": false
+      },
       "Adoption": {
         "type": "object",
-        "description": "Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than\nthe owner by hand, by the same steps, each read back, and saves only once the switch answers\nthrough the router on the Infrastructure VLAN.",
+        "description": "Adoption of a switch or access point the appliance can adopt (#205): it sets the device up\nitself, rather than the owner by hand, step by step through its driver, and commits only once\nthe router reaches it on the Infrastructure network.",
         "required": [
           "state"
         ],
@@ -2731,7 +2760,7 @@
               "string",
               "null"
             ],
-            "description": "Its firmware, as it tells it over SNMP, where it does.",
+            "description": "Its firmware, as it tells it, where it does.",
             "example": "V2.90(AAZI.3)"
           },
           "job": {
@@ -2754,10 +2783,21 @@
           },
           "recovery_password_available": {
             "type": "boolean",
-            "description": "The switch saved its new password before a later step failed. The owner\ncan retrieve it from the admin-password endpoint until the core restarts."
+            "description": "The device saved its new password before a later step failed. The owner\ncan retrieve it from the admin-password endpoint until the core restarts."
           },
           "state": {
             "$ref": "#/components/schemas/AdoptionState"
+          },
+          "untested": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UntestedAdoption",
+                "description": "Present when the model or firmware wasn't tested for adoption: the owner must confirm\nexplicitly (`confirm_untested: true`) to proceed."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "user": {
             "type": [
@@ -2773,37 +2813,21 @@
               "null"
             ],
             "description": "Why it isn't offered, or why the last adoption failed and what to do, for people; null while\nit is offered, under way or adopted.",
-            "example": "It isn't at its factory settings: it has another SNMP community."
+            "example": "It isn't at its factory settings."
           }
         }
       },
       "AdoptionState": {
         "type": "string",
-        "description": "Where a switch stands with adoption.",
+        "description": "Where a device stands with adoption.",
         "enum": [
           "offered",
           "adopting",
           "adopted",
           "failed",
           "needs_factory_reset",
-          "untested_firmware",
           "placing",
           "after_another"
-        ]
-      },
-      "AdoptionStep": {
-        "type": "string",
-        "description": "How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back\nbefore the next, and nothing is saved on the switch before the last.",
-        "enum": [
-          "way_up",
-          "inspect",
-          "vlans",
-          "ports",
-          "password",
-          "snmp",
-          "management",
-          "reached",
-          "save"
         ]
       },
       "Anomaly": {
@@ -3156,7 +3180,7 @@
           "writes",
           "ports",
           "management_vlan",
-          "certificate",
+          "pin",
           "password"
         ]
       },
@@ -5568,7 +5592,8 @@
           "kind",
           "state",
           "progress",
-          "started_at"
+          "started_at",
+          "steps"
         ],
         "properties": {
           "error": {
@@ -5625,15 +5650,43 @@
             "description": "Whether it runs, is done, or failed."
           },
           "step": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/AdoptionStep",
-                "description": "The step an adoption is at, or failed at: null for any other job. `progress.done` counts\nthe steps done."
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of the step an adoption is at, or failed at: null for any other job. `progress.done`\ncounts the steps done."
+          },
+          "step_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Plain-words label of the step an adoption is at, or failed at: null for any other job."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobStep"
+            },
+            "description": "The steps of an adoption job, in order, declared by its driver; empty for any other job."
+          }
+        }
+      },
+      "JobStep": {
+        "type": "object",
+        "description": "One step of an adoption job, declared by the device's driver.",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable identifier within the job (e.g. `way_up`, `inspect`, `save`)."
+          },
+          "label": {
+            "type": "string",
+            "description": "Plain-words label shown in the UI and logs."
           }
         }
       },
@@ -6370,8 +6423,24 @@
           "restored"
         ],
         "properties": {
+          "capabilities": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WifiCapabilities"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "current": {
             "type": "boolean"
+          },
+          "fast_handover": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "group_vlans": {
             "type": [
@@ -7331,6 +7400,32 @@
           "revert_notice"
         ]
       },
+      "UntestedAdoption": {
+        "type": "object",
+        "description": "Warning for an untested model or firmware offered with an explicit go-ahead.",
+        "required": [
+          "kind",
+          "warning"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/UntestedKind"
+          },
+          "warning": {
+            "type": "string",
+            "description": "Plain one-line warning for the owner.",
+            "example": "Untested firmware (V2.80): adopt anyway, or set it up by hand."
+          }
+        }
+      },
+      "UntestedKind": {
+        "type": "string",
+        "description": "Why an offered adoption is untested and needs an explicit go-ahead.",
+        "enum": [
+          "untested_model",
+          "untested_firmware"
+        ]
+      },
       "UploadedIcon": {
         "type": "object",
         "description": "An image of one's own, uploaded to be a device's or an access group's icon (#225), as the router\nkeeps it: a square PNG of at most 256 pixels a side that it encoded itself. Nobody sets it: it is\nnamed by the SHA-256 of that PNG, and kept while any revision names it.",
@@ -7572,6 +7667,43 @@
             "$ref": "#/components/schemas/WifiStatus"
           }
         }
+      },
+      "WifiCapabilities": {
+        "type": "object",
+        "description": "What Wi-Fi features an adopted access point's model supports, from its driver manifest.",
+        "required": [
+          "group_vlans",
+          "fast_handover",
+          "restores_hand_edits",
+          "reads_clients"
+        ],
+        "properties": {
+          "fast_handover": {
+            "$ref": "#/components/schemas/WifiFeatureSupport",
+            "description": "Fast handover between access points (802.11r)."
+          },
+          "group_vlans": {
+            "$ref": "#/components/schemas/WifiFeatureSupport",
+            "description": "Per-device group separation over Wi-Fi."
+          },
+          "reads_clients": {
+            "type": "boolean",
+            "description": "Whether the router reads connected Wi-Fi clients and signal from the access point."
+          },
+          "restores_hand_edits": {
+            "type": "boolean",
+            "description": "Whether the router restores hand edits made directly on the access point."
+          }
+        }
+      },
+      "WifiFeatureSupport": {
+        "type": "string",
+        "description": "Whether an access point model supports a Wi-Fi capability.",
+        "enum": [
+          "supported",
+          "depends_on_device",
+          "unsupported"
+        ]
       },
       "WifiSpec": {
         "type": "object",

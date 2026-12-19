@@ -101,15 +101,23 @@ impl Engine {
         let mut found: Found = BTreeMap::new();
         let mut left_alone: BTreeMap<String, String> = BTreeMap::new();
         let mut probed = BTreeSet::new();
+        let mut arp_cache: BTreeMap<Ipv4Addr, Option<Vec<wrenway_hal::FactoryAnswer>>> = BTreeMap::new();
         for (manifest, probe, driver) in drivers.factory_probes() {
-            let probe = *probe;
             let at = probe.address;
-            let answers = match hal.probe_factory(at.to_string()).await {
-                Ok(answers) => answers,
-                Err(e) => {
-                    tracing::debug!("the HAL didn't probe {at}: {e}");
-                    continue;
-                }
+            let answers = match arp_cache.get(&at) {
+                Some(Some(cached)) => cached.clone(),
+                Some(None) => continue,
+                None => match hal.probe_factory(at.to_string()).await {
+                    Ok(answers) => {
+                        arp_cache.insert(at, Some(answers.clone()));
+                        answers
+                    }
+                    Err(e) => {
+                        tracing::debug!("the HAL didn't probe {at}: {e}");
+                        arp_cache.insert(at, None);
+                        continue;
+                    }
+                },
             };
             probed.insert(probe);
             let mut asked = std::collections::BTreeSet::new();
@@ -153,6 +161,7 @@ impl Engine {
                 }
             }
         }
+        left_alone.retain(|address, _| !found.contains_key(address));
         if let Err(e) = self.record_at_factory(&hal, &found, &probed, left_alone).await {
             tracing::warn!("the switches found at a factory address weren't kept: {e}");
         }
@@ -176,9 +185,21 @@ impl Engine {
         }
         let mut changed = self.come_back_as_new(&conn, |address| found.contains_key(address)).await?;
         let before = self.shown()?;
+        let seen_items = self.store().seen_infrastructure().unwrap_or_default();
         {
             let mut adoptions = self.adoptions();
+            let gone: BTreeSet<String> = adoptions
+                .at_factory
+                .iter()
+                .filter(|(mac, probe)| probed.contains(probe) && !found.contains_key(*mac))
+                .map(|(mac, _)| mac.clone())
+                .collect();
             adoptions.at_factory.retain(|_, probe| !probed.contains(probe));
+            for item in &seen_items {
+                if gone.contains(&item.hardware_address.to_ascii_lowercase()) && item.ip_address.is_none() {
+                    adoptions.surveys.remove(&item.id);
+                }
+            }
             for (address, why) in &left_alone {
                 // Once for each device and reason, not at every probe.
                 if adoptions.left_alone.get(address) != Some(why) {
@@ -195,10 +216,10 @@ impl Engine {
                     continue;
                 };
                 match adoptions.pins.insert(address.clone(), pin.clone()) {
-                    None => tracing::info!("{address} at {at} is {model}: the certificate it showed is pinned"),
+                    None => tracing::info!("{address} at {at} is {model}: the identity key it showed is pinned"),
                     // Reset to its first boot, it made a new one; nothing the router keeps went to it yet.
                     Some(before) if before != *pin => tracing::warn!(
-                        "{address} at {at} shows another certificate than when it was found: reset, it is pinned anew"
+                        "{address} at {at} shows another identity key than when it was found: reset, it is pinned anew"
                     ),
                     Some(_) => {}
                 }
