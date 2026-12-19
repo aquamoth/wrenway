@@ -11,8 +11,8 @@ serde_json.workspace = true
 ring.workspace = true
 # The guest agent's files and output, for `lab deploy`.
 base64 = "0.22"
-# Signals for the hands-on lab's processes.
-rustix = { workspace = true, features = ["process"] }
+# Signals for the hands-on lab's processes, and the heavy test runs' lock.
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(unix)'.dependencies]
 rpassword = "7"
