@@ -6619,12 +6619,17 @@
         "type": "object",
         "description": "Whether the recovery is open to the device asking. Only the appliance writes it.",
         "required": [
-          "open"
+          "open",
+          "on_wifi"
         ],
         "properties": {
+          "on_wifi": {
+            "type": "boolean",
+            "description": "Whether the device the recovery is open to is on the router's own Wi-Fi, not on a cable, so a\npage says what to do on that device. `false` while the recovery isn't open to it."
+          },
           "open": {
             "type": "boolean",
-            "description": "Whether the device asking is alone with the router, soon after it started: the router booted\nless than 10 minutes ago, and for a minute at least it has heard this device on one of its\nports and nothing else (no other device, no switch talking, no router upstream). While it is,\nsigning in on it moves it into Home whatever its access group, and it may factory reset the\nrouter without the admin password. Always `false` before the admin password exists, and for a\nrequest from no device the appliance can tell."
+            "description": "Whether the device asking is alone with the router, soon after it started: the router booted\nless than 10 minutes ago, and for a minute at least it has heard this device on one of its\nports and nothing else (no other device, no switch talking, no router upstream); or, on a\nrouter with one port that started with nothing in it, on the setup Wi-Fi it brought back.\nWhile it is, signing in on it moves it into Home whatever its access group, and it may factory\nreset the router without the admin password. Always `false` before the admin password exists,\nand for a request from no device the appliance can tell."
           }
         }
       },

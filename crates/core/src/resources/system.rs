@@ -61,9 +61,13 @@ pub struct Recovery {
 pub struct RecoveryStatus {
     /// Whether the device asking is alone with the router, soon after it started: the router booted
     /// less than 10 minutes ago, and for a minute at least it has heard this device on one of its
-    /// ports and nothing else (no other device, no switch talking, no router upstream). While it is,
-    /// signing in on it moves it into Home whatever its access group, and it may factory reset the
-    /// router without the admin password. Always `false` before the admin password exists, and for a
-    /// request from no device the appliance can tell.
+    /// ports and nothing else (no other device, no switch talking, no router upstream); or, on a
+    /// router with one port that started with nothing in it, on the setup Wi-Fi it brought back.
+    /// While it is, signing in on it moves it into Home whatever its access group, and it may factory
+    /// reset the router without the admin password. Always `false` before the admin password exists,
+    /// and for a request from no device the appliance can tell.
     pub open: bool,
+    /// Whether the device the recovery is open to is on the router's own Wi-Fi, not on a cable, so a
+    /// page says what to do on that device. `false` while the recovery isn't open to it.
+    pub on_wifi: bool,
 }

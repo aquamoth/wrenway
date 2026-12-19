@@ -282,6 +282,15 @@ impl MockHal {
         })
     }
 
+    /// The Wi-Fi the core last handed the box's own radio, if any, by its name: the household's, or
+    /// none for the setup Wi-Fi.
+    pub fn wifi(&self) -> Option<Option<String>> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyWifi(name) => Some(name.clone()),
+            _ => None,
+        })
+    }
+
     /// The last reachability area the core handed over, if any.
     pub fn reachability(&self) -> Option<Reachability> {
         self.lock().calls.iter().rev().find_map(|c| match c {

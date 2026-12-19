@@ -84,7 +84,9 @@ impl DebianHal {
             }
             let speeds = ports.iter().map(|port| {
                 let link = port.interface.as_ref().and_then(|i| links.iter().find(|l| &l.name == i));
-                let settings = link.filter(|l| l.carrier).and_then(|l| link_settings(&l.name));
+                // Read with no carrier too: a port with no link still tells what it advertises, which
+                // is how the core tells a port with nothing in it from a NIC that tells nothing (#277).
+                let settings = link.and_then(|l| link_settings(&l.name));
                 link_speed::port_speed(port.number, link.is_some_and(|l| l.carrier), settings.as_ref())
             });
             self.observations.speeds(speeds.collect());

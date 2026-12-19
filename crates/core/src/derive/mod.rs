@@ -102,7 +102,8 @@ pub fn desired(
     let dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
     Desired {
         onboard: false,
-        wifi: state.wifi.clone().filter(|_| state.activated),
+        // The household's from Activate on, but while the setup Wi-Fi is back for the recovery.
+        wifi: state.wifi.clone().filter(|_| state.activated && !recovery::on_setup_wifi(state, ports, since_boot)),
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.
         networks: networks(
