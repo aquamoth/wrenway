@@ -21,7 +21,7 @@ podman run --rm -v "$repo:/repo" -w /repo docker.io/library/debian:trixie sh -eu
         librsvg2-bin pango1.0-tools fonts-inter > /dev/null
 
     theme=image/image.extra/usr/share/plymouth/themes/wrenway
-    for name in background dot logo message footer live installing remove-stick; do
+    for name in background dot logo message footer live card-too-small card-failed installing remove-stick; do
         rsvg-convert "assets/boot-$name.svg" -o "$theme/$name.png"
     done
 

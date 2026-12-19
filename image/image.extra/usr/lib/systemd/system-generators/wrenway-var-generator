@@ -17,8 +17,21 @@
 #   mounted read-only, without the file system check that would fail on the read-only stick. An
 #   installed box's /boot is gpt-auto's as it is: read-write, checked first.
 #
-# Everything else reads the one fact this leaves: /var is a tmpfs on a box that runs live. The HAL
-# says so in its handshake, and wrenway-screen shows "Running from the USB stick".
+# A box that runs from the card it was flashed to (a Raspberry Pi) is never live: its image carries
+# the card's layout (/usr/lib/wrenway/repart.d/), which the install stick's doesn't.
+#
+# - First boot: its card has no wrenway-var yet. wrenway-card.service makes /var and the second slot
+#   on the card, which this names to it, and restarts the box, which comes up installed. Meanwhile,
+#   and for as long as making them fails, /var is in memory as on a live box, the journal too, but
+#   the card stays writable; the service leaves why it failed for the HAL and the screen.
+# - Its /boot is the card's boot partition, the firmware's (the partition of the EFI system
+#   partition's type, which repart labels "esp"), found on the disk /usr came from, not by an EFI
+#   variable: there is no UEFI. It is mounted on first use, read-write, checked first, as gpt-auto
+#   mounts an installed box's.
+#
+# Everything else reads the one fact this leaves: /var is a tmpfs on a box that runs live, or on a
+# box whose card couldn't take its layout. The HAL says so in its handshake, and wrenway-screen
+# shows "Running from the USB stick", or why the card couldn't.
 #
 # Not the kernel's "removable" flag: USB disks and card readers report it unreliably, and the lab's
 # stick is virtual.
@@ -52,18 +65,31 @@ for slave in "$device"/slaves/*; do
 done
 disk=
 [ -e "$device/partition" ] && disk=$(cd -P "$device/.." 2>/dev/null && pwd -P)
-[ -n "$disk" ] || warn "the disk /usr came from can't be found: the box runs live, nothing made read-only"
 
-var=
-if [ -n "$disk" ]; then
+# Whether the box runs from the card it was flashed to, and lays it out itself.
+card=
+[ -d /usr/lib/wrenway/repart.d ] && card=yes
+
+if [ -z "$disk" ]; then
+    if [ -n "$card" ]; then
+        warn "the card /usr came from can't be found: /var is in memory"
+    else
+        warn "the disk /usr came from can't be found: the box runs live, nothing made read-only"
+    fi
+fi
+
+# The kernel's name of the partition of the disk /usr came from that is labelled $1, if any.
+labelled() {
+    [ -n "$disk" ] || return 0
     for partition in "$disk"/*/partition; do
         [ -e "$partition" ] || continue
-        if grep -qx 'PARTNAME=wrenway-var' "${partition%/partition}/uevent"; then
-            var=$(sed -n 's/^DEVNAME=//p' "${partition%/partition}/uevent")
-            break
+        if grep -qx "PARTNAME=$1" "${partition%/partition}/uevent"; then
+            sed -n 's/^DEVNAME=//p' "${partition%/partition}/uevent"
+            return 0
         fi
     done
-fi
+}
+var=$(labelled wrenway-var)
 
 mkdir -p "$normal/local-fs.target.requires"
 # Where journald keeps the journal: on /var, or in memory on a box that runs live. A credential
@@ -75,6 +101,21 @@ journal() {
 # Made by wrenway-var-generator: $2.
 [Service]
 SetCredential=journal.storage:$1
+EOF
+}
+# /var in memory, capped at half of it: $1 says why.
+var_in_memory() {
+    cat > "$normal/var.mount" <<EOF
+# Made by wrenway-var-generator: $1, and /var is in memory.
+[Unit]
+Description=/var, in memory
+Before=local-fs.target
+
+[Mount]
+What=tmpfs
+Where=/var
+Type=tmpfs
+Options=mode=0755,size=50%
 EOF
 }
 if [ -n "$var" ]; then
@@ -91,19 +132,22 @@ Where=/var
 Type=ext4
 EOF
     journal persistent "the box is installed, and the journal is kept on /var"
-else
-    cat > "$normal/var.mount" <<EOF
-# Made by wrenway-var-generator: the box runs live, from the install stick, and /var is in memory.
-[Unit]
-Description=/var, in memory: the box runs live
-Before=local-fs.target
-
-[Mount]
-What=tmpfs
-Where=/var
-Type=tmpfs
-Options=mode=0755,size=50%
+elif [ -n "$card" ]; then
+    # First boot from the card: /var is in memory only until wrenway-card.service has made it on
+    # the card and restarted the box, or for as long as it can't. The card stays writable.
+    var_in_memory "the card has no /var yet"
+    journal volatile "the card has no /var yet, and the journal stays in memory"
+    if [ -n "$disk" ]; then
+        mkdir -p "$normal/sysinit.target.wants" "$normal/wrenway-card.service.d"
+        cat > "$normal/wrenway-card.service.d/card.conf" <<EOF
+# Made by wrenway-var-generator: the card /usr came from, which has no /var yet.
+[Service]
+Environment=CARD=/dev/$(sed -n 's/^DEVNAME=//p' "$disk/uevent")
 EOF
+        ln -sf /usr/lib/systemd/system/wrenway-card.service "$normal/sysinit.target.wants/wrenway-card.service"
+    fi
+else
+    var_in_memory "the box runs live, from the install stick"
     journal volatile "the box runs live, and the journal stays in memory"
     # Nothing is written to the stick. The kernel refuses every write to it from now on, its
     # partitions' too; a file system mounted from it is mounted read-only.
@@ -138,4 +182,39 @@ EOF
     fi
 fi
 ln -sf ../var.mount "$normal/local-fs.target.requires/var.mount"
+
+# The card's boot partition on /boot, mounted on first use and unmounted when idle, read-write and
+# checked first, as systemd-gpt-auto-generator mounts an installed box's EFI system partition (it
+# is off on this platform: systemd.gpt_auto=0).
+boot=
+[ -n "$card" ] && boot=$(labelled esp)
+if [ -n "$boot" ]; then
+    fsck=systemd-fsck@$(systemd-escape --path "/dev/$boot").service
+    cat > "$normal/boot.mount" <<EOF
+# Made by wrenway-var-generator: /boot is the boot partition of the card /usr came from.
+[Unit]
+Description=The card's boot partition
+Requires=$fsck
+After=$fsck
+
+[Mount]
+What=/dev/$boot
+Where=/boot
+Type=vfat
+Options=umask=0077,noatime
+EOF
+    cat > "$normal/boot.automount" <<EOF
+# Made by wrenway-var-generator: /boot, the card's boot partition, mounted on first use.
+[Unit]
+Description=The card's boot partition
+
+[Automount]
+Where=/boot
+TimeoutIdleSec=120
+EOF
+    mkdir -p "$normal/local-fs.target.wants"
+    ln -sf ../boot.automount "$normal/local-fs.target.wants/boot.automount"
+elif [ -n "$card" ]; then
+    warn "the card's boot partition can't be found: /boot isn't mounted"
+fi
 exit 0

@@ -157,6 +157,14 @@ The wording was agreed on [Map: the install stick](https://github.com/aquamoth/w
 - **Then the install page**, as from the Settings tab, through to "Remove the USB stick to finish" ("with your saved configuration" when a file came along). A plain install carries the live router with the wizard moved past the first page, so the box comes back from its disk at the check, with the same certificate. One that brought a file comes back as the file's router, with the live box's certificate (a file holds none), but never had this browser's session: once the page has lost the live router, it says Restarting… too, signs in with the file's password and reloads onto it, at Home.
 - **Run from live USB with a saved configuration** says "For this session only: the router runs from the stick as the file has it, until you power off.", asks for the file and its password, and restores it as the installed router's welcome does: the page signs in and reloads onto the restored router, live. To keep it across a power-off, the owner downloads the configuration again, or installs.
 
+### The card is the drive
+
+Built in [#269](https://github.com/aquamoth/wrenway/issues/269), for a box that runs from the card it was flashed to (the Raspberry Pi 5, [#261](https://github.com/aquamoth/wrenway/issues/261)).
+
+- **It never runs live and is never offered Install**: at its first boot it makes its own `/var` and its second slot on that card, restarts once, and is an installed box from then on. Its first page is the installed router's welcome, and neither the page nor its screen ever says it runs from a USB stick.
+- **A card that can't take them** (too small, or making them failed) leaves the card as it was flashed, and the box runs on with nothing kept after power off. The first page says so first, in a line in amber, with what to do: "This card is too small: nothing is kept after power off. Write Wrenway to a card of 4 GB or more.", or "This card couldn't be set up: nothing is kept after power off. Write Wrenway to the card again, or to another one." Set up and Restore stay offered. The screen says the first half in the live line's place. Each boot tries again.
+- **A factory reset keeps the partitions**: it erases what it erases on any installed box, and the box starts at first boot on the same card.
+
 ### Regaining access
 
 Settled by [Regain access: a forgotten password, or the only trusted device lost](https://github.com/aquamoth/wrenway/issues/64), the owner's starting proposal, built while the owner was away; the judgement calls made then are marked.

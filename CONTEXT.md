@@ -199,7 +199,7 @@ The image written to a USB stick of 1 GB or more: the EFI system partition and o
 _Avoid_: installer, live USB, boot media
 
 **Live**:
-Running from the install stick, with the state in memory: a RAM drive for `/var` and the journal, so nothing is kept after power off. The box decides it once, at boot: it is live when the disk its slot came from has no `/var` partition.
+Running from the install stick, with the state in memory: a RAM drive for `/var` and the journal, so nothing is kept after power off. The box decides it once, at boot: it is live when the disk its slot came from has no `/var` partition. A box that runs from the card it was flashed to (a Raspberry Pi) is never live: the card is its drive, and it makes its own `/var` there at its first boot.
 _Avoid_: demo mode, trial
 
 **Core**:

@@ -5,7 +5,9 @@
 //   Wrenway router, as after a factory reset or on a new box. "Set up" goes on to the check. "Restore
 //   a saved configuration" confirms in place: the page asks for the file and its password (the admin
 //   password, once one is saved and this browser is signed in), and the bar turns into Restore and
-//   Cancel.
+//   Cancel. On a box that runs from its card (a Raspberry Pi), which is never live, a line in amber
+//   says so first when the card couldn't take its /var and its second slot at this boot: nothing is
+//   kept after power off, and what to do.
 // - **Live, from the install stick** (the stick's first page): "You're running Wrenway from a USB
 //   stick.", with three choices, each said in a line, in this order (the owner's, #125):
 //   - **Install on this box**, first, only when a disk can take it (left out entirely when none can:
@@ -28,7 +30,7 @@ import { useState, type FormEvent } from 'react'
 import { write } from '../../api/write'
 import { AccountName, PasswordField } from '../../ui/PasswordField'
 import { DiskChoice } from '../../system/DiskChoice'
-import { install, setInstalling, useSystem, type InstallDisk } from '../../system/install'
+import { install, setInstalling, useSystem, type CardProblem, type InstallDisk } from '../../system/install'
 import { RESTORE_REFUSALS, useRestore } from '../../system/useRestore'
 import { StepActions, type StepProps } from '../step'
 
@@ -36,7 +38,13 @@ export function WelcomeStep(props: StepProps) {
   // Nothing until the router has said where it runs, so the page never offers the wrong thing first.
   const system = useSystem()
   if (!system) return null
-  return system.live ? <StickWelcome {...props} disks={system.disks} /> : <InstalledWelcome {...props} />
+  return system.live ? <StickWelcome {...props} disks={system.disks} /> : <InstalledWelcome {...props} card={system.card ?? null} />
+}
+
+/** What the welcome says when the card the box runs from couldn't take its layout. */
+const CARD_PROBLEM: Record<CardProblem, string> = {
+  too_small: 'This card is too small: nothing is kept after power off. Write Wrenway to a card of 4 GB or more.',
+  failed: "This card couldn't be set up: nothing is kept after power off. Write Wrenway to the card again, or to another one.",
 }
 
 /** The password that opens a configuration file here: the admin password once it exists, or the file's own. */
@@ -44,12 +52,13 @@ function passwordLabel({ setup }: StepProps) {
   return setup.status.password_saved ? 'Admin password' : "The file's password"
 }
 
-function InstalledWelcome(props: StepProps) {
+function InstalledWelcome({ card, ...props }: StepProps & { card: CardProblem | null }) {
   const [restoring, setRestoring] = useState(false)
   const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: passwordLabel(props), action: 'Restore' })
 
   return (
     <div className="py-3">
+      {card && <p className="mb-3 font-medium text-amber-800">{CARD_PROBLEM[card]}</p>}
       <p className="text-slate-700">Set your router up step by step, or restore a configuration you downloaded from a Wrenway router: it comes back as it was then.</p>
       {restoring && <div className="mt-6">{restore.fields}</div>}
       <StepActions

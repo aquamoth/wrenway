@@ -20,6 +20,8 @@ pub struct SimHal {
     pub contract_version: u32,
     /// Which box it is, as its handshake names it.
     pub box_id: String,
+    /// Why its card couldn't take its layout, as its handshake says (`run --card`).
+    pub card: Option<wrenway_hal::CardProblem>,
 }
 
 #[async_trait]
@@ -38,6 +40,7 @@ impl Hal for SimHal {
             box_id: self.box_id.clone(),
             model: MODEL.into(),
             live: self.world.live(),
+            card: self.card,
         })
     }
 
@@ -202,7 +205,12 @@ mod tests {
     /// A simulated box as `run` makes it, before the options that shape it.
     fn hal() -> SimHal {
         let world = World::new(([127, 0, 0, 1], 8443).into(), 0);
-        SimHal { world: Arc::new(world), contract_version: wrenway_hal::CONTRACT_VERSION, box_id: "a box".into() }
+        SimHal {
+            world: Arc::new(world),
+            contract_version: wrenway_hal::CONTRACT_VERSION,
+            box_id: "a box".into(),
+            card: None,
+        }
     }
 
     #[tokio::test]

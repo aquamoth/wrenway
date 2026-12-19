@@ -37,6 +37,6 @@ pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
-pub use system::{InstallDisk, Recovery, RecoveryStatus, System, SystemStatus};
+pub use system::{CardProblem, InstallDisk, Recovery, RecoveryStatus, System, SystemStatus};
 pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};
 pub use wifi::{BuiltInRadio, Wifi, WifiStatus};

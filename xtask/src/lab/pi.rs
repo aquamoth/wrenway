@@ -8,8 +8,9 @@
 //! (`lab/pi/virtio-modules/`), and hands them over in an initrd of its own, appended to the
 //! image's (`lab/pi/lab-initrd`). The image carries nothing of it.
 //!
-//! The box's card is a copy of the image (`target/lab/box-pi-<profile>.card.raw`), kept from run to
-//! run; a new build of the image is copied again. Its one Ethernet port, as the Pi 5's, is a
+//! The box's card is a copy of the image (`target/lab/box-pi-<profile>.card.raw`) on a card of 8
+//! GiB, as a real card is larger than the image, kept from run to run; a new build of the image is
+//! copied again. The box makes its `/var` and its second slot on it at its first boot. Its one Ethernet port, as the Pi 5's, is a
 //! virtio NIC on the lab's `port1`, where the ISP is. Its serial console is the lab's box console.
 
 use std::{
@@ -55,6 +56,11 @@ const SOURCES: [(&str, &str); 5] = [
 /// suite's).
 const DEBIAN_IMAGE: &str =
     "docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2";
+
+/// The size of the box's card: a common card's, larger than the image as every real card is, so the
+/// box has room for its `/var` and its second slot. The file is sparse: it takes only what is
+/// written.
+const CARD_SIZE: u64 = 8 << 30;
 
 /// The Pi box's hardware address: fixed, as the x86 box's are.
 const PORT1_MAC: &str = "52:54:00:00:05:01";
@@ -160,7 +166,8 @@ fn firmware_cmdline(cmdline: &str) -> String {
     words.join(" ")
 }
 
-/// The box's card, kept from run to run: a copy of `image`, made again for a new build of it.
+/// The box's card, kept from run to run: a copy of `image` on a card of [`CARD_SIZE`], made again
+/// for a new build of it.
 fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
     let card = lab.state.join(format!("{name}.card.raw"));
     let stamp = lab.state.join(format!("{name}.base"));
@@ -173,6 +180,11 @@ fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
     }
     fs::create_dir_all(&lab.state).map_err(|e| format!("{}: {e}", lab.state.display()))?;
     fs::copy(image, &card).map_err(|e| format!("{}: {e}", card.display()))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&card)
+        .and_then(|file| file.set_len(CARD_SIZE))
+        .map_err(|e| format!("{}: {e}", card.display()))?;
     fs::write(&stamp, build).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(card)
 }

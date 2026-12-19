@@ -111,7 +111,7 @@ impl Engine {
     pub async fn system(&self) -> System {
         let live = self.runs_live();
         let disks = if live { self.install_disks().await.unwrap_or_default() } else { vec![] };
-        System::now(live, disks)
+        System::now(live, disks, self.card_problem())
     }
 
     /// The disks an install may use, named, as the HAL lists them now.
