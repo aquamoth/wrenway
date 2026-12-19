@@ -81,6 +81,31 @@ Access-Accept assigning 20, then observe fresh client traffic on `lan.20`.
 A matched Access-Reject preventing a connection that otherwise succeeds
 would demonstrate rejection. Neither exchange happened on this build.
 
+## 802.11r leaves a WPA2-PSK network open
+
+Found later, on both lab units on `V7.10(ACGE.4)`, while testing the driver (#251). Nothing below is
+a captured transcript; it is what the tests showed.
+
+- In a WPA2-PSK security profile, `dot11r activate` and `dot11r mob-domain-id 22354` were taken
+  with no error.
+- After `write` and a reboot the SSID beaconed as an open network, with no RSN element, and a
+  client with no password associated.
+- `show wlan-security-profile <name>` printed `Security: wpa2` throughout. In `show running-config`
+  the profile had lost its `mode wpa2` line, and its `encrypted-wpa-psk` line wasn't reliably
+  there either.
+- The running configuration shows one `dot11r` line at a time: setting `mob-domain-id` after
+  `activate` hides `activate`, and the other way round, so which of them is in effect can't be told
+  from it.
+- `no dot11r activate` and a reboot did not bring the security back. Sending `mode wpa2` and
+  `wpa-psk <key>` again, then `write`, brought WPA2-PSK back at once, with no reboot: an open
+  association then timed out, and a PSK client reached the router and the internet.
+
+No Zyxel document found gives an order of commands that keeps the security (the CLI Reference
+Guide for this family couldn't be read). So the driver offers no 802.11r on this model, never sends
+a `dot11r` line, never takes `show wlan-security-profile` as proof of security (the profile's lines
+in `show running-config` must have `mode wpa2` and `encrypted-wpa-psk`, and no `dot11r` line), and
+sends `mode wpa2` and `wpa-psk` last of any change to a security profile.
+
 ## Cleanup
 
 - The AP's forced password change and the saved description were the only
