@@ -319,8 +319,15 @@ impl Hal for DebianHal {
 
     /// Brings the box's own Wi-Fi to the network asked, then converges the firewall again: the black
     /// hole hooks each interface the radio has now.
-    async fn apply_wifi(&self, name: Option<String>, password: Option<String>) -> Result<(), HalError> {
-        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref()).await.map_err(HalError::Failed)?;
+    async fn apply_wifi(
+        &self,
+        name: Option<String>,
+        password: Option<String>,
+        country: Option<String>,
+    ) -> Result<(), HalError> {
+        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref(), country.as_deref())
+            .await
+            .map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         self.converge(&mut areas, &[Part::Firewall]).await
     }

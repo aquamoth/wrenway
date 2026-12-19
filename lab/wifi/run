@@ -1,9 +1,18 @@
 #!/bin/bash
-# Called from the host with the assets as the working directory.
+# Called from the host with the assets as the working directory: `up` boots the station and both
+# access points, `box` the station alone, for the box's own radio, and `down` stops them.
 set -euo pipefail
 if [[ $1 != internal ]]; then
-    pid=$(cat "$XDG_RUNTIME_DIR/wrenway-lab/switch.pid")
-    exec nsenter --preserve-credentials -t "$pid" -U -n "$0" internal "$@"
+    # Into the lab's namespaces (pasta's child holds them), in a systemd user scope of its own, so
+    # the guests outlive the shell that started them, as the lab's machines do.
+    pasta=$(cat "$XDG_RUNTIME_DIR/wrenway-lab/lab.pid")
+    pid=$(cut -d' ' -f1 "/proc/$pasta/task/$pasta/children")
+    scope=()
+    manager=${XDG_RUNTIME_DIR%/wifi-lab}
+    if [[ $1 != down && -e $manager/systemd/private ]]; then
+        scope=(env XDG_RUNTIME_DIR="$manager" systemd-run --user --scope --quiet --collect --description="Wrenway lab: Wi-Fi guests" --)
+    fi
+    exec "${scope[@]}" nsenter --preserve-credentials -t "$pid" -U -n "$0" internal "$@"
 fi
 shift
 case "$1" in
@@ -11,31 +20,35 @@ case "$1" in
         for guest in ap1 ap2 station; do
             if [[ -s $guest.pid ]]; then
                 pid=$(cat "$guest.pid")
-                if grep -Fq "$PWD/$guest.con" "/proc/$pid/cmdline"; then kill "$pid"; fi
+                if grep -Fq "$PWD/$guest.con" "/proc/$pid/cmdline" 2>/dev/null; then kill "$pid"; fi
             fi
         done
-        ip link del medium
+        if ip link show medium >/dev/null 2>&1; then ip link del medium; fi
         exit;;
-    up) ;;
-    *) echo 'expected up or down' >&2; exit 1;;
+    up|box) ;;
+    *) echo 'expected up, box or down' >&2; exit 1;;
 esac
-ip link show swport3 >/dev/null
-ip link show sw2port2 >/dev/null
+if [[ $1 == up ]]; then
+    ip link show swport3 >/dev/null
+    ip link show sw2port2 >/dev/null
+fi
 ip link add medium type bridge
 ip link set medium up
 boot() {
-    local guest=$1
-    shift
-    qemu-system-x86_64 -name "wifi-$guest" -accel kvm -cpu host -smp 2 -m 768 -nodefaults -display none -daemonize -pidfile "$guest.pid" \
+    local guest=$1 memory=$2
+    shift 2
+    qemu-system-x86_64 -name "wifi-$guest" -accel kvm -cpu host -smp 2 -m "$memory" -nodefaults -display none -daemonize -pidfile "$guest.pid" \
       -chardev socket,id=console,path="$PWD/$guest.con",server=on,wait=off,logfile="$PWD/$guest.log" -serial chardev:console "$@"
     ip link set "air$guest" master medium up
 }
-boot station -kernel station.kernel -initrd station.img -append 'console=ttyS0 quiet rdinit=/init' \
+# The station unpacks its whole Debian userland into memory.
+boot station 1024 -kernel station.kernel -initrd station.img -append 'console=ttyS0 quiet rdinit=/init' \
     -netdev tap,id=air,ifname=airstation,script=no,downscript=no -device virtio-net-pci,netdev=air,mac=02:00:00:00:10:00
+if [[ $1 == box ]]; then exit; fi
 for n in 1 2; do
     guest=ap$n
     if [[ ! -s $guest.img ]]; then gzip -dc out/*-ext4-rootfs.img.gz >"$guest.img"; fi
-    boot "$guest" -kernel out/*kernel.bin -drive "file=$guest.img,format=raw,if=virtio" -append 'root=/dev/vda rw rootwait console=ttyS0' \
+    boot "$guest" 768 -kernel out/*kernel.bin -drive "file=$guest.img,format=raw,if=virtio" -append 'root=/dev/vda rw rootwait console=ttyS0' \
       -netdev tap,id=lan,ifname="$guest",script=no,downscript=no -device virtio-net-pci,netdev=lan,mac="02:00:00:00:11:0$n" \
       -device virtio-net-pci,mac="02:00:00:00:12:0$n" \
       -netdev tap,id=air,ifname="air$guest",script=no,downscript=no -device virtio-net-pci,netdev=air,mac="02:00:00:00:10:0$n"

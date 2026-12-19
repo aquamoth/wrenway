@@ -798,7 +798,9 @@ impl Engine {
     ) -> Result<(), Failure> {
         let state =
             self.store().state().map_err(|e| Failure::new(format!("the router's settings couldn't be read: {e}")))?;
-        let (Some(spec), Some(house)) = (state.wifi.clone(), household_wifi(&state, Vec::new())) else {
+        let (Some(spec), Some(house)) =
+            (state.wifi.as_ref().map(crate::state::WifiSpec::for_access_points), household_wifi(&state, Vec::new()))
+        else {
             return Ok(());
         };
         let reach = Reach { pin, ..Reach::direct(at) };

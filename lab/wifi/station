@@ -1,6 +1,6 @@
 set -ex
 apt-get update -q
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-amd64 iw wpasupplicant busybox-static kmod iproute2
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-amd64 iw wpasupplicant busybox-static kmod iproute2 curl
 cp /boot/vmlinuz-* /w/station.kernel
 cd /
 tar cf /w/station.tar --exclude=usr/share/doc --exclude=usr/share/locale usr bin lib lib64 etc sbin var

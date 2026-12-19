@@ -93,7 +93,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 41;
+pub const CONTRACT_VERSION: u32 = 42;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -195,9 +195,18 @@ pub trait Hal: Send + Sync {
     /// A local radio serves setup until activation (no household credentials yet): the Enhanced Open
     /// pair on a radio that serves two networks at once, one open network on one that serves one.
     /// From then on the household's, with what the radio can do: a fixed channel without a channel
-    /// survey, plain WPA2 without fast handover. Refused when the household's Wi-Fi doesn't come up,
-    /// with what the radio refused, in its own words where it said any.
-    async fn apply_wifi(&self, _name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
+    /// survey, plain WPA2 without fast handover. The household's comes with the country the box is in,
+    /// as two capital letters (ISO 3166-1), once the owner answered it: the radio follows that
+    /// country's rules, and serves on 5 GHz where it has 5 GHz and the country allows its channels
+    /// 36 to 48 without radar detection; without a country it stays on 2.4 GHz, on a channel every
+    /// country allows. The setup Wi-Fi comes with none. Refused when the household's Wi-Fi doesn't come
+    /// up, with what the radio refused, in its own words where it said any.
+    async fn apply_wifi(
+        &self,
+        _name: Option<String>,
+        _password: Option<String>,
+        _country: Option<String>,
+    ) -> Result<(), HalError> {
         Ok(())
     }
 

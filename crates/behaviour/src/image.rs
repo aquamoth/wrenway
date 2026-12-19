@@ -36,9 +36,12 @@ impl Recipe {
         Ok(Recipe { packages, files })
     }
 
-    /// The image's tag: a hash of the packages and every file that goes in.
+    /// The image's tag: a hash of the architecture it is built for ([`arch`]), the packages and every
+    /// file that goes in.
     pub fn tag(&self) -> String {
         let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+        hash.update(arch().as_bytes());
+        hash.update(b"\0");
         hash.update(self.packages.join(" ").as_bytes());
         for (path, contents) in &self.files {
             hash.update(b"\0");
@@ -66,7 +69,7 @@ impl Recipe {
         let packages = format!("PACKAGES={}", self.packages.join(" "));
         // Its output goes to the terminal and the suite's log as it comes.
         let built = crate::podman::command()
-            .args(["build", "--tag", tag, "--build-arg", &packages])
+            .args(["build", "--arch", arch(), "--tag", tag, "--build-arg", &packages])
             .arg(context.path())
             .stdin(Stdio::null())
             .status()
@@ -79,6 +82,18 @@ impl Recipe {
                  for the base image and the packages"
             ))
         }
+    }
+}
+
+/// The architecture the image is built for, as podman names it: the host's own. The base image is
+/// pinned by the digest of its manifest list, and podman takes whatever image of that digest it
+/// holds, which is another architecture's once something on the computer pulled that one (the arm64
+/// work does): run emulated, the HAL's netlink calls fail there.
+fn arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
     }
 }
 

@@ -11,11 +11,11 @@ use crate::{
     changeset::no_wifi,
     engine::Engine,
     resources::{Author, Wifi},
-    state::{WifiSpec, WifiSpecPatch},
+    state::{Country, WifiSpec, WifiSpecPatch},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(get_wifi, update_wifi)).routes(routes!(suggestion))
+    OpenApiRouter::new().routes(routes!(get_wifi, update_wifi)).routes(routes!(suggestion)).routes(routes!(countries))
 }
 
 /// A change to the Wi-Fi: the fields of its `spec` to change. Fields left out stay as they are.
@@ -41,7 +41,8 @@ async fn get_wifi(State(engine): State<Arc<Engine>>) -> Result<Json<Wifi>, Rejec
     Ok(Json(engine.wifi()?.ok_or_else(no_wifi)?))
 }
 
-/// Change the household's Wi-Fi: its name, its password, or both. Live subscribers hear the saved settings.
+/// Change the household's Wi-Fi: its name, its password, the country the box is in, or more than one.
+/// Live subscribers hear the saved settings. The box's own radio follows the country's rules.
 /// Managed radios start broadcasting them at activation. Later changes apply to reachable radios
 /// immediately and open or join the 90-second confirm window. Offline radios catch up on return.
 /// A signed-in client must confirm it from management or it reverts. Update manually managed
@@ -54,7 +55,7 @@ async fn get_wifi(State(engine): State<Arc<Engine>>) -> Result<Json<Wifi>, Rejec
     responses(
         (status = 200, description = "The Wi-Fi, changed", body = Wifi),
         (status = 404, description = "There is no Wi-Fi to configure yet (`no_wifi`)", body = ApiError),
-        (status = 422, description = "The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`)", body = ApiError)
+        (status = 422, description = "The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`), or a country the appliance doesn't know (`unknown_country`)", body = ApiError)
     )
 )]
 async fn update_wifi(
@@ -70,4 +71,10 @@ async fn update_wifi(
 #[utoipa::path(get, path = "/wifi/suggestion", tag = "wifi", responses((status = 200, body = WifiSpec)))]
 async fn suggestion() -> Json<WifiSpec> {
     Json(WifiSpec::suggested())
+}
+
+/// The countries the box can be in, by name, for a client that asks which (`country` in `PATCH /wifi`).
+#[utoipa::path(get, path = "/wifi/countries", tag = "wifi", responses((status = 200, body = Vec<Country>)))]
+async fn countries() -> Json<&'static [Country]> {
+    Json(crate::state::countries())
 }

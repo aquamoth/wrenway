@@ -1,0 +1,10 @@
+#!/bin/sh
+# The Raspberry Pi's own files in the initrd (initrd/): the machine ID from the board's serial
+# number. As an initrd of their own, which mkosi appends to its default one, as the boot screen's
+# (../mkosi.finalize).
+set -e
+mkdir -p "$ARTIFACTDIR/io.mkosi.initrd"
+cd "$SRCDIR/initrd"
+find usr | sort |
+    cpio --create --format=newc --reproducible --quiet --owner=0:0 \
+        > "$ARTIFACTDIR/io.mkosi.initrd/wrenway-machine-id.cpio"

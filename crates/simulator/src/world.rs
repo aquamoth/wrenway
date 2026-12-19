@@ -336,6 +336,9 @@ pub struct Areas {
 pub struct HandedWifi {
     // The household Wi-Fi's name. Null while the radio is to serve the setup Wi-Fi, before Activate.
     pub name: Option<String>,
+    // The country the radio follows the rules of (ISO 3166-1): null for the setup Wi-Fi, and until the
+    // owner answered it.
+    pub country: Option<String>,
 }
 
 /// The box has no radio of its own, so nothing joins its Wi-Fi.
@@ -1318,10 +1321,10 @@ impl World {
         self.lock().areas.radius = Some(desired);
     }
 
-    /// The core handed the box's own radio its Wi-Fi: the household's, by its name, or the setup
-    /// Wi-Fi (no name).
-    pub fn handed_wifi(&self, name: Option<String>) {
-        self.lock().areas.wifi = Some(HandedWifi { name });
+    /// The core handed the box's own radio its Wi-Fi: the household's, by its name and with the
+    /// country it follows, or the setup Wi-Fi (no name).
+    pub fn handed_wifi(&self, name: Option<String>, country: Option<String>) {
+        self.lock().areas.wifi = Some(HandedWifi { name, country });
     }
 
     // ---- the box itself: its ports and its radio ----

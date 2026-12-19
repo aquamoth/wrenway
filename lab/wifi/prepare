@@ -26,4 +26,4 @@ podman run --rm --userns=keep-id:uid=1000,gid=1000 -v "$work/files:/files:ro" -v
     'PACKAGES=luci luci-ssl kmod-mac80211-hwsim wpad-openssl iw-full hostapd-utils -wpad-basic-mbedtls -iw'
 mkdir -p "$assets/out"
 cp out/*kernel.bin out/*ext4-rootfs.img.gz "$assets/out/"
-cp station.kernel station.img "$assets/"
+cp station.kernel station.img vwifi-client "$assets/"

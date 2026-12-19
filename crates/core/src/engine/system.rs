@@ -338,6 +338,13 @@ impl Engine {
         self.on_box.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
+    /// Whether the box has a port for its LAN side: any box but one with a single port, which is the
+    /// internet's (#278). Until a HAL has told what box this is, it is taken to have one, as every box
+    /// did before.
+    pub(super) fn lan_ports(&self) -> bool {
+        self.this_box().is_none_or(|this| this.ports.len() > 1)
+    }
+
     /// Restores the configuration file `file`, one of two ways:
     ///
     /// - **On a router with History** (activated), the file's state (what a revision holds: names,
