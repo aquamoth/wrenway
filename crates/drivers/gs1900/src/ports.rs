@@ -294,7 +294,7 @@ pub(crate) async fn configure(
     };
     match ui.login(at, password, timing.read_back).await {
         Ok(true) => {}
-        Ok(false) => return Err(Failure::new("its web UI refused the admin password the router gave it")),
+        Ok(false) => return Err(Failure::refused("its web UI refused the admin password the router gave it")),
         Err(why) => return Err(Failure::new(format!("its web UI didn't answer: {why}"))),
     }
     // Any left from a change cut short first: none may write but while a change is made.

@@ -145,9 +145,10 @@ pub struct Recognised {
     pub name_prefix: Option<String>,
 }
 
-/// Why a step failed, in words that say what the device did.
+/// Why a step failed, in words that say what the device did; and whether it refused the admin
+/// password the router kept for it (#296): see [`Failure::refused`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Failure(pub String);
+pub struct Failure(pub String, bool);
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -159,7 +160,19 @@ impl std::error::Error for Failure {}
 
 impl Failure {
     pub fn new(why: impl Into<String>) -> Failure {
-        Failure(why.into())
+        Failure(why.into(), false)
+    }
+
+    /// The device refused the admin password the router kept for it, or locked the router out for
+    /// its wrong tries (#296): the router signs in to it with that password no more, until it is
+    /// adopted again. Only for a sign-in with the kept password, from the Wi-Fi or the ports loop.
+    pub fn refused(why: impl Into<String>) -> Failure {
+        Failure(why.into(), true)
+    }
+
+    /// Whether it is [`Failure::refused`].
+    pub fn was_refused(&self) -> bool {
+        self.1
     }
 }
 
@@ -242,7 +255,9 @@ pub enum ReadAuth {
     Own,
     /// Answered with factory credentials or an unauthenticated factory check.
     Factory,
-    /// Answered, but refused both the router's and factory credentials (set up elsewhere).
+    /// Answered, but refused both the router's and factory credentials (set up elsewhere). Read with
+    /// the admin password the router kept for it, also when it locked the router out for its wrong
+    /// tries: the router signs in with that password no more (#296).
     Refused(String),
     /// Showed a different identity key (TLS certificate or SSH host key) than pinned; nothing was sent.
     OtherPin,
@@ -266,6 +281,8 @@ pub enum DriverCheckReason {
     Public,
     Writes,
     Pin,
+    /// It refused the admin password the router kept for it, or locked the router out for its wrong
+    /// tries: the router signs in with that password no more (#296).
     Password,
 }
 

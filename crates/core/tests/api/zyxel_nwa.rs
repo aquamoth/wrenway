@@ -356,3 +356,50 @@ async fn a_trusted_nwas_hand_setup_steps_leave_its_management_on_the_lan_while_a
     // Its other steps stay as they are.
     assert_eq!((&nwa["vlans"], &nwa["snmp_community"]), (&gs1900["vlans"], &gs1900["snmp_community"]));
 }
+
+/// Reset by its owner, an adopted unit refuses the password the router kept for it (#296): the router
+/// tries it no more, short of the unit's lockout, offers the unit again, and adopts it again with the
+/// password on its label.
+#[tokio::test]
+async fn an_adopted_nwa_factory_reset_is_tried_no_more_with_the_kept_password_and_offered_again() {
+    let (core, unit, id) = an_nwa_once_activated().await;
+    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+    let path = format!("/api/v1/infrastructure/{id}");
+    until(&core, &path, |i| i["status"]["adoption"]["radio"]["current"] == true).await;
+    let (_, before) = core.get(&format!("{path}/admin-password")).await;
+
+    // Reset, it restarts: the Wi-Fi loop and the reading of one restarted each try the kept password.
+    unit.factory_reset();
+    let tried = unit.sign_ins();
+    core.mock.report(Observation::presence(Presence::offline(NWA)));
+    until(&core, &path, |i| i["status"]["online"] == false).await;
+    core.mock.report(Observation::presence(Presence::online(NWA, Some("127.0.5.61".into()))));
+    let item = offered(&core, &id).await;
+    let adoption = &item["status"]["adoption"];
+    assert_eq!(adoption["why"], "Adopt it again with the password on its label.", "{item}");
+    assert_eq!(adoption["asks_label_password"], true);
+    assert!(adoption.get("radio").is_none_or(Value::is_null), "{item}");
+    let (status, _) = core.get(&format!("{path}/admin-password")).await;
+    assert_eq!(status, 404, "no longer adopted");
+
+    // Neither a new Wi-Fi, a reading nor a check tries the kept password again.
+    let (status, renamed) = core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await;
+    assert_eq!(status, 200, "{renamed}");
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!(status, 200, "{checked}");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let wrong = unit.sign_ins() - tried;
+    assert!((1..=2).contains(&wrong), "the kept password tried {wrong} times");
+    assert!(wrong < wrenway_fakes::zyxel_nwa::RETRY_COUNT);
+    assert_eq!(offered(&core, &id).await["status"]["adoption"]["why"], adoption["why"]);
+
+    // Adopted again with the password on its label: a new password kept, its Wi-Fi set.
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["radio"]["current"] == true).await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted", "{item}");
+    assert!(unit.saved_config().contains("ssid Attic Loft"), "{}", unit.saved_config());
+    let (_, kept) = core.get(&format!("{path}/admin-password")).await;
+    assert_eq!(Some(kept["admin_password"].clone()), unit.password().map(Value::from), "the router's, kept anew");
+    assert_ne!(kept["admin_password"], before["admin_password"]);
+}

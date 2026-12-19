@@ -32,7 +32,7 @@ pub(crate) async fn configure(
     let mut ubus = match driver.signed_in(reach, password).await {
         Ok(ubus) => ubus,
         Err(Unread::NoAnswer(_)) => return Ok(None),
-        Err(Unread::Password) => return Err(Failure::new("it refuses the password the router gave it")),
+        Err(Unread::Password) => return Err(Failure::refused("it refuses the password the router gave it")),
         Err(Unread::OtherPin) => {
             return Err(Failure::new("it shows another identity key than the one the router kept for it"));
         }

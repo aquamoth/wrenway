@@ -865,6 +865,9 @@ impl Engine {
         let mut state = store.state().map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
         crate::adoption::adopt(&mut state, hardware_address, password, pin);
         store.save_state(&state).map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
+        drop(store);
+        // Adopted again: the password it refused is gone (#296).
+        self.adoptions().shut_out.remove(&hardware_address.to_ascii_lowercase());
         Ok(())
     }
 
@@ -882,6 +885,23 @@ impl Engine {
         if let Err(e) = kept {
             tracing::error!("what Try again needs of the device at {hardware_address} couldn't be kept: {e}");
         }
+    }
+
+    /// Stops signing in to the adopted device `id`, at `hardware_address`, with the admin password
+    /// the router kept for it, which it refused, or locked the router out for (#296): until it is
+    /// adopted again, it is offered as if never adopted. It is read again at once, without that
+    /// password, for what it tells then. Nothing more once it is so already.
+    pub(super) fn shut_out(&self, id: &InfrastructureId, hardware_address: &str) {
+        let hardware_address = hardware_address.to_ascii_lowercase();
+        {
+            let mut adoptions = self.adoptions();
+            if !adoptions.shut_out.insert(hardware_address) {
+                return;
+            }
+            adoptions.own.remove(id);
+        }
+        tracing::warn!("device {id} refuses the admin password the router gave it: it is offered for adoption again");
+        self.read_soon();
     }
 
     /// Records the authentication outcome and optional adoption survey from reading `id`.
