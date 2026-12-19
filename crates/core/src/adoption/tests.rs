@@ -365,3 +365,123 @@ fn while_a_switch_on_the_same_box_port_is_placed_nowhere_none_there_is_offered()
     assert_eq!(hall, wait("Desk switch"));
     assert_eq!(desk, wait("it"));
 }
+
+#[test]
+fn one_placed_nowhere_makes_none_wait_while_it_is_offline_or_once_it_passed_its_check() {
+    let wiring = wired(&["1"], &["2"]);
+    let mut gone = named("2", "Desk switch");
+    gone.status.online = false;
+    let mut items = [named("1", "Hall switch"), gone];
+    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &wiring, &catalog());
+    let hall = items[0].status.adoption.as_ref().unwrap();
+    assert_eq!((hall.state, hall.why.as_deref()), (AdoptionState::Offered, None), "it is unplugged");
+
+    let mut passed = named("2", "Desk switch");
+    passed.status.check = Some(crate::resources::Check::Passed);
+    let mut items = [named("1", "Hall switch"), passed];
+    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &wiring, &catalog());
+    let hall = items[0].status.adoption.as_ref().unwrap();
+    assert_eq!((hall.state, hall.why.as_deref()), (AdoptionState::Offered, None), "it would make none wait");
+}
+
+/// The hall switch, read and checked, on the box's port 2; the desk switch, which the router can't
+/// read, on its port 6, linked there or (`linked` false) placed there too; and the attic switch, which
+/// no link reaches, learned on the hall switch's port 6. Gives the attic switch's state and why.
+fn behind_an_unread_switch(desk: Infrastructure, linked: bool) -> (AdoptionState, Option<String>) {
+    use crate::resources::{ItemPort, LinkSource};
+    let mut wiring = wired(&["1"], &[]);
+    let six = ItemPort { item: InfrastructureId("1".into()), port: Some(6) };
+    match linked {
+        true => wiring.links.push(crate::wiring::Link {
+            ends: [six.clone(), ItemPort { item: InfrastructureId("2".into()), port: None }],
+            source: LinkSource::ForwardingTable,
+            speed_mbps: None,
+            both_can_mbps: None,
+            signal_dbm: None,
+        }),
+        false => {
+            wiring.learned_at.insert(InfrastructureId("2".into()), six.clone());
+        }
+    }
+    wiring.learned_at.insert(InfrastructureId("3".into()), six);
+    let mut hall = named("1", "Hall switch");
+    hall.status.check = Some(crate::resources::Check::Passed);
+    let mut adoptions = both_fresh();
+    adoptions.surveys.insert(
+        InfrastructureId("3".into()),
+        Survey { firmware: Some(FIRMWARE.into()), deferred: false, fresh: Ok(()) },
+    );
+    let mut items = [hall, desk, named("3", "Attic switch")];
+    annotate(&mut items, &State::default(), &adoptions, &BTreeSet::new(), &wiring, &catalog());
+    let attic = items[2].status.adoption.as_ref().unwrap();
+    (attic.state, attic.why.clone())
+}
+
+#[test]
+fn one_placed_no_further_than_a_port_where_a_switch_the_router_cant_read_is_comes_after_that_switch() {
+    let set_up = AdoptionState::AfterAnother;
+    for linked in [true, false] {
+        // Set up already: its factory settings back first.
+        let mut desk = named("2", "Desk switch");
+        desk.status.model = Some("Example GS-8".into());
+        assert_eq!(
+            behind_an_unread_switch(desk, linked),
+            (set_up, Some("Set up Desk switch first.".into())),
+            "linked: {linked}"
+        );
+        // One the router adopts.
+        assert_eq!(
+            behind_an_unread_switch(named("2", "Desk switch"), linked),
+            (set_up, Some("Adopt Desk switch first.".into())),
+            "linked: {linked}"
+        );
+    }
+    // Nothing there the router can't read: it waits while the router places it.
+    let mut read = named("2", "Desk switch");
+    read.spec.kind = InfrastructureKind::AccessPoint;
+    assert_eq!(
+        behind_an_unread_switch(read, true),
+        (AdoptionState::Placing, Some("Wait while the router finds where it is cabled.".into()))
+    );
+}
+
+/// The attic switch, offered, behind the hall switch's port 2, the hall switch adopted on the box's
+/// port 2 by its port 4, its check failed with `failure`. Gives the attic switch's state and why, and
+/// whether the hall switch still shows its failure.
+fn behind_a_switch_that_failed(failure: crate::resources::CheckFailure) -> (AdoptionState, Option<String>, bool) {
+    let mut state = State::default();
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
+    let mut adoptions = surveyed(Ok(()), Some(FIRMWARE));
+    adoptions.surveys = BTreeMap::from([(
+        InfrastructureId("3".into()),
+        Survey { firmware: Some(FIRMWARE.into()), deferred: false, fresh: Ok(()) },
+    )]);
+    adoptions.own.insert(InfrastructureId("1".into()));
+    let mut hall = named("1", "Hall switch");
+    hall.status.hardware_address = Some("02:00:00:00:00:21".into());
+    hall.status.check = Some(crate::resources::Check::Failed);
+    hall.status.check_failure = Some(failure);
+    let mut items = [hall, named("3", "Attic switch")];
+    annotate(&mut items, &state, &adoptions, &BTreeSet::new(), &wired(&["1", "3"], &[]), &catalog());
+    let attic = items[1].status.adoption.as_ref().unwrap();
+    (attic.state, attic.why.clone(), items[0].status.check_failure.is_some())
+}
+
+#[test]
+fn a_switch_whose_check_failed_holds_back_only_what_is_behind_a_port_on_the_way_that_failed() {
+    use crate::resources::{CheckFailure, CheckReason};
+    let on = |ports: &[u32]| CheckFailure {
+        reason: CheckReason::Ports,
+        why: "Port isn't set up as the steps say.".into(),
+        ports: ports.to_vec(),
+        vlan: None,
+    };
+    let held = (AdoptionState::AfterAnother, Some("Check Hall switch first.".into()), true);
+    // Where an unplugged access point was: off the attic switch's way.
+    assert_eq!(behind_a_switch_that_failed(on(&[5])), (AdoptionState::Offered, None, true));
+    // Its port to the attic switch, or its uplink.
+    assert_eq!(behind_a_switch_that_failed(on(&[2, 5])), held);
+    assert_eq!(behind_a_switch_that_failed(on(&[4])), held);
+    // Another reason.
+    assert_eq!(behind_a_switch_that_failed(CheckFailure::new(CheckReason::Public, "Turn public off.".into())), held);
+}

@@ -371,20 +371,34 @@ impl Engine {
     /// Keeps, for each switch and access point in the Black hole, the link the wiring has to it now,
     /// where it has one, and forgets the link of each that isn't in it (#180). One whose link the
     /// wiring no longer works out, as when the port to it is disabled, keeps the last.
-    pub(super) fn hold_black_holed(&self) -> Result<(), Error> {
+    ///
+    /// The same for each adopted one (#260), so that one unplugged without being removed keeps its
+    /// link, and its port the role it had, while it is offline: online, it has the link the wiring
+    /// works out without it, if any; one forgotten has none.
+    pub(super) fn hold_links(&self) -> Result<(), Error> {
         let (state, devices, infrastructure) = {
             let store = self.store();
             (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
         };
-        let holed: Vec<InfrastructureId> = derive::known_infrastructure(&state, &infrastructure)
+        let known = derive::known_infrastructure(&state, &infrastructure);
+        let holed: Vec<InfrastructureId> =
+            known.iter().filter(|seen| derive::black_holed(&state, seen)).map(|seen| seen.id.clone()).collect();
+        let adopted: Vec<&SeenInfrastructure> = known
             .iter()
-            .filter(|seen| derive::black_holed(&state, seen))
+            .filter(|seen| {
+                !holed.contains(&seen.id) && state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
+            })
+            .collect();
+        let online = self.online().clone();
+        let offline: Vec<InfrastructureId> = adopted
+            .iter()
+            .filter(|seen| !online.contains(&seen.hardware_address))
             .map(|seen| seen.id.clone())
             .collect();
+        self.readings().held.retain(|id, _| holed.contains(id) || offline.contains(id));
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
         let mut readings = self.readings();
-        readings.held.retain(|id, _| holed.contains(id));
-        for id in holed {
+        for id in holed.into_iter().chain(adopted.into_iter().map(|seen| seen.id.clone())) {
             if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id) {
                 readings.held.insert(id, link.clone());
             }

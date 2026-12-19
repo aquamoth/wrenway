@@ -76,11 +76,13 @@ impl Engine {
         let Some(wifi) = state.wifi.as_ref() else { return Ok(false) };
         let catalog = self.catalog();
         let trusted = derive::wifi_access_points(&state, &seen);
+        let online = self.online().clone();
         let live = self.adoptions();
         Ok(seen.iter().any(|ap| {
             let Some((manifest, _)) = catalog.wifi_capabilities(ap.model.as_deref()) else { return false };
             trusted.contains(&ap.id)
                 && !ap.over_wifi
+                && online.contains(&ap.hardware_address)
                 && state
                     .adopted
                     .get(&ap.hardware_address.to_ascii_lowercase())
@@ -148,32 +150,46 @@ impl Engine {
         let Some(base_house) = household_wifi(&state, Vec::new()) else { return Ok(()) };
         let trusted = derive::wifi_access_points(&state, &seen);
         let now = tokio::time::Instant::now();
-        let work = seen.iter().filter(|ap| trusted.contains(&ap.id) && !ap.over_wifi).filter_map(|ap| {
-            let (manifest, caps, driver) = registry.wifi_driver(ap.model.as_deref())?;
-            let adopted = state.adopted.get(&ap.hardware_address.to_ascii_lowercase())?;
-            if manifest.requires_pin && adopted.pin.is_none() {
-                return None;
+        // One offline is left until it is back (#260): what it showed is forgotten, so that it shows
+        // its Wi-Fi under way then, until this sets it.
+        let online = self.online().clone();
+        {
+            let mut live = self.adoptions();
+            for ap in seen.iter().filter(|ap| !online.contains(&ap.hardware_address)) {
+                live.radios.remove(&ap.id);
+                live.rejected_wifi.remove(&ap.id);
             }
-            let pin = adopted.pin.clone();
-            let moved_deadlines = self.adoptions().moved_stations.get(&ap.id).cloned().unwrap_or_default();
-            let moved_stations: Vec<MovedStation> = moved_deadlines
-                .iter()
-                .filter_map(|(mac, until)| {
-                    let ban_ms = until.saturating_duration_since(now).as_millis() as u64;
-                    (ban_ms > 0).then(|| MovedStation { hardware_address: mac.clone(), ban_ms })
+        }
+        let work = seen
+            .iter()
+            .filter(|ap| trusted.contains(&ap.id) && !ap.over_wifi && online.contains(&ap.hardware_address))
+            .filter_map(|ap| {
+                let (manifest, caps, driver) = registry.wifi_driver(ap.model.as_deref())?;
+                let adopted = state.adopted.get(&ap.hardware_address.to_ascii_lowercase())?;
+                if manifest.requires_pin && adopted.pin.is_none() {
+                    return None;
+                }
+                let pin = adopted.pin.clone();
+                let moved_deadlines = self.adoptions().moved_stations.get(&ap.id).cloned().unwrap_or_default();
+                let moved_stations: Vec<MovedStation> = moved_deadlines
+                    .iter()
+                    .filter_map(|(mac, until)| {
+                        let ban_ms = until.saturating_duration_since(now).as_millis() as u64;
+                        (ban_ms > 0).then(|| MovedStation { hardware_address: mac.clone(), ban_ms })
+                    })
+                    .collect();
+                let mut house = base_house.clone();
+                house.moved_stations = moved_stations;
+                let password = adopted.admin_password.clone();
+                Some(async move {
+                    let Some(at) = ap.address() else { return (&ap.id, caps, Ok(None), moved_deadlines) };
+                    let reach = Reach { pin, ..Reach::direct(at) };
+                    let result =
+                        tokio::time::timeout(WIFI_WITHIN, driver.configure_wifi(&reach, &password, &house)).await;
+                    let result = result.unwrap_or_else(|_| Err(adoption::Failure::new("it took too long")));
+                    (&ap.id, caps, result, moved_deadlines)
                 })
-                .collect();
-            let mut house = base_house.clone();
-            house.moved_stations = moved_stations;
-            let password = adopted.admin_password.clone();
-            Some(async move {
-                let Some(at) = ap.address() else { return (&ap.id, caps, Ok(None), moved_deadlines) };
-                let reach = Reach { pin, ..Reach::direct(at) };
-                let result = tokio::time::timeout(WIFI_WITHIN, driver.configure_wifi(&reach, &password, &house)).await;
-                let result = result.unwrap_or_else(|_| Err(adoption::Failure::new("it took too long")));
-                (&ap.id, caps, result, moved_deadlines)
-            })
-        });
+            });
         futures_util::future::try_join_all(work.map(|job| async {
             let (id, caps, applied, moved) = job.await;
             let _conn = self.connection.lock().await;

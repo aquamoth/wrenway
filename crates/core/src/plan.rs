@@ -683,6 +683,7 @@ mod tests {
             dropped: Vec::new(),
             untagged: BTreeSet::new(),
             unplaced: Vec::new(),
+            learned_at: BTreeMap::new(),
         }
     }
 

@@ -168,6 +168,10 @@ pub struct Wiring {
     /// The switches and access points heard on a box port beside others that nothing places (#221):
     /// no link reaches them, so where each hangs isn't known. Each with the box port, in its order.
     pub unplaced: Vec<(InfrastructureId, u32)>,
+    /// Each switch and access point no link reaches, at the port furthest from the box that learned
+    /// it of one a link reaches, but that one's way up (#260): as far as the readings place it. What
+    /// is on that port too, and can't be read, may be what keeps it from being placed.
+    pub learned_at: BTreeMap<InfrastructureId, ItemPort>,
 }
 
 /// A VLAN the box drops what comes in tagged with on one of its ports, since the port doesn't carry
@@ -500,7 +504,53 @@ pub fn wire(facts: Facts) -> Wiring {
         }
     }
     wiring.cut_off = cut_off(&facts, &wiring);
+    wiring.learned_at = learned_at(&facts, &wiring);
     wiring
+}
+
+/// Where the readings place each switch or access point that no link reaches ([`Wiring::learned_at`]):
+/// the port furthest from the box, of one a link reaches and that isn't in the Black hole, that
+/// learned it, but its way up.
+fn learned_at(facts: &Facts, wiring: &Wiring) -> BTreeMap<InfrastructureId, ItemPort> {
+    let up = |id: &InfrastructureId| wiring.links.iter().find(|l| l.ends[1].item == *id);
+    let depth = |id: &InfrastructureId| {
+        let mut at = id;
+        let mut depth = 0;
+        while let Some(link) = up(at) {
+            at = &link.ends[0].item;
+            depth += 1;
+            if depth > wiring.links.len() {
+                break;
+            }
+        }
+        depth
+    };
+    let all = || facts.known.iter().chain(facts.untrusted).chain(facts.black_holed);
+    let readers: Vec<(&InfrastructureId, &ItemReading, u32)> = facts
+        .known
+        .iter()
+        .chain(facts.untrusted)
+        .filter_map(|(id, _)| {
+            let reading = facts.readings.get(id)?;
+            let uplink = up(id)?.ends[1].port.or(reading.uplink)?;
+            Some((id, reading, uplink))
+        })
+        .collect();
+    all()
+        .filter(|(id, _)| up(id).is_none())
+        .filter_map(|(id, address)| {
+            let address = address.to_ascii_lowercase();
+            let (_, point) = readers
+                .iter()
+                .filter(|(reader, ..)| *reader != id)
+                .filter_map(|(reader, reading, uplink)| {
+                    let on = reading.learned.iter().find(|l| l.hardware_address == address)?.port;
+                    (on != *uplink).then(|| (depth(reader), ItemPort { item: (*reader).clone(), port: Some(on) }))
+                })
+                .max_by_key(|(depth, _)| *depth)?;
+            Some((id.clone(), point))
+        })
+        .collect()
 }
 
 /// A reported item's port as its reading has it, with nothing on it yet.
@@ -686,8 +736,9 @@ impl Tree {
                     .any(|e| e.source == LinkSource::Lldp && e.ends.iter().any(|end| end.0 == *id && end.1 == port))
         };
         // One in the Black hole that nothing above tells the way up of, as when the port to it was
-        // disabled, hangs where the wiring last had it (#180).
-        for (id, _) in members.iter().filter(|m| facts.black_holed.contains(m)) {
+        // disabled, hangs where the wiring last had it (#180); and so does an adopted one while it is
+        // offline (#260), as when it is unplugged: whichever has a link held ([`Readings::held`]).
+        for (id, _) in members.iter().filter(|(id, _)| facts.readings.held.contains_key(id)) {
             if learned_by_another.contains(id) || lldp_end(&edges, id, uplinks.get(id).copied()) {
                 continue;
             }
@@ -1595,6 +1646,44 @@ mod tests {
 
         assert_eq!(wiring.unplaced, [(desk(), 3)], "the hall switch, found first, hangs on the box's port");
         assert!(!wiring.links.iter().any(|l| l.ends[1].item == desk()), "no link reaches the desk switch");
+    }
+
+    #[test]
+    fn one_no_link_reaches_is_learned_at_the_port_furthest_from_the_box_that_learned_it() {
+        // The attic access point sends only tagged, so the box never hears it (#260): the hall switch
+        // learned it on its port 6, where the desk switch is too.
+        let told =
+            |learned: &[(&str, u32)], uplink: u32| ItemReading { uplink: Some(uplink), ..reading(8, learned, &[]) };
+        let known = [(hall(), HALL_SWITCH), (desk(), DESK_SWITCH), (attic(), ATTIC_AP)];
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH],
+            &[],
+            &known,
+            &[(hall(), told(&[(THE_APPLIANCE, 8), (DESK_SWITCH, 6), (ATTIC_AP, 6)], 8))],
+        );
+        assert!(!wiring.links.iter().any(|l| l.ends[1].item == attic()), "no link reaches it");
+        assert_eq!(wiring.learned_at, BTreeMap::from([(attic(), at(&hall(), Some(6)))]));
+
+        // The desk switch read too, behind the hall switch's port 6: it learned it on its port 5.
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH],
+            &[],
+            &known,
+            &[
+                (hall(), told(&[(THE_APPLIANCE, 8), (DESK_SWITCH, 6), (ATTIC_AP, 6)], 8)),
+                (desk(), told(&[(THE_APPLIANCE, 1), (HALL_SWITCH, 1), (ATTIC_AP, 5)], 1)),
+            ],
+        );
+        assert_eq!(wiring.learned_at, BTreeMap::from([(attic(), at(&desk(), Some(5)))]), "the furthest");
+
+        // Nothing learned it: nowhere.
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH],
+            &[],
+            &known,
+            &[(hall(), told(&[(THE_APPLIANCE, 8), (DESK_SWITCH, 6)], 8))],
+        );
+        assert_eq!(wiring.learned_at, BTreeMap::new());
     }
 
     #[test]
