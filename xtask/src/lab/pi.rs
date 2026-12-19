@@ -9,9 +9,11 @@
 //! image's (`lab/pi/lab-initrd`). The image carries nothing of it.
 //!
 //! The box's card is a copy of the image (`target/lab/box-pi-<profile>.card.raw`) on a card of 8
-//! GiB, as a real card is larger than the image, kept from run to run; a new build of the image is
-//! copied again. The box makes its `/var` and its second slot on it at its first boot. Its one Ethernet port, as the Pi 5's, is a
-//! virtio NIC on the lab's `port1`, where the ISP is. Its serial console is the lab's box console.
+//! GiB, as a real card is larger than the image, kept from run to run; a new build of the image, or
+//! `lab reset`, writes it again. The box makes its `/var` and its second slot on it at its first
+//! boot. Its two Ethernet ports are virtio NICs, virtio-mmio platform devices as the Pi 5's Ethernet
+//! is a platform device, on the lab's `port1` and `port2`, as the x86 box's are, so the client, the
+//! switches and every cable work as they do for it. Its serial console is the lab's box console.
 //!
 //! Its device tree is `virt`'s own, with the serial number and the model a Pi's firmware puts in the
 //! board's ([`device_tree`]), so the box names itself as a Pi does.
@@ -67,8 +69,8 @@ const DEBIAN_IMAGE: &str =
 /// written.
 const CARD_SIZE: u64 = 8 << 30;
 
-/// The Pi box's hardware address: fixed, as the x86 box's are.
-const PORT1_MAC: &str = "52:54:00:00:05:01";
+/// The Pi box's hardware addresses: fixed, as the x86 box's are.
+const PORT_MACS: [&str; 2] = ["52:54:00:00:05:01", "52:54:00:00:05:02"];
 
 /// The Pi box's serial number, made up, as the Pi's firmware sets it in the device tree from the
 /// board's: the box's id and its machine ID come from it.
@@ -203,6 +205,19 @@ fn firmware_cmdline(cmdline: &str) -> String {
     words.join(" ")
 }
 
+/// Forgets the box's card, so the next [`prepare`] writes it with the image again, as a new box.
+pub fn wipe(lab: &Lab, profile: &str) {
+    for suffix in ["card.raw", "base"] {
+        let _ = fs::remove_file(lab.state.join(format!("box-pi-{profile}.{suffix}")));
+    }
+}
+
+/// `lab reset --pi` with the lab down: the box's card written with `image` again.
+pub fn new_card(lab: &Lab, profile: &str, image: &Path) -> Result<(), String> {
+    wipe(lab, profile);
+    card(lab, &format!("box-pi-{profile}"), image).map(|_| ())
+}
+
 /// The box's card, kept from run to run: a copy of `image` on a card of [`CARD_SIZE`], made again
 /// for a new build of it.
 fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
@@ -269,7 +284,7 @@ fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
     image::remove(&partial)?;
     fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
     execute(
-        Command::new("podman")
+        image::podman()
             .args(["run", "--rm", "--arch", "arm64"])
             .arg("--volume")
             .arg(format!("{}:/src:ro", sources.display()))
@@ -284,10 +299,13 @@ fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
 }
 
 /// The Pi box: QEMU's `virt` under emulation ([`machine`]), with the kernel, the initrd and the
-/// command line the firmware would load, and the device tree with what it adds. Its card is a virtio disk, its one Ethernet port a virtio NIC on
-/// the lab's `port1`, its entropy virtio's. Its serial console, the PL011, which gets systemd's
-/// messages, is logged and can be attached to on a socket, as the x86 box's is. No screen: `virt`
-/// has no display this kernel drives.
+/// command line the firmware would load, and the device tree with what it adds. Its card is a
+/// virtio disk, its entropy virtio's. Its ports are virtio-net NICs on virtio-mmio, `nic1` on the
+/// lab's `port1` and `nic2` on `port2`, which the HAL numbers as built-in NICs on the board, by
+/// their place on it: QEMU gives each virtio-mmio device the free transport highest on the board,
+/// so `nic2` comes first, and `nic1` lower, as port 1. Its serial console, the PL011, which gets
+/// systemd's messages, is logged and can be attached to on a socket, as the x86 box's is. No
+/// screen: `virt` has no display this kernel drives.
 pub fn qemu_argv(lab: &Lab, the_box: &PiBox) -> Vec<String> {
     let mut argv: Vec<String> =
         ["qemu-system-aarch64", "-name", "box", "-accel", "tcg,thread=multi"].map(String::from).into();
@@ -307,10 +325,16 @@ pub fn qemu_argv(lab: &Lab, the_box: &PiBox) -> Vec<String> {
         "virtio-blk-device,drive=card".into(),
         "-device".into(),
         "virtio-rng-device".into(),
-        "-netdev".into(),
-        "tap,id=net1,ifname=box1,script=no,downscript=no".into(),
-        "-device".into(),
-        format!("virtio-net-device,id=nic1,netdev=net1,mac={PORT1_MAC}"),
+    ]);
+    for (port, mac) in (1u8..=2).zip(PORT_MACS).rev() {
+        argv.extend([
+            "-netdev".into(),
+            format!("tap,id=net{port},ifname=box{port},script=no,downscript=no"),
+            "-device".into(),
+            format!("virtio-net-device,id=nic{port},netdev=net{port},mac={mac}"),
+        ]);
+    }
+    argv.extend([
         "-chardev".into(),
         format!(
             "socket,id=console,path={},server=on,wait=off,logfile={}",
@@ -328,6 +352,31 @@ pub fn qemu_argv(lab: &Lab, the_box: &PiBox) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_2s_nic_is_added_first_so_port_1s_sits_lower_on_the_board() {
+        let lab = Lab { root: "/r".into(), state: "/r/target/lab".into(), run: "/run/lab".into() };
+        let the_box = PiBox {
+            card: "card".into(),
+            kernel: "kernel".into(),
+            initrd: "initrd".into(),
+            cmdline: String::new(),
+            device_tree: "dtb".into(),
+        };
+
+        let argv = qemu_argv(&lab, &the_box);
+
+        let nics: Vec<&String> = argv.iter().filter(|a| a.starts_with("virtio-net-device,")).collect();
+        assert_eq!(
+            nics,
+            [
+                "virtio-net-device,id=nic2,netdev=net2,mac=52:54:00:00:05:02",
+                "virtio-net-device,id=nic1,netdev=net1,mac=52:54:00:00:05:01",
+            ]
+        );
+        assert!(argv.contains(&"tap,id=net1,ifname=box1,script=no,downscript=no".to_string()));
+        assert!(argv.contains(&"tap,id=net2,ifname=box2,script=no,downscript=no".to_string()));
+    }
 
     #[test]
     fn the_firmware_loads_the_kernel_and_the_initrd_config_txt_names() {

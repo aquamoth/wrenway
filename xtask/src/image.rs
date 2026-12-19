@@ -270,7 +270,7 @@ fn programs(root: &Path, cache: &Path, tree: &Path, platform: Platform) -> Resul
         Platform::Pi => {
             step("building the Rust programs for arm64 in a Debian 13 container");
             execute(&mut programs_build_arm64(root, cache)?)?;
-            root.join("target/trixie-arm64/aarch64-unknown-linux-gnu/release")
+            programs_dir_arm64(root)
         }
     };
     let libexec = tree.join("usr/libexec/wrenway");
@@ -291,7 +291,7 @@ pub(crate) fn programs_build(root: &Path, cache: &Path) -> Result<Command, Strin
     for dir in [&target, &registry] {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let mut command = Command::new("podman");
+    let mut command = podman();
     command
         .args(["run", "--rm", "--workdir", "/src"])
         .arg("--volume")
@@ -310,12 +310,13 @@ pub(crate) fn programs_build(root: &Path, cache: &Path) -> Result<Command, Strin
 
 /// The command that builds the Rust programs the Raspberry Pi image ships, for arm64, as
 /// [`programs_build`] does for x86-64, into `target/trixie-arm64/`: in a container of
-/// [`CROSS_CONTAINERFILE`], built first if it isn't there yet.
-fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command, String> {
+/// [`CROSS_CONTAINERFILE`], built first if it isn't there yet. `lab deploy` builds them with it for
+/// the lab's Raspberry Pi box.
+pub(crate) fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command, String> {
     let digest = ring::digest::digest(&ring::digest::SHA256, CROSS_CONTAINERFILE.as_bytes());
     let hash: String = digest.as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect();
     let image = format!("localhost/wrenway-rust-arm64:{hash}");
-    let exists = Command::new("podman").args(["image", "exists", &image]).stdout(Stdio::null()).status();
+    let exists = podman().args(["image", "exists", &image]).stdout(Stdio::null()).status();
     if !exists.is_ok_and(|status| status.success()) {
         step("building the container that cross-compiles for arm64 (once)");
         let dir = root.join("target/image-build/rust-arm64");
@@ -323,14 +324,14 @@ fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         std::fs::write(dir.join("Containerfile"), CROSS_CONTAINERFILE)
             .map_err(|e| format!("{}: {e}", dir.display()))?;
-        execute(Command::new("podman").args(["build", "--quiet", "--tag", &image]).arg(&dir))?;
+        execute(podman().args(["build", "--quiet", "--tag", &image]).arg(&dir))?;
     }
     let target = root.join("target/trixie-arm64");
     let registry = cache.join("cargo-registry");
     for dir in [&target, &registry] {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let mut command = Command::new("podman");
+    let mut command = podman();
     command
         .args(["run", "--rm", "--workdir", "/src"])
         .arg("--volume")
@@ -356,9 +357,24 @@ fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command, String> {
     Ok(command)
 }
 
+/// Podman, with its state in the user's own runtime directory, never a lab's nested one (the Wi-Fi
+/// lab's, or a second lab's), where it would leave a pause process behind.
+pub(crate) fn podman() -> Command {
+    let mut podman = Command::new("podman");
+    if let Some(runtime) = crate::lab::user_runtime() {
+        podman.env("XDG_RUNTIME_DIR", runtime);
+    }
+    podman
+}
+
 /// Where [`programs_build`] leaves the programs.
 pub(crate) fn programs_dir(root: &Path) -> PathBuf {
     root.join("target/trixie/release")
+}
+
+/// Where [`programs_build_arm64`] leaves the programs.
+pub(crate) fn programs_dir_arm64(root: &Path) -> PathBuf {
+    root.join("target/trixie-arm64/aarch64-unknown-linux-gnu/release")
 }
 
 /// The web UI, built into static files, into the tree at /usr/share/wrenway/web.
