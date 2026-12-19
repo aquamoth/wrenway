@@ -332,6 +332,9 @@ pub struct Adoption {
     /// can retrieve it from the admin-password endpoint until the core restarts.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub recovery_password_available: bool,
+    /// Adopt asks for the password on its label (`label_password`): each unit has its own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks_label_password: bool,
     /// Why it isn't offered, or why the last adoption failed and what to do, for people; null while
     /// it is offered, under way or adopted.
     #[schema(example = "It isn't at its factory settings.")]

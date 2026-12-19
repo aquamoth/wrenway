@@ -329,6 +329,7 @@ fn adoption_of(
         untested,
         why,
         recovery_password_available: adoptions.recovery.contains_key(&item.id) && running.is_none(),
+        asks_label_password: matched.is_some_and(|(manifest, _)| manifest.asks_label_password),
         firmware: survey.and_then(|s| s.firmware.clone()),
         job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),
         user: matched.and_then(|(manifest, _)| manifest.admin_user.clone()),

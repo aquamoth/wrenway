@@ -62,6 +62,12 @@ pub const SIBLINGS: &[&str] = &[
 ];
 /// Where its SSH server listens on a real unit.
 pub const SSH_PORT: u16 = 22;
+/// The address its login page answers at for Wi-Fi clients (`manager ap login-ip`), moved to one
+/// that is never on the internet (RFC 5737). At the factory it is a public DNS resolver's address,
+/// so it catches a client's traffic to that resolver (DNS over TLS among it) and answers with its
+/// login page; it can't be removed (`no manager ap login-ip` is a parse error), only moved. The
+/// unit took this one and kept it after `write`.
+pub const LOGIN_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
 /// The adoption steps, in the order they run; the router's wait on the Infrastructure network
 /// comes between the configuring steps and `save`.
@@ -72,7 +78,9 @@ fn steps() -> Vec<StepSpec> {
         StepSpec::inspect("inspect", "Check settings"),
         StepSpec::configure("cloud", "Turn off cloud management"),
         StepSpec::configure("radios", "Turn off the factory Wi-Fi"),
+        StepSpec::configure("login", "Move its login page off the internet"),
         StepSpec::configure("management", "Move to management network"),
+        StepSpec::commit("wizard", "Finish its first-setup wizard"),
         StepSpec::commit("save", "Save settings"),
     ]
 }
@@ -120,7 +128,8 @@ impl ZyxelNwa {
 /// alone, uppercase, the longest name first, so `NWA50AX-PRO` is an `NWA50AX PRO` and not an
 /// `NWA50AX`, and a suffix (such as part of its hardware address) is allowed.
 pub fn model_of_hostname<'a>(hostname: &str, models: &[&'a str]) -> Option<&'a str> {
-    let squeeze = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect::<String>();
+    let squeeze =
+        |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect::<String>();
     let hostname = squeeze(hostname);
     let mut by_length: Vec<&str> = models.to_vec();
     by_length.sort_by_key(|m| std::cmp::Reverse(squeeze(m).len()));
@@ -229,9 +238,21 @@ impl Driver for ZyxelNwa {
             return fail(DriverCheckReason::Pin, "No host key is kept for it: factory reset it, and adopt it again.");
         }
         match self.configuring(reach, password).await {
-            Ok(shell) => {
+            Ok(mut shell) => {
+                let read = async {
+                    let finished = wizard_finished(&mut shell).await?;
+                    Ok::<_, Failure>((finished, running(&mut shell).await?))
+                }
+                .await;
                 shell.close().await;
-                Ok(())
+                let (finished, config) = read.map_err(|f| DriverCheckFailure {
+                    reason: DriverCheckReason::NoAnswer,
+                    why: format!("Its settings couldn't be read: {f}."),
+                })?;
+                if !finished {
+                    return fail(DriverCheckReason::SomethingElse, "Its first-setup wizard isn't finished.");
+                }
+                settled(&config).map_err(|why| DriverCheckFailure { reason: DriverCheckReason::SomethingElse, why })
             }
             Err(ssh::Error::OtherPin) => fail(
                 DriverCheckReason::Pin,
@@ -241,9 +262,10 @@ impl Driver for ZyxelNwa {
                 DriverCheckReason::Password,
                 "It refuses the password the router gave it: factory reset it, and adopt it again.",
             ),
-            Err(ssh::Error::NoAnswer(_)) => {
-                Err(DriverCheckFailure { reason: DriverCheckReason::NoAnswer, why: format!("Nothing answers at {}.", reach.at) })
-            }
+            Err(ssh::Error::NoAnswer(_)) => Err(DriverCheckFailure {
+                reason: DriverCheckReason::NoAnswer,
+                why: format!("Nothing answers at {}.", reach.at),
+            }),
         }
     }
 
@@ -275,7 +297,13 @@ impl Driver for ZyxelNwa {
             Err(e) => return Err(e.failure("couldn't sign in to it")),
         };
         let fast_handover = !self.no_fast_handover.lock().unwrap_or_else(|p| p.into_inner()).contains(&pin);
-        let applied = wifi::reconcile(&mut shell, house, fast_handover).await;
+        let applied = async {
+            if house.active && !wizard_finished(&mut shell).await? {
+                return Err(Failure::new("its first-setup wizard isn't finished"));
+            }
+            wifi::reconcile(&mut shell, house, fast_handover).await
+        }
+        .await;
         shell.close().await;
         let (applied, took_fast_handover) = applied?;
         if fast_handover && !took_fast_handover && house.active {
@@ -397,7 +425,7 @@ impl Adopting {
         let config = running(shell).await?;
         let management = cli::management(&shell.run("show manager vlan").await?)
             .ok_or_else(|| Failure::new("`show manager vlan` didn't tell its management VLAN"))?;
-        factory(&config, wizard.get("status").map(String::as_str), &management)
+        factory(&config, wizard.get("wizard").map(String::as_str), &management)
             .map_err(|why| Failure::new(format!("it isn't at its factory settings ({why}): factory reset it first")))?;
         Ok(StepOutcome::default())
     }
@@ -426,6 +454,14 @@ impl Adopting {
         Ok(StepOutcome::default())
     }
 
+    async fn login_off_the_internet(&mut self) -> Result<StepOutcome, Failure> {
+        let shell = self.shell()?;
+        shell.run(&format!("manager ap login-ip {LOGIN_ADDRESS}")).await?;
+        let config = running(shell).await?;
+        login_moved(&config).map_err(Failure::new)?;
+        Ok(StepOutcome::default())
+    }
+
     async fn management(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
         let vlan = plan.infrastructure_vlan;
         if !(2..=4094).contains(&vlan) {
@@ -446,6 +482,20 @@ impl Adopting {
         Ok(StepOutcome::default())
     }
 
+    /// Its first-setup wizard has to be finished before a Wi-Fi client gets anywhere, and the
+    /// router can't finish it yet: no lasting way to is known over its CLI, and its web UI's own
+    /// wizard, the likely one, isn't captured. So this only reads it, and refuses an unfinished one
+    /// before anything is saved, which restarts it without the adoption's changes.
+    async fn wizard(&mut self, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
+        if self.shell.as_ref().is_none_or(|s| s.at != at) {
+            self.sign_in_again(at).await?;
+        }
+        if !wizard_finished(self.shell()?).await? {
+            return Err(Failure::new("its first-setup wizard isn't finished, which the router can't do yet"));
+        }
+        Ok(StepOutcome::default())
+    }
+
     async fn save(&mut self, plan: &AdoptionPlan, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
         if self.shell.as_ref().is_none_or(|s| s.at != at) {
             self.sign_in_again(at).await?;
@@ -460,9 +510,48 @@ impl Adopting {
         if netconf.get("active").map(String::as_str) != Some("no") {
             return Err(Failure::new("cloud management is on again"));
         }
+        let config = running(shell).await?;
+        login_moved(&config).map_err(Failure::new)?;
+        if let Some((slot, _)) = config.slots().into_iter().find(|(_, block)| block.has("activate")) {
+            return Err(Failure::new(format!("its radio {slot} is on again")));
+        }
         shell.run("write").await?;
         Ok(StepOutcome::default())
     }
+}
+
+/// Whether its first-setup wizard is finished, as `show wizard status` tells (`wizard: set`).
+///
+/// Until it is, the unit keeps every Wi-Fi client in a walled garden whatever its networks say:
+/// only ARP, DHCP and multicast pass, and every other packet gets its login page. `wizard has been
+/// set` changes what this shows, but frees no client and doesn't outlast a restart, so the router
+/// never sends it; `wizard: set` is what a finished wizard shows at the least, not proof of one.
+async fn wizard_finished(shell: &mut Shell) -> Result<bool, Failure> {
+    let status = cli::fields(&shell.run("show wizard status").await?);
+    match status.get("wizard").map(String::as_str) {
+        Some(wizard) => Ok(wizard == "set"),
+        None => Err(Failure::new("`show wizard status` didn't tell whether its first-setup wizard is finished")),
+    }
+}
+
+/// Whether its login page is at [`LOGIN_ADDRESS`], and if not, why not, for people.
+pub fn login_moved(config: &Config) -> Result<(), String> {
+    match config.starting("manager ap login-ip ").next() {
+        Some(line) if line.head == format!("manager ap login-ip {LOGIN_ADDRESS}") => Ok(()),
+        Some(line) => Err(format!(
+            "Its login page catches Wi-Fi clients' traffic to {}.",
+            line.head.trim_start_matches("manager ap login-ip ")
+        )),
+        None => Err("Its login page's address can't be told.".into()),
+    }
+}
+
+/// Whether an adopted unit's running configuration is as the router keeps it, whatever the
+/// household Wi-Fi is: its login page off the internet, and no radio that is on broadcasting a
+/// network that does NAT.
+pub fn settled(config: &Config) -> Result<(), String> {
+    login_moved(config)?;
+    wifi::nat_free(config)
 }
 
 /// Whether its running configuration, its wizard status and its management are as a unit at its
@@ -498,7 +587,9 @@ impl Session for Adopting {
             "inspect" => self.inspect().await,
             "cloud" => self.cloud_off().await,
             "radios" => self.radios_off().await,
+            "login" => self.login_off_the_internet().await,
             "management" => self.management(plan).await,
+            "wizard" => self.wizard(at).await,
             "save" => self.save(plan, at).await,
             other => Err(Failure::new(format!("unknown step {other}"))),
         }

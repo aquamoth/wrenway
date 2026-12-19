@@ -41,7 +41,8 @@ pub struct Wanted {
 /// has; refused when it has a character the CLI may take for something else (`?` asks for help, `;`
 /// and `|` end a command, `!` starts a comment) or one it can't be told in quotes.
 pub fn word(text: &str, what: &str) -> Result<String, Failure> {
-    if let Some(c) = text.chars().find(|c| c.is_control() || matches!(c, '"' | '\'' | '\\' | '?' | ';' | '|' | '!' | '#'))
+    if let Some(c) =
+        text.chars().find(|c| c.is_control() || matches!(c, '"' | '\'' | '\\' | '?' | ';' | '|' | '!' | '#'))
     {
         return Err(Failure::new(format!("its CLI can't take a {what} with {c:?} in it")));
     }
@@ -133,6 +134,43 @@ pub fn differs(config: &Config, wanted: &Wanted) -> Differs {
     differs
 }
 
+/// Whether no radio that is on broadcasts a network that does NAT (the factory's own does: its
+/// clients would get the unit's addresses, not the router's), and if one does, which, for people.
+pub fn nat_free(config: &Config) -> Result<(), String> {
+    for (slot, block) in config.slots() {
+        if !block.has("activate") {
+            continue;
+        }
+        for line in block.body.iter().filter(|l| l.starts_with("ssid profile ")) {
+            let Some(name) = line.split_whitespace().nth(3) else { continue };
+            let forward = config.block(&format!("wlan-ssid-profile {name}")).and_then(|b| b.value("data-forward"));
+            if forward != Some("localbridge") {
+                return Err(format!(
+                    "Its radio {slot} broadcasts the network {name}, which doesn't bridge onto the LAN."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The networks other than the household one that a radio carries, by radio: the household
+/// network is the radio's first, and the router adds no other.
+pub fn others(config: &Config) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for (slot, block) in config.slots() {
+        for line in block.body.iter().filter(|l| l.starts_with("ssid profile ")) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let [_, _, index, name] = words.as_slice()
+                && *index != "1"
+            {
+                found.push((slot.clone(), (*name).to_string()));
+            }
+        }
+    }
+    found
+}
+
 fn slot_as_wanted(block: &Block, active: bool) -> bool {
     match active {
         true => block.has("activate") && block.value("ssid profile 1") == Some(PROFILE),
@@ -167,10 +205,20 @@ pub async fn reconcile(
     let wanted =
         Wanted { name: house.name.clone(), password: house.password.clone(), active: house.active, fast_handover };
     let config = running(shell).await?;
+    if let Some((slot, name)) = others(&config).into_iter().next() {
+        return Err(Failure::new(format!(
+            "its radio {slot} carries another network, {name}, which the router doesn't remove: remove it on the access point"
+        )));
+    }
     let todo = differs(&config, &wanted);
-    if !todo.any() {
+    // Its login page off the internet, as its adoption left it, put back if it was moved by hand.
+    let login = crate::login_moved(&config).is_err();
+    if !todo.any() && !login {
         let on = fast_handover_on(&config);
         return Ok((WifiApplied { changed: false, group_vlans: false, fast_handover: on }, on));
+    }
+    if login {
+        shell.run(&format!("manager ap login-ip {}", crate::LOGIN_ADDRESS)).await?;
     }
     if wanted.active {
         let name = word(&wanted.name, "Wi-Fi name")?;
@@ -225,6 +273,7 @@ pub async fn reconcile(
     if left.any() {
         return Err(Failure::new(format!("its Wi-Fi isn't as set after setting it: {left:?}")));
     }
+    crate::settled(&config).map_err(Failure::new)?;
     shell.run("write").await?;
     Ok((WifiApplied { changed: true, group_vlans: false, fast_handover: on }, on))
 }

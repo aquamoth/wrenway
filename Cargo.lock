@@ -4860,6 +4860,7 @@ dependencies = [
  "wrenway-driver-gs108t",
  "wrenway-driver-gs1900",
  "wrenway-driver-openwrt",
+ "wrenway-driver-zyxel-nwa",
  "wrenway-fakes",
  "wrenway-hal",
  "wrenway-snmp",
@@ -4949,6 +4950,7 @@ name = "wrenway-fakes"
 version = "0.1.0"
 dependencies = [
  "rcgen",
+ "russh",
  "rustls",
  "serde_json",
  "tokio",

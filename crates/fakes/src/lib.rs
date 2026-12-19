@@ -5,8 +5,10 @@
 //! - [`gs1900`]: a GS1900-class switch as it comes from the factory, with its SNMP agent's quirks and
 //!   its web UI (`research/gs1900-adoption`), which the core can adopt.
 //! - [`openwrt`]: an OpenWrt switch at its first-boot settings, its ubus over HTTP (#209).
+//! - [`zyxel_nwa`]: a Zyxel NWA50AX PRO at its factory settings, its CLI over SSH (#251).
 
 pub mod gs108t;
 pub mod gs1900;
 pub mod openwrt;
 mod request;
+pub mod zyxel_nwa;

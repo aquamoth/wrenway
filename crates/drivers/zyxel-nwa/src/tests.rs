@@ -1,1 +1,584 @@
+//! The driver against the unit's captured CLI transcripts (`transcripts/`), and adopting the fake
+//! unit (`wrenway-fakes`), which answers as those transcripts do.
 
+use std::{net::Ipv4Addr, time::Duration};
+
+use wrenway_adoption::{
+    AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckReason, HouseholdWifi, ModelSupport, Reach, ReadAuth,
+    Session, Timestamp, Timing,
+};
+use wrenway_fakes::zyxel_nwa::{Fault, ZyxelNwa as Fake};
+
+use crate::{
+    LOGIN_ADDRESS, MODEL, ZyxelNwa,
+    cli::{self, Config, Mode},
+    wifi,
+};
+
+macro_rules! transcript {
+    ($file:literal) => {
+        include_str!(concat!("../transcripts/v7.10-acge.4/", $file))
+    };
+}
+
+/// What `command` printed in `transcript`: the lines after it up to the next prompt.
+fn answer(transcript: &str, command: &str) -> String {
+    let mut lines = transcript.lines().skip_while(|l| l.trim() != command);
+    assert!(lines.next().is_some(), "`{command}` isn't in the transcript");
+    lines.take_while(|l| cli::prompt(l).is_none()).collect::<Vec<_>>().join("\n")
+}
+
+// --- The unit's CLI, as captured ---------------------------------------------------------------
+
+#[test]
+fn every_prompt_in_the_transcripts_is_told_and_its_mode_with_it() {
+    assert_eq!(cli::prompt("Router>"), Some(Mode::User));
+    assert_eq!(cli::prompt("Router#"), Some(Mode::Privileged));
+    assert_eq!(cli::prompt("show version\nRouter(config)# "), Some(Mode::Config("config".into())));
+    assert_eq!(cli::prompt("Router(config-wlan-ssid default)#"), Some(Mode::Config("config-wlan-ssid default".into())));
+    assert_eq!(cli::prompt("Router(config-wlan-slot)#"), Some(Mode::Config("config-wlan-slot".into())));
+    for text in [
+        transcript!("privilege.txt"),
+        transcript!("factory-network.txt"),
+        transcript!("psk-and-radius.txt"),
+        transcript!("reboot.txt"),
+        transcript!("profile-help.txt"),
+    ] {
+        for line in text.lines().filter(|l| l.starts_with("Router") && !l.contains(' ') || l.starts_with("Router(")) {
+            let line = line.split("# ").next().unwrap_or(line);
+            let line = if line.ends_with('#') || line.ends_with('>') { line } else { continue };
+            assert!(cli::prompt(line).is_some(), "{line:?} isn't taken for a prompt");
+        }
+    }
+    // Answers that aren't prompts.
+    assert_eq!(cli::prompt("model           : NWA50AX PRO"), None);
+    assert_eq!(cli::prompt("New password:"), None);
+    assert_eq!(cli::prompt("<1..4094>"), None);
+    assert_eq!(cli::prompt("% EnterpriseWLAN is going to reboot!"), None);
+}
+
+#[test]
+fn the_units_error_lines_are_refusals_and_its_notices_are_not() {
+    let parse = answer(transcript!("factory-network.txt"), "show socket listen");
+    assert!(cli::refusal(&parse).unwrap().contains("Parse error"), "{parse}");
+    let privilege = answer(transcript!("privilege.txt"), "show running-config");
+    assert_eq!(cli::refusal(&privilege).as_deref(), Some("% Insufficient privilege"));
+    let apply = answer(transcript!("reset.txt"), "apply /conf/system-default.conf");
+    assert_eq!(cli::refusal(&apply), None, "{apply}");
+    let reboot = answer(transcript!("reboot.txt"), "reboot");
+    assert_eq!(cli::refusal(&reboot), None, "{reboot}");
+    let radio = answer(transcript!("psk-and-radius.txt"), "vlan-id 20");
+    assert_eq!(cli::refusal(&radio), None, "{radio}");
+}
+
+#[test]
+fn show_version_names_the_confirmed_model_and_firmware() {
+    let version = cli::version(&answer(transcript!("factory-network.txt"), "show version")).unwrap();
+    assert_eq!(version.model, MODEL);
+    assert_eq!(version.firmware, "V7.10(ACGE.4)");
+    let driver = ZyxelNwa::new(22, Timing::REAL);
+    let manifest = driver.manifest();
+    let spec = manifest.models.iter().find(|m| m.matches(&version.model)).unwrap();
+    assert_eq!(spec.support(Some(&version.firmware), false), ModelSupport::Confirmed);
+    assert_eq!(spec.kind, DeviceKind::AccessPoint);
+    let wifi = spec.wifi.as_ref().unwrap();
+    assert_eq!(wifi.group_vlans, wrenway_adoption::FeatureSupport::Unsupported);
+    assert_eq!(wifi.fast_handover, wrenway_adoption::FeatureSupport::DependsOnDevice);
+    assert!(manifest.asks_label_password && manifest.requires_pin && !manifest.probes_lan);
+    assert!(manifest.factory_probes.is_empty(), "nothing is probed before Adopt");
+    let sibling = manifest.models.iter().find(|m| m.matches("NWA90AX PRO")).unwrap();
+    assert_eq!(sibling.support(Some("V7.10(ACGE.4)"), false), ModelSupport::UntestedModel);
+    let ids: Vec<&str> = spec.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["sign_in", "password", "inspect", "cloud", "radios", "login", "management", "wizard", "save"]);
+}
+
+#[test]
+fn its_management_and_status_answers_read_as_captured() {
+    let network = transcript!("factory-network.txt");
+    let management = cli::management(&answer(network, "show manager vlan")).unwrap();
+    assert_eq!(management, cli::Management { vlan: 1, tagged: false, dhcp: true });
+    assert_eq!(cli::fields(&answer(network, "show hybrid-mode"))["mode"], "standalone");
+    assert_eq!(cli::fields(&answer(network, "show netconf status"))["active"], "yes");
+    assert_eq!(cli::fields(&answer(network, "show wizard status"))["status"], "default");
+    let claim = cli::fields(&answer(transcript!("before-reset.txt"), "show nebula claim status"));
+    assert!(claim["nebula claim reason"].starts_with("Not registered yet"), "{claim:?}");
+}
+
+#[test]
+fn its_wifi_clients_are_read_with_their_signal() {
+    let listed = transcript!("psk-and-radius.txt").replace("MAC: REDACTED", "MAC: 02:00:00:00:00:30");
+    let at = listed.find("index: 0").unwrap();
+    let stations = cli::stations(&listed[at..listed[at..].find("Router").map_or(listed.len(), |n| at + n)]);
+    assert_eq!(stations, [("02:00:00:00:00:30".to_string(), -36)]);
+    assert!(cli::stations(&answer(transcript!("psk-and-radius.txt"), "show wireless-hal current channel")).is_empty());
+}
+
+#[test]
+fn the_captured_factory_configuration_is_at_its_factory_settings_and_a_set_up_one_is_not() {
+    let factory = Config::parse(&answer(transcript!("factory-running.txt"), "show running-config"));
+    let management = cli::Management { vlan: 1, tagged: false, dhcp: true };
+    assert_eq!(factory.slots().iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), ["slot1", "slot2"]);
+    assert_eq!(crate::factory(&factory, Some("default"), &management), Ok(()));
+    // After the forced password change, before anything else: still at its factory settings.
+    let changed = Config::parse(&answer(transcript!("before-reset.txt"), "show running-config"));
+    assert_eq!(crate::factory(&changed, Some("default"), &management), Ok(()));
+    assert!(crate::factory(&factory, Some("set"), &management).is_err(), "its first-setup wizard finished");
+    let moved = cli::Management { vlan: 20, tagged: true, dhcp: true };
+    assert!(crate::factory(&factory, Some("default"), &moved).is_err());
+    // The trial's own profiles.
+    let trial =
+        Config::parse(&answer(transcript!("psk-and-radius.txt"), "show running-config [test profile sections]"));
+    assert_eq!(trial.block("wlan-ssid-profile LabWiFi").unwrap().value("data-forward"), Some("localbridge"));
+    assert_eq!(trial.block("wlan slot1").unwrap().value("ssid profile 1"), Some("LabWiFi"));
+    assert!(trial.block("wlan slot1").unwrap().has("activate"));
+    assert_eq!(wifi::nat_free(&trial), Ok(()), "the trial's network bridges onto the LAN");
+    // The factory's own network does NAT, and both radios broadcast it.
+    assert!(wifi::nat_free(&factory).unwrap_err().contains("default"));
+    // Its login page at the factory's address (scrubbed in the capture), moved by the driver.
+    assert!(crate::login_moved(&factory).is_err());
+}
+
+#[test]
+fn every_command_the_driver_sends_is_one_the_units_help_or_transcripts_show() {
+    let help = transcript!("command-help.txt");
+    let profile = transcript!("profile-help.txt");
+    let taken = transcript!("psk-and-radius.txt");
+    let listed = |word: &str| help.lines().any(|l| l == word) || profile.lines().any(|l| l == word);
+    for word in [
+        "enable",
+        "configure",
+        "show",
+        "write",
+        "reboot",
+        "netconf",
+        "manager",
+        "wlan",
+        "wlan-ssid-profile",
+        "wlan-security-profile",
+    ] {
+        assert!(listed(word), "{word} isn't in the help");
+    }
+    for word in ["mode", "wpa-psk", "dot11r", "exit", "ssid", "security", "data-forward", "vlan-id", "description"] {
+        assert!(listed(word), "{word} isn't in the profiles' help");
+    }
+    assert!(profile.contains("dot11r mob-domain-id\n<1-65535>"));
+    assert!(help.contains("manager ap vlan vlan-id 1\ntag\nuntag"));
+    for line in
+        ["mode wpa2", "data-forward localbridge", "vlan-id 1", "ssid profile 1 LabWiFi", "security LabPSK", "write"]
+    {
+        assert!(taken.lines().any(|l| l == line) || transcript!("reboot.txt").lines().any(|l| l == line), "{line}");
+    }
+}
+
+#[test]
+fn a_dhcp_hostname_names_its_model_or_nothing() {
+    let driver = ZyxelNwa::new(22, Timing::REAL);
+    let found = driver.recognise_hostname("NWA50AX-PRO").unwrap();
+    assert_eq!((found.model.as_str(), found.kind, found.pin), (MODEL, DeviceKind::AccessPoint, None));
+    assert_eq!(driver.recognise_hostname("nwa50ax_pro").unwrap().model, MODEL);
+    assert_eq!(driver.recognise_hostname("NWA50AX-PRO-0A1B").unwrap().model, MODEL);
+    assert_eq!(driver.recognise_hostname("NWA50AX").unwrap().model, "NWA50AX");
+    assert_eq!(driver.recognise_hostname("NWA90AX-PRO").unwrap().model, "NWA90AX PRO");
+    assert_eq!(driver.recognise_hostname("WAX620D-6E").unwrap().model, "WAX620D-6E");
+    for other in ["tablet", "OpenWrt", "NWA", "wax-figure", "GS1900-10HP", ""] {
+        assert!(driver.recognise_hostname(other).is_none(), "{other}");
+    }
+}
+
+#[test]
+fn a_wifi_name_or_password_is_one_word_of_a_command_or_refused() {
+    assert_eq!(wifi::word("Copper-Den", "name").unwrap(), "Copper-Den");
+    assert_eq!(wifi::word("Copper Den", "name").unwrap(), "\"Copper Den\"");
+    for bad in ["Den?", "a;b", "a|b", "say \"hi\"", "it's", "back\\slash", " lead", "trail ", "two  spaces", "bang!"] {
+        assert!(wifi::word(bad, "name").is_err(), "{bad}");
+    }
+}
+
+// --- Adopting the fake ---------------------------------------------------------------------------
+
+const LABEL: &str = "label-on-the-unit";
+const PASSWORD: &str = "k7m2p9q4w8x3c6v5";
+const VLAN: u16 = 99;
+
+fn timing() -> Timing {
+    Timing { read_back: Duration::from_secs(2), poll: Duration::from_millis(20), answer: Duration::from_secs(2) }
+}
+
+fn plan() -> AdoptionPlan {
+    AdoptionPlan {
+        hardware_address: "02:00:00:00:00:51".into(),
+        station: Ipv4Addr::new(192, 0, 2, 1),
+        infrastructure_vlan: VLAN,
+        vlans: vec![],
+        port_roles: Default::default(),
+        admin_password: PASSWORD.into(),
+        snmp_community: None,
+        started: Timestamp::UNIX_EPOCH,
+        label_password: Some(LABEL.into()),
+    }
+}
+
+/// A fake unit at its factory settings, served on the loopback: it, and a driver that reaches it.
+async fn unit() -> (Fake, ZyxelNwa, Reach) {
+    let fake = Fake::factory(LABEL, 7);
+    serve(fake).await
+}
+
+async fn serve(fake: Fake) -> (Fake, ZyxelNwa, Reach) {
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(fake.clone().serve(listener));
+    (fake, ZyxelNwa::new(port, timing()), Reach::direct(Ipv4Addr::LOCALHOST))
+}
+
+const CONFIGURE: &[&str] = &["sign_in", "password", "inspect", "cloud", "radios", "login", "management"];
+const COMMIT: &[&str] = &["wizard", "save"];
+
+/// Runs `steps` in order: the first that fails, with why.
+async fn run(session: &mut dyn Session, steps: &[&str], plan: &AdoptionPlan) -> Result<(), (String, String)> {
+    for step in steps {
+        session.run_step(step, plan, Ipv4Addr::LOCALHOST).await.map_err(|f| (step.to_string(), f.0))?;
+    }
+    Ok(())
+}
+
+fn creds(password: Option<&str>) -> Credentials {
+    Credentials {
+        trusted: true,
+        admin_password: password.map(str::to_string),
+        hardware_address: "02:00:00:00:00:51".into(),
+        ..Credentials::default()
+    }
+}
+
+/// An adopted fake: it, the driver, and the reach with the pin the adoption kept.
+async fn adopted() -> (Fake, ZyxelNwa, Reach) {
+    let (fake, driver, reach) = unit().await;
+    let mut session = driver.session(&reach).await;
+    run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
+    assert!(session.answers(Ipv4Addr::LOCALHOST, &plan()).await);
+    fake.wizard_finished(true);
+    run(session.as_mut(), COMMIT, &plan()).await.unwrap();
+    let pin = session.pinned();
+    session.close().await;
+    (fake, driver, Reach { pin, ..reach })
+}
+
+#[tokio::test]
+async fn a_factory_unit_is_adopted_and_saved_only_once_reached_on_the_management_vlan() {
+    let (fake, driver, reach) = unit().await;
+    let moved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = moved.clone();
+    fake.on_management(move |vlan| seen.lock().unwrap().push(vlan));
+    let mut session = driver.session(&reach).await;
+
+    let outcome = session.run_step("sign_in", &plan(), Ipv4Addr::LOCALHOST).await.unwrap();
+    assert!(!outcome.password_set);
+    assert_eq!(session.pinned(), Some(fake.pin()), "its host key, pinned at first contact");
+    let outcome = session.run_step("password", &plan(), Ipv4Addr::LOCALHOST).await.unwrap();
+    assert!(outcome.password_set && outcome.password_persists);
+    assert_eq!(fake.password().as_deref(), Some(PASSWORD));
+    run(session.as_mut(), &CONFIGURE[2..], &plan()).await.unwrap();
+    assert_eq!(*moved.lock().unwrap(), [Some(VLAN)]);
+    assert!(!fake.saved(), "nothing but the password is saved before the router reaches it");
+    assert!(fake.saved_config().contains("manager ap vlan vlan-id 1 untag"));
+
+    assert!(session.answers(Ipv4Addr::LOCALHOST, &plan()).await);
+    // Finished in its web UI by hand: the router can't yet, and only reads it.
+    fake.wizard_finished(true);
+    run(session.as_mut(), COMMIT, &plan()).await.unwrap();
+    session.close().await;
+    assert!(fake.saved());
+    let saved = fake.saved_config();
+    assert!(saved.contains(&format!("manager ap vlan vlan-id {VLAN} tag")), "{saved}");
+    assert!(saved.contains(&format!("manager ap login-ip {LOGIN_ADDRESS}")), "{saved}");
+    assert!(saved.contains("manager ap ac-discovery disable"), "{saved}");
+    assert!(!fake.netconf(), "cloud management off");
+    let config = Config::parse(&saved);
+    assert!(config.slots().iter().all(|(_, b)| !b.has("activate")), "no Wi-Fi until the household's: {saved}");
+    assert_eq!(fake.reboots(), 0);
+    // Nothing it wasn't seen to take: every line typed is one of these.
+    let allowed = [
+        "show ",
+        "netconf inactivate",
+        "manager ap ac-discovery disable",
+        "wlan slot",
+        "no activate",
+        "exit",
+        "manager ap login-ip ",
+        "manager ap vlan vlan-id ",
+        "write",
+        "configure terminal",
+    ];
+    for line in fake.log() {
+        assert!(allowed.iter().any(|a| line.starts_with(a)), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_unit_that_stays_at_its_prompt_after_the_password_change_is_adopted_too() {
+    let fake = Fake::factory(LABEL, 7);
+    fake.fail_at(Fault::StaysAfterPasswordChange);
+    let (fake, driver, reach) = serve(fake).await;
+    let mut session = driver.session(&reach).await;
+    run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
+    assert!(session.answers(Ipv4Addr::LOCALHOST, &plan()).await);
+    fake.wizard_finished(true);
+    run(session.as_mut(), COMMIT, &plan()).await.unwrap();
+    assert!(fake.saved());
+}
+
+#[tokio::test]
+async fn an_unfinished_first_setup_wizard_stops_the_adoption_before_anything_is_saved() {
+    let (fake, driver, reach) = unit().await;
+    let mut session = driver.session(&reach).await;
+    run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
+    assert!(session.answers(Ipv4Addr::LOCALHOST, &plan()).await);
+    let (at, failed) = run(session.as_mut(), COMMIT, &plan()).await.unwrap_err();
+    assert_eq!(at, "wizard");
+    assert!(failed.contains("first-setup wizard isn't finished"), "{failed}");
+    assert!(!fake.saved(), "nothing saved but its password");
+    assert!(session.undo(Ipv4Addr::LOCALHOST).await);
+    assert!(session.recovery(true).starts_with("Only its new admin password was saved"));
+    assert_eq!(fake.reboots(), 1);
+    assert!(fake.running_config().contains("manager ap vlan vlan-id 1 untag"));
+    assert!(!fake.log().iter().any(|l| l.starts_with("wizard")), "never `wizard has been set`");
+}
+
+#[tokio::test]
+async fn a_wrong_label_password_changes_nothing_and_nothing_is_undone() {
+    let (fake, driver, reach) = unit().await;
+    let mut session = driver.session(&reach).await;
+    let wrong = AdoptionPlan { label_password: Some("not-the-label".into()), ..plan() };
+    let failed = session.run_step("sign_in", &wrong, Ipv4Addr::LOCALHOST).await.unwrap_err();
+    assert!(failed.0.contains("refused the password on its label"), "{failed}");
+    assert!(session.undo(Ipv4Addr::LOCALHOST).await);
+    assert_eq!(session.recovery(true), "Nothing was changed on it.");
+    assert_eq!((fake.password(), fake.reboots()), (None, 0));
+    let missing = AdoptionPlan { label_password: None, ..plan() };
+    assert!(session.run_step("sign_in", &missing, Ipv4Addr::LOCALHOST).await.is_err());
+}
+
+#[tokio::test]
+async fn a_unit_that_doesnt_ask_for_a_new_password_isnt_at_its_factory_settings() {
+    let (fake, driver, reach) = adopted().await;
+    let mut session = driver.session(&Reach { pin: None, ..reach }).await;
+    let as_label = AdoptionPlan { label_password: Some(PASSWORD.into()), ..plan() };
+    let failed = session.run_step("sign_in", &as_label, Ipv4Addr::LOCALHOST).await.unwrap_err();
+    assert!(failed.0.contains("factory reset it first"), "{failed}");
+    assert_eq!(fake.reboots(), 0);
+}
+
+/// Adopting `fake` fails at `step`, why containing `why`; then it is restarted, back at its saved
+/// settings: the factory's, with the router's password.
+async fn fails_and_restarts(fake: Fake, step: &str, why: &str) {
+    let (fake, driver, reach) = serve(fake).await;
+    let mut session = driver.session(&reach).await;
+    let (at, failed) = run(session.as_mut(), CONFIGURE, &plan()).await.unwrap_err();
+    assert_eq!(at, step, "{failed}");
+    assert!(failed.contains(why), "{failed}");
+    assert!(session.undo(Ipv4Addr::LOCALHOST).await);
+    assert!(session.recovery(true).starts_with("Only its new admin password was saved"));
+    assert_eq!(fake.reboots(), 1);
+    assert!(fake.saved(), "nothing unsaved is left");
+    assert_eq!(fake.password().as_deref(), Some(PASSWORD), "the router's password, which it saved at once");
+    assert!(fake.netconf(), "cloud management as it was");
+    assert!(fake.running_config().contains("manager ap vlan vlan-id 1 untag"));
+}
+
+#[tokio::test]
+async fn a_unit_in_nebula_is_refused_before_any_change_but_its_password_and_restarted() {
+    let fake = Fake::factory(LABEL, 7);
+    fake.in_nebula();
+    fails_and_restarts(fake, "inspect", "remove it from Nebula, then factory reset it").await;
+}
+
+#[tokio::test]
+async fn a_unit_set_up_already_is_refused_before_any_change_but_its_password() {
+    let fake = Fake::factory(LABEL, 7);
+    fake.wizard_finished(true);
+    fails_and_restarts(fake, "inspect", "factory reset it first").await;
+}
+
+#[tokio::test]
+async fn a_refused_change_restarts_it_which_drops_everything_unsaved() {
+    let fake = Fake::factory(LABEL, 7);
+    fake.fail_at(Fault::Refuse("manager ap login-ip".into()));
+    fails_and_restarts(fake, "login", "Parse error").await;
+}
+
+#[tokio::test]
+async fn a_unit_never_reached_on_the_management_vlan_must_be_power_cycled() {
+    let fake = Fake::factory(LABEL, 7);
+    fake.fail_at(Fault::Unreached);
+    let (fake, driver, reach) = serve(fake).await;
+    let mut session = driver.session(&reach).await;
+    run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
+    assert!(!session.answers(Ipv4Addr::LOCALHOST, &plan()).await);
+    assert!(!session.undo(Ipv4Addr::LOCALHOST).await);
+    assert!(session.recovery(false).contains("power-cycle it"));
+    assert!(!fake.saved(), "nothing saved: a power cycle brings back its saved settings");
+}
+
+#[tokio::test]
+async fn an_adopted_unit_is_read_and_checked_over_its_pinned_host_key_alone() {
+    let (fake, driver, reach) = adopted().await;
+    fake.stations(&[("02:00:00:00:00:30", -48)]);
+    let read = driver.read(&reach, &creds(Some(PASSWORD))).await;
+    assert_eq!(read.auth, ReadAuth::Own);
+    let stations = read.reading.unwrap().stations;
+    assert_eq!((stations[0].hardware_address.as_str(), stations[0].signal_dbm), ("02:00:00:00:00:30", -48));
+    assert_eq!(driver.check(&reach, &creds(Some(PASSWORD))).await, Ok(()));
+
+    let wrong = driver.check(&reach, &creds(Some("another-password"))).await.unwrap_err();
+    assert_eq!(wrong.reason, DriverCheckReason::Password);
+    // Its login page moved back by hand: told by its check.
+    fake.by_hand(&["manager ap login-ip 192.0.2.99"]);
+    let moved = driver.check(&reach, &creds(Some(PASSWORD))).await.unwrap_err();
+    assert_eq!(moved.reason, DriverCheckReason::SomethingElse);
+    assert!(moved.why.contains("192.0.2.99"), "{}", moved.why);
+    fake.by_hand(&[&format!("manager ap login-ip {LOGIN_ADDRESS}")]);
+    // Its first-setup wizard back at its default: told by its check too.
+    fake.wizard_finished(false);
+    let walled = driver.check(&reach, &creds(Some(PASSWORD))).await.unwrap_err();
+    assert_eq!(
+        (walled.reason, walled.why.as_str()),
+        (DriverCheckReason::SomethingElse, "Its first-setup wizard isn't finished.")
+    );
+    fake.wizard_finished(true);
+    assert_eq!(driver.check(&reach, &creds(Some(PASSWORD))).await, Ok(()));
+
+    // Another unit at its address: another host key, and nothing sent.
+    let other_key = Reach { pin: Some(Fake::factory(LABEL, 8).pin()), ..reach.clone() };
+    let refused = driver.check(&other_key, &creds(Some(PASSWORD))).await.unwrap_err();
+    assert_eq!(refused.reason, DriverCheckReason::Pin);
+    assert_eq!(driver.read(&other_key, &creds(Some(PASSWORD))).await.auth, ReadAuth::OtherPin);
+}
+
+#[tokio::test]
+async fn before_adoption_nothing_is_sent_to_it() {
+    let (fake, driver, reach) = unit().await;
+    let read = driver.read(&reach, &creds(None)).await;
+    assert_eq!(read.auth, ReadAuth::Factory);
+    assert!(read.survey.unwrap().deferred);
+    assert!(fake.log().is_empty() && fake.password().is_none());
+}
+
+fn house(active: bool) -> HouseholdWifi {
+    HouseholdWifi {
+        name: "Copper Den".into(),
+        password: "otter-maple-canyon-ember-4172".into(),
+        active,
+        group_vlans: vec![10, 20],
+        radius: None,
+        moved_stations: vec![],
+    }
+}
+
+#[tokio::test]
+async fn the_household_wifi_waits_for_activate_then_goes_onto_the_untagged_lan_with_fast_handover() {
+    let (fake, driver, reach) = adopted().await;
+    let applied = driver.configure_wifi(&reach, PASSWORD, &house(false)).await.unwrap().unwrap();
+    assert!(!applied.changed, "off already, as its adoption left it");
+
+    let applied = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    assert!(applied.changed && applied.fast_handover && !applied.group_vlans);
+    assert!(fake.saved(), "saved once set");
+    let config = Config::parse(&fake.running_config());
+    let ssid = config.block("wlan-ssid-profile wrenway").unwrap();
+    assert_eq!(ssid.value("ssid"), Some("Copper Den"));
+    assert_eq!(ssid.value("data-forward"), Some("localbridge"));
+    assert_eq!(ssid.value("vlan-id"), Some("1"));
+    let security = config.block("wlan-security-profile wrenway").unwrap();
+    assert_eq!(security.value("mode"), Some("wpa2"));
+    assert!(security.has("dot11r activate"));
+    assert_eq!(security.value("dot11r mob-domain-id"), Some("22354"), "OpenWrt's mobility domain 5752, in hex");
+    for (_, slot) in config.slots() {
+        assert!(slot.has("activate") && slot.value("ssid profile 1") == Some("wrenway"));
+    }
+    assert_eq!(wifi::nat_free(&config), Ok(()));
+    assert!(fake.log().iter().any(|l| l == "ssid \"Copper Den\""), "the name with a space, in quotes");
+
+    let again = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    assert!(!again.changed, "nothing to do");
+
+    // Deactivated again: the radios go off.
+    let off = driver.configure_wifi(&reach, PASSWORD, &house(false)).await.unwrap().unwrap();
+    assert!(off.changed);
+    assert!(Config::parse(&fake.saved_config()).slots().iter().all(|(_, b)| !b.has("activate")));
+}
+
+#[tokio::test]
+async fn hand_edits_are_put_back_the_wifi_password_too() {
+    let (fake, driver, reach) = adopted().await;
+    driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    for edit in [
+        &["wlan-ssid-profile wrenway", "ssid Elsewhere", "exit"][..],
+        &["wlan-ssid-profile wrenway", "data-forward nat", "exit"],
+        &["wlan-security-profile wrenway", "wpa-psk another-password-1", "exit"],
+        &["wlan slot2", "no activate", "exit"],
+        &["manager ap login-ip 192.0.2.99"],
+    ] {
+        fake.by_hand(edit);
+        let applied = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+        assert!(applied.changed, "{edit:?} put back");
+        let config = Config::parse(&fake.saved_config());
+        assert!(
+            wifi::differs(
+                &config,
+                &wifi::Wanted {
+                    name: "Copper Den".into(),
+                    password: "otter-maple-canyon-ember-4172".into(),
+                    active: true,
+                    fast_handover: true,
+                }
+            )
+            .slots
+            .is_empty()
+        );
+        assert_eq!(crate::settled(&config), Ok(()), "{edit:?}");
+        let again = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+        assert!(!again.changed, "{edit:?} stays put back");
+    }
+    // A network added by hand on a radio is refused, not removed.
+    fake.by_hand(&["wlan slot1", "ssid profile 2 default", "exit"]);
+    let refused = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap_err();
+    assert!(refused.0.contains("another network, default"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_unit_that_refuses_fast_handover_goes_without_and_isnt_asked_again() {
+    let (fake, driver, reach) = adopted().await;
+    fake.fail_at(Fault::Refuse("dot11r".into()));
+    let applied = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    assert!(applied.changed && !applied.fast_handover);
+    let again = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    assert!(!again.changed && !again.fast_handover);
+}
+
+#[tokio::test]
+async fn the_household_wifi_isnt_broadcast_while_its_first_setup_wizard_isnt_finished() {
+    let (fake, driver, reach) = adopted().await;
+    fake.wizard_finished(false);
+    let refused = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap_err();
+    assert!(refused.0.contains("first-setup wizard"), "{refused}");
+    assert!(Config::parse(&fake.running_config()).slots().iter().all(|(_, b)| !b.has("activate")));
+    // Off is off, finished or not.
+    assert!(!driver.configure_wifi(&reach, PASSWORD, &house(false)).await.unwrap().unwrap().changed);
+}
+
+#[tokio::test]
+async fn a_wifi_name_its_cli_cant_take_is_refused_before_anything_changes() {
+    let (fake, driver, reach) = adopted().await;
+    let odd = HouseholdWifi { name: "Den?".into(), ..house(true) };
+    let refused = driver.configure_wifi(&reach, PASSWORD, &odd).await.unwrap_err();
+    assert!(refused.0.contains("Wi-Fi name"), "{refused}");
+    assert!(!fake.running_config().contains("wlan-ssid-profile wrenway"));
+}
+
+#[tokio::test]
+async fn an_unreachable_unit_is_no_answer_for_its_wifi() {
+    let driver = ZyxelNwa::new(1, timing());
+    let reach = Reach { pin: Some("SHA256:x".into()), ..Reach::direct(Ipv4Addr::LOCALHOST) };
+    assert_eq!(driver.configure_wifi(&reach, PASSWORD, &house(true)).await, Ok(None));
+}

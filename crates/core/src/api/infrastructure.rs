@@ -142,12 +142,25 @@ async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Res
 }
 
 /// Optional body for `POST /infrastructure/{id}/adopt`.
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[derive(Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdoptRequest {
     /// Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set).
     #[serde(default)]
     pub confirm_untested: bool,
+    /// The password on the device's label, for a model whose adoption asks for it
+    /// (`status.adoption.asks_label_password`). Used once, to sign in; never kept.
+    #[serde(default)]
+    pub label_password: Option<String>,
+}
+
+impl std::fmt::Debug for AdoptRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdoptRequest")
+            .field("confirm_untested", &self.confirm_untested)
+            .field("label_password", &self.label_password.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 /// Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
@@ -166,12 +179,12 @@ pub struct AdoptRequest {
     path = "/infrastructure/{id}/adopt",
     tag = "infrastructure",
     params(("id" = String, Path, description = "The switch's or access point's id")),
-    request_body(content = Option<AdoptRequest>, description = "Optional confirmation for an untested model or firmware"),
+    request_body(content = Option<AdoptRequest>, description = "Optional confirmation for an untested model or firmware, and the password on its label where it asks for one"),
     responses(
         (status = 202, description = "The adoption, running", body = Job),
         (status = 404, body = ApiError),
         (status = 409, description = "An adoption runs already (`adopting`)", body = ApiError),
-        (status = 422, description = "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)", body = ApiError)
+        (status = 422, description = "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)", body = ApiError)
     )
 )]
 async fn adopt(
@@ -186,6 +199,8 @@ async fn adopt(
         serde_json::from_slice(&body)
             .map_err(|e| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", e.to_string()))?
     };
-    let job = engine.adopt(&InfrastructureId(id), by.map(|Extension(author)| author), request.confirm_untested).await?;
+    let author = by.map(|Extension(author)| author);
+    let job =
+        engine.adopt_with(&InfrastructureId(id), author, request.confirm_untested, request.label_password).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }

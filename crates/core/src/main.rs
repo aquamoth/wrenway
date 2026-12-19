@@ -246,7 +246,11 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
             web,
             timing,
             rollback: wrenway_driver_openwrt::OpenWrt::ROLLBACK,
-        }));
+        }))
+        .with_driver(std::sync::Arc::new(wrenway_driver_zyxel_nwa::ZyxelNwa::new(
+            wrenway_driver_zyxel_nwa::SSH_PORT,
+            timing,
+        )));
     engine.adopts_with(std::sync::Arc::new(drivers));
     // The HAL's relays to a switch at its factory address are beside its socket (#213).
     engine.reaches_hal_at(cli.hal.clone());

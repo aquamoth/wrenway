@@ -123,7 +123,9 @@ impl Shell {
         let seen = Arc::new(Mutex::new(None));
         let pinning = Pinning { expected: pin.map(str::to_string), seen: seen.clone() };
         let handshake = client::connect_stream(Arc::new(config()), stream, pinning);
-        let handle = tokio::time::timeout(answer, handshake).await.map_err(|_| Error::NoAnswer(format!("{at} didn't finish its SSH handshake")))?;
+        let handle = tokio::time::timeout(answer, handshake)
+            .await
+            .map_err(|_| Error::NoAnswer(format!("{at} didn't finish its SSH handshake")))?;
         let shown = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let mut handle = match handle {
             Ok(handle) => handle,
@@ -252,7 +254,10 @@ impl Shell {
             if cli::paged(&self.unread) {
                 let cut = self.unread.rfind('\n').map_or(0, |n| n + 1);
                 self.unread.truncate(cut);
-                self.channel.data_bytes(&b" "[..]).await.map_err(|e| Error::NoAnswer(format!("the session ended: {e}")))?;
+                self.channel
+                    .data_bytes(&b" "[..])
+                    .await
+                    .map_err(|e| Error::NoAnswer(format!("the session ended: {e}")))?;
             }
             let message = tokio::time::timeout_at(deadline, self.channel.wait())
                 .await

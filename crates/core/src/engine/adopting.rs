@@ -138,6 +138,19 @@ impl Engine {
         by: Option<Author>,
         confirm_untested: bool,
     ) -> Result<Job, Error> {
+        self.adopt_with(id, by, confirm_untested, None).await
+    }
+
+    /// As [`Engine::adopt`], with the password on the device's label for a model whose driver asks
+    /// for it (`DriverManifest::asks_label_password`), refused without one (422 `label_password`).
+    /// Handed to the driver once, never kept nor logged.
+    pub async fn adopt_with(
+        self: &Arc<Self>,
+        id: &InfrastructureId,
+        by: Option<Author>,
+        confirm_untested: bool,
+        label_password: Option<String>,
+    ) -> Result<Job, Error> {
         let item = self.infrastructure_item(id)?;
         let not_adoptable = |why: &str| Refusal::invalid("not_adoptable", why.to_string());
         match &item.status.adoption {
@@ -175,6 +188,13 @@ impl Engine {
             .driver_for_kind(item.spec.kind, item.status.model.as_deref())
             .ok_or_else(|| not_adoptable("The router has no driver for its model."))?;
         let password_max_length = manifest.password_max_length;
+        let label_password =
+            match manifest.asks_label_password {
+                true => Some(label_password.filter(|p| !p.is_empty()).ok_or_else(|| {
+                    Refusal::invalid("label_password", "Enter the password on its label.".to_string())
+                })?),
+                false => None,
+            };
         let run_steps = build_steps(&model_spec.steps);
         let job_steps: Vec<JobStep> = run_steps.iter().map(RunStep::job_step).collect();
         let conn = self.connection.lock().await;
@@ -217,6 +237,7 @@ impl Engine {
             password_max_length,
             at,
             target,
+            label_password,
         ));
         Ok(job)
     }
@@ -281,6 +302,7 @@ impl Engine {
         password_max_length: Option<usize>,
         started: jiff::Timestamp,
         mut target: Target,
+        label_password: Option<String>,
     ) {
         // At a factory address, through the HAL's relay to it alone; at its lease, once it moved,
         // directly; the identity key it showed when it was found pinned throughout.
@@ -307,6 +329,7 @@ impl Engine {
             admin_password: picked_password,
             snmp_community: target.own.clone(),
             started,
+            label_password,
         };
 
         let mut password_set = false;

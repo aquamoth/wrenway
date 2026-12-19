@@ -216,11 +216,7 @@ impl Block {
     pub fn value(&self, key: &str) -> Option<&str> {
         self.body.iter().find_map(|line| {
             let rest = line.strip_prefix(key)?;
-            if rest.is_empty() {
-                Some("")
-            } else {
-                rest.strip_prefix(' ').map(str::trim)
-            }
+            if rest.is_empty() { Some("") } else { rest.strip_prefix(' ').map(str::trim) }
         })
     }
 
