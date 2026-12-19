@@ -3095,7 +3095,7 @@
         "properties": {
           "at": {
             "$ref": "#/components/schemas/ItemPort",
-            "description": "Where: one of the appliance's ports, or a switch, an access point or an inferred switch, with\nthe port where the appliance can tell."
+            "description": "Where: one of the appliance's ports, its own Wi-Fi (the appliance with no port), or a switch,\nan access point or an inferred switch, with the port where the appliance can tell."
           },
           "link_speed_mbps": {
             "type": [
@@ -4513,7 +4513,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ItemPort",
-                "description": "Where it joins the network: one of the appliance's ports (`{\"item\": \"appliance\", \"port\": 3}`),\nor a switch, an access point or an inferred switch (by its id, with the port where the\nappliance can tell), as the appliance last heard it. On the network in several places at once\n(`attachment_points`), the place of its newest hardware address. Null until the appliance has\nheard it on one of its ports (the WAN's aside), and while no HAL is connected."
+                "description": "Where it joins the network: one of the appliance's ports (`{\"item\": \"appliance\", \"port\": 3}`),\nthe appliance's own Wi-Fi (the appliance with no port), or a switch, an access point or an\ninferred switch (by its id, with the port where the appliance can tell), as the appliance last\nheard it. On the network in several places at once (`attachment_points`), the place of its\nnewest hardware address. Null until the appliance has heard it on one of its ports (the WAN's\naside) or on its own Wi-Fi, and while no HAL is connected."
               },
               {
                 "type": "null"
@@ -4612,7 +4612,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Separation",
-                "description": "How strongly it is kept apart from other access groups' devices: strong alone on one of the\nappliance's ports, weak behind a switch or an inferred switch. In several places, the weakest\nof them, since another group's device can reach it there. Null with no attachment point."
+                "description": "How strongly it is kept apart from other access groups' devices: strong alone on one of the\nappliance's ports, weak behind a switch or an inferred switch, and on the appliance's own\nWi-Fi. In several places, the weakest of them, since another group's device can reach it\nthere. Null with no attachment point."
               },
               {
                 "type": "null"
@@ -6720,12 +6720,17 @@
         "type": "object",
         "description": "Whether the recovery is open to the device asking. Only the appliance writes it.",
         "required": [
-          "open"
+          "open",
+          "on_wifi"
         ],
         "properties": {
+          "on_wifi": {
+            "type": "boolean",
+            "description": "Whether the device the recovery is open to is on the router's own Wi-Fi, not on a cable, so a\npage says what to do on that device. `false` while the recovery isn't open to it."
+          },
           "open": {
             "type": "boolean",
-            "description": "Whether the device asking is alone with the router, soon after it started: the router booted\nless than 10 minutes ago, and for a minute at least it has heard this device on one of its\nports and nothing else (no other device, no switch talking, no router upstream). While it is,\nsigning in on it moves it into Home whatever its access group, and it may factory reset the\nrouter without the admin password. Always `false` before the admin password exists, and for a\nrequest from no device the appliance can tell."
+            "description": "Whether the device asking is alone with the router, soon after it started: the router booted\nless than 10 minutes ago, and for a minute at least it has heard this device on one of its\nports and nothing else (no other device, no switch talking, no router upstream); or, on a\nrouter with one port that started with nothing in it, on the setup Wi-Fi it brought back.\nWhile it is, signing in on it moves it into Home whatever its access group, and it may factory\nreset the router without the admin password. Always `false` before the admin password exists,\nand for a request from no device the appliance can tell."
           }
         }
       },

@@ -148,6 +148,10 @@ pub struct Ports {
     /// What each port runs at, and what it and the far end advertise, as the HAL last reported it;
     /// a port it hasn't reported has no entry.
     pub speeds: BTreeMap<u32, PortSpeed>,
+    /// The ports that have had a link since this HAL connected, as far as the core heard: one stays
+    /// here when its cable is pulled. The recovery of a box with one port goes by it
+    /// ([`Ports::never_linked`]).
+    pub linked: BTreeSet<u32>,
     /// The tagged frames the box drops on its served ports, since the port doesn't carry their VLAN
     /// (#192), as the HAL last reported them.
     pub dropped: Vec<DroppedVlan>,
@@ -167,6 +171,23 @@ pub struct Ports {
 }
 
 impl Ports {
+    /// What the HAL says `port` runs at now: `speed` replaces what it said before, and a port with a
+    /// link is one that has had a link from now on ([`Ports::linked`]).
+    pub fn runs_at(&mut self, speed: PortSpeed) {
+        if speed.speed_mbps.is_some() {
+            self.linked.insert(speed.port);
+        }
+        self.speeds.insert(speed.port, speed);
+    }
+
+    /// Whether `port` has told of no link, and of nothing else, since this HAL connected: the HAL
+    /// reported it, with no speed on a NIC that tells its speeds (it advertises some), and it never
+    /// had a link before. A NIC that tells nothing, as a virtual one, can't say it has no link.
+    pub fn never_linked(&self, port: u32) -> bool {
+        let no_link = |speed: &PortSpeed| speed.speed_mbps.is_none() && !speed.advertised_mbps.is_empty();
+        self.speeds.get(&port).is_some_and(no_link) && !self.linked.contains(&port)
+    }
+
     /// Every hardware address heard, lowercase, each with the port it was last heard on: where the
     /// HALs before this one last heard those it hasn't heard yet ([`Ports::heard_before`]), then what
     /// it heard. The wiring goes by it; the recovery counts only what this HAL heard.

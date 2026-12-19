@@ -72,10 +72,38 @@ pub(super) async fn radios(sys: &Path) -> Vec<Radio> {
     found
 }
 
+/// Keeps the devices of one network of the radio apart: the radio passes nothing between two of
+/// them itself, so what one sends the other goes up to the LAN bridge, whose port sends it back
+/// out ([`hairpin`]) once the firewall let it. In each network's part of the configuration.
+const APART: &str = "ap_isolate=1\n";
+
+/// What `bridge` is asked, to let the LAN bridge send a frame back out of `interface`, the port
+/// it came in on: the way between two devices on one network of the radio, which the radio no
+/// longer passes itself ([`APART`]).
+fn hairpin(interface: &str) -> [&str; 6] {
+    ["link", "set", "dev", interface, "hairpin", "on"]
+}
+
+/// What `iw` is asked, to take the device with `address` off `interface`'s network.
+fn station_del<'a>(interface: &'a str, address: &'a str) -> [&'a str; 5] {
+    ["dev", interface, "station", "del", address]
+}
+
+/// Takes the device with `address` off every network of the box's own radio it is on, so that it
+/// joins again. Whether it was on one.
+pub(super) async fn drop_station(sys: &Path, address: &str) -> bool {
+    let mut dropped = false;
+    for interface in crate::interfaces::radio(sys) {
+        let done = Command::new("iw").args(station_del(&interface, address)).output().await;
+        dropped |= done.is_ok_and(|o| o.status.success());
+    }
+    dropped
+}
+
 fn configuration(radio: &Radio, name: Option<&str>, password: Option<&str>) -> Result<String, String> {
     let interface = &radio.interface;
     let base = format!(
-        "interface={interface}\ndriver=nl80211\nbridge=lan\nhw_mode={}\nchannel=acs_survey\nacs_num_scans=1\nwmm_enabled=1\n",
+        "interface={interface}\ndriver=nl80211\nbridge=lan\n{APART}hw_mode={}\nchannel=acs_survey\nacs_num_scans=1\nwmm_enabled=1\n",
         radio.band
     );
     match (name, password) {
@@ -83,7 +111,7 @@ fn configuration(radio: &Radio, name: Option<&str>, password: Option<&str>) -> R
             let suffix = &radio.address[6..];
             let owe = format!("wwowe{suffix}");
             Ok(format!(
-                "{base}ssid=wrenway-{suffix}\nowe_transition_ifname={owe}\nbss={owe}\nbridge=lan\nssid=wrenway-{suffix}-owe\nignore_broadcast_ssid=1\nwpa=2\nwpa_key_mgmt=OWE\nrsn_pairwise=CCMP\nieee80211w=2\nowe_transition_ifname={interface}\n"
+                "{base}ssid=wrenway-{suffix}\nowe_transition_ifname={owe}\nbss={owe}\nbridge=lan\n{APART}ssid=wrenway-{suffix}-owe\nignore_broadcast_ssid=1\nwpa=2\nwpa_key_mgmt=OWE\nrsn_pairwise=CCMP\nieee80211w=2\nowe_transition_ifname={interface}\n"
             ))
         }
         (Some(ssid), Some(key))
@@ -167,6 +195,15 @@ pub(super) async fn apply(sys: &Path, name: Option<&str>, password: Option<&str>
             ready &= serving(&String::from_utf8_lossy(&info.stdout));
         }
         if ready {
+            for iface in &expected {
+                // Without it the devices on that network reach the box and the rest, not each other.
+                let set = Command::new("bridge").args(hairpin(iface)).status().await;
+                if !set.is_ok_and(|s| s.success()) {
+                    tracing::warn!(
+                        "The LAN bridge sends nothing back out of {iface}: its devices don't reach each other."
+                    );
+                }
+            }
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -217,5 +254,33 @@ mod tests {
         assert!(live.contains("ssid2=44656e"));
         assert!(!live.contains("wrenway-"));
         assert!(configuration(&radio, Some("Den"), Some("bad\npassword")).is_err());
+    }
+    #[test]
+    fn each_network_of_the_radio_keeps_its_devices_apart() {
+        let radio = Radio { interface: "wlan0".into(), address: "020000ba5412".into(), band: 'g', pair: true };
+        // A network's part of the configuration runs from its `interface=` or `bss=` line to the next.
+        let networks = |config: &str| -> Vec<String> {
+            let mut parts: Vec<String> = Vec::new();
+            for line in config.lines() {
+                match line.starts_with("interface=") || line.starts_with("bss=") {
+                    true => parts.push(line.to_string()),
+                    false => parts.last_mut().unwrap().push_str(&format!("\n{line}")),
+                }
+            }
+            parts
+        };
+        let setup = networks(&configuration(&radio, None, None).unwrap());
+        assert_eq!(setup.len(), 2, "the open network and its Enhanced Open one");
+        let household = networks(&configuration(&radio, Some("Den"), Some("example pass")).unwrap());
+        assert_eq!(household.len(), 1);
+        for network in setup.iter().chain(&household) {
+            assert!(network.lines().any(|l| l == "ap_isolate=1"), "{network}");
+            assert!(network.lines().any(|l| l == "bridge=lan"), "{network}");
+        }
+    }
+    #[test]
+    fn the_bridge_sends_back_out_of_the_radio_and_iw_takes_a_device_off_it() {
+        assert_eq!(hairpin("wlan0").join(" "), "link set dev wlan0 hairpin on");
+        assert_eq!(station_del("wlan0", "02:00:00:00:00:66").join(" "), "dev wlan0 station del 02:00:00:00:00:66");
     }
 }

@@ -6,7 +6,7 @@ use super::*;
 use crate::resources::{ItemPort, Separation};
 
 pub(super) fn heard(on: &[(&str, u32)]) -> Observation {
-    let addresses = on.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
+    let addresses = on.iter().map(|(a, port)| HeardAddress::on_port(a.to_string(), *port)).collect();
     Observation::heard(Heard { addresses })
 }
 

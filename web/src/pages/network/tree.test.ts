@@ -98,6 +98,14 @@ describe('the map’s tree', () => {
     expect(all.get('item:1')?.node.name).toBe('Hall switch')
   })
 
+  it('hangs a device on the router with no port on the router’s own Wi-Fi, and one it can’t place on no port', () => {
+    const onWifi = device('6', 'watch', 'home', true, ['appliance', null])
+    const all = index(tree(infrastructure, links, [...devices, onWifi], EVERY_DEVICE)!)
+    expect(all.get('device:6')?.up).toMatchObject({ parent: { name: 'Router' }, attach: { wifi: true, unknown: false } })
+    expect(all.get('device:6')?.up?.attach.port).toBeUndefined()
+    expect(all.get('device:5')?.up?.attach).toMatchObject({ wifi: false, unknown: true })
+  })
+
   it('draws only online devices, as it does at first, and hides an access group’s, but keeps every switch and access point', () => {
     const online = tree(infrastructure, links, devices, ONLINE_ONLY)!
     expect(shape(online)).toEqual({ Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch'], 'Hall switch': ['printer@2', 'Attic AP@5'], 'Attic AP': ['phone~'] })

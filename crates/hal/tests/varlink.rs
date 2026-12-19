@@ -369,10 +369,7 @@ async fn a_device_coming_and_going_crosses_the_socket() {
 async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_hears_the_latest_first() {
     let heard = |addresses: &[(&str, u32)]| {
         Observation::heard(Heard {
-            addresses: addresses
-                .iter()
-                .map(|(address, port)| HeardAddress { hardware_address: address.to_string(), port: *port })
-                .collect(),
+            addresses: addresses.iter().map(|(address, port)| HeardAddress::on_port(*address, *port)).collect(),
         })
     };
     let mock = MockHal::new();
@@ -392,15 +389,48 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
 }
 
 #[tokio::test]
+async fn a_device_heard_on_the_boxs_own_wifi_crosses_the_socket_with_no_port() {
+    let heard = Observation::heard(Heard {
+        addresses: vec![HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_wifi("02:00:00:00:00:05")],
+    });
+    let mock = MockHal::new();
+    mock.report(heard.clone());
+    let served = Served::start(mock);
+
+    let mut stream = served.client().observe().await.unwrap();
+
+    assert_eq!(stream.next().await, Some(heard.clone()));
+    assert_eq!(served.client().heard_now().await.unwrap(), heard.heard.clone().unwrap());
+    assert_eq!(
+        serde_json::to_value(heard).unwrap(),
+        serde_json::json!({ "heard": { "addresses": [
+            { "hardware_address": "02:00:00:00:00:01", "port": 2 },
+            { "hardware_address": "02:00:00:00:00:05" },
+        ] } }),
+        "on the wire"
+    );
+}
+
+#[tokio::test]
+async fn a_drop_from_the_boxs_wifi_crosses_the_socket_and_a_refusal_comes_back() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+
+    served.client().drop_from_wifi("02:00:00:00:00:05".into()).await.unwrap();
+    assert_eq!(mock.calls(), vec![Call::DropFromWifi("02:00:00:00:00:05".into())]);
+
+    mock.set_failing(true);
+    let refused = served.client().drop_from_wifi("02:00:00:00:00:05".into()).await;
+    assert!(matches!(refused, Err(HalError::Failed(_))), "{refused:?}");
+}
+
+#[tokio::test]
 async fn a_core_that_connects_asks_whom_the_hal_heard_so_far_across_the_socket_nobody_before_it_listens() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
     assert_eq!(served.client().heard_now().await.unwrap(), Heard::default(), "nobody before it listens");
 
-    let addresses = vec![
-        HeardAddress { hardware_address: "02:00:00:00:00:01".into(), port: 2 },
-        HeardAddress { hardware_address: "02:00:00:00:00:15".into(), port: 3 },
-    ];
+    let addresses = vec![HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_port("02:00:00:00:00:15", 3)];
     mock.report(Observation::heard(Heard { addresses: addresses[..1].to_vec() }));
     mock.report(Observation::heard(Heard { addresses: addresses.clone() }));
 

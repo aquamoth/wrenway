@@ -12,7 +12,8 @@
 //!   its own table for sockets bound to it, which the internet check uses;
 //! - **the nftables ruleset** ([`nftables`]): who reaches what, the pause, and NAT out of the WAN
 //!   port, once the reachability area has been handed, with the black hole ([`black_hole`]) on
-//!   the served ports, and the groups whose internet is off ([`internet_off`]);
+//!   the served ports and the box's own radio, and the groups whose internet is off
+//!   ([`internet_off`]);
 //! - **the sysctls** the HAL relies on, each set, never assumed;
 //!
 //! the DHCP area's server:
@@ -82,6 +83,9 @@ pub struct Desired {
     /// The marks of the groups whose internet is off now ([`nftables::mark`]), carried with the
     /// reachability area's firewall.
     pub internet_off: BTreeSet<u32>,
+    /// The interfaces of the box's own radio there now, each network of it: the black hole hooks
+    /// them as it hooks the served ports. The box's to see, not the core's to say.
+    pub radio: BTreeSet<String>,
     /// The rate limits area, once the core has handed it in this run. Until then the HAL leaves the
     /// shaping as it is.
     pub rate_limits: Option<RateLimits>,
@@ -333,7 +337,9 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
                 .filter(|p| served(p) && reachability.black_hole_ports.contains(&p.number))
                 .filter_map(|p| p.interface.clone())
                 .collect();
-            ruleset.tables.push(black_hole::table(&members, &reachability.black_hole, &cut)?);
+            // A device on the box's own Wi-Fi comes in on the radio's interface, not on a port.
+            let hooked: BTreeSet<String> = members.union(&desired.radio).cloned().collect();
+            ruleset.tables.push(black_hole::table(&hooked, &reachability.black_hole, &cut)?);
             if let Some(throttled) = &throttled {
                 rate_limits::firewall(&mut ruleset, throttled, &lan_side);
             }
@@ -436,6 +442,7 @@ pub(crate) mod tests {
             dhcp: Dhcp { ports: served.to_vec(), ..Dhcp::default() },
             reachability: None,
             internet_off: BTreeSet::new(),
+            radio: BTreeSet::new(),
             rate_limits: None,
             ssh: false,
             reachable_for_ms: None,

@@ -155,7 +155,7 @@ function connectedTo(device: Device, infrastructure: Infrastructure[], follow?: 
   ))
 }
 
-/** One place the device joins the network, in words: an item's port, an access point's Wi-Fi, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
+/** One place the device joins the network, in words: an item's port, an access point's Wi-Fi or the router's own, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
 function attachment(point: Schemas['ItemPort'] | null | undefined, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
   if (!point) return '—'
   const item = infrastructure.find((i) => i.id === point.item)
@@ -165,5 +165,5 @@ function attachment(point: Schemas['ItemPort'] | null | undefined, infrastructur
     </FollowLink>
   )
   if (point.port) return <>{name}, port {point.port}</>
-  return item?.spec.kind === 'access_point' ? <>{name}, Wi-Fi</> : name
+  return item?.spec.kind === 'access_point' || item?.spec.kind === 'appliance' ? <>{name}, Wi-Fi</> : name
 }

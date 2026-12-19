@@ -1,5 +1,6 @@
-//! Hearing (pure): every hardware address a frame comes in from on the box's ports, which the HAL
-//! reports as `heard`, the fact the core's recovery rests on (`crates/core/src/recovery.rs`).
+//! Hearing (pure): every hardware address a frame comes in from on the box's ports, and on its own
+//! radio, which the HAL reports as `heard`, the fact the core's recovery rests on
+//! (`crates/core/src/recovery.rs`).
 //!
 //! The HAL hears with a packet socket of its own on `ETH_P_ALL` ([`crate::packet`]), which sees
 //! every frame that comes in on any interface of the box before anything else on the box does: the
@@ -8,39 +9,61 @@
 //! passes on. Ports in the bridge and out of it (the WAN, a port with another router on it, one the
 //! HAL still listens on) are heard alike.
 //!
+//! **The box's own Wi-Fi** (#275) is heard the same way: a frame in on an interface of the box's own
+//! radio that is in the LAN bridge, as an access point's is once it serves a network, comes from a
+//! device on the box's own Wi-Fi, which is reported on no port. Every such interface is the one
+//! place, so a device that moves between two of the radio's networks moved nowhere.
+//!
 //! Hearing every frame of the box's traffic would wake the HAL for each one, so a filter in the
 //! kernel ([`Hearing::filter`]) lets through only the first bytes of a frame that came in from a
-//! source the HAL hasn't heard yet, or from one it heard on another port (it moved): once it has
+//! source the HAL hasn't heard yet, or from one it heard somewhere else (it moved): once it has
 //! heard someone where they are, it never wakes for them again. The box's own hardware addresses,
 //! the all-zero one (the loopback's) and group addresses never count.
 //!
-//! Nothing is ever taken out: whoever left is still heard, on the port they were last heard on, until
-//! the HAL starts again. The first report, with nobody in it, says the HAL listens.
+//! Nothing is ever taken out: whoever left is still heard, where they were last heard, until the HAL
+//! starts again. The first report, with nobody in it, says the HAL listens.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use wrenway_hal::{Heard, HeardAddress};
 
-use crate::{ports::Port, probe::HardwareAddress, readback::ip};
+use crate::{ports::Port, probe::HardwareAddress, readback::ip, render::BRIDGE};
 
-/// How many heard addresses the filter in the kernel drops at most: eight instructions each (five
-/// for an address it drops wherever it comes in), within the 4096 a classic filter may have. Past
-/// them a frame from someone heard already still wakes the HAL, which ignores it unless they moved.
-pub const MOST_IN_THE_FILTER: usize = 480;
+/// How many instructions of the filter in the kernel drop heard addresses at most, within the 4096
+/// a classic filter may have: eight for one heard on a port (five for an address it drops wherever
+/// it comes in), two more for each further interface of its place, as the box's own Wi-Fi may have.
+/// So 480 heard on ports. Past them a frame from someone heard already still wakes the HAL, which
+/// ignores it unless they moved.
+pub const ROOM_IN_THE_FILTER: usize = 3840;
+
+/// How many interfaces of one place the filter names at most: a port has one, the box's own Wi-Fi
+/// one for each network its radios serve.
+const MOST_INTERFACES: usize = 16;
+
+/// Where someone was heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// On a port, by its number.
+    Port(u32),
+    /// On the box's own Wi-Fi.
+    Wifi,
+}
 
 /// An instruction of a classic BPF filter, as `tcpdump -dd` writes it: code, jump if true, jump if
 /// false, and the constant.
 pub type Instruction = (u16, u8, u8, u32);
 
-/// What the HAL has heard, and what it goes by to tell a port's frames from the rest.
+/// What the HAL has heard, and what it goes by to tell the frames of a port, or of the box's own
+/// Wi-Fi, from the rest.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hearing {
-    /// Each port's interface index, as the links were last listed, and the port's number.
-    ports: BTreeMap<u32, u32>,
+    /// The index of each interface that is a place, as the links were last listed: a port's, and each
+    /// of the box's own radio's in the LAN bridge.
+    places: BTreeMap<u32, Place>,
     /// The box's own hardware addresses, as the links were last listed: never heard.
     own: BTreeSet<HardwareAddress>,
-    /// Everyone heard, in the order first heard, each with the port last heard on.
-    heard: Vec<(HardwareAddress, u32)>,
+    /// Everyone heard, in the order first heard, each with where last heard.
+    heard: Vec<(HardwareAddress, Place)>,
     /// Sources heard on no port, such as a frame the bridge passed up after it came in on one:
     /// dropped by the filter too, never reported.
     elsewhere: BTreeSet<HardwareAddress>,
@@ -49,25 +72,28 @@ pub struct Hearing {
 /// What a frame meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Frame {
-    /// Someone new, on a port: the report and the filter change.
+    /// Someone new, on a port or on the box's own Wi-Fi: the report and the filter change.
     New,
-    /// Someone heard already, on another port than before: they moved, and the report and the filter
-    /// change.
+    /// Someone heard already, somewhere else than before (another port, or between a port and the
+    /// box's own Wi-Fi): they moved, and the report and the filter change.
     Moved,
     /// Someone heard already where they are, the box itself, or no one: nothing changes.
     Known,
-    /// Someone new, on an interface that is no port as the links were last listed: list them again,
-    /// and if it is still none, [`Hearing::elsewhere`].
+    /// Someone new, on an interface that is neither a port nor the box's own Wi-Fi as the links were
+    /// last listed: list them again, and if it is still none, [`Hearing::elsewhere`].
     NoPort,
 }
 
 impl Hearing {
-    /// Which interface is which port, and the box's own hardware addresses, by the `links` listed now.
-    pub fn links(&mut self, ports: &[Port], links: &[ip::Link]) {
-        self.ports = links
-            .iter()
-            .filter_map(|l| Some((l.index, ports.iter().find(|p| p.interface.as_ref() == Some(&l.name))?.number)))
-            .collect();
+    /// Which interface is which port, which are the box's own Wi-Fi, and the box's own hardware
+    /// addresses, by the `links` listed now. `radio` names the interfaces of the box's own radio
+    /// ([`crate::interfaces::radio`]): one in the LAN bridge serves a Wi-Fi.
+    pub fn links(&mut self, ports: &[Port], radio: &BTreeSet<String>, links: &[ip::Link]) {
+        let place = |l: &ip::Link| match ports.iter().find(|p| p.interface.as_ref() == Some(&l.name)) {
+            Some(port) => Some(Place::Port(port.number)),
+            None => (radio.contains(&l.name) && l.master.as_deref() == Some(BRIDGE)).then_some(Place::Wifi),
+        };
+        self.places = links.iter().filter_map(|l| Some((l.index, place(l)?))).collect();
         self.own = links.iter().filter_map(|l| l.hardware_address.as_deref()?.parse().ok()).collect();
     }
 
@@ -77,48 +103,77 @@ impl Hearing {
             return Frame::Known;
         }
         let heard = self.heard.iter_mut().find(|(a, _)| *a == source);
-        match (self.ports.get(&index), heard) {
+        match (self.places.get(&index), heard) {
             // On no port, such as the bridge passing up a frame that came in on one.
             (None, Some(_)) => Frame::Known,
             (None, None) => Frame::NoPort,
-            (Some(port), Some((_, was))) if was == port => Frame::Known,
-            (Some(port), Some((_, was))) => {
-                *was = *port;
+            (Some(place), Some((_, was))) if was == place => Frame::Known,
+            (Some(place), Some((_, was))) => {
+                *was = *place;
                 Frame::Moved
             }
-            (Some(port), None) => {
-                self.heard.push((source, *port));
+            (Some(place), None) => {
+                self.heard.push((source, *place));
                 Frame::New
             }
         }
     }
 
-    /// A frame from `source` came in on no port: the filter drops its next ones too.
+    /// A frame from `source` came in on no port and not on the box's own Wi-Fi: the filter drops its
+    /// next ones too.
     pub fn elsewhere(&mut self, source: HardwareAddress) {
         if !self.never(source) && !self.heard.iter().any(|(a, _)| *a == source) {
             self.elsewhere.insert(source);
         }
     }
 
-    /// What the HAL has heard, as the core is told it.
+    /// Where `source` was last heard, in words for the log.
+    pub fn whereabouts(&self, source: HardwareAddress) -> String {
+        match self.heard.iter().find(|(a, _)| *a == source) {
+            Some((_, Place::Port(port))) => format!("on port {port}"),
+            Some((_, Place::Wifi)) => "on the box's own Wi-Fi".into(),
+            None => "nowhere".into(),
+        }
+    }
+
+    /// What the HAL has heard, as the core is told it: each on its port, or on no port on the box's
+    /// own Wi-Fi.
     pub fn report(&self) -> Heard {
-        let addresses =
-            self.heard.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
-        Heard { addresses }
+        let told = |(address, place): &(HardwareAddress, Place)| match place {
+            Place::Port(port) => HeardAddress::on_port(address.to_string(), *port),
+            Place::Wifi => HeardAddress::on_wifi(address.to_string()),
+        };
+        Heard { addresses: self.heard.iter().map(told).collect() }
     }
 
     /// The filter for the socket: a frame the box sent, or from a group address, is dropped; so is
     /// one from the box's own addresses, the all-zero address and those heard on no port, wherever it
-    /// came in, and one from someone heard already that came in on the port they were heard on, or
-    /// on no port at all ([`MOST_IN_THE_FILTER`] of them at most). Any other is let through, its
-    /// Ethernet header only: someone new, or someone heard already on another port.
+    /// came in, and one from someone heard already that came in where they were heard (their port's
+    /// interface, or any of the box's own Wi-Fi's), or in no place at all (as many of them as
+    /// [`ROOM_IN_THE_FILTER`] holds). Any other is let through, its Ethernet header only: someone
+    /// new, or someone heard already somewhere else.
     pub fn filter(&self) -> Vec<Instruction> {
         let zero = HardwareAddress([0; 6]);
         let never: BTreeSet<HardwareAddress> =
             [zero].into_iter().chain(self.own.iter().copied()).chain(self.elsewhere.iter().copied()).collect();
-        let heard: Vec<&(HardwareAddress, u32)> =
-            self.heard.iter().filter(|(a, _)| !never.contains(a)).take(MOST_IN_THE_FILTER).collect();
-        let index_of = |port: u32| self.ports.iter().find(|(_, p)| **p == port).map_or(0, |(index, _)| *index);
+        // The interfaces of a place now: none for a port whose NIC is gone, so a frame from someone
+        // heard there is let through wherever it comes in.
+        let indexes_of = |place: Place| -> Vec<u32> {
+            self.places.iter().filter(|(_, p)| **p == place).map(|(index, _)| *index).take(MOST_INTERFACES).collect()
+        };
+        let mut room = ROOM_IN_THE_FILTER;
+        let heard: Vec<(HardwareAddress, Vec<u32>)> = self
+            .heard
+            .iter()
+            .filter(|(a, _)| !never.contains(a))
+            .map(|(a, place)| (*a, indexes_of(*place)))
+            .take_while(|(_, indexes)| {
+                let block = 6 + 2 * indexes.len();
+                let fits = block <= room;
+                room = room.saturating_sub(block);
+                fits
+            })
+            .collect();
         let mut program = vec![
             // The packet's type: one the box sends is PACKET_OUTGOING.
             (LD_B_ABS, 0, 0, PKTTYPE),
@@ -138,31 +193,34 @@ impl Hearing {
                 (RET, 0, 0, 0),
             ]);
         }
-        // Where each heard address's block jumps to when it came in elsewhere than its port, to be
-        // told whether that is another port: filled in once the blocks are all there.
-        let mut to_the_ports = Vec::new();
-        for &(HardwareAddress([a, b, c, d, e, f]), port) in heard {
+        // Where each heard address's block jumps to when it came in elsewhere than its place, to be
+        // told whether that is another place: filled in once the blocks are all there.
+        let mut to_the_places = Vec::new();
+        for (HardwareAddress([a, b, c, d, e, f]), indexes) in heard {
+            // Past the rest of its block: the two instructions per interface, and the jump on.
+            let rest = (2 * indexes.len() + 1) as u8;
             program.extend([
                 (LD_W_ABS, 0, 0, 6),
-                (JEQ, 0, 6, u32::from_be_bytes([a, b, c, d])),
+                (JEQ, 0, rest + 3, u32::from_be_bytes([a, b, c, d])),
                 (LD_H_ABS, 0, 0, 10),
-                (JEQ, 0, 4, u32::from(u16::from_be_bytes([e, f]))),
+                (JEQ, 0, rest + 1, u32::from(u16::from_be_bytes([e, f]))),
                 (LD_W_ABS, 0, 0, IFINDEX),
-                // The interface it was heard on: no interface has the index 0.
-                (JEQ, 0, 1, index_of(port)),
-                (RET, 0, 0, 0),
             ]);
-            to_the_ports.push(program.len());
+            // Each interface of the place it was heard in.
+            for index in indexes {
+                program.extend([(JEQ, 0, 1, index), (RET, 0, 0, 0)]);
+            }
+            to_the_places.push(program.len());
             program.push((JA, 0, 0, 0));
         }
         // Someone new.
         program.push((RET, 0, 0, ETHERNET_HEADER));
-        // Someone heard already, come in elsewhere: through if that is a port, dropped if not.
-        let ports_at = program.len();
-        for at in to_the_ports {
-            program[at].3 = (ports_at - at - 1) as u32;
+        // Someone heard already, come in elsewhere: through if that is a place, dropped if not.
+        let places_at = program.len();
+        for at in to_the_places {
+            program[at].3 = (places_at - at - 1) as u32;
         }
-        let indexes: Vec<u32> = self.ports.keys().copied().collect();
+        let indexes: Vec<u32> = self.places.keys().copied().collect();
         program.push((LD_W_ABS, 0, 0, IFINDEX));
         for (n, index) in indexes.iter().enumerate() {
             let past_the_rest = u8::try_from(indexes.len() - n).unwrap_or(u8::MAX);
@@ -224,8 +282,29 @@ mod tests {
 
     fn listed() -> Hearing {
         let mut hearing = Hearing::default();
-        hearing.links(&ports(), &ip::links(LINKS).unwrap());
+        hearing.links(&ports(), &BTreeSet::new(), &ip::links(LINKS).unwrap());
         hearing
+    }
+
+    /// The same box with a radio of its own serving two networks, as the setup Wi-Fi's pair: `wlan0`
+    /// and `wwowe5412` in the bridge, after the listed links, and `wlan1`, a radio that serves none.
+    fn with_a_radio() -> (Hearing, Vec<ip::Link>) {
+        let mut links = ip::links(LINKS).unwrap();
+        let last = links.iter().map(|l| l.index).max().unwrap();
+        let radio = |index, name: &str, address: &str, master: Option<&str>| ip::Link {
+            index,
+            name: name.into(),
+            hardware_address: Some(address.into()),
+            master: master.map(String::from),
+            ipv4: Vec::new(),
+        };
+        links.push(radio(last + 1, "wlan0", "02:00:00:ba:54:12", Some("lan")));
+        links.push(radio(last + 2, "wwowe5412", "02:00:00:ba:54:13", Some("lan")));
+        links.push(radio(last + 3, "wlan1", "02:00:00:ba:54:14", None));
+        let mut hearing = Hearing::default();
+        let radios = ["wlan0", "wwowe5412", "wlan1"].map(String::from).into();
+        hearing.links(&ports(), &radios, &links);
+        (hearing, links)
     }
 
     fn index(name: &str) -> u32 {
@@ -279,7 +358,7 @@ mod tests {
         assert_eq!(hearing.frame(index("wp1"), hw("01:80:c2:00:00:0e")), Frame::Known, "a group address");
 
         let report = hearing.report();
-        let heard = |a: &str, port| HeardAddress { hardware_address: a.into(), port };
+        let heard = HeardAddress::on_port;
         assert_eq!(report.addresses, [heard("02:00:00:00:01:21", 2), heard("02:00:00:00:01:01", 1)]);
     }
 
@@ -292,7 +371,7 @@ mod tests {
         assert_eq!(hearing.frame(index("wp3"), hw("02:00:00:00:01:21")), Frame::Moved);
         assert_eq!(hearing.frame(index("lan"), hw("02:00:00:00:01:21")), Frame::Known, "the bridge is no port");
 
-        let heard = |a: &str, port| HeardAddress { hardware_address: a.into(), port };
+        let heard = HeardAddress::on_port;
         assert_eq!(hearing.report().addresses, [heard("02:00:00:00:01:21", 3), heard("02:00:00:00:01:22", 2)]);
     }
 
@@ -346,6 +425,104 @@ mod tests {
         for n in 0..2000u32 {
             let [_, _, c, d] = n.to_be_bytes();
             hearing.frame(index("wp2"), HardwareAddress([0x02, 0, 0, 0x10, c, d]));
+        }
+
+        assert!(hearing.filter().len() <= 4096);
+        assert_eq!(hearing.report().addresses.len(), 2000, "everyone is reported all the same");
+    }
+
+    // The box's own Wi-Fi (#275).
+
+    #[test]
+    fn someone_on_the_boxs_own_wifi_is_heard_on_no_port_whichever_of_its_networks_they_are_on() {
+        let (mut hearing, links) = with_a_radio();
+        let index = |name: &str| links.iter().find(|l| l.name == name).unwrap().index;
+
+        assert_eq!(hearing.frame(index("wlan0"), hw("02:00:00:00:01:31")), Frame::New);
+        assert_eq!(hearing.frame(index("wlan0"), hw("02:00:00:00:01:31")), Frame::Known, "heard already");
+        assert_eq!(hearing.frame(index("wwowe5412"), hw("02:00:00:00:01:31")), Frame::Known, "the same Wi-Fi");
+        assert_eq!(hearing.frame(index("wwowe5412"), hw("02:00:00:00:01:32")), Frame::New);
+        assert_eq!(hearing.frame(index("wlan0"), hw("02:00:00:ba:54:13")), Frame::Known, "the radio's own");
+        assert_eq!(hearing.frame(index("lan"), hw("02:00:00:00:01:31")), Frame::Known, "the bridge passing it up");
+
+        assert_eq!(
+            hearing.report().addresses,
+            [HeardAddress::on_wifi("02:00:00:00:01:31"), HeardAddress::on_wifi("02:00:00:00:01:32")]
+        );
+    }
+
+    #[test]
+    fn a_radio_interface_outside_the_bridge_serves_no_wifi_so_nobody_is_heard_there() {
+        let (mut hearing, links) = with_a_radio();
+        let wlan1 = links.iter().find(|l| l.name == "wlan1").unwrap().index;
+
+        assert_eq!(hearing.frame(wlan1, hw("02:00:00:00:01:31")), Frame::NoPort);
+        hearing.elsewhere(hw("02:00:00:00:01:31"));
+
+        assert_eq!(hearing.report(), Heard::default());
+    }
+
+    #[test]
+    fn an_interface_in_the_bridge_that_is_no_radios_is_not_the_boxs_wifi() {
+        // The probe namespace's link is in the bridge too.
+        let mut links = ip::links(LINKS).unwrap();
+        let index = links.iter().map(|l| l.index).max().unwrap() + 1;
+        links.push(ip::Link {
+            index,
+            name: "probe0".into(),
+            hardware_address: Some("02:00:00:00:09:01".into()),
+            master: Some("lan".into()),
+            ipv4: Vec::new(),
+        });
+        let mut hearing = Hearing::default();
+        hearing.links(&ports(), &BTreeSet::new(), &links);
+
+        assert_eq!(hearing.frame(index, hw("02:00:00:00:01:31")), Frame::NoPort);
+    }
+
+    #[test]
+    fn someone_who_moves_between_a_port_and_the_boxs_own_wifi_moved_and_is_reported_where_last_heard() {
+        let (mut hearing, links) = with_a_radio();
+        let index = |name: &str| links.iter().find(|l| l.name == name).unwrap().index;
+        hearing.frame(index("wp2"), hw("02:00:00:00:01:21"));
+
+        assert_eq!(hearing.frame(index("wlan0"), hw("02:00:00:00:01:21")), Frame::Moved, "onto the Wi-Fi");
+        assert_eq!(hearing.report().addresses, [HeardAddress::on_wifi("02:00:00:00:01:21")]);
+
+        assert_eq!(hearing.frame(index("wp3"), hw("02:00:00:00:01:21")), Frame::Moved, "and onto a cable");
+        assert_eq!(hearing.report().addresses, [HeardAddress::on_port("02:00:00:00:01:21", 3)]);
+    }
+
+    #[test]
+    fn the_filter_drops_someone_heard_on_the_boxs_wifi_on_each_of_its_interfaces_and_lets_them_through_on_a_port() {
+        let (mut hearing, links) = with_a_radio();
+        let index = |name: &str| links.iter().find(|l| l.name == name).unwrap().index;
+        let on = |name: &str, source: &str| {
+            let (pkttype, _, bytes) = frame(source, false);
+            (pkttype, index(name), bytes)
+        };
+        hearing.frame(index("wlan0"), hw("02:00:00:00:01:31"));
+        hearing.frame(index("wp2"), hw("02:00:00:00:01:21"));
+        let program = hearing.filter();
+
+        assert_eq!(run(&program, on("wlan0", "02:00:00:00:01:31")), 0, "where it was heard");
+        assert_eq!(run(&program, on("wwowe5412", "02:00:00:00:01:31")), 0, "the radio's other network");
+        assert_eq!(run(&program, on("wp3", "02:00:00:00:01:31")), 14, "on a port: moved");
+        assert_eq!(run(&program, on("lan", "02:00:00:00:01:31")), 0, "the bridge passing it up");
+        assert_eq!(run(&program, on("wlan1", "02:00:00:00:01:31")), 0, "a radio that serves no Wi-Fi");
+        assert_eq!(run(&program, on("wlan0", "02:00:00:00:01:21")), 14, "from a port onto the Wi-Fi: moved");
+        assert_eq!(run(&program, on("wp2", "02:00:00:00:01:21")), 0, "on its port still");
+        assert_eq!(run(&program, on("wlan0", "02:00:00:00:01:33")), 14, "someone new on the Wi-Fi");
+        assert_eq!(run(&program, on("wlan0", "02:00:00:ba:54:12")), 0, "the radio's own address");
+    }
+
+    #[test]
+    fn the_filter_stays_within_what_the_kernel_takes_however_many_are_heard_on_the_wifi() {
+        let (mut hearing, links) = with_a_radio();
+        let wlan0 = links.iter().find(|l| l.name == "wlan0").unwrap().index;
+        for n in 0..2000u32 {
+            let [_, _, c, d] = n.to_be_bytes();
+            hearing.frame(wlan0, HardwareAddress([0x02, 0, 0, 0x10, c, d]));
         }
 
         assert!(hearing.filter().len() <= 4096);

@@ -95,7 +95,7 @@ async fn a_switch_with_no_address_that_speaks_lldp_and_asks_on_another_vlan_is_h
         dropped.dropped_vlans.unwrap().dropped,
         [DroppedVlan { port: 3, vlan: THEIR_VLAN, hardware_address: SWITCH.into() }]
     );
-    let on_its_port = HeardAddress { hardware_address: SWITCH.into(), port: 3 };
+    let on_its_port = HeardAddress::on_port(SWITCH, 3);
     first(&core, 0, "it on its port", |o| o.heard.as_ref().is_some_and(|h| h.addresses.contains(&on_its_port))).await;
     // It says it every two seconds: the report doesn't change for it.
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -119,7 +119,7 @@ async fn a_switch_with_no_address_and_no_lldp_is_heard_by_its_tagged_frames_alon
         dropped.dropped_vlans.unwrap().dropped,
         [DroppedVlan { port: 2, vlan: THEIR_VLAN, hardware_address: ANOTHER.into() }]
     );
-    let on_its_port = HeardAddress { hardware_address: ANOTHER.into(), port: 2 };
+    let on_its_port = HeardAddress::on_port(ANOTHER, 2);
     first(&core, 0, "it on its port", |o| o.heard.as_ref().is_some_and(|h| h.addresses.contains(&on_its_port))).await;
     let lldp: Vec<_> = core.heard_after(0).into_iter().filter_map(|o| o.lldp).collect();
     assert!(lldp.iter().all(|l| l.neighbours.is_empty()), "no LLDP heard: {lldp:?}");

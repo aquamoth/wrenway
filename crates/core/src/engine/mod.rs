@@ -818,6 +818,16 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
                     );
                 }
             }
+            Bounce::Wifi { hardware_address } => {
+                tracing::info!(
+                    "{hardware_address} on the box's own Wi-Fi moved to another group subnet: taking it off the Wi-Fi"
+                );
+                if let Err(e) = hal.drop_from_wifi(hardware_address.clone()).await {
+                    tracing::warn!(
+                        "the HAL didn't take {hardware_address} off the box's Wi-Fi; it follows at its next renewal: {e}"
+                    );
+                }
+            }
         }
     }
     conn.handed = Some(desired);

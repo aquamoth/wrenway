@@ -22,10 +22,10 @@ async function toReady(page: Page, password?: string) {
 /** The daily view, which the web UI opens on once the appliance is activated: its four tabs. */
 const daily = (page: Page) => page.getByRole('navigation', { name: 'Tabs' })
 
-/** What the simulator says the core last handed each area (without what answers SNMP, how many times the box restarted, the ports it bounced, the RADIUS Disconnects it sent, and the install stick and disks, which `show` lists too). */
+/** What the simulator says the core last handed each area (without what answers SNMP, how many times the box restarted, the ports it bounced, the RADIUS Disconnects it sent, the devices it took off its own Wi-Fi, and the install stick and disks, which `show` lists too). */
 async function areas(testbed: Testbed) {
   const shown = JSON.parse(await testbed.sim('show'))
-  for (const key of ['snmp', 'reboots', 'bounced', 'disconnected', 'live', 'disks', 'installed_on']) delete shown[key]
+  for (const key of ['snmp', 'reboots', 'bounced', 'disconnected', 'dropped_from_wifi', 'live', 'disks', 'installed_on']) delete shown[key]
   return shown
 }
 

@@ -62,7 +62,7 @@ impl Engine {
             .iter()
             .filter(|seen| !derive::forgot_infrastructure(&state, seen) && !derive::black_holed(&state, seen))
             .collect();
-        let mut observers: BTreeMap<u32, Vec<(&SeenInfrastructure, Via)>> = BTreeMap::new();
+        let mut observers: BTreeMap<Option<u32>, Vec<(&SeenInfrastructure, Via)>> = BTreeMap::new();
         for seen in &found {
             if !uplinks.contains_key(&seen.id) {
                 continue;
@@ -129,7 +129,8 @@ impl Engine {
             if due.is_empty() || watched.is_empty() {
                 continue;
             }
-            tracing::info!("locating {} on port {port}: a burst toward each", due.len());
+            let place = port.map_or("the box's Wi-Fi".to_string(), |port| format!("port {port}"));
+            tracing::info!("locating {} on {place}: a burst toward each", due.len());
             let mut complete = true;
             for target in &due {
                 if self.adoptions().running.is_some() {
