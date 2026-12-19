@@ -62,8 +62,10 @@ password, and never counts it as one.
 **Leaving a radio's or a profile's settings is slow.** After `exit` from `config-wlan-slot…`,
 `config-wlan-ssid …` or `config-wlan-security …`, the unit sets its radios up again: it prints
 unprompted lines such as `Setup 5G 11AX HE160 channel 44`, before and after its prompt, which
-takes 10 to 20 seconds to come back. The driver waits up to 60 seconds for that prompt and skips
-those lines; the fake unit does the same when told to (`Fault::SlowRadios`).
+takes 10 to 20 seconds to come back. Entering one (`wlan slot2`) took over 5 seconds right after
+the unit came back. The driver waits up to 60 seconds for the prompt on entering or leaving one and
+skips those lines; the fake unit does the same when told to (`Fault::SlowRadios`,
+`Fault::SlowToEnter`).
 
 What these never show, the driver's report lists as unproven until a lab run: among others the
 commands that turn cloud management and the radios off, and move management to a tagged VLAN.

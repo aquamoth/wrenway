@@ -624,6 +624,41 @@ async fn leaving_a_radio_or_profile_waits_long_for_its_prompt_through_the_units_
     assert_eq!(impatient.check(&reach, &creds(Some(PASSWORD))).await, Ok(()));
 }
 
+#[tokio::test]
+async fn entering_a_radio_waits_long_for_its_prompt_through_the_units_setup_lines() {
+    let (fake, driver, reach) = adopted().await;
+    // Its prompt after `wlan slot2` comes well after the usual time to answer, between `Setup …`
+    // lines, as a lab unit's did right after it came back (#286).
+    fake.fail_at(Fault::SlowToEnter("wlan slot2".into(), 1200));
+    let impatient = ZyxelNwa::new(driver.ssh_port, Timing { answer: Duration::from_millis(500), ..timing() });
+    let applied = impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    assert!(applied.changed);
+    assert!(fake.log().iter().any(|l| l == "wlan slot2"), "entered slowly");
+    let config = Config::parse(&fake.running_config());
+    assert!(config.slots().iter().all(|(_, b)| b.has("activate")));
+    assert!(!impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap().changed, "read as set");
+}
+
+#[test]
+fn only_entering_or_leaving_a_radio_or_profile_gets_the_long_wait() {
+    let config = Mode::Config("config".into());
+    let slot = Mode::Config("config-wlan-slot".into());
+    for command in ["wlan slot2", "wlan-ssid-profile wrenway", "wlan-security-profile wrenway"] {
+        assert!(ssh::reconfigures(command, Some(&config)), "{command}");
+    }
+    assert!(ssh::reconfigures("exit", Some(&slot)));
+    for (command, mode) in [
+        ("exit", &config),
+        ("show wlan-security-profile wrenway", &config),
+        ("ssid profile 1 wrenway", &slot),
+        ("activate", &slot),
+        ("write", &config),
+        ("show running-config", &config),
+    ] {
+        assert!(!ssh::reconfigures(command, Some(mode)), "{command}");
+    }
+}
+
 #[test]
 fn the_units_setup_lines_are_no_answer_before_or_after_a_prompt() {
     let setup = "Setup 5G 11AX HE160 channel 44";
