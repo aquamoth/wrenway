@@ -277,6 +277,29 @@ impl Testbed {
         self.run(&format!("nsenter --net=/run/netns/{} ip address flush dev eth0\n", client.name)).await;
     }
 
+    /// `client`'s cable is pulled out: its link goes down, and the box's port loses its carrier.
+    pub async fn unplug(&self, client: &Client) {
+        self.run(&format!("nsenter --net=/run/netns/{} ip link set eth0 down\n", client.name)).await;
+    }
+
+    /// `client`, plugged straight into a trunk port, moves its management onto `vlan`, tagged, as an
+    /// access point told to does: its address on the LAN untagged goes, and it asks for one by DHCP
+    /// from `eth0.<vlan>`, which has its hardware address. The address it got, if any.
+    pub async fn tag_management(&self, client: &Client, vlan: u16) -> Option<String> {
+        let name = &client.name;
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{name} sh -ec '\
+                   ip -4 address flush dev eth0\n\
+                   ip link add link eth0 name eth0.{vlan} type vlan id {vlan}\n\
+                   ip link set eth0.{vlan} up'\n\
+                 nsenter --net=/run/netns/{name} busybox udhcpc -i eth0.{vlan} -f -q -n -t 3 -T 3 \
+                   -x hostname:{name} -s {UDHCPC_SCRIPT} || true\n"
+            ))
+            .await;
+        out.lines().find_map(|line| line.strip_prefix("leased ")).map(String::from)
+    }
+
     /// A device of its own, a network namespace named `name`, plugged into `port`, with
     /// `hardware_address` on `eth0`, up, and no address yet.
     pub(super) async fn plug_device(&self, port: u32, name: &str, hardware_address: &str) -> Client {

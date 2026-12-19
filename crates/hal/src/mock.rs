@@ -7,7 +7,7 @@
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream (the latest
 //! `heard` reported is what [`Hal::heard_now`] answers),
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
-//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_live`] makes it run live, [`MockHal::set_disks`] gives it disks to list then,
+//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_live`] makes it run live, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
 //! [`MockHal::end_observations`] ends every observation stream open now, as a HAL does when an
@@ -80,6 +80,9 @@ struct Inner {
     contract_version: u32,
     /// The ports of the box, as the handshake names them.
     ports: Vec<u32>,
+    /// Whether the box has a radio of its own that can be an access point, and whether that radio can
+    /// serve the setup Wi-Fi's two networks at once, as the handshake says.
+    radio: (bool, bool),
     /// Which box it is, as the handshake names it.
     box_id: String,
     model: String,
@@ -113,6 +116,7 @@ impl MockHal {
             inner: Mutex::new(Inner {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
+                radio: (false, false),
                 box_id: MOCK_BOX.into(),
                 model: MOCK_MODEL.into(),
                 live: false,
@@ -150,6 +154,13 @@ impl MockHal {
     /// The ports of the box, as the handshake names them from now on.
     pub fn set_ports(&self, ports: Vec<u32>) {
         self.lock().ports = ports;
+    }
+
+    /// The box's own radio, as the handshake says from now on: whether it has one that can be an access
+    /// point (`radio`), and whether that one can serve the setup Wi-Fi's two networks at once
+    /// (`setup_radio`). A Raspberry Pi's is `(true, false)`: one network at a time.
+    pub fn set_radio(&self, radio: bool, setup_radio: bool) {
+        self.lock().radio = (radio, setup_radio);
     }
 
     /// Whether the box runs live, as the handshake says from now on: from install media, its state
@@ -343,8 +354,8 @@ impl Hal for MockHal {
         let mut inner = self.lock();
         inner.calls.push(Call::Handshake);
         Ok(Handshake {
-            radio: false,
-            setup_radio: false,
+            radio: inner.radio.0,
+            setup_radio: inner.radio.1,
             contract_version: inner.contract_version,
             product: "mock HAL".into(),
             ports: inner.ports.clone(),

@@ -199,3 +199,19 @@ async fn after_activate_a_change_to_the_wifi_is_a_revision_and_goes_in_a_changes
         ]
     );
 }
+
+/// A box tells the core of its own radio in its handshake (#271): the core then has Wi-Fi to set
+/// up, served by the box itself, on a box with one port and a radio that serves one network at a
+/// time too, such as a bare Raspberry Pi.
+#[tokio::test]
+async fn a_one_port_box_with_a_radio_of_its_own_has_wifi_to_set_up_and_serves_it_itself() {
+    let core = TestCore::on_box(|hal| {
+        hal.set_ports(vec![1]);
+        hal.set_radio(true, false);
+    })
+    .await;
+
+    let wifi = core.get_until("/api/v1/wifi", |w| w["status"]["access_points"] != json!([])).await;
+    assert_eq!(wifi["status"]["access_points"], json!(["appliance"]), "{wifi}");
+    assert!(wifi["spec"]["name"].is_string(), "a name is suggested: {wifi}");
+}

@@ -5490,7 +5490,7 @@
           },
           "online": {
             "type": "boolean",
-            "description": "Whether it is reachable now: the appliance sees a switch's or an access point's hardware\naddress on the network, as it sees a device's (`online` of a device); an inferred switch while\nany address heard behind it is; the appliance while it reaches its hardware. False while no HAL\nis connected, since then the appliance sees nothing."
+            "description": "Whether it is reachable now: the appliance sees a switch's or an access point's hardware\naddress on the network, as it sees a device's (`online` of a device), or, for one at no\naddress, hears it on a box port by its LLDP or its tagged frames; an inferred switch while\nany address heard behind it is; the appliance while it reaches its hardware. False while no HAL\nis connected, since then the appliance sees nothing."
           },
           "over_wifi": {
             "type": "boolean",

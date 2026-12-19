@@ -8,7 +8,7 @@ use std::{net::Ipv4Addr, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use super::devices::normalise;
-use crate::world::{OPENWRT_FACTORY_ADDRESS, PORTS, PlugError, World};
+use crate::world::{OPENWRT_FACTORY_ADDRESS, PlugError, World};
 
 pub struct SnmpInterface(pub Arc<World>);
 
@@ -132,7 +132,7 @@ fn factory_switch(
     on_port: Option<u32>,
     world: &crate::world::World,
 ) -> Result<(Ipv4Addr, String, Option<String>), SnmpError> {
-    if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+    if let Some(port) = box_port.filter(|p| !world.ports().contains(p)) {
         return Err(SnmpError::InvalidPort { port });
     }
     let address = ip_address
@@ -159,7 +159,7 @@ impl SnmpInterface {
     /// named `name`, with the hardware address `hardware_address`, does. It never asks the
     /// appliance for an address, but it is on the network, so the simulator reports it online at
     /// `ip_address`. It answers until it leaves (`org.wrenway.simulator.Devices.Leave`) or the
-    /// simulator stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard
+    /// simulator stops. With `box_port` it is plugged into that port of the box, and heard
     /// there; with `on`, into port `on_port` of the switch with that hardware address (none: onto
     /// an access point's Wi-Fi), and heard on the box's port that one is on; otherwise where it was
     /// heard before, or on port 1. An access point on another's Wi-Fi is an extender (#174): it is
@@ -185,7 +185,7 @@ impl SnmpInterface {
         lldp: Option<bool>,
         signal_dbm: Option<i32>,
     ) -> Result<Answered, SnmpError> {
-        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+        if let Some(port) = box_port.filter(|p| !self.0.ports().contains(p)) {
             return Err(SnmpError::InvalidPort { port });
         }
         let as_kind = wrenway_snmp::Kind::named(&kind).ok_or(SnmpError::UnknownKind { kind })?;
@@ -318,7 +318,7 @@ impl SnmpInterface {
         on: Option<String>,
         on_port: Option<u32>,
     ) -> Result<PluggedOpenWrt, SnmpError> {
-        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+        if let Some(port) = box_port.filter(|p| !self.0.ports().contains(p)) {
             return Err(SnmpError::InvalidPort { port });
         }
         let hardware_address =
@@ -361,7 +361,7 @@ impl SnmpInterface {
         on: Option<String>,
         on_port: Option<u32>,
     ) -> Result<PluggedZyxelNwa, SnmpError> {
-        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+        if let Some(port) = box_port.filter(|p| !self.0.ports().contains(p)) {
             return Err(SnmpError::InvalidPort { port });
         }
         let hardware_address =
@@ -545,7 +545,7 @@ pub enum SnmpError {
     InvalidHardwareAddress { hardware_address: String },
     /// Its port couldn't be opened, such as when something answers there already.
     CantAnswer { reason: String },
-    /// The simulated box has no such port (its ports are 1 to 4), or the switch has no such port.
+    /// The simulated box has no such port, or the switch has no such port.
     InvalidPort { port: u32 },
     /// The simulator runs no switch or access point with the hardware address `on` names (for
     /// `power_cycle`, no GS1900, GS108T or OpenWrt switch).

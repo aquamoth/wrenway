@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{DhcpClient, Lease, Presence};
 
-use crate::world::{NoBrowser, NotServedYet, PORTS, PlugError, World};
+use crate::world::{NoBrowser, NotServedYet, PlugError, World};
 
 pub struct DevicesInterface(pub Arc<World>);
 
@@ -44,7 +44,7 @@ pub struct Present {
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
     /// reports to the core. The device is on the network from then on, which it reports too. With
-    /// `box_port` it is plugged into that port of the box (1 to 4), and heard there; with `on`, into
+    /// `box_port` it is plugged into that port of the box, and heard there; with `on`, into
     /// port `on_port` of the switch with that hardware address the simulator runs
     /// (`org.wrenway.simulator.Snmp`), or onto the Wi-Fi of the access point with that hardware
     /// address (no `on_port`), and heard on the box's port that one is on; otherwise it stays where it
@@ -70,7 +70,7 @@ impl DevicesInterface {
     ) -> Result<Leased, DevicesError> {
         let hardware_address =
             normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
-        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+        if let Some(port) = box_port.filter(|p| !self.0.ports().contains(p)) {
             return Err(DevicesError::InvalidPort { port });
         }
         let on = match on {
@@ -164,7 +164,7 @@ pub enum DevicesError {
     NoSuchDevice { hardware_address: String },
     /// The browser's port couldn't be opened.
     CantOpenBrowser { reason: String },
-    /// The simulated box has no such port: its ports are 1 to 4.
+    /// The simulated box has no such port: its ports are numbered from 1, as many as it was started with (`run --ports`).
     InvalidPort { port: u32 },
     /// The simulator runs no switch or access point with the hardware address `on` names.
     NoSuchSwitch,

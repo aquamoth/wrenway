@@ -17,9 +17,22 @@ use wrenway_hal::{
     RadiusRequest, RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
 };
 
-/// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
-/// old router and two more. The handshake names them, and a cable goes into one of these only.
-pub const PORTS: std::ops::RangeInclusive<u32> = 1..=4;
+/// How many Ethernet ports the simulated box has unless it is started with another number
+/// (`run --ports`): four, enough for a modem, an old router and two more. They are numbered from 1,
+/// as printed on a box: the handshake names them, and a cable goes into one of these only.
+pub const DEFAULT_PORTS: u32 = 4;
+
+/// The simulated box's own radio (`run --radio`), as its handshake tells of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Radio {
+    /// The box has no Wi-Fi of its own.
+    #[default]
+    None,
+    /// One that serves two networks at once, so the setup Wi-Fi's Enhanced Open pair.
+    Pair,
+    /// One that serves a single network at a time, as a Raspberry Pi's does: it can't serve the pair.
+    OneNetwork,
+}
 
 /// The address the first device to ask gets; each next one gets the next address. They are on the
 /// computer's loopback, so a connection can come from each of them (`crate::browsers`), and the
@@ -208,6 +221,10 @@ struct Inner {
     speeds: BTreeMap<u32, PortSpeed>,
     /// Whether the box runs live, from the install stick.
     live: bool,
+    /// How many Ethernet ports the box has, numbered from 1 (`run --ports`).
+    ports: u32,
+    /// The box's own radio (`run --radio`).
+    radio: Radio,
     /// The disks put in the box (`disk`), in the order of their slots.
     disks: Vec<Disk>,
     /// The disk an install made ready, waiting for the stick to be pulled.
@@ -253,6 +270,8 @@ impl Default for Inner {
             dropped: Vec::new(),
             speeds: BTreeMap::new(),
             live: false,
+            ports: DEFAULT_PORTS,
+            radio: Radio::None,
             disks: Vec::new(),
             installing: None,
             installed_on: None,
@@ -299,8 +318,17 @@ pub struct Areas {
     pub dhcp: Option<Dhcp>,
     pub internet_off: Option<InternetOff>,
     pub radius: Option<Radius>,
+    // The Wi-Fi the core last handed the box's own radio: null until it handed one.
+    pub wifi: Option<HandedWifi>,
     // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
     pub alarm: Option<Alarm>,
+}
+
+/// The Wi-Fi the core handed the box's own radio.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, zlink::introspect::CustomType)]
+pub struct HandedWifi {
+    // The household Wi-Fi's name. Null while the radio is to serve the setup Wi-Fi, before Activate.
+    pub name: Option<String>,
 }
 
 /// A RADIUS Disconnect the core had the box send.
@@ -1015,12 +1043,13 @@ impl World {
         });
         // The simulated box has listened on every port from the start: it has no links, and its
         // listening takes no time.
-        let upstreams = PORTS.map(|port| {
+        let ports = 1..=inner.ports;
+        let upstreams = ports.clone().map(|port| {
             Observation::upstream(Upstream { port, lease: inner.upstreams.get(&port).cloned(), listened: true })
         });
         // It has listened from the start too, and says what it heard, nobody included.
         let heard = Observation::heard(Heard { addresses: inner.heard.clone() });
-        let speeds = PORTS.map(|port| Observation::port_speed(speed_of(&inner, port)));
+        let speeds = ports.map(|port| Observation::port_speed(speed_of(&inner, port)));
         let lldp = Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() });
         let dropped = Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() });
         let first = leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped]);
@@ -1238,6 +1267,34 @@ impl World {
 
     pub fn handed_radius(&self, desired: Radius) {
         self.lock().areas.radius = Some(desired);
+    }
+
+    /// The core handed the box's own radio its Wi-Fi: the household's, by its name, or the setup
+    /// Wi-Fi (no name).
+    pub fn handed_wifi(&self, name: Option<String>) {
+        self.lock().areas.wifi = Some(HandedWifi { name });
+    }
+
+    // ---- the box itself: its ports and its radio ----
+
+    /// The box's Ethernet ports, by the numbers printed on it: 1 to however many it has.
+    pub fn ports(&self) -> std::ops::RangeInclusive<u32> {
+        1..=self.lock().ports
+    }
+
+    /// Gives the box `ports` Ethernet ports, numbered from 1 (`run --ports`): one at least.
+    pub fn set_ports(&self, ports: u32) {
+        self.lock().ports = ports.max(1);
+    }
+
+    /// The box's own radio, as its handshake tells of it.
+    pub fn radio(&self) -> Radio {
+        self.lock().radio
+    }
+
+    /// Gives the box a radio of its own (`run --radio`), or none.
+    pub fn set_radio(&self, radio: Radio) {
+        self.lock().radio = radio;
     }
 
     // ---- the install stick, the box's disks, and installing ----

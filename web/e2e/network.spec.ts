@@ -840,3 +840,20 @@ test('a Wi-Fi extender hangs off the access point whose Wi-Fi it joined, on a Wi
   await expect(page.getByRole('dialog', { name: 'hallway-extender' })).toBeVisible()
   await expect(selected(page)).toHaveAttribute('aria-label', 'hallway-extender')
 })
+
+test('a box with one port shows that port alone on its sheet, the Internet on it', async ({ testbed }) => {
+  // A bare board (#271): one port with the modem in it, and a radio of its own.
+  await testbed.startSimulator(['--ports', '1', '--radio', 'one-network'])
+  await testbed.startCore()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  const page = await networkTab(testbed)
+
+  await expect(reachable(internet(page))).toBeVisible()
+  await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
+  const ports = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Ports' })
+  await expect(ports.getByRole('button')).toHaveCount(1)
+  await expect(ports.getByRole('button', { name: 'Port 1' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(ports.getByRole('button', { name: 'Port 1' }).getByRole('img', { name: 'Internet' })).toBeVisible()
+  await expect(ports).toContainText('Internet')
+})

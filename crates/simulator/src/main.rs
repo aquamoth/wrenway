@@ -80,6 +80,15 @@ enum Command {
         /// so.
         #[arg(long)]
         live: bool,
+        /// How many Ethernet ports the box has, numbered from 1, as its handshake names them: 1 is a
+        /// box with a single port.
+        #[arg(long, value_name = "COUNT", default_value_t = world::DEFAULT_PORTS, value_parser = clap::value_parser!(u32).range(1..))]
+        ports: u32,
+        /// The box's own radio, as its handshake tells of it: none; one that serves the setup Wi-Fi's
+        /// two networks at once (pair); or one that serves a single network at a time, as a Raspberry
+        /// Pi's does (one-network).
+        #[arg(long, value_enum, default_value = "none")]
+        radio: RadioKind,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -88,7 +97,7 @@ enum Command {
         /// The name the device gives for itself.
         #[arg(long)]
         hostname: Option<String>,
-        /// The port of the box it is plugged into, 1 to 4, which moves it there. Left out, it stays
+        /// The port of the box it is plugged into, which moves it there. Left out, it stays
         /// where it is, or is plugged into port 1 when new.
         #[arg(long)]
         port: Option<u32>,
@@ -134,7 +143,7 @@ enum Command {
     /// appliance a lease, which the simulator reports to the core. It may be the modem, a router
     /// upstream, or an old router left on the LAN side.
     Upstream {
-        /// The port, by its number on the box, from 1 to 4.
+        /// The port, by its number on the box.
         port: u32,
         /// The internet comes through it at once.
         #[arg(long)]
@@ -147,12 +156,12 @@ enum Command {
     },
     /// The cable on a port is pulled: its upstream and its lease are gone.
     Unplug {
-        /// The port, by its number on the box, from 1 to 4.
+        /// The port, by its number on the box.
         port: u32,
     },
     /// The internet beyond a port's upstream comes up or goes down.
     Internet {
-        /// The port, by its number on the box, from 1 to 4.
+        /// The port, by its number on the box.
         port: u32,
         state: UpOrDown,
     },
@@ -172,7 +181,7 @@ enum Command {
         /// Its make and model, as it describes itself.
         #[arg(long)]
         model: String,
-        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
         /// The switch or access point it is plugged into instead, by its hardware address (one `snmp`
@@ -204,7 +213,7 @@ enum Command {
         ip_address: String,
         /// Its hardware address, such as 02:00:00:00:00:30.
         hardware_address: String,
-        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
         /// The switch it is plugged into instead, by its hardware address: --port is then that
@@ -218,7 +227,7 @@ enum Command {
         ip_address: String,
         /// Its hardware address, such as 02:00:00:00:00:30.
         hardware_address: String,
-        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
         /// The switch it is plugged into instead, by its hardware address: --port is then that
@@ -239,7 +248,7 @@ enum Command {
     Openwrt {
         /// Its hardware address, such as 02:00:00:00:00:31.
         hardware_address: String,
-        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
         /// The switch it is plugged into instead, by its hardware address: --port is then that
@@ -257,7 +266,7 @@ enum Command {
         /// The password on its label.
         #[arg(long, default_value = "label-password")]
         label: String,
-        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
         /// The switch it is plugged into instead, by its hardware address: --port is then that
@@ -274,7 +283,7 @@ enum Command {
     /// A port runs at a speed, as its NIC tells: the core hears it at once. It prints what the port
     /// reports as JSON.
     Speed {
-        /// The port, by its number on the box, from 1 to 4.
+        /// The port, by its number on the box.
         port: u32,
         /// The speed it runs at, in Mbit/s. Left out, it has no link.
         speed: Option<u32>,
@@ -293,7 +302,7 @@ enum Command {
     Unreachable {
         /// Its management's hardware address.
         hardware_address: String,
-        /// The port of the box it is plugged into, 1 to 4.
+        /// The port of the box it is plugged into.
         #[arg(long)]
         port: u32,
         /// The VLAN its management asks for an address on, tagged, such as 10. Left out, it sends
@@ -407,6 +416,24 @@ enum Command {
 }
 
 /// What answers SNMP, by what it says of itself.
+/// The box's own radio (`run --radio`).
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum RadioKind {
+    None,
+    Pair,
+    OneNetwork,
+}
+
+impl From<RadioKind> for world::Radio {
+    fn from(kind: RadioKind) -> Self {
+        match kind {
+            RadioKind::None => world::Radio::None,
+            RadioKind::Pair => world::Radio::Pair,
+            RadioKind::OneNetwork => world::Radio::OneNetwork,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum SnmpKind {
     Switch,
@@ -462,6 +489,8 @@ async fn run(cli: Cli) -> Result<(), String> {
         since_boot: "1h".into(),
         box_id: DEFAULT_BOX.into(),
         live: false,
+        ports: world::DEFAULT_PORTS,
+        radio: RadioKind::None,
     };
     match cli.command.unwrap_or(run) {
         Command::Run {
@@ -474,13 +503,15 @@ async fn run(cli: Cli) -> Result<(), String> {
             since_boot,
             box_id,
             live,
+            ports: box_ports,
+            radio,
         } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
                 .ok()
                 .filter(|d| !d.is_negative())
                 .ok_or_else(|| format!("--since-boot: not a duration: {since_boot}"))?;
-            let says = Says { contract_version, box_id, live };
+            let says = Says { contract_version, box_id, live, ports: box_ports, radio: radio.into() };
             let ports = Ports {
                 snmp: snmp_port,
                 switch_https: switch_https_port,
@@ -762,6 +793,9 @@ struct Says {
     contract_version: u32,
     box_id: String,
     live: bool,
+    /// How many Ethernet ports it has.
+    ports: u32,
+    radio: world::Radio,
 }
 
 /// The ports its switches answer on: SNMP, and their web UIs over HTTPS and HTTP.
@@ -787,8 +821,10 @@ async fn serve(
         .with_access_point_ssh(ports.access_point_ssh);
     let world = Arc::new(world);
     world.set_since_boot(since_boot);
-    let Says { contract_version, box_id, live } = says;
+    let Says { contract_version, box_id, live, ports: box_ports, radio } = says;
     world.set_live(live);
+    world.set_ports(box_ports);
+    world.set_radio(radio);
     let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
     // Where it listens, with the port it took for a TCP port 0: a restarted box listens there again.
