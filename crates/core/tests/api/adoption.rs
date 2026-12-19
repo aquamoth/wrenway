@@ -668,3 +668,96 @@ async fn a_gs108t_whose_networks_were_half_made_is_tried_again_only_up_to_them()
     let item = until(&core, &path, |i| i["status"]["adoption"]["why"] == job["status"]["error"]).await;
     assert_eq!(item["status"]["adoption"].get("retry"), None, "offered no more: {item}");
 }
+
+// ---- an adopted switch follows the plan (#259) ----
+
+const ATTIC_AP: &str = "02:00:00:00:00:42";
+
+/// Adopts the GS1900 of [`a_gs1900`], and waits for it to pass its check: gives the core, the
+/// switch and its path.
+async fn an_adopted_gs1900() -> (TestCore, wrenway_fakes::gs1900::Gs1900, String) {
+    let (core, switch, id) = a_gs1900(false).await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(status, 202, "{job}");
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    (core, switch, path)
+}
+
+#[tokio::test]
+async fn an_access_point_plugged_in_behind_an_adopted_gs1900_gets_a_trunk_there_from_the_router_itself() {
+    let (mut core, switch, path) = an_adopted_gs1900().await;
+    let carries = |port: u32| {
+        let vlans = switch.running().vlans.vlans;
+        vlans.get(&INFRASTRUCTURE_VLAN).is_some_and(|v| wrenway_snmp::in_list(&v.egress, port))
+    };
+    assert!(!carries(3), "port 3 is an empty port's");
+    let before = switch.log().len();
+
+    // An access point on its port 3.
+    core.answering("127.0.5.42", crate::support::Kind::AccessPoint, ATTIC_AP, "attic-ap", "Example AP-2").await;
+    let mut ports: Vec<_> = (1..=9).map(|_| switch_port(None, &[], None)).collect();
+    ports[2] = switch_port(Some(1000), &[ATTIC_AP], None);
+    ports.push(switch_port(Some(1000), &[THE_APPLIANCE], None));
+    switch.wire(crate::support::bytes(GS1900), "GS1900-10HP", &ports);
+    core.mock.report(heard(&[(GS1900, 4), (ATTIC_AP, 4)]));
+    let online = wrenway_hal::Presence::online(ATTIC_AP, Some("127.0.5.42".into()));
+    core.mock.report(wrenway_hal::Observation::presence(online));
+
+    let item = until(&core, &path, |i| {
+        let port = i["status"]["ports"].as_array().unwrap().iter().find(|p| p["port"] == 3).cloned();
+        port.is_some_and(|p| p["role"] == "trunk") && i["status"]["adoption"]["ports"]["updating"] == false
+    })
+    .await;
+    assert!(carries(3), "set as a trunk: {:?}", switch.running().vlans);
+    assert_eq!(item["status"]["adoption"]["ports"]["failure"], Value::Null);
+    let log = switch.log()[before..].to_vec();
+    assert!(log.contains(&"web: add community".to_string()), "through a community that writes: {log:?}");
+    assert_eq!(switch.running().communities.len(), 1, "and only while it does: {:?}", switch.running().communities);
+    let (_, anomalies) = core.get("/api/v1/anomalies").await;
+    assert!(
+        anomalies["items"].as_array().unwrap().iter().all(|a| a["status"]["kind"] != "vlan_settings"),
+        "{anomalies}"
+    );
+    // Its check passes on it as set, with nothing done by hand.
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, checked["status"]["check"].as_str()), (200, Some("passed")), "{checked}");
+}
+
+#[tokio::test]
+async fn an_access_point_plugged_in_behind_an_adopted_gs108t_gets_a_trunk_there_from_the_router_itself() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 8).await;
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "done", "{status}");
+    until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(switch.settings().vlans[&INFRASTRUCTURE_VLAN].1, "00000002");
+
+    // An access point on its port 5.
+    core.answering("127.0.5.43", crate::support::Kind::AccessPoint, ATTIC_AP, "attic-ap", "Example AP-2").await;
+    let mut ports = vec![switch_port(None, &[], None); 8];
+    ports[4] = switch_port(Some(1000), &[ATTIC_AP], None);
+    ports[7] = switch_port(Some(1000), &[THE_APPLIANCE], None);
+    switch.wire(&ports);
+    core.mock.report(heard(&[(NETGEAR, 2), (ATTIC_AP, 2)]));
+    let online = wrenway_hal::Presence::online(ATTIC_AP, Some("127.0.5.43".into()));
+    core.mock.report(wrenway_hal::Observation::presence(online));
+
+    let item = until(&core, &path, |i| {
+        let port = i["status"]["ports"].as_array().unwrap().iter().find(|p| p["port"] == 5).cloned();
+        port.is_some_and(|p| p["role"] == "trunk") && i["status"]["adoption"]["ports"]["updating"] == false
+    })
+    .await;
+    assert_eq!(item["status"]["adoption"]["ports"]["failure"], Value::Null, "{item}");
+    let settings = switch.settings();
+    assert_eq!(settings.vlans[&INFRASTRUCTURE_VLAN].1, "00002002", "port 5 tagged too");
+    assert_eq!(settings.vlans[&10].1, "00002002");
+    assert_eq!(settings.vlans[&1].1, "11111111", "the LAN untagged everywhere, as adopted");
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, checked["status"]["check"].as_str()), (200, Some("passed")), "{checked}");
+}

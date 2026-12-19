@@ -316,3 +316,34 @@ async fn in_a_chain_the_switch_farther_out_is_refused_until_the_nearer_one_is_ad
     until(&core, &second_path, |i| i["status"]["check"] == "passed").await;
     until_as_cabled(&core, &first, &second).await;
 }
+
+// ---- an adopted switch follows the plan (#259) ----
+
+const ATTIC_AP: &str = "02:00:00:00:00:44";
+
+#[tokio::test]
+async fn an_access_point_plugged_in_behind_an_adopted_openwrt_gets_a_trunk_there_from_the_router_itself() {
+    let (mut core, switch, path) = an_adopted_openwrt().await;
+    let tagged = |port: &str| {
+        let ports = switch.running("network", &format!("wrenway_vlan{INFRASTRUCTURE_VLAN}"), "ports");
+        ports.is_some_and(|p| p.as_array().unwrap().iter().any(|p| p == &json!(format!("{port}:t"))))
+    };
+    assert!(!tagged("lan1"));
+
+    // An access point on its lan1.
+    core.answering("127.0.5.44", crate::support::Kind::AccessPoint, ATTIC_AP, "attic-ap", "Example AP-2").await;
+    core.behind_openwrt("127.0.5.44", &switch, 1);
+    core.mock.report(heard(&[(OPENWRT, 2), (ATTIC_AP, 2)]));
+    core.mock.report(Observation::presence(Presence::online(ATTIC_AP, Some("127.0.5.44".into()))));
+
+    let item = until(&core, &path, |i| {
+        let port = i["status"]["ports"].as_array().unwrap().iter().find(|p| p["port"] == 1).cloned();
+        port.is_some_and(|p| p["role"] == "trunk") && i["status"]["adoption"]["ports"]["updating"] == false
+    })
+    .await;
+    assert_eq!(item["status"]["adoption"]["ports"]["failure"], Value::Null, "{item}");
+    assert!(tagged("lan1"), "{:?}", switch.running("network", "wrenway_vlan99", "ports"));
+    assert!(!switch.pending(), "confirmed once it answered again");
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, checked["status"]["check"].as_str()), (200, Some("passed")), "{checked}");
+}

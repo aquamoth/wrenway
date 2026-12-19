@@ -242,6 +242,15 @@ pub trait Store: Send {
     /// point's Wi-Fi (#203): it is an extender, or behind one, so it waits for the owner's trust. It
     /// stays so, whatever the wiring has later.
     fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError>;
+    /// The link the wiring last had to each adopted switch or access point, and to each in the Black
+    /// hole, as last kept ([`crate::observations::Readings::held`], #259): what places one offline
+    /// when the core starts again.
+    fn held_links(&self) -> Result<std::collections::BTreeMap<InfrastructureId, crate::wiring::Link>, StoreError>;
+    /// Keeps `held` as those links, in place of every one kept before.
+    fn save_held_links(
+        &mut self,
+        held: &std::collections::BTreeMap<InfrastructureId, crate::wiring::Link>,
+    ) -> Result<(), StoreError>;
 
     // ---- uploaded icons, apart from the state (#225) ----
 

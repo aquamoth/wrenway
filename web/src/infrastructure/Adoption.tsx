@@ -14,13 +14,15 @@
 // - **Adopting**: a ring of how far it is, as its job goes (`useLive('jobs')`); the current step
 //   label comes from the job (`status.step_label` / `status.steps`) and shows on hover or tap.
 // - **Adopted**: "Adopted ✓", the user its own settings page takes (`adoption.user`), Wi-Fi status
-//   for access points, and the admin password the router gave it, masked until asked.
+//   for access points, a switch's ports while the router sets them (portsLine.ts, #259), and the
+//   admin password the router gave it, masked until asked.
 // - **Failed**: what failed and what to do, in the router's words, and Try again where it can.
 // - **Needs a factory reset**: one warning line.
 // - **Placing** and **after another** (#221): the router's one line, in place of Adopt.
 import { RadioStatus } from '../wifi/RadioStatus'
+import { portsLine } from './portsLine'
 import { useState } from 'react'
-import type { Infrastructure, Job } from '../api/client'
+import type { Infrastructure, Job, Schemas } from '../api/client'
 import { api } from '../api/client'
 import { useLive } from '../api/live'
 import { write } from '../api/write'
@@ -98,6 +100,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
           <p className="font-bold text-emerald-700">Adopted ✓</p>
           {adoption.user && <User user={adoption.user} />}
           {item.spec.kind === 'access_point' && <RadioStatus item={item} />}
+          {adoption.ports && <PortsStatus ports={adoption.ports} />}
           <AdminPassword id={item.id} />
         </>
       )
@@ -125,6 +128,18 @@ export function Adoption({ item }: { item: Infrastructure }) {
     default:
       return <p className="text-slate-600">{adoption.why}</p>
   }
+}
+
+/** An adopted switch's ports, while the router sets them or once that failed. */
+function PortsStatus({ ports }: { ports: Schemas['PortsStatus'] }) {
+  const line = portsLine(ports)
+  if (!line) return null
+  return (
+    <p role="status" className={cx('text-sm', line.tone === 'failed' ? 'text-orange-800' : 'text-slate-600')}>
+      {line.tone === 'updating' && <Spinner className="mr-2" />}
+      {line.text}
+    </p>
+  )
 }
 
 /** The ring's radius and length, in its 56-unit square. */

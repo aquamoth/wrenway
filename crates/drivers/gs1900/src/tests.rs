@@ -371,3 +371,102 @@ async fn a_retry_stops_at_what_it_can_t_tell_was_done() {
     let mut third = bench.driver.session(&Reach::direct(AT)).await;
     assert!(third.resume(&other).await.is_err());
 }
+
+/// What the router kept of a switch it adopted, as the core hands it to its driver.
+fn kept_creds() -> Credentials {
+    Credentials { admin_password: Some(PASSWORD.into()), ..trusted_creds() }
+}
+
+/// A switch adopted as `plan()` says, up to its management: the router's community alone, read-only,
+/// and its new admin password.
+async fn adopted() -> Bench {
+    let bench = bench(true).await;
+    let plan = plan();
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    for step in ["inspect", "vlans", "ports", "password", "snmp"] {
+        session.run_step(step, &plan, AT).await.unwrap();
+    }
+    bench
+}
+
+fn ports_plan(roles: &[(u32, PortRole)]) -> PortsPlan {
+    PortsPlan {
+        vlans: vec![(10, "wrenway-10".into()), (20, "wrenway-20".into()), (99, "infrastructure".into())],
+        infrastructure_vlan: 99,
+        port_roles: roles.iter().copied().collect(),
+        uplink: 10,
+    }
+}
+
+#[tokio::test]
+async fn an_adopted_switch_is_set_to_the_plan_through_a_community_that_writes_only_while_it_does() {
+    let bench = adopted().await;
+    let before = bench.switch.log().len();
+    // An access point on port 2 now, port 3 no longer behind the Black hole, and a new group's VLAN.
+    let plan =
+        ports_plan(&[(1, PortRole::Untagged), (2, PortRole::Trunk), (3, PortRole::Untagged), (10, PortRole::Trunk)]);
+    let applied = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &plan).await.unwrap();
+    assert_eq!(applied, Some(PortsApplied { changed: true }));
+
+    let saved = bench.switch.saved();
+    assert_eq!(saved.communities, vec![(OWN.to_string(), Access::ReadOnly)], "the one that wrote is gone");
+    let vlan = |v: u16| saved.vlans.vlans[&v].clone();
+    assert_eq!(vlan(20).name, "wrenway-20");
+    for v in [10, 20, 99] {
+        assert!(in_list(&vlan(v).egress, 2) && !in_list(&vlan(v).untagged, 2), "port 2 a trunk on VLAN {v}");
+        assert!(in_list(&vlan(v).egress, 10) && !in_list(&vlan(v).untagged, 10), "the uplink keeps VLAN {v}");
+    }
+    assert!(in_list(&vlan(1).untagged, 2) && in_list(&vlan(1).untagged, 3));
+    assert!(!saved.vlans.down.contains(&3), "port 3 is on again");
+    assert_eq!(
+        bench.switch.log()[before..],
+        ["web: login", "web: add community", "web: delete a community", "web: save"],
+        "signed in once, the community it wrote with added and deleted, then saved"
+    );
+
+    // As the plan says: read with its own community alone, nothing signed in to.
+    let before = bench.switch.log().len();
+    let again = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &plan).await.unwrap();
+    assert_eq!(again, Some(PortsApplied { changed: false }));
+    assert_eq!(bench.switch.log().len(), before);
+}
+
+#[tokio::test]
+async fn the_fake_s_communities_add_page_is_the_real_one() {
+    let bench = adopted().await;
+    let mut ui = web::Ui { web: Web::new(bench.driver.web, bench.driver.timing.answer) };
+    assert!(ui.login(AT, PASSWORD, bench.driver.timing.read_back).await.unwrap());
+    let (page, _) = ui.page(AT, 2572).await.unwrap();
+    let add = web::form_on(&page, 2572, 2573).unwrap();
+    let page = ui.submit(AT, 2572, &add, &[], web::pressed(&add)).await.unwrap().unwrap();
+    let token = web::field_value(&page, "XSSID").unwrap();
+    let real = include_str!("../pages/v2.90-aazi.3/2573-community-add.html");
+    assert_eq!(page.replace(&token, "0123456789ABCDEF0123456789ABCDEF"), real);
+}
+
+#[tokio::test]
+async fn a_change_that_takes_its_management_off_its_uplink_is_refused_before_anything_is_sent() {
+    let bench = adopted().await;
+    let before = bench.switch.log().len();
+    let plan = ports_plan(&[(2, PortRole::Trunk), (10, PortRole::Untagged)]);
+    let refused = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &plan).await.unwrap_err();
+    assert!(refused.0.contains("port 10 is its way to the router"), "{refused}");
+    assert_eq!(bench.switch.log().len(), before);
+}
+
+#[tokio::test]
+async fn one_that_doesnt_answer_is_left_for_later_and_one_that_refuses_its_password_fails() {
+    let bench = adopted().await;
+    let plan = ports_plan(&[(2, PortRole::Trunk), (10, PortRole::Trunk)]);
+    let silent = Gs1900 { snmp_port: unused_udp_port().await, ..bench.driver };
+    assert_eq!(silent.configure_ports(&Reach::direct(AT), &kept_creds(), &plan).await, Ok(None));
+
+    let bench = adopted().await;
+    let wrong = Credentials { admin_password: Some("not-its-password".into()), ..trusted_creds() };
+    let refused = bench.driver.configure_ports(&Reach::direct(AT), &wrong, &plan).await.unwrap_err();
+    assert!(refused.0.contains("refused the admin password"), "{refused}");
+}
+
+async fn unused_udp_port() -> u16 {
+    UdpSocket::bind((AT, 0)).await.unwrap().local_addr().unwrap().port()
+}

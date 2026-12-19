@@ -324,6 +324,9 @@ pub struct Adoption {
     /// Last check of the Wi-Fi on an adopted access point after activation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radio: Option<RadioStatus>,
+    /// On an adopted switch whose ports the router sets itself (#259): how that goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ports: Option<PortsStatus>,
     pub state: AdoptionState,
     /// Present when the model or firmware wasn't tested for adoption: the owner must confirm
     /// explicitly (`confirm_untested: true`) to proceed.
@@ -403,6 +406,21 @@ pub struct RadioStatus {
     pub restored: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<WifiCapabilities>,
+}
+
+/// How an adopted switch's ports follow the plan (#259): the router sets them itself whenever the
+/// plan for it changes, and puts back a port set otherwise by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PortsStatus {
+    /// Its ports differ from the plan, or the router hasn't set them to it yet, and setting them is
+    /// under way: no failure. One that doesn't answer is set once it does.
+    pub updating: bool,
+    /// Why the router couldn't set its ports to the plan, though it answered: the anomaly on each
+    /// port that differs says what to do by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    /// Its ports whose VLAN settings, as last read back, differ from the plan.
+    pub ports: Vec<u32>,
 }
 
 /// Where a device stands with adoption.

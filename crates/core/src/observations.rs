@@ -204,14 +204,15 @@ pub type Checks = BTreeMap<InfrastructureId, Result<(), crate::resources::CheckF
 /// neighbours and forwarding table ([`crate::readings`]), which the wiring is worked out from; and
 /// for each one in the Black hole, the link that last reached it (#180).
 ///
-/// This is live state, like [`Checks`]: what the appliance read lately, kept in memory, never in the
-/// store, and read afresh every few minutes. One that stops answering keeps its last reading for as
+/// This is live state, like [`Checks`]: what the appliance read lately, kept in memory, and read
+/// afresh every few minutes; only the links held are kept in the store too. One that stops answering keeps its last reading for as
 /// long as it is known, as the box keeps what it heard; one forgotten has none. One in the Black hole
 /// isn't read: it keeps the reading it had when it went in, and the link the wiring last had to it,
 /// so that it and what is behind it stay where they were (#180) when the switch it hangs off stops
 /// telling of it, as when the owner disables the port to it. An adopted one keeps the link the wiring
 /// last had to it too, which places it while it is offline (#260), so its port keeps its role while
-/// it is unplugged. A core that starts again has neither.
+/// it is unplugged. A core that starts again has no reading, but the links held: kept in the store
+/// (#259), so that a restart while one is unplugged doesn't undo its port.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Readings {
     /// The latest reading of each, by its id.

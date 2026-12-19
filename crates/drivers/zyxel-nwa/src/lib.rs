@@ -27,9 +27,9 @@ use std::net::Ipv4Addr;
 
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest, DriverRead,
-    Failure, FeatureSupport, HouseholdWifi, ItemReading, MacAuthSupport, ModelPattern, ModelSpec, Reach, ReadAuth,
-    Recognised, Resumed, Session, Station, StepOutcome, StepSpec, Survey, Timing, WifiApplied, WifiCapabilities,
-    http::Connector,
+    Failure, FeatureSupport, HouseholdWifi, ItemReading, MacAuthSupport, ModelPattern, ModelSpec, PortsSupport, Reach,
+    ReadAuth, Recognised, Resumed, Session, Station, StepOutcome, StepSpec, Survey, Timing, WifiApplied,
+    WifiCapabilities, http::Connector,
 };
 
 use crate::{
@@ -169,6 +169,8 @@ impl Driver for ZyxelNwa {
             steps: steps(),
             mac_authentication: MacAuthSupport::Unsupported,
             wifi: Some(capabilities()),
+            // One port, its uplink: nothing on it to set.
+            ports: PortsSupport::OnePort,
             ..spec
         };
         let mut models =

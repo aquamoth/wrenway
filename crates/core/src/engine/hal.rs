@@ -561,6 +561,22 @@ impl Engine {
         if after.difference(&before).any(|address| state.adopted.contains_key(address)) {
             self.wifi_changed.notify_one();
         }
+        // An adopted switch back online is set to the plan at once (#259): it may have been changed
+        // meanwhile, or the plan may have.
+        let back: Vec<InfrastructureId> = infrastructure
+            .iter()
+            .filter(|seen| {
+                let mac = seen.hardware_address.to_ascii_lowercase();
+                state.adopted.contains_key(&mac)
+                    && after.contains(&seen.hardware_address)
+                    && !before.contains(&seen.hardware_address)
+            })
+            .map(|seen| seen.id.clone())
+            .collect();
+        if !back.is_empty() {
+            self.adoptions().follow_again.extend(back);
+            self.ports_changed();
+        }
         let shown = |online: &Online| {
             Shown::of(
                 &state,

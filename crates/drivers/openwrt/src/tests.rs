@@ -616,3 +616,115 @@ async fn one_set_up_and_saved_reads_back_as_done_and_one_changed_since_stops_the
     let elsewhere = fourth.done("inspect", &plan, AT).await.unwrap_err();
     assert!(elsewhere.to_string().contains("neither at its first-boot settings"), "{elsewhere}");
 }
+
+fn ports_plan(roles: BTreeMap<u32, PortRole>) -> PortsPlan {
+    PortsPlan {
+        vlans: vec![(10, "wrenway-10".into()), (20, "wrenway-20".into()), (INFRASTRUCTURE, "infrastructure".into())],
+        infrastructure_vlan: INFRASTRUCTURE,
+        port_roles: roles,
+        uplink: 4,
+    }
+}
+
+fn pinned(device: &Fake) -> Reach {
+    let mut reach = Reach::direct(AT);
+    reach.pin = Some(pin_of(device));
+    reach
+}
+
+#[tokio::test]
+async fn an_adopted_switch_is_set_to_the_plan_applied_with_its_rollback_and_confirmed_once_it_answers() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    let before = bench.device.log().len();
+    let mut roles = roles();
+    roles.insert(2, PortRole::Trunk);
+    roles.insert(3, PortRole::Untagged);
+    let applied = bench
+        .driver
+        .configure_ports(&pinned(&bench.device), &adopted_creds(PASSWORD), &ports_plan(roles.clone()))
+        .await
+        .unwrap();
+    assert_eq!(applied, Some(PortsApplied { changed: true }));
+    let device = &bench.device;
+    assert!(!device.pending(), "confirmed");
+    assert_eq!(
+        device.running("network", "lan_vlan", "ports"),
+        Some(json!(["lan1:u*", "lan2:u*", "lan3:u*", "lan4:u*"]))
+    );
+    assert_eq!(device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan2:t", "lan4:t"])));
+    assert_eq!(
+        device.running("network", "wrenway_vlan20", "ports"),
+        Some(json!(["lan2:t", "lan4:t"])),
+        "a VLAN new to it"
+    );
+    assert_eq!(device.running("network", "wrenway_vlan99", "ports"), Some(json!(["lan2:t", "lan4:t"])));
+    let log: Vec<String> = device.log()[before..].iter().filter(|l| !l.starts_with("login")).cloned().collect();
+    let applied = log.iter().position(|l| l.starts_with("uci apply")).expect("applied");
+    assert_eq!(log[applied], "uci apply rollback true", "{log:?}");
+    assert_eq!(log.last().map(String::as_str), Some("uci confirm"), "{log:?}");
+
+    let before = device.log().len();
+    let again =
+        bench.driver.configure_ports(&pinned(device), &adopted_creds(PASSWORD), &ports_plan(roles)).await.unwrap();
+    assert_eq!(again, Some(PortsApplied { changed: false }), "as the plan says already");
+    assert!(device.log()[before..].iter().all(|l| !l.starts_with("uci apply")), "{:?}", device.log());
+}
+
+#[tokio::test]
+async fn a_port_set_by_hand_is_put_back_and_a_change_that_cuts_its_uplink_is_refused() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    bench.device.set_running("network", "wrenway_vlan10", "ports", json!(["lan1:t", "lan4:t"]));
+    let applied = bench
+        .driver
+        .configure_ports(&pinned(&bench.device), &adopted_creds(PASSWORD), &ports_plan(roles()))
+        .await
+        .unwrap();
+    assert_eq!(applied, Some(PortsApplied { changed: true }));
+    assert_eq!(bench.device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan4:t"])), "put back");
+
+    let mut cut = roles();
+    cut.insert(4, PortRole::Untagged);
+    let before = bench.device.log().len();
+    let refused = bench
+        .driver
+        .configure_ports(&pinned(&bench.device), &adopted_creds(PASSWORD), &ports_plan(cut))
+        .await
+        .unwrap_err();
+    assert!(refused.0.contains("port 4"), "{}", refused.0);
+    assert_eq!(bench.device.log().len(), before, "nothing sent");
+}
+
+#[tokio::test]
+async fn one_that_answers_nothing_once_applied_is_left_to_put_its_change_back() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    bench.device.fail_at(Fault::Unreached);
+    let mut roles = roles();
+    roles.insert(2, PortRole::Trunk);
+    let failed = bench
+        .driver
+        .configure_ports(&pinned(&bench.device), &adopted_creds(PASSWORD), &ports_plan(roles))
+        .await
+        .unwrap_err();
+    assert!(failed.0.contains("puts them back"), "{}", failed.0);
+    bench.device.time_out();
+    assert_eq!(bench.device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan4:t"])), "put back");
+}
+
+#[tokio::test]
+async fn one_that_doesnt_answer_is_left_for_later() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    let closed = TcpListener::bind((AT, 0)).await.unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let driver = OpenWrt { web: WebPorts { http: port, https: port }, ..bench.driver };
+    let left = driver.configure_ports(&pinned(&bench.device), &adopted_creds(PASSWORD), &ports_plan(roles())).await;
+    assert_eq!(left.unwrap(), None);
+}

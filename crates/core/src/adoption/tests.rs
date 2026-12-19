@@ -89,7 +89,7 @@ fn wired(chain: &[&str], unplaced: &[&str]) -> crate::wiring::Wiring {
 
 fn shown(item: Infrastructure, state: &State, adoptions: &Adoptions) -> Infrastructure {
     let mut items = [item];
-    annotate(&mut items, state, adoptions, &BTreeSet::new(), &wired(&["2"], &[]), &catalog());
+    annotate(&mut items, state, adoptions, &BTreeSet::new(), &wired(&["2"], &[]), &no_plan(), &catalog());
     let [item] = items;
     item
 }
@@ -102,10 +102,27 @@ fn shown_tagged(item: Infrastructure, state: &State, adoptions: &Adoptions) -> I
         adoptions,
         &BTreeSet::from(["02:00:00:00:00:21".to_string()]),
         &wired(&["2"], &[]),
+        &no_plan(),
         &catalog(),
     );
     let [item] = items;
     item
+}
+
+/// A plan with no item in it.
+fn no_plan() -> Plan {
+    crate::plan::plan(crate::plan::Facts {
+        wiring: &crate::wiring::Wiring::default(),
+        reported: &[],
+        vlans: &[],
+        infrastructure: None,
+        radius_server: None,
+        radius_secret: None,
+        snmp_community: None,
+        accepted: &[],
+        black_holed: &[],
+        following: &[],
+    })
 }
 
 fn factory_signs() -> FactorySigns {
@@ -359,7 +376,7 @@ fn in_a_chain(
     wiring: &crate::wiring::Wiring,
 ) -> [(AdoptionState, Option<String>, bool); 2] {
     let mut items = [hall, named("2", "Desk switch")];
-    annotate(&mut items, &State::default(), adoptions, &BTreeSet::new(), wiring, &catalog());
+    annotate(&mut items, &State::default(), adoptions, &BTreeSet::new(), wiring, &no_plan(), &catalog());
     items.map(|i| {
         let adoption = i.status.adoption.unwrap();
         (adoption.state, adoption.why, i.status.adoptable)
@@ -381,7 +398,7 @@ fn in_a_chain_the_switch_nearest_the_router_is_offered_first_and_the_next_once_i
     let mut by_hand = named("1", "Hall switch");
     by_hand.status.model = Some("Example GS-8".into());
     let mut items = [by_hand, named("2", "Desk switch")];
-    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &chain, &catalog());
+    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &chain, &no_plan(), &catalog());
     let desk = items[1].status.adoption.as_ref().unwrap();
     assert_eq!((desk.state, desk.why.as_deref()), (AdoptionState::AfterAnother, Some("Set up Hall switch first.")));
 }
@@ -402,14 +419,14 @@ fn one_placed_nowhere_makes_none_wait_while_it_is_offline_or_once_it_passed_its_
     let mut gone = named("2", "Desk switch");
     gone.status.online = false;
     let mut items = [named("1", "Hall switch"), gone];
-    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &wiring, &catalog());
+    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &wiring, &no_plan(), &catalog());
     let hall = items[0].status.adoption.as_ref().unwrap();
     assert_eq!((hall.state, hall.why.as_deref()), (AdoptionState::Offered, None), "it is unplugged");
 
     let mut passed = named("2", "Desk switch");
     passed.status.check = Some(crate::resources::Check::Passed);
     let mut items = [named("1", "Hall switch"), passed];
-    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &wiring, &catalog());
+    annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), &wiring, &no_plan(), &catalog());
     let hall = items[0].status.adoption.as_ref().unwrap();
     assert_eq!((hall.state, hall.why.as_deref()), (AdoptionState::Offered, None), "it would make none wait");
 }
@@ -442,7 +459,7 @@ fn behind_an_unread_switch(desk: Infrastructure, linked: bool) -> (AdoptionState
         Survey { firmware: Some(FIRMWARE.into()), deferred: false, fresh: Ok(()) },
     );
     let mut items = [hall, desk, named("3", "Attic switch")];
-    annotate(&mut items, &State::default(), &adoptions, &BTreeSet::new(), &wiring, &catalog());
+    annotate(&mut items, &State::default(), &adoptions, &BTreeSet::new(), &wiring, &no_plan(), &catalog());
     let attic = items[2].status.adoption.as_ref().unwrap();
     (attic.state, attic.why.clone())
 }
@@ -492,7 +509,7 @@ fn behind_a_switch_that_failed(failure: crate::resources::CheckFailure) -> (Adop
     hall.status.check = Some(crate::resources::Check::Failed);
     hall.status.check_failure = Some(failure);
     let mut items = [hall, named("3", "Attic switch")];
-    annotate(&mut items, &state, &adoptions, &BTreeSet::new(), &wired(&["1", "3"], &[]), &catalog());
+    annotate(&mut items, &state, &adoptions, &BTreeSet::new(), &wired(&["1", "3"], &[]), &no_plan(), &catalog());
     let attic = items[1].status.adoption.as_ref().unwrap();
     (attic.state, attic.why.clone(), items[0].status.check_failure.is_some())
 }
@@ -514,4 +531,89 @@ fn a_switch_whose_check_failed_holds_back_only_what_is_behind_a_port_on_the_way_
     assert_eq!(behind_a_switch_that_failed(on(&[4])), held);
     // Another reason.
     assert_eq!(behind_a_switch_that_failed(CheckFailure::new(CheckReason::Public, "Turn public off.".into())), held);
+}
+
+// ---- an adopted switch follows the plan (#259) ----
+
+/// The catalog, its confirmed model's driver setting its ports to the plan.
+fn following_catalog() -> Catalog {
+    let mut confirmed = ModelSpec::confirmed(ModelPattern::exact(MODEL), DeviceKind::Switch, &["V2.90(TEST.3)"]);
+    confirmed.ports = PortsSupport::Follows;
+    Catalog::from_manifests(vec![DriverManifest::new("example-switch", vec![confirmed])])
+}
+
+/// The hall switch adopted, its ports set by the router, the plan with its port 2 (to the attic
+/// switch) a trunk and its port 4 (its uplink) one, `out_of_step` as read back; the attic switch
+/// offered behind it. `set`: what the router last set the hall switch to, by `outcome`, if it did.
+/// Gives the hall switch's ports and the attic switch's state and why.
+fn behind_a_following_switch(
+    out_of_step: &[u32],
+    set: Option<Result<(), String>>,
+) -> (PortsStatus, AdoptionState, Option<String>) {
+    use crate::{
+        plan::ItemPlan,
+        state::{InfrastructureNetwork, LanSubnet},
+    };
+    let mut state = State {
+        infrastructure_network: Some(InfrastructureNetwork { subnet: LanSubnet::slash_24(192, 0, 2), vlan: 99 }),
+        ..State::default()
+    };
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
+    let hall = InfrastructureId("1".into());
+    let mut plan = no_plan();
+    let roles = BTreeMap::from([(2, PortRole::Trunk), (3, PortRole::Mab), (4, PortRole::Trunk)]);
+    let hand_setup = crate::resources::HandSetup { vlans: vec![10, 99], ..plan.unwired.clone() };
+    let out_of_step = out_of_step.iter().copied().collect();
+    plan.items.insert(hall.clone(), ItemPlan { roles, hand_setup, out_of_step });
+    let wiring = wired(&["1", "3"], &[]);
+    let mut adoptions = surveyed(Ok(()), Some(FIRMWARE));
+    adoptions.surveys = BTreeMap::from([(
+        InfrastructureId("3".into()),
+        Survey { firmware: Some(FIRMWARE.into()), deferred: false, fresh: Ok(()) },
+    )]);
+    adoptions.own.insert(hall.clone());
+    if let Some(outcome) = set {
+        let target = ports_plan(&state, &plan, &wiring, &hall).expect("a plan for its ports");
+        adoptions.switches.insert(hall.clone(), (target, outcome));
+    }
+    let mut switch = named("1", "Hall switch");
+    switch.status.hardware_address = Some("02:00:00:00:00:21".into());
+    // Never checked, as after a restart: no check holds what is behind it.
+    switch.status.check = Some(crate::resources::Check::Unchecked);
+    let mut items = [switch, named("3", "Attic switch")];
+    annotate(&mut items, &state, &adoptions, &BTreeSet::new(), &wiring, &plan, &following_catalog());
+    let ports = items[0].status.adoption.as_ref().and_then(|a| a.ports.clone()).expect("its ports follow");
+    let attic = items[1].status.adoption.as_ref().unwrap();
+    (ports, attic.state, attic.why.clone())
+}
+
+#[test]
+fn an_adopted_switch_whose_ports_the_router_sets_holds_back_only_while_a_port_on_the_way_isnt_set() {
+    let wait = Some("Wait while the router sets Hall switch's ports.".into());
+    // Never set yet, as when the core just started: under way.
+    let (ports, state, why) = behind_a_following_switch(&[], None);
+    assert_eq!((ports.updating, ports.failure, state, why), (true, None, AdoptionState::AfterAnother, wait.clone()));
+    // Set, and read back as set: offered, though it was never checked.
+    let (ports, state, why) = behind_a_following_switch(&[], Some(Ok(())));
+    assert_eq!((ports.updating, state, why), (false, AdoptionState::Offered, None));
+    // Its port to the attic switch reads back otherwise, as when it was just plugged in there.
+    let (ports, state, why) = behind_a_following_switch(&[2], Some(Ok(())));
+    assert_eq!((ports.updating, ports.ports, state, why), (true, vec![2], AdoptionState::AfterAnother, wait));
+    // A port off the way: being set, but nothing waits on it.
+    let (ports, state, _) = behind_a_following_switch(&[3], Some(Ok(())));
+    assert_eq!((ports.updating, state), (true, AdoptionState::Offered));
+}
+
+#[test]
+fn once_the_router_failed_to_set_its_ports_one_on_the_way_waits_for_the_owner_and_one_off_it_doesnt() {
+    let failed = || Some(Err("Its model can't turn port 3 off.".to_string()));
+    let (ports, state, why) = behind_a_following_switch(&[2], failed());
+    assert_eq!(ports.failure.as_deref(), Some("Its model can't turn port 3 off."));
+    assert!(!ports.updating, "no longer under way");
+    assert_eq!(
+        (state, why.as_deref()),
+        (AdoptionState::AfterAnother, Some("Set Hall switch's ports as its steps say first."))
+    );
+    let (_, state, _) = behind_a_following_switch(&[3], failed());
+    assert_eq!(state, AdoptionState::Offered, "only a port off the way differs");
 }

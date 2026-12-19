@@ -196,6 +196,8 @@ impl Engine {
             // (#221): its reading tells none of its own.
             fill_located(&mut readings, &located);
         }
+        // What it read may change the plan for an adopted switch, or show a port set by hand (#259).
+        self.ports_changed();
         for (reads, (id, _, noted)) in found.iter().zip(read) {
             if let Some((auth, survey)) = noted {
                 // Found back at its factory settings: Try again has nothing to pick up (#258).
@@ -399,13 +401,25 @@ impl Engine {
             .filter(|seen| !online.contains(&seen.hardware_address))
             .map(|seen| seen.id.clone())
             .collect();
-        self.readings().held.retain(|id, _| holed.contains(id) || offline.contains(id));
+        let before = {
+            let mut readings = self.readings();
+            let before = readings.held.clone();
+            readings.held.retain(|id, _| holed.contains(id) || offline.contains(id));
+            before
+        };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
-        let mut readings = self.readings();
-        for id in holed.into_iter().chain(adopted.into_iter().map(|seen| seen.id.clone())) {
-            if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id) {
-                readings.held.insert(id, link.clone());
+        let held = {
+            let mut readings = self.readings();
+            for id in holed.into_iter().chain(adopted.into_iter().map(|seen| seen.id.clone())) {
+                if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id) {
+                    readings.held.insert(id, link.clone());
+                }
             }
+            readings.held.clone()
+        };
+        // Kept in the store too, so a restart while one is unplugged doesn't undo its port (#259).
+        if held != before {
+            self.store().save_held_links(&held)?;
         }
         Ok(())
     }

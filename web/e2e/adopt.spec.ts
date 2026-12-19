@@ -8,7 +8,9 @@
 // address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
 // A Zyxel NWA at its factory settings (`wrenway-sim zyxel-nwa`, #251) is adopted with the password on
 // its label: one it refused is refused again at once, without asking it. A GS108T whose adoption
-// failed halfway (#258) offers Try again, which goes on from where it failed and adopts it.
+// failed halfway (#258) offers Try again, which goes on from where it failed and adopts it. An access
+// point plugged in behind an adopted GS1900 (#259) gets a trunk there from the router itself, with
+// nothing to do by hand, and is offered Adopt.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -287,4 +289,28 @@ test('a factory Zyxel NWA is adopted with the password on its label: one it refu
   await button(page, 'Adopt').click()
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
   await expect(sheet.getByText('Wi-Fi starts at Activate.')).toBeVisible()
+})
+
+test('an access point plugged in behind an adopted GS1900 gets a trunk there from the router itself and is offered Adopt', async ({ testbed }) => {
+  await testbed.start()
+  const page = await sheetOf(testbed)
+  const sheet = page.getByRole('dialog')
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await page.keyboard.press('Escape')
+
+  // A Zyxel NWA at its factory settings on the switch's port 3.
+  await testbed.sim('zyxel-nwa', NWA, '--on', GS1900, '--port', '3', '--label', LABEL)
+
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /NWA50AX PRO/ }).click()
+  await expect(button(page, 'Adopt')).toBeVisible({ timeout: 60_000 })
+  // The switch's port 3 is a trunk, set by the router and read back so: nothing to do by hand.
+  type Port = { port: number; role: string | null }
+  type Item = { status: { hardware_address: string | null; ports: Port[]; adoption: { ports?: { updating: boolean; ports: number[] } } | null } }
+  const { body } = await testbed.get('/api/v1/infrastructure')
+  const switchItem = (body as { items: Item[] }).items.find((i) => i.status.hardware_address === GS1900)!
+  expect(switchItem.status.ports.find((p) => p.port === 3)?.role).toBe('trunk')
+  expect(switchItem.status.adoption?.ports).toEqual({ updating: false, ports: [] })
+  const { body: anomalies } = await testbed.get('/api/v1/anomalies')
+  expect((anomalies as { items: { status: { kind: string } }[] }).items.map((a) => a.status.kind)).not.toContain('vlan_settings')
 })
