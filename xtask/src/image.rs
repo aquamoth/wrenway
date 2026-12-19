@@ -1,20 +1,27 @@
-//! `cargo xtask image [--debug]`: builds the alpha's image, the shipped profile or the debug one,
-//! into `target/image/wrenway-<profile>.raw`, without root.
+//! `cargo xtask image [--pi] [--debug]`: builds an image, the shipped profile or the debug one,
+//! without root: the first platform's into `target/image/wrenway-<profile>.raw`, or, with `--pi`,
+//! the Raspberry Pi's into `target/image/wrenway-pi-<profile>.raw`.
 //!
 //! 1. The Rust programs, built in a Debian 13 container (rootless podman), so they link against
-//!    the image's glibc; and the web UI.
+//!    the image's glibc (for arm64 on the Pi, with Debian's cross compiler); and the web UI.
 //! 2. mkosi, at a pinned release, with its tools tree, Debian 13 too, built once and kept in the
 //!    cache (`~/.cache/wrenway/`), so the build doesn't depend on the computer's packages.
-//! 3. mkosi builds the image from `image/`, with the programs passed in as an extra tree.
-//! 4. The partition table is checked: the install stick's layout, on a 1 GB stick.
-
+//! 3. mkosi builds the image from `image/` (or `image/raspberry-pi/`), with the programs passed in
+//!    as an extra tree.
+//! 4. On the Pi, the initrd and the command line, with the verity root hash of `/usr`, are written
+//!    to the boot partition, which mkosi has made.
+//! 5. The partition table is checked: the install stick's layout, on a 1 GB stick; and on the Pi,
+//!    the boot partition's files.
 use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
 };
 
-use crate::{PNPM, layout};
+use crate::{
+    PNPM,
+    layout::{self, Arch},
+};
 
 /// mkosi's release, and the commit its tag names, checked after cloning.
 const MKOSI_TAG: &str = "v26";
@@ -45,6 +52,50 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 const RUST_IMAGE: &str =
     "docker.io/library/rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7";
 
+/// The container the Rust programs are built in for arm64: [`RUST_IMAGE`] with Debian 13's cross
+/// compiler and its arm64 C library, which is the image's glibc, and Rust's arm64 target. Built
+/// once by podman, and named by a hash of this text, so a change builds it again.
+const CROSS_CONTAINERFILE: &str = "\
+FROM docker.io/library/rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7
+RUN apt-get update -q \\
+ && apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross \\
+ && rm -rf /var/lib/apt/lists/* \\
+ && rustup target add aarch64-unknown-linux-gnu
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+";
+
+/// What an image is for: the first platform, or the Raspberry Pi 5 (ADR 0013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Platform {
+    X86_64,
+    Pi,
+}
+
+impl Platform {
+    /// Its images' names, before the profile: `wrenway-pi-debug`.
+    pub(crate) fn image_name(self, profile: &str) -> String {
+        match self {
+            Platform::X86_64 => format!("wrenway-{profile}"),
+            Platform::Pi => format!("wrenway-pi-{profile}"),
+        }
+    }
+
+    fn arch(self) -> Arch {
+        match self {
+            Platform::X86_64 => Arch::X86_64,
+            Platform::Pi => Arch::Arm64,
+        }
+    }
+
+    /// Its mkosi configuration, in the repository.
+    fn config(self) -> &'static str {
+        match self {
+            Platform::X86_64 => "image",
+            Platform::Pi => "image/raspberry-pi",
+        }
+    }
+}
+
 /// The packages whose programs the image ships.
 const PACKAGES: [&str; 2] = ["wrenway-core", "wrenway-debian-hal"];
 
@@ -53,11 +104,14 @@ const PACKAGES: [&str; 2] = ["wrenway-core", "wrenway-debian-hal"];
 pub(crate) const PROGRAMS: [&str; 4] = ["wrenway-core", "wrenway-debian-hal", "wrenway-install", "wrenway-mdns"];
 
 pub fn run(args: &[String]) -> ExitCode {
-    let debug = match args {
-        [] => false,
-        [flag] if flag == "--debug" => true,
+    let flags: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (platform, debug) = match flags.as_slice() {
+        [] => (Platform::X86_64, false),
+        ["--debug"] => (Platform::X86_64, true),
+        ["--pi"] => (Platform::Pi, false),
+        ["--pi", "--debug"] | ["--debug", "--pi"] => (Platform::Pi, true),
         _ => {
-            eprintln!("usage: cargo xtask image [--debug]");
+            eprintln!("usage: cargo xtask image [--pi] [--debug]");
             return ExitCode::from(2);
         }
     };
@@ -65,7 +119,7 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("xtask: image: the image is built on Linux only");
         return ExitCode::from(2);
     }
-    match build(debug) {
+    match build(platform, debug) {
         Ok(raw) => {
             println!("xtask: image: {}", raw.display());
             ExitCode::SUCCESS
@@ -77,7 +131,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-fn build(debug: bool) -> Result<PathBuf, String> {
+fn build(platform: Platform, debug: bool) -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
     let cache = cache_dir()?;
     let profile = if debug { "debug" } else { "shipped" };
@@ -87,47 +141,142 @@ fn build(debug: bool) -> Result<PathBuf, String> {
         }
     }
 
-    let tree = root.join("target/image-build").join(profile);
+    let name = platform.image_name(profile);
+    let tree = root.join("target/image-build").join(name.trim_start_matches("wrenway-"));
     remove(&tree)?;
     if debug {
         authorized_keys(&tree)?;
     }
-    programs(&root, &cache, &tree)?;
+    programs(&root, &cache, &tree, platform)?;
     web_ui(&root, &tree)?;
 
     let mkosi = mkosi(&cache)?;
     let tools = tools_tree(&cache, &mkosi)?;
     step("building the image with mkosi");
     let out = root.join("target/image");
-    let name = format!("wrenway-{profile}");
+    let mkosi_args = |command: &mut Command| {
+        command
+            .arg("--directory")
+            .arg(root.join(platform.config()))
+            .arg(format!("--tools-tree={}", tools.display()))
+            .arg(format!("--output-directory={}", out.display()))
+            .arg(format!("--output={name}"))
+            .arg(format!("--image-version={}", env!("CARGO_PKG_VERSION")))
+            .arg(format!("--package-cache-dir={}", cache.join("mkosi-packages").display()))
+            .arg(format!("--extra-tree={}", tree.display()));
+        if debug {
+            command.arg("--profile=debug");
+        }
+    };
     let mut command = Command::new(&mkosi);
-    command
-        .arg("--directory")
-        .arg(root.join("image"))
-        .arg(format!("--tools-tree={}", tools.display()))
-        .arg(format!("--output-directory={}", out.display()))
-        .arg(format!("--output={name}"))
-        .arg(format!("--image-version={}", env!("CARGO_PKG_VERSION")))
-        .arg(format!("--package-cache-dir={}", cache.join("mkosi-packages").display()))
-        .arg(format!("--extra-tree={}", tree.display()));
-    if debug {
-        command.arg("--profile=debug");
-    }
+    mkosi_args(&mut command);
     execute(command.args(["--force", "build"]))?;
 
     let raw = out.join(format!("{name}.raw"));
-    check_layout(&raw)?;
+    if platform == Platform::Pi {
+        let mut summary = Command::new(&mkosi);
+        mkosi_args(&mut summary);
+        let cmdline = kernel_command_line(&output(summary.args(["--json", "summary"]))?)?;
+        boot_partition(
+            &mkosi,
+            &tools,
+            &out,
+            &name,
+            &cmdline,
+            &root.join("target/image-build").join(format!("{}.boot", name.trim_start_matches("wrenway-"))),
+        )?;
+    }
+    check_layout(&raw, platform, &mkosi, &tools)?;
     Ok(raw)
 }
 
+/// The kernel's command line, as the Raspberry Pi's mkosi configuration has it with its profile
+/// (`KernelCommandLine=`), from mkosi's summary of it in JSON: the last image's, the one built.
+fn kernel_command_line(summary: &str) -> Result<String, String> {
+    let summary: serde_json::Value =
+        serde_json::from_str(summary).map_err(|e| format!("mkosi's summary isn't JSON: {e}"))?;
+    let words: Vec<&str> = summary["Images"]
+        .as_array()
+        .and_then(|images| images.last())
+        .and_then(|image| image["KernelCommandLine"].as_array())
+        .ok_or("mkosi's summary has no KernelCommandLine")?
+        .iter()
+        .filter_map(|word| word.as_str())
+        .collect();
+    Ok(words.join(" "))
+}
+
+/// The Raspberry Pi image's boot partition, which mkosi made with what the packages give it
+/// (`image/raspberry-pi/mkosi.repart/00-boot.conf`), gets what is known only once the image is
+/// built: the initrd, as `initramfs8`, and `cmdline.txt`, the kernel's command line with the
+/// verity root hash of `/usr` first. mtools, from mkosi's tools tree, writes them into the FAT
+/// file system where it lies in the image, without root. `staging` is a directory for them.
+fn boot_partition(
+    mkosi: &Path,
+    tools: &Path,
+    out: &Path,
+    name: &str,
+    cmdline: &str,
+    staging: &Path,
+) -> Result<(), String> {
+    step("writing the initrd and the command line to the boot partition");
+    let raw = out.join(format!("{name}.raw"));
+    let read = |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    let roothash = read(&out.join(format!("{name}.roothash")))?;
+    remove(staging)?;
+    std::fs::create_dir_all(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    let initrd = staging.join("initramfs8");
+    let line = staging.join("cmdline.txt");
+    std::fs::copy(out.join(format!("{name}.initrd")), &initrd).map_err(|e| format!("{}: {e}", initrd.display()))?;
+    std::fs::write(&line, format!("usrhash={} {cmdline}\n", roothash.trim()))
+        .map_err(|e| format!("{}: {e}", line.display()))?;
+    let boot = boot_offset(&raw)?;
+    execute(
+        sandbox(mkosi, tools)
+            .args(["mcopy", "-o", "-i"])
+            .arg(format!("{}@@{boot}", raw.display()))
+            .arg(&initrd)
+            .arg(&line)
+            .arg("::"),
+    )
+}
+
+/// Where the Raspberry Pi image's boot partition, its first, starts, in bytes.
+pub(crate) fn boot_offset(raw: &Path) -> Result<u64, String> {
+    let partitions = partitions(raw, Arch::Arm64)?.0;
+    partitions
+        .first()
+        .filter(|p| p.kind == layout::Kind::Esp)
+        .map(|p| p.start)
+        .ok_or_else(|| format!("{} has no boot partition first", raw.display()))
+}
+
+/// A command run in mkosi's tools tree (`mkosi sandbox`), which has mtools, cpio, zstd and kmod:
+/// the program and its arguments follow.
+pub(crate) fn sandbox(mkosi: &Path, tools: &Path) -> Command {
+    let mut command = Command::new(mkosi);
+    command.args(["--directory="]).arg(format!("--tools-tree={}", tools.display())).args(["sandbox", "--"]);
+    command
+}
+
 /// The Rust programs, built for Debian 13 in a container, into the tree at /usr/libexec/wrenway.
-fn programs(root: &Path, cache: &Path, tree: &Path) -> Result<(), String> {
-    step("building the Rust programs in a Debian 13 container");
-    execute(&mut programs_build(root, cache)?)?;
+fn programs(root: &Path, cache: &Path, tree: &Path, platform: Platform) -> Result<(), String> {
+    let dir = match platform {
+        Platform::X86_64 => {
+            step("building the Rust programs in a Debian 13 container");
+            execute(&mut programs_build(root, cache)?)?;
+            programs_dir(root)
+        }
+        Platform::Pi => {
+            step("building the Rust programs for arm64 in a Debian 13 container");
+            execute(&mut programs_build_arm64(root, cache)?)?;
+            root.join("target/trixie-arm64/aarch64-unknown-linux-gnu/release")
+        }
+    };
     let libexec = tree.join("usr/libexec/wrenway");
     std::fs::create_dir_all(&libexec).map_err(|e| format!("{}: {e}", libexec.display()))?;
     for program in PROGRAMS {
-        let from = programs_dir(root).join(program);
+        let from = dir.join(program);
         std::fs::copy(&from, libexec.join(program)).map_err(|e| format!("{}: {e}", from.display()))?;
     }
     Ok(())
@@ -153,6 +302,54 @@ pub(crate) fn programs_build(root: &Path, cache: &Path) -> Result<Command, Strin
         .arg(format!("{}:/usr/local/cargo/registry", registry.display()))
         .args(["--env", "CARGO_PROFILE_RELEASE_STRIP=debuginfo", RUST_IMAGE])
         .args(["cargo", "build", "--release", "--locked", "--target-dir", "/target"]);
+    for package in PACKAGES {
+        command.args(["-p", package]);
+    }
+    Ok(command)
+}
+
+/// The command that builds the Rust programs the Raspberry Pi image ships, for arm64, as
+/// [`programs_build`] does for x86-64, into `target/trixie-arm64/`: in a container of
+/// [`CROSS_CONTAINERFILE`], built first if it isn't there yet.
+fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command, String> {
+    let digest = ring::digest::digest(&ring::digest::SHA256, CROSS_CONTAINERFILE.as_bytes());
+    let hash: String = digest.as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect();
+    let image = format!("localhost/wrenway-rust-arm64:{hash}");
+    let exists = Command::new("podman").args(["image", "exists", &image]).stdout(Stdio::null()).status();
+    if !exists.is_ok_and(|status| status.success()) {
+        step("building the container that cross-compiles for arm64 (once)");
+        let dir = root.join("target/image-build/rust-arm64");
+        remove(&dir)?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::write(dir.join("Containerfile"), CROSS_CONTAINERFILE)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        execute(Command::new("podman").args(["build", "--quiet", "--tag", &image]).arg(&dir))?;
+    }
+    let target = root.join("target/trixie-arm64");
+    let registry = cache.join("cargo-registry");
+    for dir in [&target, &registry] {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut command = Command::new("podman");
+    command
+        .args(["run", "--rm", "--workdir", "/src"])
+        .arg("--volume")
+        .arg(format!("{}:/src:ro", root.display()))
+        .arg("--volume")
+        .arg(format!("{}:/target", target.display()))
+        .arg("--volume")
+        .arg(format!("{}:/usr/local/cargo/registry", registry.display()))
+        .args(["--env", "CARGO_PROFILE_RELEASE_STRIP=debuginfo", &image])
+        .args([
+            "cargo",
+            "build",
+            "--release",
+            "--locked",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+            "--target-dir",
+            "/target",
+        ]);
     for package in PACKAGES {
         command.args(["-p", package]);
     }
@@ -336,20 +533,42 @@ fn deb_data(deb: &[u8]) -> Option<(&str, &[u8])> {
     None
 }
 
-/// Reads the image's partition table, prints it, and checks it is laid out as the install stick, on
-/// a 1 GB stick.
-fn check_layout(raw: &Path) -> Result<(), String> {
+/// An image's partition table, for its architecture, and its size in bytes.
+fn partitions(raw: &Path, arch: Arch) -> Result<(Vec<layout::Partition>, u64), String> {
     let failed = |e: std::io::Error| format!("{}: {e}", raw.display());
     let mut first = vec![0u8; 34 * 512];
     let mut file = std::fs::File::open(raw).map_err(failed)?;
     file.read_exact(&mut first).map_err(failed)?;
     let size = file.metadata().map_err(failed)?.len();
-    let partitions = layout::read(&first).map_err(|e| format!("{}: {e}", raw.display()))?;
+    let partitions = layout::read(&first, arch).map_err(|e| format!("{}: {e}", raw.display()))?;
+    Ok((partitions, size))
+}
+
+/// Reads the image's partition table, prints it, and checks it is laid out as the install stick, on
+/// a 1 GB stick; on the Raspberry Pi, the boot partition's files too, read with mtools from mkosi's
+/// tools tree.
+fn check_layout(raw: &Path, platform: Platform, mkosi: &Path, tools: &Path) -> Result<(), String> {
+    let (partitions, size) = partitions(raw, platform.arch())?;
     for p in &partitions {
         println!("xtask: image:   {:<11} {:<14} {:>6} MiB  {}", p.kind.to_string(), p.label, p.size >> 20, p.uuid);
     }
     println!("xtask: image:   {} MiB in all", size >> 20);
-    layout::check(&partitions, size).map_err(|e| format!("{}: {e}", raw.display()))
+    layout::check(&partitions, size).map_err(|e| format!("{}: {e}", raw.display()))?;
+    if platform == Platform::Pi {
+        let boot = format!("{}@@{}", raw.display(), boot_offset(raw)?);
+        let listing = output(sandbox(mkosi, tools).args(["mdir", "-/", "-b", "-i", &boot, "::"]))?;
+        let files: Vec<String> = listing
+            .lines()
+            .filter_map(|line| line.strip_prefix("::/"))
+            .filter(|f| !f.ends_with('/'))
+            .map(String::from)
+            .collect();
+        let cmdline = output(sandbox(mkosi, tools).args(["mtype", "-i", &boot, "::cmdline.txt"]))?;
+        println!("xtask: image:   the boot partition: {}", files.join(", "));
+        println!("xtask: image:   cmdline.txt: {}", cmdline.trim_end());
+        layout::check_boot(&partitions, &files, &cmdline).map_err(|e| format!("{}: {e}", raw.display()))?;
+    }
+    Ok(())
 }
 
 /// `$XDG_CACHE_HOME/wrenway`, or `~/.cache/wrenway`.
@@ -375,7 +594,7 @@ pub(crate) fn execute(command: &mut Command) -> Result<(), String> {
 }
 
 /// Runs a command, giving what it printed.
-fn output(command: &mut Command) -> Result<String, String> {
+pub(crate) fn output(command: &mut Command) -> Result<String, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let out = command.stderr(Stdio::inherit()).output().map_err(|e| format!("can't run {program}: {e}"))?;
     if !out.status.success() {
@@ -420,6 +639,16 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_raspberry_pi_images_slot_a_is_the_first_platforms() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for file in ["10-usr.conf", "11-usr-verity.conf"] {
+            let read = |dir: &str| std::fs::read_to_string(root.join(dir).join("mkosi.repart").join(file)).unwrap();
+
+            assert_eq!(read(Platform::Pi.config()), read(Platform::X86_64.config()), "{file}");
+        }
     }
 
     #[test]

@@ -8,9 +8,9 @@
 //! name while two run at once) and to `test-results/<suite>.log`, and `test-results/summary.json`
 //! says which passed. It exits 0 only when every suite passed.
 //!
-//! `cargo xtask image [--debug]` builds the alpha's image (see `image.rs`).
+//! `cargo xtask image [--pi] [--debug]` builds the alpha's image, or the Raspberry Pi's (see `image.rs`).
 //!
-//! `cargo xtask lab up [--shipped]`, `lab desktop [2]`, `lab screen`, `lab down`, `lab cable <port>
+//! `cargo xtask lab up [--pi] [--shipped]`, `lab desktop [2]`, `lab screen`, `lab down`, `lab cable <port>
 //! up|down`, `lab isp <port>`, `lab stick out|in`, `lab switch [1|2] in|out|reset`, `lab client 2
 //! in|out`, `lab chain`, `lab reset [--shipped]` and `lab deploy` run the hands-on lab (see `lab.rs`).
 
@@ -113,7 +113,7 @@ fn main() -> ExitCode {
         Some("lab") => lab::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--shipped] | deploy | password [--reset]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi] [--debug]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--shipped] | deploy | password [--reset]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = if s.heavy { " (--full)" } else { "" };

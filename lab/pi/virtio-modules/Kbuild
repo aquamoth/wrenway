@@ -1,0 +1,16 @@
+# The drivers Raspberry Pi's kernel is built without that the hands-on lab's QEMU `virt` machine
+# needs, built out of tree from the kernel's own sources, unchanged (Raspberry Pi's patch touches
+# none of them): virtio, for its disk, its NICs and its entropy, virtio devices over MMIO; and its
+# GPIO controller, the PL061, which its power button is on (the kernel has gpio_keys). The options
+# are those the kernel's Kconfig would set. The image carries none of it (ADR 0013).
+ccflags-y += -DCONFIG_VIRTIO=1 -DCONFIG_VIRTIO_MODULE=1 -DCONFIG_VIRTIO_ANCHOR=1 \
+             -DCONFIG_VIRTIO_MMIO=1 -DCONFIG_VIRTIO_MMIO_MODULE=1 \
+             -DCONFIG_VIRTIO_BLK=1 -DCONFIG_VIRTIO_BLK_MODULE=1 \
+             -DCONFIG_VIRTIO_NET=1 -DCONFIG_VIRTIO_NET_MODULE=1 \
+             -DCONFIG_HW_RANDOM_VIRTIO=1 -DCONFIG_HW_RANDOM_VIRTIO_MODULE=1 \
+             -DCONFIG_FAILOVER=1 -DCONFIG_FAILOVER_MODULE=1 \
+             -DCONFIG_NET_FAILOVER=1 -DCONFIG_NET_FAILOVER_MODULE=1 \
+             -DCONFIG_GPIO_PL061=1 -DCONFIG_GPIO_PL061_MODULE=1
+
+obj-m += virtio_anchor_mod.o virtio.o virtio_ring.o virtio_mmio.o virtio_blk.o virtio-rng.o \
+         failover.o net_failover.o virtio_net.o gpio-pl061.o
