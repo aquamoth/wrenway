@@ -196,8 +196,12 @@ impl Engine {
             // (#221): its reading tells none of its own.
             fill_located(&mut readings, &located);
         }
-        for (id, _, noted) in read {
+        for (reads, (id, _, noted)) in found.iter().zip(read) {
             if let Some((auth, survey)) = noted {
+                // Found back at its factory settings: Try again has nothing to pick up (#258).
+                if auth == ReadAuth::Factory && survey.as_ref().is_some_and(|s| s.fresh.is_ok() && !s.deferred) {
+                    self.keep_retry(&reads.hardware_address, None);
+                }
                 self.note_read(&id, &auth, survey);
             }
         }

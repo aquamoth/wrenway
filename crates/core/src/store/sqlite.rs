@@ -440,6 +440,7 @@ impl Store for SqliteStore {
             [], |row| row.get(0))?;
         let mut state: State = serde_json::from_str(&document)?;
         // An adoption changes the AP itself and cannot be undone by restoring the wizard.
+        state.retries = current.retries.clone();
         state.adopted.extend(current.adopted);
         let document = serde_json::to_string(&state)?;
         if state.activated {

@@ -34,7 +34,7 @@ use crate::{
         Adoption, AdoptionState, Infrastructure, JobId, MacAuthentication, PortRole, RadioStatus, UntestedAdoption,
         UntestedKind, WifiCapabilities as ResourceWifiCapabilities, WifiFeatureSupport,
     },
-    state::{AdoptedSwitch, InfrastructureId, InfrastructureKind, State, WifiSpec},
+    state::{AdoptedSwitch, AdoptionRetry, InfrastructureId, InfrastructureKind, State, WifiSpec},
 };
 
 /// The VLAN the LAN is on untagged.
@@ -166,42 +166,10 @@ pub struct Adoptions {
     /// The certificate or host-key fingerprint each device found at a factory address showed when
     /// it was first recognised, by hardware address: pinned until its adoption keeps it (#218).
     pub pins: BTreeMap<String, String>,
-    /// What Try again needs of each item whose last adoption changed it before it failed (#258).
-    pub retries: BTreeMap<InfrastructureId, Retry>,
 }
 
-/// What Try again needs of an item whose last adoption changed it before it failed (#258), in memory
-/// only.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Retry {
-    /// Whether Try again is offered: not once one found it lost, unrecognised, or at a step that may
-    /// have run and can be neither read back nor run again. The factory reset is the way out then.
-    pub offered: bool,
-    /// The step the last adoption failed at, by id: every step up to it may have run.
-    pub failed_at: String,
-    /// Where it was reached: where the last adoption started (through the relay to a factory
-    /// address), and where it answered on the Infrastructure network, once it did.
-    pub places: Vec<(std::net::Ipv4Addr, Option<FactoryProbe>)>,
-    /// The admin password the last adoption set on it, or was setting when it failed.
-    pub password: Option<String>,
-    /// The identity key (TLS certificate or SSH host key) it showed, pinned.
-    pub pin: Option<String>,
-    /// What the router last saw of it while it waited for it on the Infrastructure network.
-    pub last_seen: Option<String>,
-}
-
-impl std::fmt::Debug for Retry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Retry")
-            .field("offered", &self.offered)
-            .field("failed_at", &self.failed_at)
-            .field("places", &self.places)
-            .field("password", &self.password.as_ref().map(|_| "[redacted]"))
-            .field("pin", &self.pin)
-            .field("last_seen", &self.last_seen)
-            .finish()
-    }
-}
+/// What Try again needs of a device, as the state keeps it (#258).
+pub type Retry = AdoptionRetry;
 
 impl Adoptions {
     /// The salted digest a refused label password is kept as.
@@ -458,7 +426,13 @@ fn adoption_of(
         }
         status
     });
-    let retry = adoptions.retries.get(&item.id).filter(|_| failed.is_some());
+    // Kept across a restart, with why it failed, which only the job tells until then (#258).
+    let kept_retry = state.retries.get(&hardware_address);
+    let failed = match ended {
+        Some(_) => failed,
+        None => kept_retry.map(|retry| retry.why.clone()),
+    };
+    let retry = kept_retry.filter(|_| failed.is_some());
     // Only beside the failure it picks up from: failed, or offered again with it (#258).
     let shown = |state: AdoptionState, why: Option<String>, untested: Option<UntestedAdoption>| {
         let beside = state == AdoptionState::Failed || (state == AdoptionState::Offered && why.is_some());
@@ -580,11 +554,13 @@ pub fn vlan_name(vlan: u16, infrastructure: u16) -> String {
 }
 
 /// `state` with every adopted switch `current` has that it hasn't: a rollback, a revert or a restore
-/// to before an adoption keeps the admin password the switch has now.
+/// to before an adoption keeps the admin password the switch has now. What Try again needs (#258) is
+/// `current`'s alone: it tells each device as it is now, whatever an older state or a file says.
 pub fn kept_from(mut state: State, current: &State) -> State {
     for (address, adopted) in &current.adopted {
         state.adopted.entry(address.clone()).or_insert_with(|| adopted.clone());
     }
+    state.retries = current.retries.clone();
     state
 }
 
