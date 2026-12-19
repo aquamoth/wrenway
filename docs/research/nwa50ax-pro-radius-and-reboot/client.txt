@@ -1,0 +1,79 @@
+UTC start | trial | nmcli exit | router observations for test MAC
+
+10:28:40 | reject1 | 3
+
+10:29:33 | reject2 | 3
+
+10:30:16 | base | 0
+IPv4 lease obtained, test MAC verified
+test MAC on VLAN 1
+10:30:16.817023 physical ingress DHCP from test client
+10:30:16.817023 lan DHCP from test client
+10:30:18.907822 physical ingress DHCP from test client
+10:30:18.907822 lan DHCP from test client
+10:30:19.892522 physical ingress DHCP from test client
+10:30:19.892522 lan DHCP from test client
+
+10:30:36 | reject3 | 3
+test MAC on VLAN 1
+
+10:31:05 | reject4 | 3
+test MAC on VLAN 1
+
+10:32:08 | accept1 | 3
+test MAC on VLAN 1
+
+10:32:55 | control2 | 0
+IPv4 lease obtained, test MAC verified
+test MAC on VLAN 1
+10:32:59.176036 physical ingress DHCP from test client
+10:32:59.176036 lan DHCP from test client
+
+10:33:16 | accept2 | 3
+test MAC on VLAN 1
+
+10:34:07 | accept3 | 3
+test MAC on VLAN 1
+
+10:34:58 | static20 | 4
+test MAC on VLAN 20
+test MAC on VLAN 1
+10:34:58.987321 physical ingress DHCP from test client
+10:34:58.987321 lan DHCP from test client
+10:34:58.987321 lan.20 DHCP from test client
+10:35:00.999734 physical ingress DHCP from test client
+10:35:00.999734 lan DHCP from test client
+10:35:00.999734 lan.20 DHCP from test client
+10:35:03.537455 physical ingress DHCP from test client
+10:35:03.537455 lan DHCP from test client
+10:35:03.537455 lan.20 DHCP from test client
+10:35:08.473025 physical ingress DHCP from test client
+10:35:08.473025 lan DHCP from test client
+10:35:08.473025 lan.20 DHCP from test client
+
+Test BSSID kernel events (UTC, event names only)
+10:30:16 authenticate
+10:30:16 associate
+10:30:31 deauthenticating
+10:30:36 authenticate
+10:30:37 authentication timed out
+10:32:56 authenticate
+10:32:56 authentication timed out
+10:32:58 authenticate
+10:32:59 associate
+10:33:06 deauthenticating
+10:33:17 authenticate
+10:33:17 authentication timed out
+10:34:58 authenticate
+10:34:58 associate
+10:35:11 deauthenticating
+
+RADIUS responder log on UDP 38127: 0 entries
+RADIUS responder log on UDP 1812: 0 entries
+
+router to responder address, UDP 38127 received True
+router to responder address, UDP 1812 received True
+
+route checks passed 986
+deleted test profile True
+original profile active True wired route True wired HTTPS True
