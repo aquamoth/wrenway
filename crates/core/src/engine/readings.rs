@@ -379,8 +379,9 @@ impl Engine {
     /// wiring no longer works out, as when the port to it is disabled, keeps the last.
     ///
     /// The same for each adopted one (#260), so that one unplugged without being removed keeps its
-    /// link, and its port the role it had, while it is offline: online, it has the link the wiring
-    /// works out without it, if any; one forgotten has none.
+    /// link, and its port the role it had: online or offline, since the switch may stop placing it a
+    /// moment before presence has it offline (#289). A new placement replaces it; one forgotten has
+    /// none.
     pub(super) fn hold_links(&self) -> Result<(), Error> {
         let (state, devices, infrastructure) = {
             let store = self.store();
@@ -395,16 +396,14 @@ impl Engine {
                 !holed.contains(&seen.id) && state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
             })
             .collect();
-        let online = self.online().clone();
-        let offline: Vec<InfrastructureId> = adopted
-            .iter()
-            .filter(|seen| !online.contains(&seen.hardware_address))
-            .map(|seen| seen.id.clone())
-            .collect();
+        // An adopted unit's link is held whether it is online or not: the switch may stop placing it a
+        // moment before presence has it offline (#289). Only a new placement replaces it, below, and
+        // only forgetting the unit drops it.
+        let kept: Vec<InfrastructureId> = adopted.iter().map(|seen| seen.id.clone()).collect();
         let before = {
             let mut readings = self.readings();
             let before = readings.held.clone();
-            readings.held.retain(|id, _| holed.contains(id) || offline.contains(id));
+            readings.held.retain(|id, _| holed.contains(id) || kept.contains(id));
             before
         };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
