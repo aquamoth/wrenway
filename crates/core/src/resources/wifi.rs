@@ -20,6 +20,10 @@ pub struct WifiStatus {
     /// What the box's own radio can do, on a box with one; null on one without.
     #[schema(required = true)]
     pub built_in: Option<BuiltInRadio>,
+    /// The country the appliance's time zone suggests the box is in (ISO 3166-1), for the owner to
+    /// answer with; null where the time zone is of no country, or none is saved.
+    #[schema(required = true, example = "NZ")]
+    pub suggested_country: Option<String>,
 }
 
 /// What the box's own radio can do, as its hardware tells.

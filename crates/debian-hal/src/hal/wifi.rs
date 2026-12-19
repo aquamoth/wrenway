@@ -7,7 +7,6 @@ use tokio::process::Command;
 pub(super) struct Radio {
     interface: String,
     address: String,
-    band: char,
     /// Whether it serves two networks at once: the setup Wi-Fi's Enhanced Open pair.
     pub(super) pair: bool,
     /// Whether it surveys its channels ([`surveys`]): without, it runs on a fixed channel.
@@ -15,8 +14,10 @@ pub(super) struct Radio {
     /// Whether devices join it while fast handover is announced ([`fast_handover`]): without, the
     /// household Wi-Fi is plain WPA2.
     pub(super) fast_handover: bool,
-    /// The standards it lists for its band.
-    standards: Standards,
+    /// The standards it lists on 2.4 GHz, `None` where it has no 2.4 GHz ([`standards`]).
+    two_four: Option<Standards>,
+    /// The standards it lists on 5 GHz, `None` where it has no 5 GHz.
+    five: Option<Standards>,
     /// Whether rfkill keeps it from sending: hostapd refuses at once then.
     blocked: bool,
 }
@@ -57,14 +58,65 @@ fn simultaneous_aps(caps: &str) -> bool {
     })
 }
 
-/// The band a radio is given: 2.4 GHz when it lists channel 1, 5 GHz otherwise. `iw` prints the
-/// frequency as `2412 MHz` or, since it shows fractions, as `2412.0 MHz`.
-fn band(caps: &str) -> char {
-    let lists_channel_1 = caps.lines().any(|l| {
-        let l = l.trim_start();
-        l.starts_with("* 2412 MHz") || l.starts_with("* 2412.0 MHz")
-    });
-    if lists_channel_1 { 'g' } else { 'a' }
+/// The band a radio serves on, and the standards it lists there: 5 GHz where it has 5 GHz and
+/// `five` (the country allows channels 36 to 48 without radar detection, [`five_ghz_allowed`]); 2.4
+/// GHz otherwise, where every country allows a channel; 5 GHz, as before, on a radio that has no 2.4
+/// GHz.
+fn band(radio: &Radio, five: bool) -> (char, Standards) {
+    match (radio.two_four, radio.five) {
+        (_, Some(standards)) if five => ('a', standards),
+        (Some(standards), _) => ('g', standards),
+        (None, standards) => ('a', standards.unwrap_or_default()),
+    }
+}
+
+/// Whether a country code is one the HAL hands on: two capital letters, as ISO 3166-1 has them.
+fn country_code(country: &str) -> bool {
+    country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// Whether the regulatory domain of `country`, as `iw reg get` lists it (`reg`), allows channels 36 to
+/// 48 at 80 MHz without radar detection: a rule over 5170 to 5250 MHz, at least 80 MHz wide, with no
+/// DFS and no NO-IR. Read from the domain the kernel holds, the first in the listing; one the kernel
+/// didn't load from the regulatory database, such as the world domain `00`, allows nothing.
+fn five_ghz_allowed(reg: &str, country: &str) -> bool {
+    let heading = format!("country {country}:");
+    let Some(rules) = reg.split("\n\n").next().and_then(|domain| domain.split_once(heading.as_str())) else {
+        return false;
+    };
+    rules.1.lines().skip(1).filter_map(|l| l.trim().strip_prefix('(')).any(|rule| {
+        let Some((range, flags)) = rule.split_once(')') else { return false };
+        let Some((span, width)) = range.split_once('@') else { return false };
+        let Some((start, end)) = span.split_once('-') else { return false };
+        let mhz = |v: &str| v.trim().parse::<f64>().ok();
+        let (Some(start), Some(end), Some(width)) = (mhz(start), mhz(end), mhz(width)) else { return false };
+        let barred = flags.split(", ").any(|f| matches!(f.trim(), "DFS" | "NO-IR" | "PASSIVE-SCAN" | "NO-80MHZ"));
+        start <= 5170.0 && end >= 5250.0 && width >= 80.0 && !barred
+    })
+}
+
+/// Sets the kernel's regulatory domain to `country`'s and tells whether it allows 5 GHz without radar
+/// detection ([`five_ghz_allowed`]), once `iw reg get` lists it, within 2 seconds. hostapd sets the
+/// same domain from its `country_code` as it starts. Without the regulatory database the domain never
+/// comes, and the radio stays on 2.4 GHz.
+async fn five_ghz(country: &str) -> bool {
+    let set = Command::new("iw").args(["reg", "set", country]).status().await;
+    if !set.is_ok_and(|s| s.success()) {
+        tracing::warn!("the kernel took no regulatory domain for {country}: the Wi-Fi stays on 2.4 GHz");
+        return false;
+    }
+    let heading = format!("country {country}:");
+    for _ in 0..8 {
+        if let Ok(out) = Command::new("iw").args(["reg", "get"]).output().await {
+            let reg = String::from_utf8_lossy(&out.stdout);
+            if reg.split("\n\n").next().is_some_and(|domain| domain.contains(&heading)) {
+                return five_ghz_allowed(&reg, country);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    tracing::warn!("no regulatory domain for {country} in the regulatory database: the Wi-Fi stays on 2.4 GHz");
+    false
 }
 
 /// Whether an interface serves its network, by what `iw dev … info` says of it. The `ssid` line is
@@ -76,8 +128,9 @@ fn serving(info: &str) -> bool {
 }
 
 /// The standards `caps` (what `iw phy … info` says) lists for `band`: those of the band section that
-/// lists a channel of it. 802.11ac only on 5 GHz.
-fn standards(caps: &str, band: char) -> Standards {
+/// lists a channel of it, `None` where no section does. 802.11ac only on 5 GHz. `iw` prints a
+/// frequency as `2412 MHz` or, since it shows fractions, as `2412.0 MHz`.
+fn standards(caps: &str, band: char) -> Option<Standards> {
     let mut sections: Vec<Vec<&str>> = Vec::new();
     for line in caps.lines() {
         let trimmed = line.trim();
@@ -101,11 +154,11 @@ fn standards(caps: &str, band: char) -> Standards {
             }
         })
     };
-    let Some(section) = sections.iter().find(of_the_band) else { return Standards::default() };
+    let section = sections.iter().find(of_the_band)?;
     let n = section.iter().any(|l| l.starts_with("Capabilities: 0x"));
     let ac = band == 'a' && section.iter().any(|l| l.starts_with("VHT Capabilities"));
     let wide = ac && section.contains(&"HT20/HT40");
-    Standards { n, ac, wide }
+    Some(Standards { n, ac, wide })
 }
 
 /// Whether a radio surveys its channels, by what `iw dev … survey dump` lists: a radio that does
@@ -164,15 +217,14 @@ pub(super) async fn radios(sys: &Path) -> Vec<Radio> {
         let survey = dump.is_ok_and(|d| d.status.success() && surveys(&String::from_utf8_lossy(&d.stdout)));
         let driver = fs::canonicalize(path.join("device/driver")).ok();
         let driver = driver.as_ref().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().to_string());
-        let band = band(&caps);
         found.push(Radio {
             interface: name,
             address,
-            band,
             pair: simultaneous_aps(&caps),
             survey,
             fast_handover: fast_handover(driver.as_deref()),
-            standards: standards(&caps, band),
+            two_four: standards(&caps, 'g'),
+            five: standards(&caps, 'a'),
             blocked: blocked(&phy),
         });
     }
@@ -213,13 +265,27 @@ pub(super) async fn drop_station(sys: &Path, address: &str) -> bool {
 /// them, a fixed one where it doesn't ([`fixed_channel`]); the fastest standards it lists for its band;
 /// the setup Wi-Fi as the Enhanced Open pair where it serves two networks, as one open network where
 /// it serves one; the household's with fast handover where devices join it so, plain WPA2 where not.
-fn configuration(radio: &Radio, name: Option<&str>, password: Option<&str>) -> Result<String, String> {
+/// With a `country`, by that country's rules, which the beacon carries, and on 5 GHz where `five`
+/// ([`band`]); a channel the radio picks itself there is never one that needs radar detection.
+fn configuration(
+    radio: &Radio,
+    name: Option<&str>,
+    password: Option<&str>,
+    country: Option<&str>,
+    five: bool,
+) -> Result<String, String> {
     let interface = &radio.interface;
-    let channel = match radio.survey {
-        true => "channel=acs_survey\nacs_num_scans=1\n".to_string(),
-        false => format!("channel={}\n", fixed_channel(radio.band)),
+    let (band, Standards { n, ac, wide }) = band(radio, five);
+    let channel = match (radio.survey, band) {
+        (true, 'a') => "channel=acs_survey\nacs_num_scans=1\nacs_exclude_dfs=1\n".to_string(),
+        (true, _) => "channel=acs_survey\nacs_num_scans=1\n".to_string(),
+        (false, _) => format!("channel={}\n", fixed_channel(band)),
     };
-    let Standards { n, ac, wide } = radio.standards;
+    let rules = match country {
+        Some(country) if country_code(country) => format!("country_code={country}\nieee80211d=1\n"),
+        Some(country) => return Err(format!("{country:?} is not a country code")),
+        None => String::new(),
+    };
     let mut standards = String::new();
     if n {
         standards.push_str("ieee80211n=1\n");
@@ -235,8 +301,7 @@ fn configuration(radio: &Radio, name: Option<&str>, password: Option<&str>) -> R
         }
     }
     let base = format!(
-        "interface={interface}\ndriver=nl80211\nbridge=lan\n{APART}hw_mode={}\n{channel}wmm_enabled=1\n{standards}",
-        radio.band
+        "interface={interface}\ndriver=nl80211\nbridge=lan\n{APART}{rules}hw_mode={band}\n{channel}wmm_enabled=1\n{standards}"
     );
     match (name, password) {
         (None, None) if radio.pair => {
@@ -282,7 +347,15 @@ async fn hostapd_said(since: u64) -> String {
     }
 }
 
-pub(super) async fn apply(sys: &Path, name: Option<&str>, password: Option<&str>) -> Result<(), String> {
+pub(super) async fn apply(
+    sys: &Path,
+    name: Option<&str>,
+    password: Option<&str>,
+    country: Option<&str>,
+) -> Result<(), String> {
+    if let Some(country) = country.filter(|c| !country_code(c)) {
+        return Err(format!("{country:?} is not a country code"));
+    }
     let mut radios = radios(sys).await;
     if name.is_none() {
         // The setup Wi-Fi on one radio: one that serves the pair, before one that serves one network.
@@ -308,12 +381,17 @@ pub(super) async fn apply(sys: &Path, name: Option<&str>, password: Option<&str>
         }
         return Err(refused);
     }
+    // The regulatory domain is the kernel's, one for every radio.
+    let five = match country {
+        Some(country) if radios.iter().any(|r| r.five.is_some()) => five_ghz(country).await,
+        _ => false,
+    };
     let mut expected = Vec::new();
     let mut configs = Vec::new();
     let mut changed = false;
     for radio in radios {
         let path = format!("/run/wrenway-hal/{}.hostapd", radio.interface);
-        let config = configuration(&radio, name, password)?;
+        let config = configuration(&radio, name, password, country, five)?;
         expected.push(radio.interface.clone());
         if name.is_none() && radio.pair {
             expected.push(format!("wwowe{}", &radio.address[6..]));
@@ -432,11 +510,14 @@ mod tests {
         assert!(!simultaneous_aps("#{ AP/VLAN } <= 3"));
     }
     #[test]
-    fn a_radio_that_lists_channel_1_is_2_4_ghz_however_iw_prints_the_frequency() {
+    fn a_radio_has_each_band_it_lists_a_channel_of_however_iw_prints_the_frequency() {
         let listing = |channels: &str| format!("\tBand 1:\n\t\tFrequencies:\n{channels}\tSupported commands:\n");
-        assert_eq!(band(&listing("\t\t\t* 2412 MHz [1] (20.0 dBm)\n\t\t\t* 5180 MHz [36] (20.0 dBm)\n")), 'g');
-        assert_eq!(band(&listing("\t\t\t* 2412.0 MHz [1] (20.0 dBm)\n\t\t\t* 5180.0 MHz [36] (20.0 dBm)\n")), 'g');
-        assert_eq!(band(&listing("\t\t\t* 5180.0 MHz [36] (20.0 dBm)\n\t\t\t* 5200.0 MHz [40] (20.0 dBm)\n")), 'a');
+        let both = listing("\t\t\t* 2412 MHz [1] (20.0 dBm)\n\t\t\t* 5180 MHz [36] (20.0 dBm)\n");
+        assert!(standards(&both, 'g').is_some() && standards(&both, 'a').is_some());
+        let fractions = listing("\t\t\t* 2412.0 MHz [1] (20.0 dBm)\n");
+        assert!(standards(&fractions, 'g').is_some() && standards(&fractions, 'a').is_none());
+        let five = listing("\t\t\t* 5180.0 MHz [36] (20.0 dBm)\n\t\t\t* 5200.0 MHz [40] (20.0 dBm)\n");
+        assert!(standards(&five, 'g').is_none() && standards(&five, 'a').is_some());
     }
     #[test]
     fn an_interface_is_up_only_once_it_serves_its_network() {
@@ -454,11 +535,11 @@ mod tests {
         Radio {
             interface: "wlan0".into(),
             address: "020000ba5412".into(),
-            band: 'g',
             pair: true,
             survey: true,
             fast_handover: true,
-            standards: Standards { n: true, ac: false, wide: false },
+            two_four: Some(Standards { n: true, ac: false, wide: false }),
+            five: None,
             blocked: false,
         }
     }
@@ -476,14 +557,14 @@ mod tests {
     #[test]
     fn setup_and_household_never_share_a_configuration() {
         let radio = capable();
-        let setup = configuration(&radio, None, None).unwrap();
+        let setup = configuration(&radio, None, None, None, false).unwrap();
         assert!(setup.contains("ssid=wrenway-ba5412\n"));
         assert!(setup.contains("wpa_key_mgmt=OWE"));
         assert_eq!(setup.matches("owe_transition_ifname=").count(), 2);
-        let live = configuration(&radio, Some("Den"), Some("example pass")).unwrap();
+        let live = configuration(&radio, Some("Den"), Some("example pass"), None, false).unwrap();
         assert!(live.contains("ssid2=44656e"));
         assert!(!live.contains("wrenway-"));
-        assert!(configuration(&radio, Some("Den"), Some("bad\npassword")).is_err());
+        assert!(configuration(&radio, Some("Den"), Some("bad\npassword"), None, false).is_err());
     }
     #[test]
     fn each_network_of_the_radio_keeps_its_devices_apart() {
@@ -498,13 +579,13 @@ mod tests {
             }
             parts
         };
-        let setup = networks(&configuration(&capable(), None, None).unwrap());
+        let setup = networks(&configuration(&capable(), None, None, None, false).unwrap());
         assert_eq!(setup.len(), 2, "the open network and its Enhanced Open one");
-        let household = networks(&configuration(&capable(), Some("Den"), Some("example pass")).unwrap());
+        let household = networks(&configuration(&capable(), Some("Den"), Some("example pass"), None, false).unwrap());
         assert_eq!(household.len(), 1);
-        let single = networks(&configuration(&one_network(), None, None).unwrap());
+        let single = networks(&configuration(&one_network(), None, None, None, false).unwrap());
         assert_eq!(single.len(), 1, "one open network");
-        let plain = networks(&configuration(&one_network(), Some("Den"), Some("example pass")).unwrap());
+        let plain = networks(&configuration(&one_network(), Some("Den"), Some("example pass"), None, false).unwrap());
         for network in setup.iter().chain(&household).chain(&single).chain(&plain) {
             assert!(network.lines().any(|l| l == "ap_isolate=1"), "{network}");
             assert!(network.lines().any(|l| l == "bridge=lan"), "{network}");
@@ -512,8 +593,8 @@ mod tests {
     }
     #[test]
     fn a_capable_radio_picks_its_own_channel_and_announces_fast_handover_as_before() {
-        let setup = configuration(&capable(), None, None).unwrap();
-        let household = configuration(&capable(), Some("Den"), Some("example pass")).unwrap();
+        let setup = configuration(&capable(), None, None, None, false).unwrap();
+        let household = configuration(&capable(), Some("Den"), Some("example pass"), None, false).unwrap();
         for config in [&setup, &household] {
             let lines = lines(config);
             assert!(lines.contains(&"channel=acs_survey") && lines.contains(&"acs_num_scans=1"), "{config}");
@@ -529,7 +610,7 @@ mod tests {
 
     #[test]
     fn a_radio_that_serves_one_network_serves_the_setup_wifi_as_one_open_network() {
-        let setup = configuration(&one_network(), None, None).unwrap();
+        let setup = configuration(&one_network(), None, None, None, false).unwrap();
         let lines = lines(&setup);
 
         assert_eq!(lines.iter().filter(|l| l.starts_with("interface=") || l.starts_with("bss=")).count(), 1);
@@ -542,17 +623,17 @@ mod tests {
     #[test]
     fn a_radio_without_a_channel_survey_runs_on_a_fixed_channel() {
         for (name, password) in [(None, None), (Some("Den"), Some("example pass"))] {
-            let config = configuration(&one_network(), name, password).unwrap();
+            let config = configuration(&one_network(), name, password, None, false).unwrap();
             assert!(lines(&config).contains(&"channel=6"), "{config}");
             assert!(!config.contains("acs"), "{config}");
         }
-        let five = Radio { band: 'a', standards: Standards::default(), ..one_network() };
-        assert!(lines(&configuration(&five, None, None).unwrap()).contains(&"channel=36"));
+        let five = Radio { two_four: None, five: Some(Standards::default()), ..one_network() };
+        assert!(lines(&configuration(&five, None, None, None, false).unwrap()).contains(&"channel=36"));
     }
 
     #[test]
     fn a_radio_without_fast_handover_serves_plain_wpa2() {
-        let household = configuration(&one_network(), Some("Den"), Some("example pass")).unwrap();
+        let household = configuration(&one_network(), Some("Den"), Some("example pass"), None, false).unwrap();
         let lines = lines(&household);
 
         assert!(lines.contains(&"wpa_key_mgmt=WPA-PSK") && lines.contains(&"wpa=2"), "{household}");
@@ -562,9 +643,11 @@ mod tests {
         }
         // Fast handover goes with the driver, not with how many networks the radio serves.
         let pair_without = Radio { fast_handover: false, ..capable() };
-        assert!(!configuration(&pair_without, Some("Den"), Some("example pass")).unwrap().contains("FT-PSK"));
+        assert!(
+            !configuration(&pair_without, Some("Den"), Some("example pass"), None, false).unwrap().contains("FT-PSK")
+        );
         let one_with = Radio { fast_handover: true, ..one_network() };
-        assert!(configuration(&one_with, Some("Den"), Some("example pass")).unwrap().contains("FT-PSK"));
+        assert!(configuration(&one_with, Some("Den"), Some("example pass"), None, false).unwrap().contains("FT-PSK"));
     }
 
     #[test]
@@ -589,19 +672,21 @@ mod tests {
 
     #[test]
     fn a_radio_runs_at_the_fastest_standards_it_lists_for_its_band() {
-        assert_eq!(standards(PI5, 'g'), Standards { n: true, ac: false, wide: false });
-        assert_eq!(standards(PI5, 'a'), Standards { n: true, ac: true, wide: true });
+        assert_eq!(standards(PI5, 'g'), Some(Standards { n: true, ac: false, wide: false }));
+        assert_eq!(standards(PI5, 'a'), Some(Standards { n: true, ac: true, wide: true }));
         // A radio with no HT listed, 802.11g alone.
         let legacy = "Wiphy phy1\n\tBand 1:\n\t\tBitrates (non-HT):\n\t\t\t* 1.0 Mbps\n\t\tFrequencies:\n\t\t\t* 2412 MHz [1] (20.0 dBm)\n";
-        assert_eq!(standards(legacy, 'g'), Standards::default());
-        let config = configuration(&Radio { standards: Standards::default(), ..capable() }, None, None).unwrap();
+        assert_eq!(standards(legacy, 'g'), Some(Standards::default()));
+        let config =
+            configuration(&Radio { two_four: Some(Standards::default()), ..capable() }, None, None, None, false)
+                .unwrap();
         assert!(!config.contains("ieee80211n") && !config.contains("ieee80211ac"), "{config}");
     }
 
     #[test]
     fn on_5_ghz_a_radio_with_vht_is_80_mhz_wide() {
-        let fixed = Radio { band: 'a', standards: standards(PI5, 'a'), ..one_network() };
-        let config = configuration(&fixed, Some("Den"), Some("example pass")).unwrap();
+        let fixed = Radio { two_four: None, five: standards(PI5, 'a'), ..one_network() };
+        let config = configuration(&fixed, Some("Den"), Some("example pass"), None, false).unwrap();
         let lines = lines(&config);
         for line in
             ["hw_mode=a", "channel=36", "ieee80211n=1", "ieee80211ac=1", "ht_capab=[HT40+]", "vht_oper_chwidth=1"]
@@ -610,8 +695,103 @@ mod tests {
         }
         assert!(lines.contains(&"vht_oper_centr_freq_seg0_idx=42"), "around channel 42: {config}");
         // Where it picks its channel itself, it picks the centre too.
-        let surveying = configuration(&Radio { survey: true, ..fixed }, None, None).unwrap();
+        let surveying = configuration(&Radio { survey: true, ..fixed }, None, None, None, false).unwrap();
         assert!(surveying.contains("vht_oper_chwidth=1") && !surveying.contains("seg0"), "{surveying}");
+    }
+
+    /// A Raspberry Pi 5's radio as it lists both its bands.
+    fn pi5() -> Radio {
+        Radio { two_four: standards(PI5, 'g'), five: standards(PI5, 'a'), ..one_network() }
+    }
+
+    #[test]
+    fn without_a_country_a_radio_with_5_ghz_stays_on_2_4_ghz_on_a_channel_every_country_allows() {
+        for (name, password) in [(None, None), (Some("Den"), Some("example pass"))] {
+            let config = configuration(&pi5(), name, password, None, false).unwrap();
+            let lines = lines(&config);
+            assert!(lines.contains(&"hw_mode=g") && lines.contains(&"channel=6"), "{config}");
+            assert!(!config.contains("country_code") && !config.contains("ieee80211d"), "{config}");
+            assert!(!config.contains("ieee80211ac"), "{config}");
+        }
+    }
+
+    #[test]
+    fn with_a_country_a_radio_with_5_ghz_serves_on_channel_36_by_its_rules() {
+        let config = configuration(&pi5(), Some("Den"), Some("example pass"), Some("NZ"), true).unwrap();
+        let lines = lines(&config);
+        for line in ["country_code=NZ", "ieee80211d=1", "hw_mode=a", "channel=36", "ieee80211ac=1"] {
+            assert!(lines.contains(&line), "{line}: {config}");
+        }
+        assert!(lines.contains(&"vht_oper_centr_freq_seg0_idx=42"), "channels 36 to 48: {config}");
+        // One that picks its own channel picks none that needs radar detection.
+        let surveying = Radio { five: standards(PI5, 'a'), ..capable() };
+        let config = configuration(&surveying, Some("Den"), Some("example pass"), Some("CL"), true).unwrap();
+        let lines = self::lines(&config);
+        for line in ["country_code=CL", "hw_mode=a", "channel=acs_survey", "acs_exclude_dfs=1"] {
+            assert!(lines.contains(&line), "{line}: {config}");
+        }
+    }
+
+    #[test]
+    fn with_a_country_that_allows_no_5_ghz_without_radar_the_radio_stays_on_2_4_ghz_by_its_rules() {
+        let config = configuration(&pi5(), Some("Den"), Some("example pass"), Some("KE"), false).unwrap();
+        let lines = lines(&config);
+        for line in ["country_code=KE", "ieee80211d=1", "hw_mode=g", "channel=6"] {
+            assert!(lines.contains(&line), "{line}: {config}");
+        }
+    }
+
+    #[test]
+    fn with_a_country_a_radio_without_5_ghz_stays_on_2_4_ghz_by_its_rules() {
+        for radio in [capable(), one_network()] {
+            let config = configuration(&radio, Some("Den"), Some("example pass"), Some("JP"), true).unwrap();
+            let lines = lines(&config);
+            assert!(lines.contains(&"country_code=JP") && lines.contains(&"hw_mode=g"), "{config}");
+            assert!(!config.contains("acs_exclude_dfs") && !config.contains("ieee80211ac"), "{config}");
+        }
+        // One with 5 GHz alone stays there, with a country or without.
+        let five_only = Radio { two_four: None, five: standards(PI5, 'a'), ..one_network() };
+        for (country, five) in [(None, false), (Some("JP"), true)] {
+            let config = configuration(&five_only, Some("Den"), Some("example pass"), country, five).unwrap();
+            assert!(lines(&config).contains(&"hw_mode=a"), "{config}");
+        }
+    }
+
+    #[test]
+    fn a_country_is_two_capital_letters_or_the_configuration_is_refused() {
+        assert!(country_code("NZ") && country_code("CL"));
+        for country in ["nz", "N", "NZL", "N\n", "1Z", "ÅZ"] {
+            assert!(!country_code(country), "{country:?}");
+            assert!(configuration(&pi5(), Some("Den"), Some("example pass"), Some(country), false).is_err());
+        }
+    }
+
+    /// What `iw reg get` lists, with the kernel's domain for `country` from the regulatory database
+    /// (`rules`), and a radio's own domain after it.
+    fn reg(country: &str, rules: &str) -> String {
+        format!(
+            "global\ncountry {country}: DFS-ETSI\n{rules}\nphy#0\ncountry 99: DFS-UNSET\n\t(2402 - 2482 @ 40), (6, 20), (N/A)\n\t(5170 - 5250 @ 80), (6, 20), (N/A)\n"
+        )
+    }
+
+    #[test]
+    fn the_country_allows_5_ghz_where_its_domain_has_channels_36_to_48_at_80_mhz_without_radar() {
+        let open = "\t(2400 - 2483 @ 40), (N/A, 20), (N/A)\n\t(5150 - 5250 @ 80), (N/A, 23), (N/A), NO-OUTDOOR, AUTO-BW\n\t(5250 - 5350 @ 80), (N/A, 20), (0 ms), NO-OUTDOOR, DFS, AUTO-BW\n";
+        assert!(five_ghz_allowed(&reg("CH", open), "CH"));
+        assert!(!five_ghz_allowed(&reg("CH", open), "AT"), "another country's domain");
+
+        let radar = "\t(2402 - 2482 @ 40), (N/A, 20), (N/A)\n\t(5170 - 5250 @ 80), (N/A, 20), (0 ms), DFS\n";
+        let listen_only = "\t(2402 - 2482 @ 40), (N/A, 20), (N/A)\n\t(5170 - 5250 @ 80), (N/A, 20), (N/A), NO-IR\n";
+        let passive = "\t(5170 - 5250 @ 80), (N/A, 20), (N/A), AUTO-BW, PASSIVE-SCAN\n";
+        let narrow = "\t(2402 - 2482 @ 40), (N/A, 20), (N/A)\n\t(5170 - 5250 @ 20), (N/A, 20), (N/A)\n";
+        let two_four = "\t(2402 - 2482 @ 40), (N/A, 20), (N/A)\n";
+        let part = "\t(5170 - 5210 @ 80), (N/A, 20), (N/A)\n";
+        for rules in [radar, listen_only, passive, narrow, two_four, part] {
+            assert!(!five_ghz_allowed(&reg("CH", rules), "CH"), "{rules}");
+        }
+        // The kernel's domain is still the world's: the radio's own allows nothing.
+        assert!(!five_ghz_allowed(&reg("00", passive), "99"));
+        assert!(!five_ghz_allowed("", "CH"));
     }
 
     #[test]

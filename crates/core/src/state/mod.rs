@@ -11,6 +11,7 @@
 
 mod accounts;
 mod anomalies;
+mod country;
 mod devices;
 mod groups;
 pub mod icons;
@@ -24,6 +25,7 @@ mod wifi;
 
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use anomalies::{AnomalyKey, AnomalyKind};
+pub use country::{Country, check_country, countries, country_name, suggested_country};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
 pub use infrastructure::{

@@ -1,0 +1,342 @@
+//! The Raspberry Pi box (`lab up --pi`): the Pi image under emulation, on QEMU's `virt` machine,
+//! since no QEMU models a Pi 5 (ADR 0013). The lab plays the board's firmware: at each start it
+//! reads `config.txt` from the boot partition of the box's card, then the kernel, the initrd and
+//! `cmdline.txt` it names, and hands them to QEMU.
+//!
+//! Raspberry Pi's kernel has no virtio, and `virt` has nothing else for a disk or a NIC: the lab
+//! builds the virtio drivers as modules of its own, once, from the kernel's own sources
+//! (`lab/pi/virtio-modules/`), and hands them over in an initrd of its own, appended to the
+//! image's (`lab/pi/lab-initrd`). The image carries nothing of it.
+//!
+//! The box's card is a copy of the image (`target/lab/box-pi-<profile>.card.raw`), kept from run to
+//! run; a new build of the image is copied again. Its one Ethernet port, as the Pi 5's, is a
+//! virtio NIC on the lab's `port1`, where the ISP is. Its serial console is the lab's box console.
+//!
+//! Its device tree is `virt`'s own, with the serial number and the model a Pi's firmware puts in the
+//! board's ([`device_tree`]), so the box names itself as a Pi does.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use super::{Lab, say};
+use crate::image::{self, execute};
+
+mod device_tree;
+
+/// The kernel the Pi image is built with (`image/raspberry-pi/mkosi.conf`), as its modules
+/// directory names it: the lab's virtio modules are built for it, and load into no other.
+pub const PI_KERNEL: &str = "6.18.65+rpt-rpi-v8";
+
+/// Where Raspberry Pi's archive keeps the kernel's packages and its source.
+const POOL: &str = "https://archive.raspberrypi.com/debian/pool/main/l/linux";
+
+/// What the virtio modules are built from, each checked against the SHA-256 the archive's index
+/// lists for it: Linux as released (Raspberry Pi's changes are a patch beside it that touches none
+/// of the files built), and the kernel's headers packages.
+const SOURCES: [(&str, &str); 5] = [
+    ("linux_6.18.65.orig.tar.xz", "c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d"),
+    (
+        "linux-headers-6.18.65+rpt-common-rpi_6.18.65-1+rpt1_all.deb",
+        "86b94115efd79619cf707f98ad2bc0d0c844ab48eabd07627c2a417a0db63b12",
+    ),
+    (
+        "linux-headers-6.18.65+rpt-rpi-v8_6.18.65-1+rpt1_arm64.deb",
+        "827a367751eb306e467575f583b41fc8f6726c5a1f5814b3c5447dffb9f90985",
+    ),
+    (
+        "linux-kbuild-6.18.65+rpt_6.18.65-1+rpt1_arm64.deb",
+        "c55633ce095d058b7c9e85f9dcb622ff7dca4e7f54333f09720026e00bce311a",
+    ),
+    (
+        "linux-base-6.18.65+rpt-rpi-v8_6.18.65-1+rpt1_arm64.deb",
+        "cf07a2aeae35f80729999b7ae633f66c34ea619ae292670c16429bd9a13a78e8",
+    ),
+];
+
+/// The container the modules are built in, for arm64: Debian 13, pinned by digest (the behaviour
+/// suite's).
+const DEBIAN_IMAGE: &str =
+    "docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2";
+
+/// The Pi box's hardware address: fixed, as the x86 box's are.
+const PORT1_MAC: &str = "52:54:00:00:05:01";
+
+/// The Pi box's serial number, made up, as the Pi's firmware sets it in the device tree from the
+/// board's: the box's id and its machine ID come from it.
+const SERIAL_NUMBER: &str = "1000000000000501";
+
+/// The Pi box's model, as the Pi 5's firmware has it in the device tree.
+const MODEL: &str = "Raspberry Pi 5 Model B Rev 1.0";
+
+/// `virt` as the Pi box is: GICv3, with the Pi 5's core (Cortex-A76; never `max`, on which this
+/// kernel panics) and four of them, 2 GB, with `more` after `-machine`'s `virt,gic-version=3`.
+fn machine(more: &str) -> Vec<String> {
+    let machine = format!("virt,gic-version=3{more}");
+    ["-machine", &machine, "-cpu", "cortex-a76", "-smp", "4", "-m", "2048", "-nodefaults", "-display", "none"]
+        .map(String::from)
+        .into()
+}
+
+/// What QEMU boots: the box's card, what the firmware would load from it, and the device tree.
+pub struct PiBox {
+    card: PathBuf,
+    kernel: PathBuf,
+    initrd: PathBuf,
+    cmdline: String,
+    device_tree: PathBuf,
+}
+
+/// Gets the Pi box ready to boot `image`: the virtio modules (built the first time), the card (a
+/// new copy for a new build), and what the firmware would load from the card now, with the lab's
+/// initrd appended.
+pub fn prepare(lab: &Lab, profile: &str, image: &Path) -> Result<PiBox, String> {
+    let cache = image::cache_dir()?;
+    let mkosi = image::mkosi(&cache)?;
+    let tools = image::tools_tree(&cache, &mkosi)?;
+    let modules = virtio_modules(lab, &cache)?;
+    let name = format!("box-pi-{profile}");
+    let card = card(lab, &name, image)?;
+
+    // As the firmware: config.txt first, then the files it names, and the command line.
+    let boot = lab.state.join(format!("{name}.boot"));
+    image::remove(&boot)?;
+    fs::create_dir_all(&boot).map_err(|e| format!("{}: {e}", boot.display()))?;
+    let partition = format!("{}@@{}", card.display(), image::boot_offset(&card)?);
+    let read = |file: &str| -> Result<PathBuf, String> {
+        let to = boot.join(file);
+        execute(
+            image::sandbox(&mkosi, &tools).args(["mcopy", "-n", "-i", &partition]).arg(format!("::{file}")).arg(&to),
+        )
+        .map_err(|e| format!("can't read {file} from the card's boot partition: {e}"))?;
+        Ok(to)
+    };
+    let config = fs::read_to_string(read("config.txt")?).map_err(|e| format!("config.txt: {e}"))?;
+    let (kernel_name, initramfs_name) = boot_files(&config);
+    let kernel = read(&kernel_name)?;
+    let image_initrd = read(&initramfs_name)?;
+    let cmdline = fs::read_to_string(read("cmdline.txt")?).map_err(|e| format!("cmdline.txt: {e}"))?;
+
+    let lab_initrd = boot.join("lab-initrd");
+    let script = lab.root.join("lab/pi/lab-initrd");
+    let made = image::sandbox(&mkosi, &tools)
+        .arg(&script)
+        .arg(&image_initrd)
+        .arg(&modules)
+        .arg(PI_KERNEL)
+        .arg(&lab_initrd)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("can't run {}: {e}", script.display()))?;
+    match made.code() {
+        Some(0) => {}
+        Some(3) => {
+            return Err(format!(
+                "the image's kernel isn't {PI_KERNEL}: xtask/src/lab/pi.rs builds the lab's virtio modules for that one"
+            ));
+        }
+        _ => return Err(format!("{} failed ({made})", script.display())),
+    }
+    let initrd = boot.join("initrd");
+    let mut both = fs::read(&image_initrd).map_err(|e| format!("{}: {e}", image_initrd.display()))?;
+    both.extend(fs::read(&lab_initrd).map_err(|e| format!("{}: {e}", lab_initrd.display()))?);
+    fs::write(&initrd, both).map_err(|e| format!("{}: {e}", initrd.display()))?;
+
+    // `virt`'s own device tree, as QEMU makes it for the box, with what the firmware adds.
+    let virt = boot.join("virt.dtb");
+    execute(
+        Command::new("qemu-system-aarch64")
+            .args(machine(&format!(",dumpdtb={}", virt.display())))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+    .map_err(|e| format!("can't get virt's device tree from QEMU: {e}"))?;
+    let dtb = fs::read(&virt).map_err(|e| format!("{}: {e}", virt.display()))?;
+    let dtb = device_tree::with_root_strings(&dtb, &[("serial-number", SERIAL_NUMBER), ("model", MODEL)])
+        .map_err(|e| format!("{}: {e}", virt.display()))?;
+    let device_tree = boot.join("device-tree.dtb");
+    fs::write(&device_tree, dtb).map_err(|e| format!("{}: {e}", device_tree.display()))?;
+
+    Ok(PiBox { card, kernel, initrd, cmdline: firmware_cmdline(&cmdline), device_tree })
+}
+
+/// The kernel and the initrd `config.txt` names (`kernel=`, `initramfs <file> followkernel`), or the
+/// firmware's own names for a 64-bit kernel when it names none. Conditional sections (`[pi5]`) are
+/// all read: the box is a Pi 5.
+fn boot_files(config: &str) -> (String, String) {
+    let mut kernel = "kernel8.img".to_string();
+    let mut initramfs = "initramfs8".to_string();
+    for line in config.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("kernel=") {
+            kernel = name.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("initramfs ")
+            && let Some(name) = rest.split_whitespace().next()
+        {
+            initramfs = name.to_string();
+        }
+    }
+    (kernel, initramfs)
+}
+
+/// The kernel's command line as the firmware hands it over: `cmdline.txt`'s first line, its serial
+/// console (`serial0`, the firmware's name for the board's own UART) resolved to `virt`'s, the
+/// PL011 `ttyAMA0`. And `plymouth.nolog`, which the lab adds on the x86 box too: Plymouth, which
+/// never quits, would otherwise keep systemd's status lines off the serial console.
+fn firmware_cmdline(cmdline: &str) -> String {
+    let first = cmdline.lines().next().unwrap_or_default();
+    let words: Vec<String> = first
+        .split_whitespace()
+        .map(|word| match word.strip_prefix("console=serial0") {
+            Some(rest) => format!("console=ttyAMA0{rest}"),
+            None => word.to_string(),
+        })
+        .chain(["plymouth.nolog".to_string()])
+        .collect();
+    words.join(" ")
+}
+
+/// The box's card, kept from run to run: a copy of `image`, made again for a new build of it.
+fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
+    let card = lab.state.join(format!("{name}.card.raw"));
+    let stamp = lab.state.join(format!("{name}.base"));
+    let build = super::build_of(image)?;
+    if card.exists() && fs::read_to_string(&stamp).ok().as_deref() == Some(build.as_str()) {
+        return Ok(card);
+    }
+    if card.exists() {
+        say(&format!("{} is a new build: the box's card is written with it again", image.display()));
+    }
+    fs::create_dir_all(&lab.state).map_err(|e| format!("{}: {e}", lab.state.display()))?;
+    fs::copy(image, &card).map_err(|e| format!("{}: {e}", card.display()))?;
+    fs::write(&stamp, build).map_err(|e| format!("{}: {e}", stamp.display()))?;
+    Ok(card)
+}
+
+/// The virtio modules for [`PI_KERNEL`], and `gpio-pl061` for the power button, built the first time
+/// in a Debian 13 arm64 container (a few minutes) and kept in the cache, named by a hash of what
+/// they are built with (`lab/pi/virtio-modules/`), so a change builds them again: gives their
+/// directory.
+fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
+    let here = lab.root.join("lab/pi/virtio-modules");
+    let mut inputs = Vec::new();
+    for file in ["Kbuild", "build", "virtio_anchor_mod.c"] {
+        inputs.extend(fs::read(here.join(file)).map_err(|e| format!("{}: {e}", here.join(file).display()))?);
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, &inputs);
+    let hash: String = digest.as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect();
+    let dir = cache.join(format!("lab-pi-virtio-{PI_KERNEL}-{hash}"));
+    if dir.join("virtio_net.ko.xz").exists() {
+        return Ok(dir);
+    }
+    say(&format!("building the virtio modules for {PI_KERNEL} (once, a few minutes)"));
+    let sources = cache.join(format!("lab-pi-virtio-{PI_KERNEL}.sources"));
+    fs::create_dir_all(&sources).map_err(|e| format!("{}: {e}", sources.display()))?;
+    for (file, sha256) in SOURCES {
+        let path = sources.join(file);
+        if !path.exists() {
+            let partial = sources.join(format!("{file}.partial"));
+            execute(
+                Command::new("curl")
+                    .args(["--fail", "--silent", "--show-error", "--location", "--output"])
+                    .arg(&partial)
+                    .arg(format!("{POOL}/{file}")),
+            )?;
+            fs::rename(&partial, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let hash: String =
+            ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        if hash != sha256 {
+            let _ = fs::remove_file(&path);
+            return Err(format!("{POOL}/{file} has SHA-256 {hash}, not {sha256}"));
+        }
+    }
+    let partial = cache.join(format!("lab-pi-virtio-{PI_KERNEL}-{hash}.partial"));
+    image::remove(&partial)?;
+    fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    execute(
+        Command::new("podman")
+            .args(["run", "--rm", "--arch", "arm64"])
+            .arg("--volume")
+            .arg(format!("{}:/src:ro", sources.display()))
+            .arg("--volume")
+            .arg(format!("{}:/here:ro", here.display()))
+            .arg("--volume")
+            .arg(format!("{}:/out", partial.display()))
+            .args([DEBIAN_IMAGE, "/here/build", PI_KERNEL]),
+    )?;
+    fs::rename(&partial, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// The Pi box: QEMU's `virt` under emulation ([`machine`]), with the kernel, the initrd and the
+/// command line the firmware would load, and the device tree with what it adds. Its card is a virtio disk, its one Ethernet port a virtio NIC on
+/// the lab's `port1`, its entropy virtio's. Its serial console, the PL011, which gets systemd's
+/// messages, is logged and can be attached to on a socket, as the x86 box's is. No screen: `virt`
+/// has no display this kernel drives.
+pub fn qemu_argv(lab: &Lab, the_box: &PiBox) -> Vec<String> {
+    let mut argv: Vec<String> =
+        ["qemu-system-aarch64", "-name", "box", "-accel", "tcg,thread=multi"].map(String::from).into();
+    argv.extend(machine(""));
+    argv.extend([
+        "-dtb".into(),
+        the_box.device_tree.display().to_string(),
+        "-kernel".into(),
+        the_box.kernel.display().to_string(),
+        "-initrd".into(),
+        the_box.initrd.display().to_string(),
+        "-append".into(),
+        the_box.cmdline.clone(),
+        "-drive".into(),
+        format!("if=none,id=card,format=raw,file={}", the_box.card.display()),
+        "-device".into(),
+        "virtio-blk-device,drive=card".into(),
+        "-device".into(),
+        "virtio-rng-device".into(),
+        "-netdev".into(),
+        "tap,id=net1,ifname=box1,script=no,downscript=no".into(),
+        "-device".into(),
+        format!("virtio-net-device,id=nic1,netdev=net1,mac={PORT1_MAC}"),
+        "-chardev".into(),
+        format!(
+            "socket,id=console,path={},server=on,wait=off,logfile={}",
+            lab.socket("box.console").display(),
+            lab.state.join("box-serial.log").display()
+        ),
+        "-serial".into(),
+        "chardev:console".into(),
+        "-qmp".into(),
+        format!("unix:{},server=on,wait=off", lab.socket("box.qmp").display()),
+    ]);
+    argv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_firmware_loads_the_kernel_and_the_initrd_config_txt_names() {
+        let config = "# comment\narm_64bit=1\nkernel=kernel8.img\ninitramfs initramfs8 followkernel\n[pi5]\ndtoverlay=vc4-kms-v3d\n";
+
+        assert_eq!(boot_files(config), ("kernel8.img".into(), "initramfs8".into()));
+        assert_eq!(boot_files("kernel=other.img\ninitramfs other.cpio\n"), ("other.img".into(), "other.cpio".into()));
+    }
+
+    #[test]
+    fn without_names_the_firmware_takes_its_own_for_a_64_bit_kernel() {
+        assert_eq!(boot_files("arm_64bit=1\n"), ("kernel8.img".into(), "initramfs8".into()));
+    }
+
+    #[test]
+    fn the_command_line_is_the_first_line_with_the_boards_serial_console_resolved() {
+        let cmdline = "usrhash=ab root=tmpfs console=tty0 console=serial0,115200 quiet\nignored\n";
+
+        assert_eq!(
+            firmware_cmdline(cmdline),
+            "usrhash=ab root=tmpfs console=tty0 console=ttyAMA0,115200 quiet plymouth.nolog"
+        );
+    }
+}

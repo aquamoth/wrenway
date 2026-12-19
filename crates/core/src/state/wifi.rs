@@ -24,11 +24,21 @@ pub struct WifiSpec {
     /// digit, a space or a punctuation mark (printable ASCII), as WPA2 and WPA3 take it.
     #[schema(example = "otter-maple-canyon-ember-4172")]
     pub password: String,
+    /// The country the box is in, by its ISO 3166-1 code, such as `NZ`: the box's own radio follows
+    /// its rules, and serves on 5 GHz where it can. Null until the owner says which; the radio stays on
+    /// 2.4 GHz until then. Access points the router adopted keep what they have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "NZ")]
+    pub country: Option<String>,
 }
 
 impl std::fmt::Debug for WifiSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WifiSpec").field("name", &self.name).field("password", &"…").finish()
+        f.debug_struct("WifiSpec")
+            .field("name", &self.name)
+            .field("password", &"…")
+            .field("country", &self.country)
+            .finish()
     }
 }
 
@@ -55,7 +65,13 @@ impl WifiSpec {
         let name = format!("{} {}", pick(NAME_FIRST), pick(NAME_SECOND));
         let words: Vec<&str> = (0..4).map(|_| pick(WORDS)).collect();
         let password = format!("{}-{}", words.join("-"), 1000 + random::below(9000));
-        WifiSpec { name, password }
+        WifiSpec { name, password, country: None }
+    }
+
+    /// What the access points the router adopted are set to of this Wi-Fi: its name and its password.
+    /// The country is the box's own radio's alone: a change of it changes nothing on them.
+    pub fn for_access_points(&self) -> WifiSpec {
+        WifiSpec { country: None, ..self.clone() }
     }
 
     /// What changed from `before` to this spec, as a revision's summary says it. It never says the
@@ -67,6 +83,15 @@ impl WifiSpec {
         }
         if self.password != before.password {
             done.push(Done { first: "Changed the Wi-Fi password".into(), then: "changed its password".into() });
+        }
+        if self.country != before.country
+            && let Some(country) = &self.country
+        {
+            let country = super::country_name(country);
+            done.push(Done {
+                first: format!("Set the country to {country}"),
+                then: format!("set its country to {country}"),
+            });
         }
         Done::summary(&done).unwrap_or_else(|| "Changed nothing on the Wi-Fi".into())
     }
@@ -84,20 +109,30 @@ pub struct WifiSpecPatch {
     /// A new password: 8 to 63 printable ASCII characters, kept exactly as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// The country the box is in: an ISO 3166-1 code, such as `NZ`. Once set, it is changed, not
+    /// cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "NZ")]
+    pub country: Option<String>,
 }
 
 impl std::fmt::Debug for WifiSpecPatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let password = self.password.as_ref().map(|_| "…");
-        f.debug_struct("WifiSpecPatch").field("name", &self.name).field("password", &password).finish()
+        f.debug_struct("WifiSpecPatch")
+            .field("name", &self.name)
+            .field("password", &password)
+            .field("country", &self.country)
+            .finish()
     }
 }
 
 impl WifiSpecPatch {
     /// `spec` with this change made, or why it can't be: a name of 1 to [`MAX_WIFI_NAME`] bytes
     /// with no line break, tab or other control character (422 `invalid_wifi_name`), and a password of [`MIN_WIFI_PASSWORD`] to [`MAX_WIFI_PASSWORD`]
-    /// printable ASCII characters (422 `invalid_wifi_password`). A name is trimmed; a password is kept
-    /// as it is, since a space in it is part of it.
+    /// printable ASCII characters (422 `invalid_wifi_password`), and a country the appliance knows (422
+    /// `unknown_country`). A name is trimmed; a password is kept as it is, since a space in it is part
+    /// of it.
     pub fn apply_to(&self, spec: &WifiSpec) -> Result<WifiSpec, Refusal> {
         let mut changed = spec.clone();
         if let Some(name) = &self.name {
@@ -126,6 +161,10 @@ impl WifiSpecPatch {
                 ));
             }
             changed.password = password.clone();
+        }
+        if let Some(country) = &self.country {
+            super::check_country(country)?;
+            changed.country = Some(country.clone());
         }
         Ok(changed)
     }
@@ -197,11 +236,11 @@ mod tests {
     use super::*;
 
     fn wifi() -> WifiSpec {
-        WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into() }
+        WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into(), country: None }
     }
 
     fn patch(name: Option<&str>, password: Option<&str>) -> WifiSpecPatch {
-        WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into) }
+        WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into), country: None }
     }
 
     #[test]
@@ -285,6 +324,43 @@ mod tests {
         assert_eq!(rekeyed.summary_since(&wifi()), "Changed the Wi-Fi password");
         assert_eq!(both.summary_since(&wifi()), "Renamed the Wi-Fi to \"Attic Loft\" and changed its password");
         assert!(!both.summary_since(&wifi()).contains("secret"));
+    }
+
+    #[test]
+    fn a_country_the_appliance_knows_is_set_and_changed_and_one_it_doesnt_is_refused() {
+        let country = |code: &str| WifiSpecPatch { country: Some(code.into()), ..WifiSpecPatch::default() };
+        let set = country("CL").apply_to(&wifi()).unwrap();
+        assert_eq!(set, WifiSpec { country: Some("CL".into()), ..wifi() });
+        assert_eq!(country("KE").apply_to(&set).unwrap().country.as_deref(), Some("KE"));
+        assert_eq!(patch(Some("Attic Loft"), None).apply_to(&set).unwrap().country.as_deref(), Some("CL"), "kept");
+        for code in ["cl", "XX", "CHL"] {
+            assert_eq!(country(code).apply_to(&wifi()).unwrap_err().code(), "unknown_country", "{code}");
+        }
+    }
+
+    #[test]
+    fn a_revision_names_the_country_set() {
+        let set = WifiSpec { country: Some("NZ".into()), ..wifi() };
+        let both = WifiSpec { name: "Attic Loft".into(), ..set.clone() };
+        assert_eq!(set.summary_since(&wifi()), "Set the country to New Zealand");
+        assert_eq!(
+            both.summary_since(&wifi()),
+            "Renamed the Wi-Fi to \"Attic Loft\" and set its country to New Zealand"
+        );
+    }
+
+    #[test]
+    fn the_access_points_are_set_to_the_name_and_the_password_alone() {
+        let set = WifiSpec { country: Some("NZ".into()), ..wifi() };
+        assert_eq!(set.for_access_points(), wifi());
+        assert_eq!(wifi().for_access_points(), wifi());
+    }
+
+    #[test]
+    fn a_document_saved_before_the_country_reads_with_none_and_none_is_left_out() {
+        let saved: WifiSpec = serde_json::from_str(r#"{"name":"Copper Den","password":"long enough words"}"#).unwrap();
+        assert_eq!(saved.country, None);
+        assert!(!serde_json::to_string(&saved).unwrap().contains("country"));
     }
 
     #[test]
