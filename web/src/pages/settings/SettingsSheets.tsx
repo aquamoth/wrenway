@@ -12,6 +12,9 @@
 //   Once the router answers again, the page loads afresh onto the Home tab by itself, so it never
 //   looks stale; a router never lost within 10 seconds (the simulator, whose core goes on) answered
 //   all along, and the page loads the same way. Off the stick, everything is kept, the session too.
+// - **Wi-Fi country** (only on a box with a radio of its own, #274) shows the country the box is in, or
+//   the one the time zone suggests, in a picker: "Change country" sends another, which the router's own
+//   radio follows at once, under the confirm window, and closes the sheet.
 // - **Install on this box** (only while the router runs live from the USB stick and a disk can take
 //   it) names the disk, or lists them to pick one (a long press or hover shows its technical line),
 //   says the current setup is kept, and asks for the admin password: a red "Erase and install". Once
@@ -31,8 +34,8 @@
 // (api/write.ts), and the sheet stays open.
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, isUnreachable } from '../../api/client'
-import { useReachable } from '../../api/live'
-import { write, type Refusal } from '../../api/write'
+import { useLive, useReachable } from '../../api/live'
+import { IN_PLACE, write, type Refusal } from '../../api/write'
 import { loadHome } from '../../daily/loadHome'
 import type { SheetProps } from '../../ui/sheets'
 import { download } from '../../system/configuration'
@@ -43,14 +46,15 @@ import { useRestore } from '../../system/useRestore'
 import type { Action } from '../../ui/ActionBar'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { AccountName, PasswordField } from '../../ui/PasswordField'
+import { CountryPicker } from '../../wifi/CountryPicker'
 
 /** Each action's icon, on its row and at the head of its sheet. */
-export const ICON = { download: '💾', restart: '🔄', install: '💽', restore: '📥', factoryReset: '🗑️' }
+export const ICON = { download: '💾', restart: '🔄', country: '🌍', install: '💽', restore: '📥', factoryReset: '🗑️' }
 
-/** A sheet's head (the action's icon and name), what the action does (unless its fields say it), and its fields. */
-function Sheet({ icon, label, says, actions, open, onClose, children }: SheetProps & { icon: string; label: string; says?: ReactNode; actions: Action[]; children?: ReactNode }) {
+/** A sheet's head (the action's icon and name), what the action does (unless its fields say it), its fields, and what is pinned over its action bar (`bar`). */
+function Sheet({ icon, label, says, actions, bar, open, onClose, children }: SheetProps & { icon: string; label: string; says?: ReactNode; actions: Action[]; bar?: ReactNode; children?: ReactNode }) {
   return (
-    <BottomSheet open={open} onClose={onClose} label={label} actions={actions}>
+    <BottomSheet open={open} onClose={onClose} label={label} actions={actions} bar={bar}>
       <div className="flex items-center gap-3">
         <span className="text-4xl" aria-hidden="true">{icon}</span>
         <h2 className="min-w-0 text-xl font-semibold break-words">{label}</h2>
@@ -166,6 +170,26 @@ export function RestartSheet({ live, open, onClose }: SheetProps & { live: boole
     : 'The router restarts, keeping everything. The network is down until it is back.'
   return (
     <Sheet open={open} onClose={restarting ? () => {} : onClose} icon={ICON.restart} label="Restart" says={says} actions={restarting ? [waiting] : [now, CANCEL]} />
+  )
+}
+
+export function CountrySheet({ open, onClose }: SheetProps) {
+  const wifi = useLive('wifi')?.[0]
+  const [picked, setPicked] = useState<string | null>(null)
+  if (!wifi) return null
+  const saved = wifi.spec.country ?? ''
+  const shown = picked ?? (saved || wifi.status.suggested_country || '')
+  const changed = shown !== '' && shown !== saved
+  const apply = async () => {
+    const { data } = await write(api.PATCH('/api/v1/wifi', { body: { spec: { country: shown } } }), IN_PLACE)
+    if (data) onClose()
+  }
+  const change: Action = { label: 'Change country', primary: true, disabled: !changed, onClick: apply }
+  return (
+    <Sheet open={open} onClose={onClose} icon={ICON.country} label="Wi-Fi country" actions={[change, CANCEL]}
+      bar={changed && <p className="text-sm text-slate-700" role="status">Devices on the router’s own Wi-Fi reconnect. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.</p>}>
+      <CountryPicker value={shown} onChange={setPicked} />
+    </Sheet>
   )
 }
 

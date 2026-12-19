@@ -2594,7 +2594,7 @@
         "tags": [
           "wifi"
         ],
-        "summary": "Change the household's Wi-Fi: its name, its password, or both. Live subscribers hear the saved settings.\nManaged radios start broadcasting them at activation. Later changes apply to reachable radios\nimmediately and open or join the 90-second confirm window. Offline radios catch up on return.\nA signed-in client must confirm it from management or it reverts. Update manually managed\naccess points separately.",
+        "summary": "Change the household's Wi-Fi: its name, its password, the country the box is in, or more than one.\nLive subscribers hear the saved settings. The box's own radio follows the country's rules.\nManaged radios start broadcasting them at activation. Later changes apply to reachable radios\nimmediately and open or join the 90-second confirm window. Offline radios catch up on return.\nA signed-in client must confirm it from management or it reverts. Update manually managed\naccess points separately.",
         "operationId": "update_wifi",
         "requestBody": {
           "content": {
@@ -2628,11 +2628,34 @@
             }
           },
           "422": {
-            "description": "The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`)",
+            "description": "The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`), or a country the appliance doesn't know (`unknown_country`)",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wifi/countries": {
+      "get": {
+        "tags": [
+          "wifi"
+        ],
+        "summary": "The countries the box can be in, by name, for a client that asks which (`country` in `PATCH /wifi`).",
+        "operationId": "countries",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Country"
+                  }
                 }
               }
             }
@@ -4388,6 +4411,26 @@
               "$ref": "#/components/schemas/Revision"
             },
             "description": "The revisions pending in it, oldest first: applied, and reverted together unless confirmed."
+          }
+        }
+      },
+      "Country": {
+        "type": "object",
+        "description": "A country the owner can say the box is in.",
+        "required": [
+          "code",
+          "name"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Its ISO 3166-1 code: two capital letters.",
+            "example": "NZ"
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, in English.",
+            "example": "New Zealand"
           }
         }
       },
@@ -8002,6 +8045,14 @@
           "password"
         ],
         "properties": {
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The country the box is in, by its ISO 3166-1 code, such as `NZ`: the box's own radio follows\nits rules, and serves on 5 GHz where it can. Null until the owner says which; the radio stays on\n2.4 GHz until then. Access points the router adopted keep what they have.",
+            "example": "NZ"
+          },
           "name": {
             "type": "string",
             "description": "The name every device sees in its list of Wi-Fi networks: 1 to 32 bytes, so 32 plain\ncharacters, fewer with accents or emoji.",
@@ -8018,6 +8069,14 @@
         "type": "object",
         "description": "A change to the Wi-Fi, as a client writes it. A field left out stays as it is.",
         "properties": {
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The country the box is in: an ISO 3166-1 code, such as `NZ`. Once set, it is changed, not\ncleared.",
+            "example": "NZ"
+          },
           "name": {
             "type": [
               "string",
@@ -8041,7 +8100,8 @@
         "description": "What the appliance knows about the Wi-Fi. Only the appliance writes it.",
         "required": [
           "access_points",
-          "built_in"
+          "built_in",
+          "suggested_country"
         ],
         "properties": {
           "access_points": {
@@ -8061,6 +8121,14 @@
                 "type": "null"
               }
             ]
+          },
+          "suggested_country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The country the appliance's time zone suggests the box is in (ISO 3166-1), for the owner to\nanswer with; null where the time zone is of no country, or none is saved.",
+            "example": "NZ"
           }
         }
       },

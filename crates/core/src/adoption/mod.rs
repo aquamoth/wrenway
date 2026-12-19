@@ -517,7 +517,7 @@ fn adoption_of(
             status.restored = false;
         }
         // A new name or password is set on it next: under way, not failed.
-        if last.map(|(spec, _)| spec) != state.wifi.as_ref() {
+        if last.map(|(spec, _)| spec.clone()) != state.wifi.as_ref().map(WifiSpec::for_access_points) {
             status.current = false;
             status.restored = false;
             status.updating = true;

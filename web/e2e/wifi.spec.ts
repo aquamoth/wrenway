@@ -69,6 +69,7 @@ test('an access point found by cable brings the Wi-Fi step in after the switches
   await expect(field(page, 'Wi-Fi password')).toHaveAttribute('data-1p-ignore', 'true')
   await expect(page.getByText("Set the same Wi-Fi name and password on attic-ap by hand.")).toBeVisible()
   await expect(page.getByText(/channel/i)).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: 'Country' }), 'a box with no radio of its own').toHaveCount(0)
   await button(page, 'Next').click()
   await expect(heading(page, 'Your devices')).toBeVisible()
   await button(page, 'Next').click()
