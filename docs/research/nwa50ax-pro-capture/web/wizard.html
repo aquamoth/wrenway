@@ -1,0 +1,89 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" >
+<title>Setup Wizard</title>
+<link rel="stylesheet" type="text/css" href="../../ext/resources/css/ext-all.css?v=260112040451">
+<script type="text/javascript" src="/lang/language.js?v=260112040451"></script>
+<script type="text/javascript">
+        function getCookie(objName){
+        var decodecookie = decodeURIComponent(document.cookie);
+        var arrStr = decodecookie.split("; ");
+        for(var i = 0;i < arrStr.length;i ++){
+            var temp = arrStr[i].split("=");
+            if(temp[0] == objName) return unescape(temp[1]);
+        }
+    }
+    function ssidsw(rid) {
+        var ssid_modify = false;
+        ssid_been_modfiy[rid-1] = !ssid_been_modfiy[rid-1];
+        for(var i=0; i<wiz_ssid_store.totalLength; i++){
+            if(ssid_been_modfiy[i]===true){
+                if(ssid_been_modfiy[i]===true&&wiz_ssid_store.data.items[i].data.wiz_ssid_ssid!=='Unconfigured'){
+                    ssid_modify = true;
+                }else{
+                    ssid_modify = false;
+                    break;
+                }
+            }
+        }
+        if(ssid_modify){
+            Ext.getCmp('wiz_next').setDisabled(false);
+        }else{
+            Ext.getCmp('wiz_next').setDisabled(true);
+        }
+        wiz_ssid_store.getAt(rid-1).set('wiz_ssid_activate',ssid_been_modfiy[rid-1]?'yes':'no');
+        Ext.getCmp('wiz-ssid-grid').reconfigure(wiz_ssid_store, Ext.getCmp('wiz-ssid-grid').colModel);
+        Ext.getCmp('wiz-summary-grid').reconfigure(wiz_ssid_store, Ext.getCmp('wiz-summary-grid').colModel);
+    }
+       var _c = new Date().getTime();
+    var cookielang = getCookie('currentlang');
+    if (cookielang==undefined){
+        cookielang="";
+    }
+    if(cookielang==''){
+        document.write('<script type="text/javascript" src="/lang/language_panel.js?dt='+_c+'"><\/script>');
+    }else{
+        document.write('<script type="text/javascript" src="/ext-js/common/multi-lang/language_panel_' + cookielang + '.js?dt='+_c+'"><\/script>');
+    }
+</script>
+<script type="text/javascript" src="../../ext/adapter/ext/ext-base.js?v=260112040451"></script>
+<script type="text/javascript" src="../../ext/ext-all.js?v=260112040451"></script>
+<script language="JavaScript">var debugLog=false, cliLog=false;</script>
+<script type="text/javascript" src="../../common/cli-store/showCLI.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zld_product_spec.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyVType.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/persist-min.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyExtend.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyFunction.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyComponent.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/cli-store/configCLI.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/lodash.min.js?v=260112040451"></script>
+<link rel="stylesheet" type="text/css" href="../../css/usg/zyusg.css?v=260112040451">
+<link rel="stylesheet" type="text/css" href="../../css/usg/xtheme-usg.css?v=260112040451">
+<script src="../../web-pages/object/approfile/punycode.min.js?v=260112040451" type="text/javascript"></script>
+<script type="text/javascript" src="../../web-pages/wizard/wiz_ap.js?v=260112040451"></script>
+<style type="text/css">
+    body {
+      font-family: Century Gothic,tahoma,arial,helvetica,sans-serif;
+      background-color: #E8E8E8;
+      overflow: hidden;
+    }
+    .w_logo_img{
+        width: 90px;
+        height: 20px;
+        z-index: 10;
+        margin-left: 2%;
+        margin-top: 2%;
+        float: left;
+        background: url(../../images/usg/icons/login_logo.png?v=260112040451);
+    }
+    input::-ms-reveal,
+      input::-ms-clear {
+        display: none;
+      }
+</style>
+</head>
+<body>
+    <div class="w_logo_img"></div>
+</body>
+</html>

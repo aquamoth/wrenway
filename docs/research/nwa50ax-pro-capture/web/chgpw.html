@@ -1,0 +1,119 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"
+"http://example.com/TR/html4/loose.dtd">
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" >
+<link rel="stylesheet" type="text/css" href="../../ext/resources/css/ext-all.css?v=260112040451">
+<script type="text/javascript" src="../../ext/adapter/ext/ext-base.js?v=260112040451"></script>
+<script language="JavaScript">var debugLog=false, cliLog=false;</script>
+<script type="text/javascript" src="/lang/language.js?v=260112040451"></script>
+<script type="text/javascript">
+        function getCookie(objName){
+        var decodecookie = decodeURIComponent(document.cookie);
+        var arrStr = decodecookie.split("; ");
+        for(var i = 0;i < arrStr.length;i ++){
+            var temp = arrStr[i].split("=");
+            if(temp[0] == objName) return unescape(temp[1]);
+        }
+    }
+        var _c = new Date().getTime();
+    var cookielang = getCookie('currentlang');
+    if (cookielang==undefined){
+        cookielang="";
+    }
+    if(cookielang==''){
+        document.write('<script type="text/javascript" src="/lang/language_panel.js?dt='+_c+'"><\/script>');
+    }else{
+        document.write('<script type="text/javascript" src="/ext-js/common/multi-lang/language_panel_' + cookielang + '.js?dt='+_c+'"><\/script>');
+    }
+</script>
+<script type="text/javascript" src="../../ext/ext-all.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zld_product_spec.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/cli-store/showCLI.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyVType.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/persist-min.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyExtend.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyFunction.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyComponent.js?v=260112040451"></script>
+<link rel="stylesheet" type="text/css" href="/ext-js/web-pages/login/images/login.css?v=260112040451" />
+<link rel="stylesheet" type="text/css" href="/logo/custmiz_page.css?v=260112040451" />
+<script type="text/javascript" src="chgpw.js?v=260112040451"></script>
+<script language="JavaScript">
+    var onBeforePageUnloadIE = function() {
+        if (!zy.chgpw.ignore_unload()) {
+            Ext.Ajax.request({
+                url: '/setuser.cgi?perform=logout',
+                method: 'GET'
+            });
+            alert('You have been logged out.');
+        }
+    }
+    var otimer_title, zldtitle = undefined;
+    var load_title = function(){
+        zldtitle = zy.chgpw.getLoginTitle();
+        if(zldtitle != undefined) {
+            clearInterval(otimer_title);
+            setTitle(zldtitle);
+        }
+    };
+    otimer_title = setInterval(load_title, 200);
+    function setTitle(newtitle){
+        if (Ext.isIE||Ext.isChrome){
+            Ext.getDom('productName').innerText = newtitle;
+        }else{
+            Ext.getDom('productName').textContent = newtitle;
+        }
+        chgpwTitle();
+    }
+    function chgpwTitle(){
+        var divStr1 = mplang['_Update_Admin_Info'];
+        var chgpwnoteDiv = document.getElementById("chgpwnote");
+        var divStr1 = mplang['_max_alphanumeric'];
+        chgpwnote.innerHTML = divStr1;
+        var divStr1 = mplang['_New_Password'] + ' ';
+        chgpwnewpasswrod.innerHTML = divStr1;
+        var divStr1 = mplang['_Confirm_Password']+ ' ';
+        chgpwchkpasswrod.innerHTML = divStr1;
+        security_text.innerHTML = 'For enhanced security, you are required to change the admin default password.';//mplang['_As_a_security'];
+    }
+    function chgpasswordeye() {
+        var passwordFieldDom = Ext.getCmp('newpd').getEl().dom;
+        var passicon = (passwordFieldDom.getAttribute('type') === 'password' ? '<img src="../login/images/password_show.png?v=260112040451">' : '<img src="../login/images/password_hide.png?v=260112040451">');
+        var typeAttribute = (passwordFieldDom.getAttribute('type') === 'password' ? 'text' : 'password');
+        passwordFieldDom.setAttribute('type', typeAttribute);
+        document.getElementById('chpwdeyeicon').innerHTML=passicon;
+    }
+    function rechgpasswordeye() {
+        var repasswordFieldDom = Ext.getCmp('retype').getEl().dom;
+        var repassicon = (repasswordFieldDom.getAttribute('type') === 'password' ? '<img src="../login/images/password_show.png?v=260112040451">' : '<img src="../login/images/password_hide.png?v=260112040451">');
+        var typeAttribute = (repasswordFieldDom.getAttribute('type') === 'password' ? 'text' : 'password');
+        repasswordFieldDom.setAttribute('type', typeAttribute);
+        document.getElementById('rechpwdeyeicon').innerHTML=repassicon;
+    }
+</script>
+<style type="text/css">
+    input::-ms-reveal,
+      input::-ms-clear {
+        display: none;
+      }
+      #x-form-el-newpd{
+        padding-left: 60px !important;
+      }
+      #x-form-el-retype{
+        padding-left: 60px !important;
+      }
+</style>
+</head>
+<body onbeforeunload="onBeforePageUnloadIE();">
+<div class="login_logo"></div>
+<div class="login_content_bg">
+<div id="chgpwnewpasswrod" class="chgpw_newpassword"></div>
+<div id="chgpwchkpasswrod" class="chgpw_chkpassword"></div>
+<div class="chgpw_model" id="productName" name="productName"></div>
+<div class="chgpw_text" id="security_text"></div>
+<div class="chgpw_confirm" id="confirm"></div>
+<div class="chgpw_maxAlph" id="chgpwnote"></div>
+<div class="login_login_button" id="buttonDiv" name="buttonDiv"></div>
+</div>
+</body>
+</html>

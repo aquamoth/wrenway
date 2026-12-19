@@ -1,0 +1,268 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<meta http-equiv="X-UA-Compatible" content="IE=Edge">
+<link rel="stylesheet" type="text/css" href="../../ext/resources/css/ext-all.css?v=260112040451">
+<script type="text/javascript" src="../../ext/adapter/ext/ext-base.js?v=260112040451"></script>
+<script type="text/javascript">
+        function getCookie(objName){
+        var decodecookie = decodeURIComponent(document.cookie);
+        var arrStr = decodecookie.split("; ");
+        for(var i = 0;i < arrStr.length;i ++){
+            var temp = arrStr[i].split("=");
+            if(temp[0] == objName) return unescape(temp[1]);
+        }
+    }
+        var _c = new Date().getTime();
+    var cookielang = getCookie('currentlang');
+    if (cookielang==undefined){
+        cookielang="";
+    }
+    if(cookielang==''){
+        document.write('<script type="text/javascript" src="/lang/language_panel.js?dt='+_c+'"><\/script>');
+    }else{
+        document.write('<script type="text/javascript" src="/ext-js/common/multi-lang/language_panel_' + cookielang + '.js?dt='+_c+'"><\/script>');
+    }
+</script>
+<script type="text/javascript" src="../../ext/ext-all.js?v=260112040451"></script>
+<script language="JavaScript">var debugLog=false, cliLog=false;</script>
+<script type="text/javascript" src="../../common/zyDebug.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/cli-store/showCLI.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zld_product_spec.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyVType.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/persist-min.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyExtend.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyFunction.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyComponent.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/cli-store/configCLI.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/multi-lang/languages.js?v=260112040451"></script>
+<script type="text/javascript" src="/lang/language.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/zyTabs.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/lodash.min.js?v=260112040451"></script>
+<link rel="stylesheet" type="text/css" href="../dashboard/portal.css?v=260112040451">
+<link rel="stylesheet" type="text/css" href="../../css/usg/zyusg.css?v=260112040451">
+<link rel="stylesheet" type="text/css" href="../../css/usg/xtheme-usg.css?v=260112040451">
+<script type="text/javascript" src="../../web-pages/dashboard/qrcode_embedded.js?v=260112040451"></script>
+<script src="../object/approfile/punycode.min.js?v=260112040451" type="text/javascript"></script>
+<style type="text/css">
+    body {
+        margin:0;
+        padding:0;
+        border:0 none;
+        overflow:hidden;
+        height:100%;
+    }
+    input::-ms-reveal,
+      input::-ms-clear {
+        display: none;
+      }
+</style>
+<script language="JavaScript">
+    var logname;
+    var vid='';
+    var isEnterpriseWlan = (typeof ZLDSYSPARM_PRODUCT_LINE == "undefined") ? false : (typeof ZLD_PRODUCT_LINE_ENTERPRISE_WLAN == "undefined") ? false :(ZLDSYSPARM_PRODUCT_LINE == ZLD_PRODUCT_LINE_ENTERPRISE_WLAN);
+    var _cmds = ['show language setting', showCLI['showUsersCurrent'][0].cli, showCLI['showVersion'][0].cli];
+    if (WLAN_HYBRID_SUPPORT){
+        _cmds.push(showCLI['showHybridMode'][0].cli);
+    }
+    /* setting language */
+    Ext.Ajax.request({
+        url: zyCGI_P,
+        method: 'POST',
+        params: { filter:'js2', cmd: _cmds, write:0 },
+        failure:function(response,options){
+            Ext.MessageBox.alert('Error Message',response.responseText);
+            Ext.getBody().unmask();
+        },
+        success:function(response){
+            /*check errorno and error message*/
+            mydata=Ext.util.JSON.decode(js2json(response.responseText));
+            /* Default Language store  */
+            var dstore = new Ext.data.SimpleStore({
+                autoLoad: true,
+                fields: ['code', 'language', 'charset'],
+                data : Ext.exampledata.languages // from languages.js
+            });
+            /* get selected language */
+            var selectedLang = mydata.zyshdata0[0]._current_language;
+            /* get current user info */
+            isAdmin = (mydata.zyshdata1[0]._Type === 'admin');
+            logname = mydata.zyshdata1[0]._Name;
+            /* get current product name */
+            product_name = mydata.zyshdata2[0]._model;
+            top.document.title = product_name;
+            document.getElementById('productName').innerHTML = product_name;
+            /* get current hybrid mode */
+            if (typeof mydata.zyshdata3 != "undefined"){	//zyshdata3: show hybridmode
+                hybridMode = mydata.zyshdata3[0]._mode;
+            }
+            /* check if there's really a language with that language code */
+            dstore.data.find(function(item, key) {
+                if (item.data.language == selectedLang) {
+                    setScriptTag2Head('dlang', '../../ext/source/locale/ext-lang-'+item.data.code+'.js');
+                }
+            });
+            itimer = setInterval(fung, 100);
+            /* below has order, get index.js file */
+            Ext.Ajax.request({
+                url:"index.js?v=260112040451" ,
+                method: 'GET',
+                failure:function(response,options){
+                    Ext.MessageBox.alert('Error Message',response.responseText);
+                    Ext.getBody().unmask();
+                },
+                success:function(response){
+                    if (/html/.test(response.getResponseHeader['Content-Type']))
+                        top.location.href = '/';
+                    else
+                        setScript2Head('index', response.responseText);
+                }
+            });
+        }
+    });
+    var set_state_provider = function() {
+        Ext.state.Manager.setProvider(new Ext.ux.state.zyProvider());
+    }
+    var reload = false;
+    var keymap = function() {
+        var map = new Ext.KeyMap(Ext.getDoc(), [{
+            key: Ext.EventObject.F5,
+            ctrl: false,
+            fn: function(keycode, e){
+                reload = true;
+            }
+        },{
+            key: Ext.EventObject.F5,
+            ctrl: true,
+            fn: function(keycode, e){
+                reload = false;
+            }
+        }]);
+    }
+    window.onbeforeunload = function() {
+        if (!reload) {
+            if (!keepMe) {
+                Ext.Ajax.request({
+                    url: '/setuser.cgi?perform=logout',
+                    method: 'GET'
+                });
+                if(Ext.isChrome) {
+                    if(readParseCookie('regCookie') != null){
+                        cp.setCookie('regCookie', 'no');
+                    }
+                    return('You have been logged out.');
+                }
+                else {
+                    if(readParseCookie('regCookie') != null){
+                        cp.setCookie('regCookie', 'no');
+                    }
+                    var r = confirm('You have been logged out.');
+                    if(r == true){
+                        window.onbeforeunload = '';
+                    }
+                }
+            }
+        }
+        keepMe = false;
+    }
+    var itimer;
+    var fung = function(){
+        try {
+            if (LangReady) {
+                clearInterval(itimer);
+                setMultiLang();
+            }
+        }catch(e){}
+    };
+    function setMultiLang(){
+        document.getElementById('welcome').innerHTML =  'Welcome ' + logname;
+    }
+    function visitNCC(p) {
+        var el = document.createElement('script');
+        el.onerror = errorFunction;
+        el.src = "https://example.com/success.js?" + new Date().getTime();
+        document.body.appendChild(el);
+        el.onload = loadFunction;
+        function loadFunction(){
+            document.body.removeChild (this);
+            if (p==1){
+                window.open('https://example.com', 'ncctab');
+            }else{
+                window.open('https://example.com/embed/'+vid+'?autoplay=1', 'ncctab');
+                //NEBULA.ShowMovie(vid);
+            }
+        }
+        function errorFunction(){
+            document.body.removeChild (this);
+            Ext.MessageBox.show({
+                title: 'Warning',
+                width: 460,
+                msg: 'No Internet access! Please check your network connection.',
+                buttons: Ext.MessageBox.OK,
+                icon: Ext.MessageBox.WARNING,
+                closable: false,
+            });
+        }
+    }
+    function gid(data){
+        vid = data.vid;
+    }
+</script>
+</head>
+<body onload="set_state_provider(); keymap();">
+
+<div id="leftPanel">
+    <div class="tabBlock">
+
+        <div id="globalnav" class="dashboard">
+            <ul>
+            <li class="m1"><a href="#" onClick="changeModule('dashboard')" ext:qtip="Dashboard" id="Dashboard"></a></li>
+            <li class="m2"><a href="#" onClick="changeModule('monitor')" ext:qtip="Monitor" id="Monitor"></a></li>
+            <li class="m3"><a href="#" onClick="changeModule('config')" ext:qtip="Configuration" id="Configuration"></a></li>
+            <li class="m4"><a href="#" onClick="changeModule('maintenance')" ext:qtip="Maintenance" id="Maintenance"></a></li>
+            </ul>
+            <br class="clearfloat">
+        </div>
+    </div>
+</div>
+
+<div id="north">
+    <div id="header"><div class="logo"></div><div id="productName" class="model"></div>
+        <div class="hotkey">
+        <div class="hk">
+            <div class="hotkey-body-welcome"><div class=" hotkey-body-txt" id="welcome"></div></div>
+            <div class="hotkey-body" data-qtip="Wizard Setting" id="wizard-btn"><div class="hotkey-body-img icon_header_wizard" ext:qtip="Wizard Setting"></div><div class="hotkey-body-txt">Wizard</div></div>
+            <div class="hotkey-body" data-qtip="Help" id="help-btn"><div class="hotkey-body-img icon_header_help" ext:qtip="Help"></div><div class="hotkey-body-txt">Help</div></div>
+            <div class="hotkey-body" data-qtip="Community" id="forum-btn"><div class="hotkey-body-img icon_header_forum" ext:qtip="Community"></div><div class="hotkey-body-txt">Community</div></div>
+            <div class="hotkey-body" data-qtip="Show Site Map" id="map-btn"><div class="hotkey-body-img icon_header_sitemap" ext:qtip="Show Site Map"></div><div class="hotkey-body-txt">Site Map</div></div>
+            <div class="hotkey-body" data-qtip="Show CLI Window" id="cli-btn"><div class="hotkey-body-img icon_header_cli" ext:qtip="Show CLI Window"></div><div class="hotkey-body-txt">CLI</div></div>
+            <div class="hotkey-body" data-qtip="Device Logout" id="logout"><div class="hotkey-body-img icon_header_logout" ext:qtip="Device Logout"></div><div class="hotkey-body-txt">Logout</div></div>
+            <div class="hotkey-body" data-qtip="Nebula" id="nebula-btn" hidden="true" onClick="visitNCC(1)"><div class="hotkey-body-img icon_header_nebula" ext:qtip="Nebula"></div></div>
+        </div>
+    </div>
+</div>
+
+<div id="head"></div><div id='qs-menu'></div>
+</body>
+<script>
+    if(CLOUD_MODE_SUPPORT){
+        document.getElementById('nebula-btn').hidden = "";
+    }else{
+        document.getElementById('nebula-btn').hidden = "true";
+    }
+    function removeConsolebtn()
+    {
+
+        if (WEB_CONSOLE_NO_SUPPORT){
+            var parentname = document.getElementById('upper_right_quick_link');
+            var childname = document.getElementById('console-btn');
+            parentname.removeChild(childname);
+        }
+    }
+</script>
+<script language="JavaScript">
+Ext.onReady(function(){
+    Ext.getBody().mask('Loading...', 'x-mask-loading');
+});
+</script>
+</html>

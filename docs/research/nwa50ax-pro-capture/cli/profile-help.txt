@@ -1,0 +1,190 @@
+wlan-security-profile default
+Router(config-wlan-security default)#
+
+;
+<cr>
+accounting
+description
+dot11r
+dot11w
+dot11w-op
+dot1x-eap
+eap
+encrypted-wep-key
+encrypted-wpa-psk
+exit
+group-key
+idle
+internal-eap-proxy
+mac-auth
+mac-auth-fallback
+mode
+no
+radius-attr
+reauth
+server-acct
+server-auth
+transition-mode
+wep
+wep-auth-type
+wep-key
+wpa-encrypt
+wpa-psk
+wpa2-preauth
+|
+Router(config-wlan-security default)#
+
+mode
+<none, wep, wpa2, wpa2-mix, wpa3, enhanced-open, dppsk, dppsk-radius>
+Router(config-wlan-security default)# mode
+
+mode wpa2
+;
+<cr>
+|
+Router(config-wlan-security default)# mode wpa2
+
+wpa-psk
+<wpa2 psk key,length 64>
+<wpa2 psk key,length 8~63>
+Router(config-wlan-security default)# wpa-psk
+
+dot11r
+activate
+ft-over-ds
+kek
+mob-domain-id
+Router(config-wlan-security default)# dot11r
+
+dot11r activate
+;
+<cr>
+|
+Router(config-wlan-security default)# dot11r activate
+
+dot11r ft-over-ds
+activate
+Router(config-wlan-security default)# dot11r ft-over-ds
+
+dot11r ft-over-ds activate
+;
+<cr>
+|
+Router(config-wlan-security default)# dot11r ft-over-ds activate
+
+dot11r mob-domain-id
+<1-65535>
+Router(config-wlan-security default)# dot11r mob-domain-id
+
+mac-auth
+activate
+auth-method
+case
+cloud-disconnect-behavior
+delimiter
+Router(config-wlan-security default)# mac-auth
+
+mac-auth activate
+;
+<cr>
+|
+Router(config-wlan-security default)# mac-auth activate
+
+server-auth
+<1..2>
+Router(config-wlan-security default)# server-auth
+
+server-auth 1
+activate
+host
+ip
+require-ma
+Router(config-wlan-security default)# server-auth 1
+
+server-auth 1 activate
+;
+<cr>
+|
+Router(config-wlan-security default)# server-auth 1 activate
+
+server-auth 1 ip
+address
+Router(config-wlan-security default)# server-auth 1 ip
+
+server-auth 1 host
+address
+Router(config-wlan-security default)# server-auth 1 host
+
+exit
+Router(config)#
+
+wlan-ssid-profile default
+Router(config-wlan-ssid default)#
+
+;
+<cr>
+band
+bandselect
+block-intra
+captive-portal
+data-forward
+description
+dns-query-interval
+dot11k-v
+downlink-rate-limit
+exit
+fri
+guest-firewall-rule
+guest-ssid
+hide
+l2isolation
+macfilter
+mon
+no
+proxy-arp
+qos
+radius-attr
+sat
+security
+ssid
+ssid-schedule
+sun
+thu
+tue
+uapsd
+uplink-rate-limit
+vlan-id
+walled-garden
+wed
+whitelist
+|
+Router(config-wlan-ssid default)#
+
+data-forward
+localbridge
+nat
+tunnel
+Router(config-wlan-ssid default)# data-forward
+
+data-forward localbridge
+;
+<cr>
+|
+Router(config-wlan-ssid default)# data-forward localbridge
+
+vlan-id
+<1..4094>
+Router(config-wlan-ssid default)# vlan-id
+
+vlan-id 1
+;
+<cr>
+|
+Router(config-wlan-ssid default)# vlan-id 1
+
+security
+<wlan profile name>
+Router(config-wlan-ssid default)# security
+
+exit
+Router(config)#

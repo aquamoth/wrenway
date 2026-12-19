@@ -1,0 +1,414 @@
+show wlan all
+slot: slot1
+ card: none
+ Role: ap
+ Profile: default
+ SSID_profile_1: default
+ SSID_profile_2:
+ SSID_profile_3:
+ SSID_profile_4:
+ SSID_profile_5:
+ SSID_profile_6:
+ SSID_profile_7:
+ SSID_profile_8:
+ SLOT_1_Output_power: 30dBm
+ Activate: yes
+ WDS_Role: none
+ WDS_Profile: default
+ WDS_uplink: auto
+ WDS_Downlink: unlimited
+ Band: 2.4G
+ SSID_profile_1_band: 2.4G/5G
+ SSID_profile_2_band:
+ SSID_profile_3_band:
+ SSID_profile_4_band:
+ SSID_profile_5_band:
+ SSID_profile_6_band:
+ SSID_profile_7_band:
+ SSID_profile_8_band:
+slot: slot2
+ card: none
+ Role: ap
+ Profile: default2
+ SSID_profile_1: default
+ SSID_profile_2:
+ SSID_profile_3:
+ SSID_profile_4:
+ SSID_profile_5:
+ SSID_profile_6:
+ SSID_profile_7:
+ SSID_profile_8:
+ SLOT_2_Output_power: 30dBm
+ Activate: yes
+ WDS_Role: none
+ WDS_Profile: default
+ WDS_uplink: auto
+ WDS_Downlink: unlimited
+ Band: 5G
+ SSID_profile_1_band: 2.4G/5G
+ SSID_profile_2_band:
+ SSID_profile_3_band:
+ SSID_profile_4_band:
+ SSID_profile_5_band:
+ SSID_profile_6_band:
+ SSID_profile_7_band:
+ SSID_profile_8_band:
+Router(config)#
+
+show wlan slot1 detail
+index: 1
+  SSID: Zyxel-XXXX
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: Enhanced-open
+Router(config)#
+
+show wlan slot2 detail
+index: 1
+  SSID: Zyxel-XXXX
+  BSSID: REDACTED
+  Vlan: 1,  SecMode: Enhanced-open
+Router(config)#
+
+show wlan-ssid-profile all
+ssid profile: default
+  reference: 6
+  Id: 1
+  Description:
+  Block_Intra_BSS: no
+  Hide_ssid: no
+  SSID: Zyxel-XXXX
+  QoS_mode: wmm
+  Downlink_rate_limit: no
+  Uplink_rate_limit: no
+  Forward_mode: nat
+  SSID_VLAN_id: 1
+  Security_profile: default
+  Captive_profile:
+  Whitelist_profile:
+  MACFilter_profile:
+  Band_Select_mode: disable
+  Band_Select_balance_ratio: 0
+  Band_Select_stop_threshold: 0
+  L2Isolation_profile:
+  UAPSD: no
+  WalledGarden_profile:
+  SSID_schedule_mode: no
+  SSID_schedule_days_sun: enable
+  SSID_schedule_days_sun_start_1: 00:00
+  SSID_schedule_days_sun_stop_1: 24:00
+  SSID_schedule_days_mon: enable
+  SSID_schedule_days_mon_start_1: 00:00
+  SSID_schedule_days_mon_stop_1: 24:00
+  SSID_schedule_days_tue: enable
+  SSID_schedule_days_tue_start_1: 00:00
+  SSID_schedule_days_tue_stop_1: 24:00
+  SSID_schedule_days_wed: enable
+  SSID_schedule_days_wed_start_1: 00:00
+  SSID_schedule_days_wed_stop_1: 24:00
+  SSID_schedule_days_thu: enable
+  SSID_schedule_days_thu_start_1: 00:00
+  SSID_schedule_days_thu_stop_1: 24:00
+  SSID_schedule_days_fri: enable
+  SSID_schedule_days_fri_start_1: 00:00
+  SSID_schedule_days_fri_stop_1: 24:00
+  SSID_schedule_days_sat: enable
+  SSID_schedule_days_sat_start_1: 00:00
+  SSID_schedule_days_sat_stop_1: 24:00
+  AP_Proxy_ARP: no
+  Dot11k_v: no
+  Band_2g: yes
+  Band_5g: yes
+  Radius_attr_wispr_bw: no
+Router(config)#
+
+show wlan-security-profile all
+security profile: default
+  reference: 1
+  Description:
+  Security: enhanced-open
+  Transition_mode: no
+  Open_Share: open
+  WEP_Enc: 64
+  Def_Key: 1
+  ReAuth_timer: 0
+  Idle_timeout: 300
+  Group_key_update_timer: 30000
+  WPA_enc: aes
+  WPA2_PreAuth: no
+  EAP_auth: no
+  EAP_internal_external: external
+  EAP_internal_method: default
+  Internal_eap_proxy: no
+  Inner_Radius_IP_addr: 127.0.0.1
+  Radius_acct_activate: no
+  Radius_acct_interim_interval: 10
+  MAC_auth: no
+  MAC_auth_account_delimiter: dash
+  MAC_auth_account_case: upper
+  MAC_auth_calling_station_id_delimiter: dash
+  MAC_auth_calling_station_id_case: upper
+  MAC_auth_method: default
+  MAC_auth_cloud_disconnect_behavior: open
+  MAC_auth_fallback: no
+  Dot11w: yes
+  Dot11w_op: 2
+  Radius_switch_1: no
+  Radius_IP_addr_1:
+  Radius_port_1:
+  Account_switch_1: no
+  Account_IP_addr_1:
+  Account_port_1:
+  Radius_switch_2: no
+  Radius_IP_addr_2:
+  Radius_port_2:
+  Account_switch_2: no
+  Account_IP_addr_2:
+  Account_port_2:
+  Radius_attr_nas_ip:
+  Radius_attr_nas_id:
+Router(config)#
+
+show wireless-hal current channel
+Slot1: 1 (20 MHz)
+Slot2: 44 (80 MHz)
+Router(config)#
+
+show wireless-hal station info
+Router(config)#
+
+show wlan-radio-profile all
+ap profile: default
+  reference: 1
+  Description:
+  active: yes
+  Role: ap
+  Country_code: XX
+  Band: 2.4G
+  Band_Mode: bgnax
+  Channel: 6
+  Channel_5G: 36
+  Channel_6G: 5
+  Disable_DFS_Switch: no
+  CTS_RTS: 2347
+  Fragment: 2346
+  RSSI_retry: no
+  RSSI_retrycount: 1
+  RSSI_verifytime: 10
+  RSSI_privilegetime: 1800
+  RSSI_optype: 3
+  RSSI_interval: 2
+  RSSI_kickout: -88
+  RSSI_dbm: -82
+  RSSI_thres: no
+  RSSI_idle_check_interval: 1
+  RSSI_idle_check_pkt_num: 0
+  RSSI_idle_check_lvl: standard
+  DTIM_period: 1
+  Beacon_interval: 100
+  AMPDU: yes
+  AMPDU_limit: 50000
+  AMPDU_subframe: 64
+  AMSDU: yes
+  AMSDU_limit: 4096
+  Block_ack: yes
+  Channel_width: 20
+  Dot11N_DisableCoexistence: no
+  Disable_AutoChain: no
+  Guard_interval: short
+  Dot11_Preamble: short
+  Multicast_To_Unicast: yes
+  Multicast_Speed_2G: 11.0
+  Multicast_Speed_5G: 6.0
+  Multicast_Speed_6G: 6.0
+  TX_Mask: 7
+  RX_Mask: 7
+  Max_SW_Retries: 10
+  Suppress_Retry_RTS: no
+  HT_Protect: no
+  DCS_activate: yes
+  DCS_time_interval_switch: enable
+  DCS_time_interval: 720
+  DCS_sensitivity_level: high
+  DCS_client_aware: disable
+  DCS_channel_deployment: 3-channel
+  DCS_dfs_aware: disable
+  DCS_dfs_aware_neighbor_rssi: -76
+  DCS_dfs_aware_neighbor_ch_util: 80
+  DCS_2g_method: auto
+  DCS_5g_method: auto
+  DCS_6g_method: auto
+  DCS_2g_selected_channel:
+  DCS_5g_selected_channel:
+  DCS_6g_selected_channel:
+  DCS_mode: schedule
+  DCS_schedule_time: 03:00
+  DCS_schedule_days_mon: yes
+  DCS_schedule_days_tue: yes
+  DCS_schedule_days_wed: yes
+  DCS_schedule_days_thu: yes
+  DCS_schedule_days_fri: yes
+  DCS_schedule_days_sat: yes
+  DCS_schedule_days_sun: yes
+  Legacy_station_rejection: no
+  PN_Check_Thres: 50
+  DFS_channel_switch_manual_quiet: no
+  NOL_channel_block: no
+  Disable_bss_color: no
+  Bss_color: 0
+  Wireless_Health_activate: no
+  Wireless_Health_weight_index: 80
+  Wireless_Health_idle_check_interval: 1
+  Wireless_Health_idle_pkt_num: 0
+  Wireless_Health_radio_idle_recheck_interval: 30
+  Wireless_Health_radio_idle_recheck_num: 5
+  Wireless_Health_radio_tx_offset: 1000
+  Wireless_Health_radio_data_collect_interval: 10
+  Wireless_Health_radio_action_threshold: 200
+  Wireless_Health_radio_recovery_threshold: 120
+  Wireless_Health_radio_action: none
+  Wireless_Health_radio_action_lock_time: 240
+  Wireless_Health_sta_tx_offset: 500
+  Wireless_Health_sta_data_collect_interval: 3
+  Wireless_Health_sta_action_threshold: 200
+  Wireless_Health_sta_recovery_threshold: 120
+  Wireless_Health_sta_action: none
+  Wireless_Health_sta_action_lock_time: 30
+  Wireless_Health_monitor_activate: yes
+  Wireless_Health_monitor_interval: 1
+  Wireless_Health_monitor_phytxerror: 500
+  Wireless_Health_monitor_reinit: 5
+  Wireless_Health_monitor_txstuck: 50
+  Wireless_Health_monitor_bcnstuck: 10
+  Wireless_Health_monitor_action_lock_time: 30
+  Wireless_Health_monitor_nwifi_interval: 1
+  Wireless_Health_monitor_nwifi_action_lock_time: 30
+  Wireless_Health_monitor_nwifi_hit_threshold: 5
+  Wireless_Health_monitor_nwifi_cont_hit_threshold: 3
+  Wireless_Health_monitor_nwifi_2g_util_threshold: 50
+  Wireless_Health_monitor_nwifi_2g_nf_threshold: -75
+  Wireless_Health_monitor_nwifi_5g_util_threshold: 50
+  Wireless_Health_monitor_nwifi_5g_nf_threshold: -80
+  Wireless_Health_monitor_nwifi_6g_util_threshold: 50
+  Wireless_Health_monitor_nwifi_6g_nf_threshold: -80
+  Ignore_country_ie: no
+  Wlan_rate_control_2G: 1
+  Wlan_rate_control_5G: 6
+  Wlan_rate_control_6G: 6
+ap profile: default2
+  reference: 1
+  Description:
+  active: yes
+  Role: ap
+  Country_code: XX
+  Band: 5G
+  Band_Mode: anacax
+  Channel: 6
+  Channel_5G: 36
+  Channel_6G: 5
+  Disable_DFS_Switch: no
+  CTS_RTS: 2347
+  Fragment: 2346
+  RSSI_retry: no
+  RSSI_retrycount: 1
+  RSSI_verifytime: 10
+  RSSI_privilegetime: 1800
+  RSSI_optype: 3
+  RSSI_interval: 2
+  RSSI_kickout: -88
+  RSSI_dbm: -82
+  RSSI_thres: no
+  RSSI_idle_check_interval: 1
+  RSSI_idle_check_pkt_num: 0
+  RSSI_idle_check_lvl: standard
+  DTIM_period: 1
+  Beacon_interval: 100
+  AMPDU: yes
+  AMPDU_limit: 50000
+  AMPDU_subframe: 64
+  AMSDU: yes
+  AMSDU_limit: 4096
+  Block_ack: yes
+  Channel_width: 20/40/80
+  Dot11N_DisableCoexistence: no
+  Disable_AutoChain: no
+  Guard_interval: short
+  Dot11_Preamble: short
+  Multicast_To_Unicast: yes
+  Multicast_Speed_2G: 11.0
+  Multicast_Speed_5G: 6.0
+  Multicast_Speed_6G: 6.0
+  TX_Mask: 7
+  RX_Mask: 7
+  Max_SW_Retries: 10
+  Suppress_Retry_RTS: no
+  HT_Protect: no
+  DCS_activate: yes
+  DCS_time_interval_switch: enable
+  DCS_time_interval: 720
+  DCS_sensitivity_level: high
+  DCS_client_aware: disable
+  DCS_channel_deployment: 3-channel
+  DCS_dfs_aware: disable
+  DCS_dfs_aware_neighbor_rssi: -76
+  DCS_dfs_aware_neighbor_ch_util: 80
+  DCS_2g_method: auto
+  DCS_5g_method: auto
+  DCS_6g_method: auto
+  DCS_2g_selected_channel:
+  DCS_5g_selected_channel:
+  DCS_6g_selected_channel:
+  DCS_mode: schedule
+  DCS_schedule_time: 03:00
+  DCS_schedule_days_mon: yes
+  DCS_schedule_days_tue: yes
+  DCS_schedule_days_wed: yes
+  DCS_schedule_days_thu: yes
+  DCS_schedule_days_fri: yes
+  DCS_schedule_days_sat: yes
+  DCS_schedule_days_sun: yes
+  Legacy_station_rejection: no
+  PN_Check_Thres: 50
+  DFS_channel_switch_manual_quiet: no
+  NOL_channel_block: no
+  Disable_bss_color: no
+  Bss_color: 0
+  Wireless_Health_activate: no
+  Wireless_Health_weight_index: 80
+  Wireless_Health_idle_check_interval: 1
+  Wireless_Health_idle_pkt_num: 0
+  Wireless_Health_radio_idle_recheck_interval: 30
+  Wireless_Health_radio_idle_recheck_num: 5
+  Wireless_Health_radio_tx_offset: 1000
+  Wireless_Health_radio_data_collect_interval: 10
+  Wireless_Health_radio_action_threshold: 200
+  Wireless_Health_radio_recovery_threshold: 120
+  Wireless_Health_radio_action: none
+  Wireless_Health_radio_action_lock_time: 240
+  Wireless_Health_sta_tx_offset: 500
+  Wireless_Health_sta_data_collect_interval: 3
+  Wireless_Health_sta_action_threshold: 200
+  Wireless_Health_sta_recovery_threshold: 120
+  Wireless_Health_sta_action: none
+  Wireless_Health_sta_action_lock_time: 30
+  Wireless_Health_monitor_activate: yes
+  Wireless_Health_monitor_interval: 1
+  Wireless_Health_monitor_phytxerror: 500
+  Wireless_Health_monitor_reinit: 5
+  Wireless_Health_monitor_txstuck: 50
+  Wireless_Health_monitor_bcnstuck: 10
+  Wireless_Health_monitor_action_lock_time: 30
+  Wireless_Health_monitor_nwifi_interval: 1
+  Wireless_Health_monitor_nwifi_action_lock_time: 30
+  Wireless_Health_monitor_nwifi_hit_threshold: 5
+  Wireless_Health_monitor_nwifi_cont_hit_threshold: 3
+  Wireless_Health_monitor_nwifi_2g_util_threshold: 50
+  Wireless_Health_monitor_nwifi_2g_nf_threshold: -75
+  Wireless_Health_monitor_nwifi_5g_util_threshold: 50
+  Wireless_Health_monitor_nwifi_5g_nf_threshold: -80
+  Wireless_Health_monitor_nwifi_6g_util_threshold: 50
+  Wireless_Health_monitor_nwifi_6g_nf_threshold: -80
+  Ignore_country_ie: no
+  Wlan_rate_control_2G: 1
+  Wlan_rate_control_5G: 6
+  Wlan_rate_control_6G: 6
+Router(config)#

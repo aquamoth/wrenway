@@ -1,0 +1,9 @@
+var zyshdata0=[{'_model':'NWA50AX PRO','_firmware_version':'V7.10(ACGE.4)','_build_date':'2026-01-12 11:50:12'}];
+var errno0=0;
+var errmsg0='OK';
+var zyshdata1=[{'_password_minimum_length':'4'}];
+var errno1=0;
+var errmsg1='OK';
+var zyshdata2=[{'_password_complexity_verify_status':'no'}];
+var errno2=0;
+var errmsg2='OK';

@@ -1,0 +1,511 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" >
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup Wizard</title>
+<link rel="stylesheet" type="text/css" href="../../ext/resources/css/ext-all.css?v=260112040451">
+<script type="text/javascript" src="/lang/language.js?v=260112040451"></script>
+<script type="text/javascript">
+    function getCookie(objName){
+        var decodecookie = decodeURIComponent(document.cookie);
+        var arrStr = decodecookie.split("; ");
+        for(var i = 0;i < arrStr.length;i ++){
+            var temp = arrStr[i].split("=");
+            if(temp[0] == objName) return unescape(temp[1]);
+        }
+    }
+    function ssidsw(rid) {
+        var ssid_modify = false;
+        ssid_been_modfiy[rid-1] = !ssid_been_modfiy[rid-1];
+        for(var i=0; i<wiz_ssid_store.totalLength; i++){
+            if(ssid_been_modfiy[i]===true){
+                if(ssid_been_modfiy[i]===true&&wiz_ssid_store.data.items[i].data.wiz_ssid_ssid!=='Unconfigured'){
+                    ssid_modify = true;
+                }else{
+                    ssid_modify = false;
+                    break;
+                }
+            }
+        }
+        if(ssid_modify){
+            Ext.getCmp('wiz_next').setDisabled(false);
+        }else{
+            Ext.getCmp('wiz_next').setDisabled(true);
+        }
+        wiz_ssid_store.getAt(rid-1).set('wiz_ssid_activate',ssid_been_modfiy[rid-1]?'yes':'no');
+        Ext.getCmp('wiz-ssid-grid').reconfigure(wiz_ssid_store, Ext.getCmp('wiz-ssid-grid').colModel);
+        Ext.getCmp('wiz-summary-grid').reconfigure(wiz_ssid_store, Ext.getCmp('wiz-summary-grid').colModel);
+    }
+    var _c = new Date().getTime();
+    var cookielang = getCookie('currentlang');
+    if (cookielang==undefined){
+        cookielang="";
+    }
+    if(cookielang==''){
+        document.write('<script type="text/javascript" src="/lang/language_panel.js?dt='+_c+'"><\/script>');
+    }else{
+        document.write('<script type="text/javascript" src="/ext-js/common/multi-lang/language_panel_' + cookielang + '.js?dt='+_c+'"><\/script>');
+    }
+    var select_type='';
+    function w_commit() {
+        var applyCmds=[];
+        switch(select_type) {
+        case "s":
+            top.location.href = "../../web-pages/login/chgpw.html?from=wiz&dt=" + new Date().getTime();
+            break;
+        case "n":
+            applyCmds.push('no netconf inactivate','manager ap ac-discovery disable','hybrid-mode cloud');
+            Ext.getBody().mask('Loading...', 'x-mask-loading');
+            Ext.Ajax.request({
+                url: '/cgi-bin/zysh-cgi',
+                method: 'POST',
+                params: {
+                    filter: 'js2',
+                    cmd: composeCLI(applyCmds),
+                    write:1
+                },
+                callback: function(options, success, response) {
+                    if(success){
+                        top.location.href = "../../web-pages/index/nebula_index.html?dt=" + new Date().getTime();
+                    }
+                }
+            });
+            break;
+        case "m":
+            applyCmds.push('netconf inactivate','manager ap ac-discovery auto','hybrid-mode managed');
+            Ext.getBody().mask('Loading...', 'x-mask-loading');
+            Ext.Ajax.request({
+                url: '/cgi-bin/zysh-cgi',
+                method: 'POST',
+                params: {
+                    filter: 'js2',
+                    cmd: composeCLI(applyCmds),
+                    write:1
+                },
+                callback: function(options, success, response) {
+                    if(success){
+                        top.location.href = "../../web-pages/index/managed_index.html?dt=" + new Date().getTime();
+                    }
+                }
+            });
+            break;
+        }
+    }
+    function w_init() {
+        if(!ZLDCONFIG_CAPWAP_WTP_SUPPORT){
+            document.getElementById("m_id").style.display = "none";
+            document.getElementById("main").className = "dual";
+            //multi-language dual mode
+        }else{
+            //multi-language triple mode
+        }
+    }
+    function call_intro() {
+        document.getElementById("main").style.display = "none";
+        document.getElementById("title_w").innerHTML="&nbsp;";
+        document.getElementById("btn_back").style.display = "flex";
+        document.getElementById("btn_intro_enabled").style.display = "none";
+        document.getElementById("btn_intro_disabled").style.display = "none";
+        switch(select_type) {
+        case "s":
+            document.getElementById("btn_s").style.display = "flex";
+            document.getElementById("s_intro").style.display = "flex";
+            break;
+        case "n":
+            document.getElementById("btn_n").style.display = "flex";
+            document.getElementById("n_intro").style.display = "flex";
+            break;
+        case "m":
+            document.getElementById("btn_m").style.display = "flex";
+            document.getElementById("m_intro").style.display = "flex";
+            break;
+        }
+    }
+    function call_back() {
+        document.getElementById("main").style.display = "flex";
+        document.getElementById("title_w").innerHTML = "Select a management mode to start";
+        document.getElementById("btn_back").style.display = "none";
+        document.getElementById("btn_intro_enabled").style.display = "flex";
+        document.getElementById("btn_s").style.display = "none";
+        document.getElementById("btn_n").style.display = "none";
+        document.getElementById("btn_m").style.display = "none";
+        document.getElementById("s_intro").style.display = "none";
+        document.getElementById("n_intro").style.display = "none";
+        document.getElementById("m_intro").style.display = "none";
+    }
+    function item_select(type) {
+        select_type = type;
+        var s_id = document.getElementById("s_id");
+        var n_id = document.getElementById("n_id");
+        var m_id = document.getElementById("m_id");
+        var s_check = document.getElementById("s_check");
+        var n_check = document.getElementById("n_check");
+        var m_check = document.getElementById("m_check");
+        document.getElementById("btn_intro_enabled").style.display = "flex";
+        document.getElementById("btn_intro_disabled").style.display = "none";
+        switch(type) {
+        case "s":
+            s_id.className = "select_item";
+            n_id.className = "unselect_item";
+            m_id.className = "unselect_item";
+            s_check.className = "w_selected";
+            n_check.className = "w_unselected";
+            m_check.className = "w_unselected";
+            break;
+        case "n":
+            s_id.className = "unselect_item";
+            n_id.className = "select_item";
+            m_id.className = "unselect_item";
+            s_check.className = "w_unselected";
+            n_check.className = "w_selected";
+            m_check.className = "w_unselected";
+            break;
+        case "m":
+            s_id.className = "unselect_item";
+            n_id.className = "unselect_item";
+            m_id.className = "select_item";
+            s_check.className = "w_unselected";
+            n_check.className = "w_unselected";
+            m_check.className = "w_selected";
+            break;
+        }
+    }
+    function composeCLI(CLIs){
+        if(CLIs.length == 0) {Ext.log('### CLI is empty. '); return ''};
+        if(cliLog){
+            Ext.log('### CLI Start ');
+            Ext.each(CLIs, function(r, i) {
+                Ext.log('['+i+'] '+r);
+            });
+            Ext.log('### CLI End ')
+        };
+        return CLIs;
+    }
+    function visitNCC(p) {
+        var el = document.createElement('script');
+        el.onerror = errorFunction;
+        el.src = "https://example.com/success.js?" + new Date().getTime();
+        document.body.appendChild(el);
+        el.onload = loadFunction;
+        function loadFunction(){
+            document.body.removeChild (this);
+            if (p==1){
+                window.open('https://example.com', 'ncctab');
+            }else{
+                window.open('https://example.com/embed/VIDEO?autoplay=1', 'ncctab');
+                //NEBULA.ShowMovie(vid);
+            }
+        }
+        function errorFunction(){
+            document.body.removeChild (this);
+            Ext.MessageBox.show({
+                title: 'Warning',
+                width: 480,
+                msg: "The device isn\'t connect to Nebula cloud because of no internet access available. Please check device setting.",
+                buttons: Ext.MessageBox.OK,
+                icon: Ext.MessageBox.WARNING,
+                closable: false,
+            });
+        }
+    }
+</script>
+<script type="text/javascript" src="../../ext/adapter/ext/ext-base.js?v=260112040451"></script>
+<script type="text/javascript" src="../../ext/ext-all.js?v=260112040451"></script>
+<script language="JavaScript">var debugLog=false, cliLog=false;</script>
+<script type="text/javascript" src="../../common/zld_product_spec.js?v=260112040451"></script>
+<script type="text/javascript" src="../../common/persist-min.js?v=260112040451"></script>
+<style>
+    body {
+      font-family: Century Gothic,tahoma,arial,helvetica,sans-serif;
+      background-color: #E8E8E8;
+      overflow: hidden;
+    }
+    .w_logo_img{
+        width: 90px;
+        height: 20px;
+        z-index: 10;
+        margin-left: 2%;
+        margin-top: 2%;
+        float: left;
+        background: url(../../images/usg/icons/login_logo.png?v=260112040451);
+    }
+    .w_unselected{
+        position: relative;
+        left:calc(100% - 50px);
+        margin: 20px 0;
+        background: url(../../images/usg/icons/unselected.png?v=260112040451);
+        width: 30px;
+        height: 30px;
+    }
+    .w_selected{
+        position: relative;
+        left:calc(100% - 50px);
+        margin: 20px 0;
+        background: url(../../images/usg/icons/selected.png?v=260112040451);
+        width: 30px;
+        height: 30px;
+    }
+    .s_product{
+        position: relative;
+        margin: 20px auto;
+        background: url(../../images/usg/icons/standalone.png?v=260112040451);
+        background-repeat: no-repeat;
+        width: 150px;
+        height: 150px;
+    }
+    .n_product{
+        position: relative;
+        margin: 20px auto;
+        background: url(../../images/usg/icons/nebula.png?v=260112040451);
+        background-repeat: no-repeat;
+        width: 150px;
+        height: 150px;
+    }
+    .m_product{
+        position: relative;
+        margin: 20px auto;
+        background: url(../../images/usg/icons/on-premises.png?v=260112040451);
+        background-repeat: no-repeat;
+        width: 150px;
+        height: 150px;
+    }
+    .intro_msg{
+        font-size:14px;color:#4d4d4d;margin-left:35px; text-indent:-35px;margin-bottom: 8px;
+    }
+    .intro_s_img{
+        position: relative;
+        background: url(../../images/usg/icons/intro_standalone.png?v=260112040451);
+        background-repeat: no-repeat;
+        width: 80px;
+        height: 80px;
+        margin-top:20px;
+        margin-right:20px;
+    }
+    .intro_n_img{
+        position: relative;
+        background: url(../../images/usg/icons/intro_nebula.png?v=260112040451);
+        background-repeat: no-repeat;
+        width: 80px;
+        height: 80px;
+        margin-top:20px;
+        margin-right:20px;
+    }
+    .intro_m_img{
+        position: relative;
+        background: url(../../images/usg/icons/intro_on-premises.png?v=260112040451);
+        background-repeat: no-repeat;
+        width: 80px;
+        height: 80px;
+        margin-top:20px;
+        margin-right:20px;
+    }
+    .select_item{
+        display: flex;
+        flex-direction:column;
+        width:25%;
+        border: 2px solid #00B2FF;
+        background-color: #ffffff;
+    }
+    .unselect_item{
+        display: flex;
+        flex-direction:column;
+        width:25%;
+        border: none;
+        background-color: #ffffff;
+    }
+    .w_button {
+        font-size:18px;
+        font-family: Century Gothic,tahoma,arial,helvetica,sans-serif;
+        font-weight:bold;
+        border-radius: 0;
+        -webkit-appearance: none;
+        text-decoration: none;
+        border: 1px solid #00b2ff;
+        -webkit-transition-duration: 0.4s;
+        transition-duration: 0.4s;
+        margin-left:20px;
+        width:80px;
+        height:30px;
+        display: flex;
+        align-items:center;
+        justify-content:center;
+        background-color: #00b2ff;
+        color: white;
+        cursor: pointer;
+    }
+    .w_button_disabled {
+        font-size:18px;
+        font-family: Century Gothic,tahoma,arial,helvetica,sans-serif;
+        font-weight:bold;
+        border-radius: 0;
+        -webkit-appearance: none;
+        text-decoration: none;
+        border: 1px solid #4d4d4d;
+        -webkit-transition-duration: 0.4s;
+        transition-duration: 0.4s;
+        margin-left:20px;
+        width:80px;
+        height:30px;
+        display: flex;
+        align-items:center;
+        justify-content:center;
+        background-color: #4d4d4d;
+        color: white;
+    }
+    hr.style-one {
+        border: 0;
+        height: 1px;
+        background: #e8e8e8;
+    }
+    .triple{
+        position: relative;
+        display: flex;
+        width:100%;
+        height:65%;
+        justify-content: space-around;
+    }
+    .dual{
+        position: relative;
+        display: flex;
+        width:100%;
+        height:65%;
+        justify-content: space-evenly;
+    }
+    #n_intro, a{color:#00a9ff; text-decoration:underline;}
+    #n_intro, a:hover{color:#00a9ff; text-decoration:none;}
+    /* try x-window begin */
+    .x-window-tc{background:#f2f2f2 !important;overflow:hidden;zoom:1;}
+    .x-window-tl{background:#f2f2f2 !important;padding-left:6px;zoom:1;z-index:1;position:relative;}
+    .x-window-tr{background:#f2f2f2 !important;padding-right:6px;}
+    .x-window-bc{background:#ffffff;zoom:1;}
+    .x-window-bl{background:#ffffff;padding-left:6px;zoom:1;}
+    .x-window-br{background:#ffffff;padding-right:6px;zoom:1;}
+    .x-window-ml{background:#ffffff !important;padding-left:0px !important;zoom:1;}
+    .x-window-mr{background:#ffffff !important;padding-right:0px !important;zoom:1;}
+    .x-window-plain .x-window-mc{background:#CAD9EC;border-right:1px solid #ffffff;border-bottom:1px solid #f4f4f4;border-top:1px solid #f4f4f4;border-left:1px solid #ffffff;}
+    .x-window-plain .x-window-body{border-left:0px solid #dfe8f6;border-top:0px solid #dfe8f6;border-bottom:0px solid #a3bae9;border-right:0px solid #a3bae9;background:transparent!important;}
+    .x-window-bc .x-window-footer {
+        padding-bottom:0px;
+    }
+    .x-window-tl .x-window-header {
+        color: #4d4d4d;
+        font: bold 14px Century Gothic,tahoma,arial,verdana,sans-serif;
+        padding: 5px 0 4px 0;
+    }
+    /*need check*/
+    .x-window-body {
+        background: #f4f4f4;
+    }
+    .x-window-mc {
+        border: none;
+        padding: 0;
+        margin: 0;
+        font: 14px Century Gothic,tahoma,arial,verdana,sans-serif;
+        background: white;
+    }
+    /**  define background color of message window   **/
+    body.x-body-masked .x-window-plain .x-window-mc{background:#ffffff;}
+    .x-window-dlg .ext-mb-text,.x-window-dlg{font: 14px Century Gothic,tahoma,arial,verdana,sans-serif;}
+    .x-window-dlg .x-window-header .x-window-header-text {font-size: 16px;font-weight: bold;}
+    .x-window .x-window-footer .x-btn .x-btn-center {background: none;background-color: #777777;border-radius: 3px;}
+    .x-window-mc .x-layout-collapsed{position:absolute;left:-10000px;top:-10000px;visibility:hidden;background-color:#b5ceec;width:20px;height:20px;overflow:hidden;border-top:1px solid #dfe8f6;z-index:20;}
+    .x-btn button {font: 14px Century Gothic, tahoma, arial, verdana, sans-serif;font-weight: bold;color: #fff;}
+    /* try x-window end */
+    </style>
+</head>
+<body onload="w_init()">
+    <div style="display: flex;justify-content: center; ">
+    <div style="width: 100%;height: 100vh;">
+        <div class="w_logo_img"></div>
+        <div id="title_w" style="margin-left:calc(95vw / 2 - 200px);margin-top:5%;font-size:24px;font-family:Century Gothic,tahoma,arial,helvetica,sans-serif;font-weight: bold;width:500px;margin-bottom:2%">Select a management mode to start</div>
+        <div id="main" class="triple">
+            <div id="s_id" class="unselect_item" onclick="item_select('s')">
+                <div id="s_check" class="w_unselected"></div>
+                <div style="font-size:22px;font-family:Century Gothic,tahoma,arial,helvetica,sans-serif;font-weight: bold;width:100%;text-align: center;">Standalone</div>
+                <div class="s_product"></div>
+                <div style="margin-left:20px;margin-right:20px;">
+                    <div style="position: relative;margin: 0 auto; font-size:14px">Manage your Zyxel Device using either the browser-based Web Configurator or the Command Line Interface (CLI).</div>
+                </div>
+            </div>
+            <div id="n_id" class="unselect_item" onclick="item_select('n')">
+                <div id="n_check" class="w_unselected"></div>
+                <div style="font-size:22px;font-family:Century Gothic,tahoma,arial,helvetica,sans-serif;font-weight: bold;width:100%;text-align: center;">Cloud Managed</div>
+                <div class="n_product"></div>
+                <div style="margin-left:20px;margin-right:20px;">
+                    <div style="position: relative;margin: 0 auto; font-size:14px">Manage your Zyxel Device remotely with Nebula Control Center (NCC). This is the simplest and most efficient way to manage Zyxel Device.</div>
+                </div>
+            </div>
+            <div id="m_id" class="unselect_item" onclick="item_select('m')">
+                <div id="m_check" class="w_unselected"></div>
+                <div style="font-size:22px;font-family:Century Gothic,tahoma,arial,helvetica,sans-serif;font-weight: bold;width:100%;text-align: center;">Controller Managed</div>
+                    <div class="m_product"></div>
+                <div style="margin-left:20px;margin-right:20px;">
+                    <div style="position: relative;margin: 0 auto; font-size:14px">Manage your Zyxel Device by AP controller.</div>
+                </div>
+            </div>
+        </div>
+
+        <div id="s_intro" style="position: relative;display: none;width:100%;height:65%;justify-content: center;">
+            <div style="width:60%;background-color: #ffffff;">
+                <div style="display:flex;justify-content: flex-end;">
+                    <div class="intro_s_img"></div>
+                </div>
+                <div style="display: flex;justify-content: center;">
+                    <div style="width:80%;">
+                        <div style="font-size:16px;font-weight: bold;color:#000000;">Reminders</div>
+                        <hr class="style-one" />
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;The Zyxel Device operates independently without a controller.</div>
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;All settings can be configured locally through this GUI.</div>
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;Suitable for small networks or standalone deployments.</div>
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;After clicking Apply, the current management mode will change. If you want to change the management mode later, reset the Zyxel Device to factory defaults first.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="n_intro" style="position: relative;display: none;width:100%;height:65%;justify-content: center;">
+            <div style="width:60%;background-color: #ffffff;">
+                <div style="display:flex;justify-content: flex-end;">
+                    <div class="intro_n_img"></div>
+                </div>
+                <div style="display: flex;justify-content: center;">
+                    <div style="width:80%;">
+                        <div style="font-size:16px;font-weight: bold;color:#000000;">Reminders</div>
+                        <hr class="style-one" />
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;Register the Zyxel Device using the Nebula Mobile app or Nebula Control Center (NCC) for NCC management.</div>
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;Use the AP's Web Configurator Dashboard to check the connection to NCC. If the connection to NCC is not successful, change the IP address, management VLAN, or use a proxy server to access NCC if your AP is behind a firewall.</div>
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;After clicking Apply, the current management mode will change. If you want to change the management mode later, reset the Zyxel Device to factory defaults first.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div id="m_intro" style="position: relative;display: none;width:100%;height:65%;justify-content: center;">
+            <div style="width:60%;background-color: #ffffff;">
+                <div style="display:flex;justify-content: flex-end;">
+                    <div class="intro_m_img"></div>
+                </div>
+                <div style="display: flex;justify-content: center;">
+                    <div style="width:80%;">
+                        <div style="font-size:16px;font-weight: bold;color:#000000;">Reminders</div>
+                        <hr class="style-one" />
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;The Zyxel Device is ready to be managed by an AP Controller (APC). Use the Web Configurator of the AP controller to mange the Zyxel Device.</div>
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;If the AP Controller cannot find your Zyxel Device, use the AP's Web Configurator Dashboard to change your AP's IP address, management VLAN, or IP address of the AP controler if necessary.</div>
+                        <div class="intro_msg">&nbsp;&nbsp;&nbsp;&bull;&nbsp;&nbsp;&nbsp;&nbsp;After clicking Apply, the current management mode will change. If you want to change the management mode later, reset the Zyxel Device to factory defaults first.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div style="display: flex;position: relative;justify-content: flex-end;margin-right:2%;bottom:-15px">
+         <div id="btn_back" class="w_button" style="display : none;" onclick="call_back()">Back</div>
+         <div id="btn_intro_enabled" class="w_button" onclick="call_intro()" style="display : none;">Next</div>
+         <div id="btn_intro_disabled" class="w_button_disabled" >Next</div>
+         <div id="btn_s" class="w_button" onclick="w_commit()" style="display : none;">Apply</div>
+         <div id="btn_n" class="w_button" onclick="w_commit()" style="display : none;">Apply</div>
+         <div id="btn_m" class="w_button" onclick="w_commit()" style="display : none;">Apply</div>
+        </div>
+    </div>
+    </div>
+
+    </body>
+</html>
