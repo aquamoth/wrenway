@@ -79,6 +79,7 @@ mod accounts;
 mod adopting;
 mod changesets;
 mod factory;
+mod following;
 mod hal;
 mod heard;
 mod icons;
@@ -240,6 +241,11 @@ pub struct Engine {
     /// once ([`Engine::keep_reading`]).
     read_soon: tokio::sync::Notify,
     wifi_changed: tokio::sync::Notify,
+    /// Told when the plan for the adopted switches may have changed, so each is set to it at once
+    /// ([`Engine::keep_switches`], #259).
+    ports_changed: tokio::sync::Notify,
+    /// Held for each round of setting adopted switches to the plan, a check's too: one at a time.
+    following: tokio::sync::Mutex<()>,
     /// Told when someone was heard where a switch or an access point may have just learned them, so
     /// they are read again once a burst of such news has settled ([`Engine::keep_reading`], #182).
     read_shortly: tokio::sync::Notify,
@@ -347,6 +353,11 @@ impl Engine {
     fn build(store: impl Store + 'static, snmp: Option<SnmpReader>) -> Arc<Self> {
         let mut store = store;
         icons::remove_unnamed_icons(&mut store);
+        // What placed each adopted item offline when the core stopped places it still (#259).
+        let held = store.held_links().unwrap_or_else(|e| {
+            tracing::warn!("the links held to adopted switches and access points couldn't be read: {e}");
+            BTreeMap::new()
+        });
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             asked: Mutex::new(std::collections::HashMap::new()),
@@ -369,10 +380,12 @@ impl Engine {
             snmp,
             jobs: Mutex::new(Jobs::default()),
             checks: Mutex::new(Checks::new()),
-            readings: Mutex::new(Readings::new()),
+            readings: Mutex::new(Readings { held, ..Readings::new() }),
             answered: Mutex::new(std::collections::BTreeMap::new()),
             read_soon: tokio::sync::Notify::new(),
             wifi_changed: tokio::sync::Notify::new(),
+            ports_changed: tokio::sync::Notify::new(),
+            following: tokio::sync::Mutex::new(()),
             read_shortly: tokio::sync::Notify::new(),
             restarting: Mutex::new(std::collections::BTreeSet::new()),
             files: std::sync::OnceLock::new(),
@@ -641,10 +654,13 @@ impl Shown {
     ) -> Shown {
         let wiring = derive::wiring(state, seen, infrastructure, ports, readings, catalog);
         // A switch heard on a box port by its LLDP or its tagged frames is on the network, though it
-        // may answer at no address (#207).
+        // answers at no address (#207). One at an address is reachable only while the HAL sees it
+        // answer there: a unit that no longer does is offline, whatever it still sends (#284).
         let mut reachable = online.clone();
         if let Some(ports) = ports {
-            reachable.extend(ports.heard_on_ports());
+            let at_an_address: BTreeSet<&str> =
+                infrastructure.iter().filter(|i| i.ip_address.is_some()).map(|i| i.hardware_address.as_str()).collect();
+            reachable.extend(ports.heard_on_ports().into_iter().filter(|a| !at_an_address.contains(a.as_str())));
             // The factory relay sees the reply in its own network namespace.
             // It proves reachability even without a neighbour on the LAN.
             reachable.extend(adoptions.at_factory.keys().cloned());
@@ -654,12 +670,13 @@ impl Shown {
         let tagged: std::collections::BTreeSet<String> = ports
             .map(|p| p.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase()).collect())
             .unwrap_or_default();
-        adoption::annotate(&mut items, state, adoptions, &tagged, &wiring, catalog);
+        let plan = derive::plan(state, infrastructure, &wiring, catalog, &adoptions.failed_switches());
+        adoption::annotate(&mut items, state, adoptions, &tagged, &wiring, &plan, catalog);
         Shown {
             devices: derive::devices(state, seen, online, &wiring, handed, now),
             infrastructure: items,
             links: derive::links(&wiring),
-            anomalies: derive::anomalies(&derive::plan(state, infrastructure, &wiring, catalog)),
+            anomalies: derive::anomalies(&plan),
         }
     }
 

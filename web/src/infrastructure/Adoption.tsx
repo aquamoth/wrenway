@@ -7,16 +7,22 @@
 //   after a field for the password on its label when the model asks for it
 //   (`adoption.asks_label_password`): used once, to sign in. A failed attempt can add its recovery
 //   password.
+// - **Try again** (#258), in place of Adopt beside a failure the router can pick up from
+//   (`adoption.retry`): it signs in with the password it set and goes on from where it failed. The
+//   label field stays, sent only when filled in. A wait that timed out adds what the router last
+//   saw of it (`adoption.last_seen`).
 // - **Adopting**: a ring of how far it is, as its job goes (`useLive('jobs')`); the current step
 //   label comes from the job (`status.step_label` / `status.steps`) and shows on hover or tap.
 // - **Adopted**: "Adopted ✓", the user its own settings page takes (`adoption.user`), Wi-Fi status
-//   for access points, and the admin password the router gave it, masked until asked.
-// - **Failed**: what failed and what to do, in the router's words.
+//   for access points, a switch's ports while the router sets them (portsLine.ts, #259), and the
+//   admin password the router gave it, masked until asked.
+// - **Failed**: what failed and what to do, in the router's words, and Try again where it can.
 // - **Needs a factory reset**: one warning line.
 // - **Placing** and **after another** (#221): the router's one line, in place of Adopt.
 import { RadioStatus } from '../wifi/RadioStatus'
+import { portsLine } from './portsLine'
 import { useState } from 'react'
-import type { Infrastructure, Job } from '../api/client'
+import type { Infrastructure, Job, Schemas } from '../api/client'
 import { api } from '../api/client'
 import { useLive } from '../api/live'
 import { write } from '../api/write'
@@ -41,10 +47,33 @@ export function Adoption({ item }: { item: Infrastructure }) {
         params: { path: { id: item.id } },
         body: {
           ...(untested ? { confirm_untested: true } : {}),
-          ...(adoption.asks_label_password ? { label_password: label } : {}),
+          ...(adoption.asks_label_password && (label || !adoption.retry) ? { label_password: label } : {}),
         },
       }),
     )
+  const lastSeen = adoption.last_seen && <p className="mt-2 text-sm text-slate-600">{adoption.last_seen}</p>
+  const go = (
+    <>
+      {adoption.asks_label_password && (
+        <div className="mb-3">
+          <PasswordField label="Password on its label" placeholder="Password on its label" value={label} onChange={setLabel} autoComplete="off" />
+        </div>
+      )}
+      <button
+        type="button"
+        {...blocked(hint)}
+        aria-busy={pending === 'adopt' || undefined}
+        onClick={(e) => {
+          e.currentTarget.blur()
+          if (!hint) send('adopt', adopt)
+        }}
+        className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', hint ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
+      >
+        {adoption.retry ? 'Try again' : untested ? 'Adopt anyway' : 'Adopt'}
+        {pending === 'adopt' && <Spinner className="ml-2" />}
+      </button>
+    </>
+  )
   const recovery = adoption.recovery_password_available && (
     <div className="my-3">
       <p className="text-sm text-slate-600">This password was saved before adoption stopped. Copy it before restarting the router.</p>
@@ -58,25 +87,9 @@ export function Adoption({ item }: { item: Infrastructure }) {
         <>
           {untested && <p className="mb-3 font-medium text-amber-800">⚠ {untested.warning}</p>}
           {adoption.why && <p className="mb-3 text-sm text-amber-900">{adoption.why}</p>}
+          {adoption.last_seen && <p className="mb-3 text-sm text-slate-600">{adoption.last_seen}</p>}
           {recovery}
-          {adoption.asks_label_password && (
-            <div className="mb-3">
-              <PasswordField label="Password on its label" placeholder="Password on its label" value={label} onChange={setLabel} autoComplete="off" />
-            </div>
-          )}
-          <button
-            type="button"
-            {...blocked(hint)}
-            aria-busy={pending === 'adopt' || undefined}
-            onClick={(e) => {
-              e.currentTarget.blur()
-              if (!hint) send('adopt', adopt)
-            }}
-            className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', hint ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
-          >
-            {untested ? 'Adopt anyway' : 'Adopt'}
-            {pending === 'adopt' && <Spinner className="ml-2" />}
-          </button>
+          {go}
         </>
       )
     case 'adopting':
@@ -87,6 +100,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
           <p className="font-bold text-emerald-700">Adopted ✓</p>
           {adoption.user && <User user={adoption.user} />}
           {item.spec.kind === 'access_point' && <RadioStatus item={item} />}
+          {adoption.ports && <PortsStatus ports={adoption.ports} />}
           <AdminPassword id={item.id} />
         </>
       )
@@ -95,7 +109,9 @@ export function Adoption({ item }: { item: Infrastructure }) {
         <>
           <p className="font-bold text-orange-700">Adoption failed</p>
           <p className="mt-2 text-slate-600">{adoption.why}</p>
+          {lastSeen}
           {recovery}
+          {adoption.retry && <div className="mt-3">{go}</div>}
         </>
       )
     case 'needs_factory_reset':
@@ -112,6 +128,18 @@ export function Adoption({ item }: { item: Infrastructure }) {
     default:
       return <p className="text-slate-600">{adoption.why}</p>
   }
+}
+
+/** An adopted switch's ports, while the router sets them or once that failed. */
+function PortsStatus({ ports }: { ports: Schemas['PortsStatus'] }) {
+  const line = portsLine(ports)
+  if (!line) return null
+  return (
+    <p role="status" className={cx('text-sm', line.tone === 'failed' ? 'text-orange-800' : 'text-slate-600')}>
+      {line.tone === 'updating' && <Spinner className="mr-2" />}
+      {line.text}
+    </p>
+  )
 }
 
 /** The ring's radius and length, in its 56-unit square. */

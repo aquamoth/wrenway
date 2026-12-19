@@ -14,7 +14,14 @@
 //! checked as it is reached, before its form is sent: one that differs stops the adoption, and the
 //! switch is restarted, back at its factory settings. Each firmware it was tested on has its real
 //! pages in `pages/`, which its tests and the fake switch use.
+//!
+//! **Try again** (#258): a failed adoption restarts it, which drops everything unsaved, so a retry
+//! mostly finds it back at its factory settings and starts over. One that couldn't be restarted is
+//! signed in to with the password that adoption set, and its VLANs, their ports, its communities
+//! and its management VLAN read back over SNMP and from the IP page; the save, a GET that saves
+//! once, neither reads back nor is sent again.
 
+mod ports;
 pub mod web;
 
 use std::{
@@ -26,8 +33,8 @@ use std::{
 
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, Factory, Failure,
-    MacAuthSupport, ModelPattern, ModelSpec, PortRole, Reach, ReadAuth, Session, StepOutcome, StepSpec, Timing,
-    WebPorts, http::Web, snmp,
+    MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsSupport, Reach, ReadAuth, Resumed,
+    Session, StepOutcome, StepSpec, Timing, WebPorts, http::Web, snmp,
 };
 use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
 
@@ -64,12 +71,13 @@ pub struct Gs1900 {
 
 fn steps() -> Vec<StepSpec> {
     vec![
-        StepSpec::inspect("inspect", "Check settings"),
-        StepSpec::configure("vlans", "Configure networks"),
-        StepSpec::configure("ports", "Configure ports"),
-        StepSpec::configure("password", "Set admin password"),
-        StepSpec::configure("snmp", "Enable monitoring"),
-        StepSpec::configure("management", "Move to management network"),
+        // Done once it was changed since its factory settings: inspected before the first change.
+        StepSpec::inspect("inspect", "Check settings").reads_back(),
+        StepSpec::configure("vlans", "Configure networks").reads_back().repeats(),
+        StepSpec::configure("ports", "Configure ports").reads_back().repeats(),
+        StepSpec::configure("password", "Set admin password").reads_back(),
+        StepSpec::configure("snmp", "Enable monitoring").reads_back(),
+        StepSpec::configure("management", "Move to management network").reads_back(),
         StepSpec::commit("save", "Save settings"),
     ]
 }
@@ -84,10 +92,12 @@ impl Driver for Gs1900 {
         confirmed.mac_authentication = MacAuthSupport::Unsupported;
         confirmed.lldp_numeric_ports = Some(10);
         confirmed.steps = steps();
+        confirmed.ports = PortsSupport::Follows;
 
         let mut siblings = ModelSpec::untested_sibling(ModelPattern::prefix(FAMILY_PREFIX), DeviceKind::Switch);
         siblings.mac_authentication = MacAuthSupport::Unsupported;
         siblings.steps = steps();
+        siblings.ports = PortsSupport::Follows;
 
         DriverManifest { admin_user: Some("admin".into()), ..DriverManifest::new("gs1900", vec![confirmed, siblings]) }
     }
@@ -106,6 +116,15 @@ impl Driver for Gs1900 {
     async fn check(&self, reach: &Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
         let wait = self.timing.answer.min(SNMP_WAIT);
         snmp::check(reach.at, self.snmp_port, wait, creds).await
+    }
+
+    async fn configure_ports(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        plan: &PortsPlan,
+    ) -> Result<Option<PortsApplied>, Failure> {
+        ports::configure(self.snmp_port, self.web, self.timing, reach, creds, plan).await
     }
 
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {
@@ -145,17 +164,8 @@ impl Gs1900Session {
     }
 
     /// Whether `check` holds within the time a write takes to show, asked again and again.
-    async fn read_back<F: Future<Output = bool>>(&self, mut check: impl FnMut() -> F) -> bool {
-        let deadline = tokio::time::Instant::now() + self.timing.read_back;
-        loop {
-            if check().await {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(self.timing.poll).await;
-        }
+    async fn read_back<F: Future<Output = bool>>(&self, check: impl FnMut() -> F) -> bool {
+        ports::read_back(self.timing, check).await
     }
 
     /// Signs in to its web UI at `at` with its admin password: the new one once it is set.
@@ -195,127 +205,126 @@ impl Gs1900Session {
         Ok(StepOutcome::default())
     }
 
+    /// Try again: signed in with the password the failed adoption set, or else its factory one, which
+    /// finds it back at its factory settings (restarted), or changed short of its password.
+    async fn resume(&mut self, plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        let at = self.at;
+        if self.ui.login(at, &plan.admin_password, self.timing.read_back).await? {
+            self.password = Some(plan.admin_password.clone());
+            self.public_gone = !self.answers_to(at, PUBLIC).await;
+            return Ok(Resumed::AsLeft { password: true });
+        }
+        if !self.ui.login(at, FACTORY_PASSWORD, self.timing.read_back).await? {
+            return Err(Failure::new("its web UI refused both the password the router set and its factory one"));
+        }
+        self.ui.logout(at).await;
+        let wait = self.timing.answer.min(SNMP_WAIT);
+        let survey = snmp::survey_factory(at, self.snmp_port, wait, &FACTORY, None).await;
+        match survey.is_some_and(|survey| survey.fresh.is_ok()) {
+            true => Ok(Resumed::Reset),
+            false => Ok(Resumed::AsLeft { password: false }),
+        }
+    }
+
+    /// Whether `community` reads its settings at `at`.
+    async fn answers_to(&self, at: Ipv4Addr, community: &str) -> bool {
+        match self.snmp(at, community).await {
+            Ok(client) => client.get(&[Oid::new(mib::SYS_NAME)]).await.is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// Whether step `step` reads back as done, as Try again asks.
+    async fn done(&mut self, step: &str, plan: &AdoptionPlan) -> Result<bool, Failure> {
+        let at = self.at;
+        let own = plan.snmp_community.as_deref().unwrap_or(PUBLIC);
+        let reader = if self.public_gone { own } else { PUBLIC };
+        match step {
+            "inspect" => Ok(true),
+            "vlans" => {
+                let client = self.snmp(at, reader).await?;
+                for (vlan, name) in &plan.vlans {
+                    let row = u32::from(*vlan);
+                    let asked = [
+                        Oid::new(mib::DOT1Q_VLAN_STATIC_ROW_STATUS).child(&[row]),
+                        Oid::new(mib::DOT1Q_VLAN_STATIC_NAME).child(&[row]),
+                    ];
+                    let shows = matches!(
+                        client.get(&asked).await.as_deref(),
+                        Ok([Answer::Value(_, Value::Integer(mib::ROW_ACTIVE)), Answer::Value(_, Value::Bytes(n))]) if n == name.as_bytes()
+                    );
+                    if !shows {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            "ports" => {
+                let client = self.snmp(at, reader).await?;
+                let vlans = plan.vlans.iter().map(|(v, _)| *v).filter(|v| *v != LAN).chain([LAN]);
+                for vlan in vlans {
+                    let columns = [mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS, mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS]
+                        .map(|c| Oid::new(c).child(&[u32::from(vlan)]));
+                    let held = client.get(&columns).await;
+                    let Ok([Answer::Value(_, Value::Bytes(egress)), Answer::Value(_, Value::Bytes(untagged))]) =
+                        held.as_deref()
+                    else {
+                        return Ok(false);
+                    };
+                    let (egress, untagged) = (padded(egress), padded(untagged));
+                    if memberships(&egress, &untagged, &plan.port_roles, vlan) != (egress, untagged) {
+                        return Ok(false);
+                    }
+                }
+                for (port, role) in &plan.port_roles {
+                    let (oid, wanted) = match role {
+                        PortRole::Disabled => (Oid::new(mib::IF_ADMIN_STATUS).child(&[*port]), mib::DOWN),
+                        _ => (Oid::new(mib::DOT1Q_PVID).child(&[*port]), i64::from(LAN)),
+                    };
+                    let held = client.get(std::slice::from_ref(&oid)).await;
+                    if !matches!(held.as_deref(), Ok([Answer::Value(_, v)]) if number(v) == Some(wanted)) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            "password" => Ok(self.password.is_some()),
+            "snmp" => {
+                let own_reads = self.answers_to(at, own).await;
+                let public_reads = self.answers_to(at, PUBLIC).await;
+                match (own_reads, public_reads) {
+                    (true, false) => Ok(true),
+                    (false, true) => Ok(false),
+                    _ => Err(Failure::new("its SNMP communities are half set")),
+                }
+            }
+            "management" => {
+                self.login(at).await?;
+                let (page, _) = self.ui.page(at, 516).await?;
+                let form = web::form_on(&page, 516, 517)?;
+                let vlan = form.value("management_vlan");
+                let dhcp = form.value("mode").as_deref() == Some(DHCP);
+                match vlan.and_then(|v| v.parse::<u16>().ok()) {
+                    Some(vlan) if vlan == plan.infrastructure_vlan && dhcp => Ok(true),
+                    Some(LAN) => Ok(false),
+                    _ => Err(Failure::new("its management is on another VLAN than the router set")),
+                }
+            }
+            other => Err(Failure::new(format!("its step {other} can't be read back"))),
+        }
+    }
+
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<StepOutcome, Failure> {
         let client = self.snmp(self.at, PUBLIC).await?;
-        for (vlan, name) in vlans {
-            let row = u32::from(*vlan);
-            let (status, name_at) = (
-                Oid::new(mib::DOT1Q_VLAN_STATIC_ROW_STATUS).child(&[row]),
-                Oid::new(mib::DOT1Q_VLAN_STATIC_NAME).child(&[row]),
-            );
-            let exists = matches!(client.get(std::slice::from_ref(&status)).await.as_deref(), Ok([Answer::Value(..)]));
-            // One row per request: made and named together.
-            let mut write = vec![(name_at.clone(), Value::text(name))];
-            if !exists {
-                write.insert(0, (status.clone(), Value::Integer(mib::CREATE_AND_GO)));
-            }
-            client
-                .set(&write)
-                .await
-                .map_err(|e| Failure::new(format!("it refused VLAN {vlan} ({})", status_words(&e))))?;
-            let made = self
-                .read_back(|| async {
-                    matches!(
-                        client.get(&[status.clone(), name_at.clone()]).await.as_deref(),
-                        Ok([Answer::Value(_, Value::Integer(mib::ROW_ACTIVE)), Answer::Value(_, Value::Bytes(n))]) if n == name.as_bytes()
-                    )
-                })
-                .await;
-            if !made {
-                return Err(Failure::new(format!(
-                    "VLAN {vlan} didn't show within {} seconds",
-                    self.timing.read_back.as_secs()
-                )));
-            }
-            tracing::info!("adoption: VLAN {vlan} made on the switch at {}", self.at);
-        }
+        ports::make_vlans(&client, self.timing, self.at, vlans).await?;
         Ok(StepOutcome::default())
     }
 
     async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<StepOutcome, Failure> {
         let client = self.snmp(self.at, PUBLIC).await?;
-        // The LAN last: every other VLAN's ports first, then the LAN's, which a trunk keeps.
-        for vlan in vlans.iter().copied().filter(|v| *v != LAN).chain([LAN]) {
-            let row = u32::from(vlan);
-            let columns = [mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS, mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS]
-                .map(|c| Oid::new(c).child(&[row]));
-            let read = |answers: &[Answer]| -> Option<(Vec<u8>, Vec<u8>)> {
-                match answers {
-                    [Answer::Value(_, Value::Bytes(e)), Answer::Value(_, Value::Bytes(u))] => {
-                        Some((padded(e), padded(u)))
-                    }
-                    _ => None,
-                }
-            };
-            let now = client.get(&columns).await.ok().as_deref().and_then(read);
-            let Some((egress, untagged)) = now else {
-                return Err(Failure::new(format!("VLAN {vlan}'s ports couldn't be read")));
-            };
-            let (egress_wanted, untagged_wanted) = memberships(&egress, &untagged, roles, vlan);
-            if (&egress_wanted, &untagged_wanted) == (&egress, &untagged) {
-                continue;
-            }
-            // Egress and untagged together, or a port added to egress turns untagged too; each whole.
-            client
-                .set(&[
-                    (columns[0].clone(), Value::Bytes(egress_wanted.clone())),
-                    (columns[1].clone(), Value::Bytes(untagged_wanted.clone())),
-                ])
-                .await
-                .map_err(|e| Failure::new(format!("it refused VLAN {vlan}'s ports ({})", status_words(&e))))?;
-            let set = self
-                .read_back(|| async {
-                    client.get(&columns).await.ok().as_deref().and_then(read)
-                        == Some((egress_wanted.clone(), untagged_wanted.clone()))
-                })
-                .await;
-            if !set {
-                return Err(Failure::new(format!(
-                    "VLAN {vlan}'s ports didn't show within {} seconds",
-                    self.timing.read_back.as_secs()
-                )));
-            }
-            tracing::info!("adoption: VLAN {vlan}'s ports set on the switch at {}", self.at);
-        }
-        for (port, role) in roles {
-            // A port's PVID: the LAN, on every port that carries it untagged.
-            let pvid = Oid::new(mib::DOT1Q_PVID).child(&[*port]);
-            if *role != PortRole::Disabled {
-                let held = client.get(std::slice::from_ref(&pvid)).await.ok();
-                let lan = |answers: Option<&[Answer]>| matches!(answers, Some([Answer::Value(_, v)]) if number(v) == Some(i64::from(LAN)));
-                if !lan(held.as_deref()) {
-                    client
-                        .set(&[(pvid.clone(), Value::Gauge(u32::from(LAN)))])
-                        .await
-                        .map_err(|e| Failure::new(format!("it refused port {port}'s PVID ({})", status_words(&e))))?;
-                    if !self
-                        .read_back(|| async { lan(client.get(std::slice::from_ref(&pvid)).await.ok().as_deref()) })
-                        .await
-                    {
-                        return Err(Failure::new(format!("port {port}'s PVID didn't show")));
-                    }
-                }
-            }
-            if *role == PortRole::Disabled {
-                // Its port number is its interface index, as on every GS1900.
-                let admin = Oid::new(mib::IF_ADMIN_STATUS).child(&[*port]);
-                client
-                    .set(&[(admin.clone(), Value::Integer(mib::DOWN))])
-                    .await
-                    .map_err(|e| Failure::new(format!("it refused to turn port {port} off ({})", status_words(&e))))?;
-                let off = self
-                    .read_back(|| async {
-                        matches!(
-                            client.get(std::slice::from_ref(&admin)).await.as_deref(),
-                            Ok([Answer::Value(_, Value::Integer(mib::DOWN))])
-                        )
-                    })
-                    .await;
-                if !off {
-                    return Err(Failure::new(format!("port {port} didn't turn off")));
-                }
-            }
-        }
+        ports::set_ports(&client, self.timing, self.at, roles, vlans, ports::Pass::Exact).await?;
+        ports::set_pvids(&client, self.timing, roles).await?;
+        ports::set_admin(&client, self.timing, roles, true).await?;
         Ok(StepOutcome::default())
     }
 
@@ -446,6 +455,14 @@ impl Session for Gs1900Session {
         }
     }
 
+    async fn resume(&mut self, plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        Gs1900Session::resume(self, plan).await
+    }
+
+    async fn done(&mut self, step_id: &str, plan: &AdoptionPlan, _at: Ipv4Addr) -> Result<bool, Failure> {
+        Gs1900Session::done(self, step_id, plan).await
+    }
+
     async fn answers(&mut self, at: Ipv4Addr, plan: &AdoptionPlan) -> bool {
         let Some(own) = plan.snmp_community.as_deref() else { return false };
         match self.snmp(at, own).await {
@@ -476,6 +493,13 @@ impl Session for Gs1900Session {
         }
         tracing::warn!("adoption: the switch at {} couldn't be restarted: it must be power-cycled", self.at);
         false
+    }
+
+    fn recovery(&self, undone: bool) -> String {
+        match undone {
+            true => "Nothing was saved on it: it was restarted, back at its factory settings.".into(),
+            false => "It couldn't be restarted: try again, or power-cycle it to start over.".into(),
+        }
     }
 
     fn pinned(&self) -> Option<String> {

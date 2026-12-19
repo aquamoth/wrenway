@@ -86,6 +86,17 @@ impl Catalog {
         self.lookup(model)?.1.lldp_numeric_ports
     }
 
+    /// Whether the adopted units of `model` follow the plan (#259).
+    pub fn ports_support(&self, model: Option<&str>) -> crate::PortsSupport {
+        self.lookup(model).map_or(crate::PortsSupport::ByHand, |(_, spec)| spec.ports)
+    }
+
+    /// Where the adopted units of `model` are managed (#291): on the Infrastructure network's VLAN
+    /// unless its driver says otherwise.
+    pub fn managed_on(&self, model: Option<&str>) -> crate::ManagedOn {
+        self.lookup(model).map_or(crate::ManagedOn::InfrastructureVlan, |(_, spec)| spec.managed_on)
+    }
+
     /// The manifest and household Wi-Fi capabilities of `model`, if it is an adoptable access
     /// point.
     pub fn wifi_capabilities(&self, model: Option<&str>) -> Option<(&DriverManifest, &WifiCapabilities)> {
@@ -170,6 +181,13 @@ impl Registry {
         let (manifest, spec, driver) = self.driver_for_kind(DeviceKind::AccessPoint, model)?;
         let wifi = spec.wifi.as_ref()?;
         Some((manifest, wifi, driver))
+    }
+
+    /// Looks up the driver of `model` when its adopted units follow the plan (#259,
+    /// [`crate::PortsSupport::Follows`]).
+    pub fn ports_driver(&self, model: Option<&str>) -> Option<(&DriverManifest, Arc<dyn Driver>)> {
+        let (manifest, spec, driver) = self.driver_for(model)?;
+        (spec.ports == crate::PortsSupport::Follows).then_some((manifest, driver))
     }
 
     /// What the first registered driver that knows the DHCP hostname `hostname` takes it for.

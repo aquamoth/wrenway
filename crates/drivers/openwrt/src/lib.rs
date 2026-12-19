@@ -2,7 +2,14 @@
 //! target), or a router build with disabled factory radios adopted as an access point (#215), at
 //! its first boot, through its documented interfaces alone, UCI over ubus ([`ubus`]), over HTTPS
 //! alone, signed in as `root` as LuCI is. No page is read.
+//!
+//! **Try again** (#258): its changes are staged, applied with a rollback and saved last, so a failed
+//! adoption mostly leaves it at its first-boot settings again, and starts over. One whose root
+//! password couldn't be set back is signed in to with that password, and each change is read back
+//! from what it runs: what wasn't saved is staged again; one set up as the router set it is taken
+//! as done, and one changed since is left as it is.
 
+mod ports;
 pub mod read;
 pub mod ubus;
 pub mod wifi;
@@ -13,8 +20,8 @@ use serde_json::{Value, json};
 use wrenway_adoption::{
     AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
     DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ModelPattern, ModelSpec,
-    PortRole, Reach, ReadAuth, Recognised, Session, StepOutcome, StepSpec, Survey, Timing, Unread, Watch, WebPorts,
-    WifiApplied, WifiCapabilities, http::Web,
+    PortRole, PortsApplied, PortsPlan, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome,
+    StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
 };
 
 use crate::ubus::Ubus;
@@ -56,12 +63,12 @@ pub struct OpenWrt {
 
 fn steps() -> Vec<StepSpec> {
     vec![
-        StepSpec::inspect("inspect", "Check settings"),
-        StepSpec::configure("vlans", "Configure networks"),
-        StepSpec::configure("ports", "Configure ports"),
-        StepSpec::configure("password", "Set admin password"),
-        StepSpec::configure("management", "Move to management network"),
-        StepSpec::commit("save", "Save settings"),
+        StepSpec::inspect("inspect", "Check settings").reads_back(),
+        StepSpec::configure("vlans", "Configure networks").reads_back().repeats(),
+        StepSpec::configure("ports", "Configure ports").reads_back().repeats(),
+        StepSpec::configure("password", "Set admin password").reads_back(),
+        StepSpec::configure("management", "Move to management network").reads_back(),
+        StepSpec::commit("save", "Save settings").reads_back(),
     ]
 }
 
@@ -117,6 +124,7 @@ impl Driver for OpenWrt {
             ModelSpec::confirmed(ModelPattern::prefix(MODEL_SWITCH), DeviceKind::Switch, CONFIRMED_FIRMWARE);
         switch.mac_authentication = MacAuthSupport::Unsupported;
         switch.steps = steps();
+        switch.ports = PortsSupport::Follows;
 
         DriverManifest {
             admin_user: Some(ROOT.into()),
@@ -193,6 +201,7 @@ impl Driver for OpenWrt {
             factory: None,
             password: None,
             applied: None,
+            adopted: false,
         })
     }
 
@@ -238,6 +247,15 @@ impl Driver for OpenWrt {
             Err(_) => return Err(Failure::new("couldn't verify the access point")),
         };
         wifi::reconcile(&mut ubus, reach.at, house).await.map(Some)
+    }
+
+    async fn configure_ports(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        plan: &PortsPlan,
+    ) -> Result<Option<PortsApplied>, Failure> {
+        ports::configure(self, reach, creds, plan).await
     }
 
     async fn watch(&self, reach: &Reach, creds: &Credentials) -> Result<Option<Box<dyn Watch>>, Unread> {
@@ -339,6 +357,8 @@ struct OpenWrtSession {
     /// Once its changes were applied, waiting for the save: the Infrastructure VLAN, and when
     /// OpenWrt puts them back unless they are saved.
     applied: Option<(u16, tokio::time::Instant)>,
+    /// Try again found it set up as the router set it, saved: nothing is left to apply.
+    adopted: bool,
 }
 
 /// Whether the root session was granted every call the driver makes (`acls` as `session login`
@@ -394,6 +414,32 @@ fn list(section: &Value, option: &str) -> Vec<String> {
         Some(Value::String(one)) => one.split_whitespace().map(str::to_string).collect(),
         _ => Vec::new(),
     }
+}
+
+/// Stages `values` in the section `name` of `config`, and reads it back staged: refused in words
+/// (`what`) where it doesn't show.
+async fn stage(
+    ubus: &mut Ubus,
+    at: Ipv4Addr,
+    config: &str,
+    name: &str,
+    values: Value,
+    what: &str,
+) -> Result<(), Failure> {
+    ubus.call(at, "uci", "set", json!({ "config": config, "section": name, "values": values }))
+        .await
+        .map_err(|e| e.failure(&format!("it refused {what}")))?;
+    let staged = section(ubus, at, config, name).await?.unwrap_or(Value::Null);
+    let shows = values.as_object().is_some_and(|wanted| {
+        wanted.iter().all(|(option, value)| match value {
+            Value::Array(_) => list(&staged, option) == list(&json!({ "v": value }), "v"),
+            _ => staged.get(option) == Some(value),
+        })
+    });
+    if !shows {
+        return Err(Failure::new(format!("{what} didn't show once staged")));
+    }
+    Ok(())
 }
 
 /// Whether it is at its first-boot settings, read in the signed-in session.
@@ -495,6 +541,39 @@ async fn laid_out_as_a_switch(ubus: &mut Ubus, at: Ipv4Addr) -> Result<(), Failu
     }
 }
 
+/// Its bridge, once it is set up as `plan` sets it, saved: its management by DHCP on the
+/// Infrastructure VLAN of a bridge. Its ports are those its bridge VLANs list, and those `plan`
+/// turns off.
+async fn adopted(ubus: &mut Ubus, at: Ipv4Addr, plan: &AdoptionPlan) -> Result<Bridge, Failure> {
+    let other = || Failure::new("it is neither at its first-boot settings nor set up as the router set it");
+    let lan = section(ubus, at, "network", INTERFACE).await?.ok_or_else(other)?;
+    let (name, vlan) = text(&lan, "device").and_then(|d| d.rsplit_once('.')).ok_or_else(other)?;
+    if vlan != plan.infrastructure_vlan.to_string() || text(&lan, "proto") != Some("dhcp") {
+        return Err(other());
+    }
+    let devices = sections(ubus, at, "network", "device").await?;
+    let device = devices
+        .values()
+        .find(|d| text(d, "name") == Some(name) && text(d, "type") == Some("bridge"))
+        .ok_or_else(other)?;
+    if name == "br-lan" {
+        return Ok(Bridge { name: name.into(), lan: "wrenway_native".into(), ports: list(device, "ports") });
+    }
+    let vlans = sections(ubus, at, "network", "bridge-vlan").await?;
+    let on = |v: &Value| text(v, "device") == Some(name);
+    let (lan, _) = vlans.iter().find(|(_, v)| on(v) && text(v, "vlan") == Some("1")).ok_or_else(other)?;
+    let mut ports: Vec<String> = vlans
+        .values()
+        .filter(|v| on(v))
+        .flat_map(|v| list(v, "ports"))
+        .map(|p| p.split(':').next().unwrap_or_default().to_string())
+        .chain(plan.port_roles.iter().filter(|(_, r)| **r == PortRole::Disabled).map(|(p, _)| port_name(*p)))
+        .collect();
+    ports.sort_by_key(|p| read::port_number(p));
+    ports.dedup();
+    Ok(Bridge { name: name.into(), lan: lan.clone(), ports })
+}
+
 /// The `bridge-vlan` section of VLAN `vlan` on `bridge`.
 fn vlan_section(bridge: &Bridge, vlan: u16) -> String {
     if vlan == LAN { bridge.lan.clone() } else { format!("wrenway_vlan{vlan}") }
@@ -542,22 +621,7 @@ impl OpenWrtSession {
     }
 
     async fn stage(&mut self, config: &str, name: &str, values: Value, what: &str) -> Result<(), Failure> {
-        let at = self.at;
-        self.ubus
-            .call(at, "uci", "set", json!({ "config": config, "section": name, "values": values }))
-            .await
-            .map_err(|e| e.failure(&format!("it refused {what}")))?;
-        let staged = section(&mut self.ubus, at, config, name).await?.unwrap_or(Value::Null);
-        let shows = values.as_object().is_some_and(|wanted| {
-            wanted.iter().all(|(option, value)| match value {
-                Value::Array(_) => list(&staged, option) == list(&json!({ "v": value }), "v"),
-                _ => staged.get(option) == Some(value),
-            })
-        });
-        if !shows {
-            return Err(Failure::new(format!("{what} didn't show once staged")));
-        }
-        Ok(())
+        stage(&mut self.ubus, self.at, config, name, values, what).await
     }
 
     async fn takes(&self, at: Ipv4Addr, password: &str) -> Result<bool, Failure> {
@@ -603,6 +667,66 @@ impl OpenWrtSession {
         }
         self.bridge = Some(bridge);
         Ok(StepOutcome::default())
+    }
+
+    /// Try again: at its first-boot root password it was set back, and starts over; else signed in
+    /// to with the root password the failed adoption set.
+    async fn resume(&mut self, plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        let at = self.at;
+        // Without a root password it takes any: the first-boot one is asked first.
+        if self.takes(at, FACTORY_PASSWORD).await? {
+            return Ok(Resumed::Reset);
+        }
+        if !self.takes(at, &plan.admin_password).await? {
+            return Err(Failure::new("its ubus refused both the root password the router set and its first-boot one"));
+        }
+        self.password = Some(plan.admin_password.clone());
+        Ok(Resumed::AsLeft { password: true })
+    }
+
+    /// Whether step `step` reads back as done, from what it runs, as Try again asks.
+    async fn done(&mut self, step: &str, plan: &AdoptionPlan) -> Result<bool, Failure> {
+        let at = self.at;
+        let changed = || Failure::new("its networks were changed since the router set them up");
+        match step {
+            "inspect" => {
+                self.sign_in(at).await?;
+                if first_boot(&mut self.ubus, at).await.is_ok() {
+                    return Ok(false);
+                }
+                self.bridge = Some(adopted(&mut self.ubus, at, plan).await?);
+                self.adopted = true;
+                Ok(true)
+            }
+            "vlans" | "ports" => {
+                let bridge = self.bridge()?;
+                // As each step sets them: `vlans` the LAN on an access point alone, `ports` the LAN's too.
+                let lan = (step == "ports" || bridge.is_ap()).then_some(LAN);
+                let others = plan.vlans.iter().map(|(v, _)| *v).filter(|v| *v != LAN);
+                for vlan in lan.into_iter().chain(others) {
+                    let held = section(&mut self.ubus, at, "network", &vlan_section(&bridge, vlan)).await?;
+                    let shows = held.as_ref().is_some_and(|held| {
+                        let mut wanted = members(&bridge.ports, &plan.port_roles, vlan);
+                        let mut ports = list(held, "ports");
+                        wanted.sort();
+                        ports.sort();
+                        text(held, "device") == Some(&*bridge.name)
+                            && text(held, "vlan") == Some(&*vlan.to_string())
+                            && (step == "vlans" || ports == wanted)
+                    });
+                    match (shows, self.adopted) {
+                        (true, _) => {}
+                        (false, true) => return Err(changed()),
+                        (false, false) => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+            "password" => Ok(self.password.is_some()),
+            "management" => Ok(self.adopted),
+            "save" => Ok(self.adopted && self.applied.is_none()),
+            other => Err(Failure::new(format!("its step {other} can't be read back"))),
+        }
     }
 
     async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<StepOutcome, Failure> {
@@ -742,12 +866,24 @@ impl Session for OpenWrtSession {
         }
     }
 
+    async fn resume(&mut self, plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        OpenWrtSession::resume(self, plan).await
+    }
+
+    async fn done(&mut self, step_id: &str, plan: &AdoptionPlan, _at: Ipv4Addr) -> Result<bool, Failure> {
+        OpenWrtSession::done(self, step_id, plan).await
+    }
+
     async fn answers(&mut self, at: Ipv4Addr, _plan: &AdoptionPlan) -> bool {
         self.ubus.call(at, "uci", "changes", json!({})).await.is_ok()
     }
 
     async fn undo(&mut self, at: Ipv4Addr) -> bool {
         let put_back = self.applied.map(|(_, by)| by);
+        if self.adopted && put_back.is_none() {
+            // Saved as the router set it: there is nothing to put back.
+            return false;
+        }
         if put_back.is_some() {
             tracing::info!(
                 "adoption: the OpenWrt at {} puts its applied changes back by itself within {} seconds",
@@ -802,7 +938,7 @@ impl Session for OpenWrtSession {
         if undone {
             "it goes back to its first-boot settings."
         } else {
-            "factory reset it to bring back its first-boot settings."
+            "try again, or factory reset it to start over."
         }
     }
 }

@@ -1,6 +1,12 @@
 //! Netgear GS108T v1. The login page is public, everything else (including the software
 //! version and forwarding table) waits for Adopt. There is no separate save or rollback.
 //! Management moves last, after every VLAN membership and the read-only station read back.
+//!
+//! **Try again** (#258) signs in with the password the failed adoption set, or the factory one where
+//! it was never set, and starts over only on a switch back at its factory settings. Every change reads
+//! back from the same pages it was made on: its VLANs, their members, its password (it signs in with
+//! it), its SNMP station and its management VLAN. Its VLANs half made stop the retry: changing the
+//! VLAN mode again would replace them, and so cut it off its management VLAN.
 
 mod pages;
 
@@ -8,8 +14,8 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use wrenway_adoption::{
     AdoptionPlan, BURST, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, FactoryProbe,
-    Failure, MacAuthSupport, ModelPattern, ModelSpec, PortRole, Reach, ReadAuth, Recognised, Session, StepOutcome,
-    StepSpec, Survey, Timing, WebPorts, firmware_token,
+    Failure, MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsSupport, Reach, ReadAuth,
+    Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing, WebPorts, firmware_token,
     http::{self, Web},
     snmp,
 };
@@ -43,13 +49,14 @@ impl Gs108t {
 
 fn steps() -> Vec<StepSpec> {
     vec![
-        StepSpec::inspect("inspect", "Check settings"),
-        StepSpec::configure("vlans", "Configure networks"),
-        StepSpec::configure("ports", "Configure ports"),
-        StepSpec::configure("password", "Set admin password"),
-        StepSpec::configure("snmp", "Enable monitoring"),
-        StepSpec::configure("management", "Move to management network"),
-        StepSpec::commit("save", "Verify settings"),
+        // Read back on Try again as its pages' forms, which every later step sends.
+        StepSpec::inspect("inspect", "Check settings").reads_back(),
+        StepSpec::configure("vlans", "Configure networks").reads_back(),
+        StepSpec::configure("ports", "Configure ports").reads_back().repeats(),
+        StepSpec::configure("password", "Set admin password").reads_back(),
+        StepSpec::configure("snmp", "Enable monitoring").reads_back().repeats(),
+        StepSpec::configure("management", "Move to management network").reads_back(),
+        StepSpec::commit("save", "Verify settings").repeats(),
     ]
 }
 
@@ -59,6 +66,7 @@ impl Driver for Gs108t {
         let mut model = ModelSpec::confirmed(ModelPattern::exact(MODEL), DeviceKind::Switch, CONFIRMED_FIRMWARE);
         model.mac_authentication = MacAuthSupport::Unsupported;
         model.steps = steps();
+        model.ports = PortsSupport::Follows;
         DriverManifest {
             // The v1 web password form takes at most 15 printable characters (manual §5).
             password_max_length: Some(15),
@@ -95,8 +103,55 @@ impl Driver for Gs108t {
         }
     }
 
+    /// Through the pages its adoption fills (#259): signed in with the password the router kept, each
+    /// VLAN of the plan made where it is missing, then each VLAN's members set twice, first with
+    /// every port a trunk gains added, then exactly as the plan says. VLAN 1 stays untagged on every
+    /// port, and a VLAN no group has any more is left as it is. Nothing to save: each change is kept
+    /// at once. A port to turn off is refused before anything is sent: this model has no page for it
+    /// that adoption fills.
+    async fn configure_ports(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        plan: &PortsPlan,
+    ) -> Result<Option<PortsApplied>, Failure> {
+        plan.keeps_its_way()?;
+        let password =
+            creds.admin_password.as_deref().ok_or_else(|| Failure::new("the router kept no admin password for it"))?;
+        if let Some(port) = plan.port_roles.iter().find(|(_, role)| **role == PortRole::Disabled).map(|(p, _)| p) {
+            return Err(Failure::new(format!("this model can't turn port {port} off")));
+        }
+        if let Some(port) = plan.port_roles.keys().find(|p| !(1..=8).contains(*p)) {
+            return Err(Failure::new(format!("it has no port {port}")));
+        }
+        let mut setup = self.setup(reach);
+        // A login page it doesn't answer is one it can't be reached at right now.
+        if !matches!(setup.web.request(reach.at, "GET", "/", None).await, Ok(Some(_))) {
+            return Ok(None);
+        }
+        setup.sign_in(password).await?;
+        let applied = setup.follow(plan).await;
+        setup.close().await;
+        applied.map(Some)
+    }
+
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {
-        Box::new(Setup {
+        Box::new(self.setup(reach))
+    }
+
+    async fn burst(&self, reach: &Reach) {
+        let mut web = self.web(reach);
+        for _ in 0..BURST {
+            if !matches!(web.request(reach.at, "GET", "/", None).await, Ok(Some(_))) {
+                break;
+            }
+        }
+    }
+}
+
+impl Gs108t {
+    fn setup(&self, reach: &Reach) -> Setup {
+        Setup {
             web: self.web(reach),
             at: reach.at,
             snmp_port: self.snmp_port,
@@ -108,15 +163,7 @@ impl Driver for Gs108t {
             changed: false,
             millis: 0,
             community: String::new(),
-        })
-    }
-
-    async fn burst(&self, reach: &Reach) {
-        let mut web = self.web(reach);
-        for _ in 0..BURST {
-            if !matches!(web.request(reach.at, "GET", "/", None).await, Ok(Some(_))) {
-                break;
-            }
+            own_password: false,
         }
     }
 }
@@ -133,6 +180,8 @@ struct Setup {
     changed: bool,
     millis: i64,
     community: String,
+    /// Signed in with the password the adoption sets: its password step is done.
+    own_password: bool,
 }
 
 impl Setup {
@@ -151,6 +200,14 @@ impl Setup {
     }
 
     async fn sign_in(&mut self, password: &str) -> Result<(), Failure> {
+        match self.try_sign_in(password).await? {
+            true => Ok(()),
+            false => Err(Failure::new("the GS108T refused the password. Factory reset it first")),
+        }
+    }
+
+    /// Signs in with `password`: `Ok(false)` when it refuses it.
+    async fn try_sign_in(&mut self, password: &str) -> Result<bool, Failure> {
         if !pages::login(&self.get("/").await?) {
             return Err(Failure::new("the GS108T v1 login form couldn't be recognised"));
         }
@@ -161,7 +218,7 @@ impl Setup {
         let time = format!("{}.{:03}", millis / 500, millis % 500 * 2);
         let reply = self.post("login.cgi", &[("password", password), ("rtime", &time)]).await?;
         if reply.contains("id=\"loginwrong\"") || reply.to_ascii_lowercase().contains("wrong password") {
-            return Err(Failure::new("the GS108T refused the password. Factory reset it first"));
+            return Ok(false);
         }
         if reply.contains("Maximal number of logined user reached") {
             return Err(Failure::new("the GS108T has another web session. Sign out or wait for it to expire"));
@@ -178,7 +235,88 @@ impl Setup {
             return Err(Failure::new("another switch answered"));
         }
         self.mac = mac;
-        Ok(())
+        Ok(true)
+    }
+
+    /// Try again: signed in with the password the failed adoption set, or else its factory one,
+    /// which finds it as that adoption left it, or back at its factory settings.
+    async fn resume(&mut self, plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        self.millis = plan.started.as_millisecond();
+        if self.try_sign_in(&plan.admin_password).await? {
+            self.own_password = true;
+        } else if !self.try_sign_in(DEFAULT).await? {
+            return Err(Failure::new("it refused both the password the router set and its factory one"));
+        }
+        if !self.mac.eq_ignore_ascii_case(&plan.hardware_address) {
+            return Err(Failure::new("another device answers there"));
+        }
+        let factory = pages::vlans(&self.get(VLANS).await?, pages::Mode::Factory).is_ok_and(|t| t.len() == 1)
+            && pages::stations(&self.get(STATIONS).await?)?.is_empty()
+            && pages::management(&self.get("/managementIp.html").await?).is_ok();
+        if factory && !self.own_password {
+            // Inspected afresh, from its first step.
+            self.close().await;
+            return Ok(Resumed::Reset);
+        }
+        self.changed = true;
+        Ok(Resumed::AsLeft { password: self.own_password })
+    }
+
+    /// Whether step `step` reads back as done, as Try again asks.
+    async fn done(&mut self, step: &str, plan: &AdoptionPlan) -> Result<bool, Failure> {
+        match step {
+            // Every form the later steps send, as inspect checks them before the first change.
+            "inspect" => {
+                let vlans = self.get(VLANS).await?;
+                pages::form(&vlans, "switchpage.cgi", &["vlanmode"])?;
+                pages::form(&vlans, "vlanconfig.cgi", &["action", "config"])?;
+                pages::form(&self.get("/membership.html").await?, "membership.cgi", &["config"])?;
+                pages::form(&self.get("/changePassword.html").await?, "password.cgi", PASSWORD_FIELDS)?;
+                pages::form(&self.get(STATIONS).await?, "snmpset.cgi", &["input1", "input2"])?;
+                pages::form(&self.get("/managementIp.html").await?, "dhcp.cgi", &["ifname", "management_vlan"])?;
+                Ok(true)
+            }
+            "vlans" => {
+                let page = self.get(VLANS).await?;
+                if pages::vlans(&page, pages::Mode::Factory).is_ok_and(|t| t.len() == 1) {
+                    return Ok(false);
+                }
+                let table = pages::vlans(&page, pages::Mode::Dot1q)
+                    .map_err(|_| Failure::new("its VLANs are neither as it came nor as the router set them"))?;
+                if plan.vlans.iter().any(|(id, _)| table.get(id).is_none_or(|(name, _)| *name != vlan_name(*id))) {
+                    return Err(Failure::new("its networks are half made"));
+                }
+                self.table = table;
+                Ok(true)
+            }
+            "ports" => {
+                let mask = trunk_mask(plan);
+                let table = self.table().await?;
+                let done = table.len() == plan.vlans.len() + 1
+                    && plan.vlans.iter().all(|(id, _)| table.get(id).is_some_and(|(_, members)| *members == mask));
+                self.table = table;
+                Ok(done)
+            }
+            "password" => Ok(self.own_password),
+            "snmp" => {
+                let own = plan.snmp_community.as_deref().unwrap_or_default();
+                let rows = pages::stations(&self.get(STATIONS).await?)?;
+                let done = rows == [station(plan.station, own)];
+                if done {
+                    self.community = own.into();
+                }
+                Ok(done)
+            }
+            "management" => {
+                let page = self.get("/managementIp.html").await?;
+                match pages::management_on(&page, plan.infrastructure_vlan) {
+                    true => Ok(true),
+                    false if pages::management_on(&page, 0) => Ok(false),
+                    false => Err(Failure::new("its management is on another VLAN")),
+                }
+            }
+            other => Err(Failure::new(format!("its step {other} can't be read back"))),
+        }
     }
 
     async fn table(&mut self) -> Result<pages::Vlans, Failure> {
@@ -248,8 +386,7 @@ impl Setup {
             return Err(Failure::new("the switch didn't return to VLAN 1 alone in 802.1Q mode"));
         }
         for (id, _) in &plan.vlans {
-            // The name field takes at most eight characters.
-            let name = format!("ww{id}");
+            let name = vlan_name(*id);
             self.post("vlanconfig.cgi", &[("action", "1"), ("config", &format!("{id},{name},"))]).await?;
             self.verify(*id, &name, None).await?;
         }
@@ -257,8 +394,7 @@ impl Setup {
     }
 
     async fn ports(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
-        let mask: String =
-            (1..=8).map(|p| if plan.port_roles.get(&p) == Some(&PortRole::Trunk) { '2' } else { '0' }).collect();
+        let mask = trunk_mask(plan);
         if !mask.contains('2') || plan.port_roles.len() != 8 {
             return Err(Failure::new("its eight port roles weren't known"));
         }
@@ -275,6 +411,52 @@ impl Setup {
             return Err(Failure::new("the VLAN memberships changed while its ports were being set"));
         }
         Ok(StepOutcome::default())
+    }
+
+    /// Each VLAN of `plan` made, then its members set: every port a trunk gains added first, then
+    /// each exactly as the plan says, so the uplink, a trunk, never leaves one.
+    async fn follow(&mut self, plan: &PortsPlan) -> Result<PortsApplied, Failure> {
+        let mut changed = false;
+        self.table = self.table().await?;
+        for (id, _) in plan.vlans.iter().filter(|(id, _)| *id != 1) {
+            if self.table.contains_key(id) {
+                continue;
+            }
+            // The name field takes at most eight characters.
+            let name = format!("ww{id}");
+            self.post("vlanconfig.cgi", &[("action", "1"), ("config", &format!("{id},{name},"))]).await?;
+            self.verify(*id, &name, None).await?;
+            changed = true;
+        }
+        let exact: String = (1..=8)
+            .map(|p| match plan.port_roles.get(&p) {
+                Some(PortRole::Trunk) => '2',
+                _ => '0',
+            })
+            .collect();
+        for adding in [true, false] {
+            for (id, _) in plan.vlans.iter().filter(|(id, _)| *id != 1) {
+                let (name, now) = self.table.get(id).cloned().ok_or_else(|| Failure::new("a VLAN disappeared"))?;
+                let mask: String = match adding {
+                    true => now
+                        .chars()
+                        .zip(exact.chars())
+                        .map(|(n, e)| if e == '2' || n == '2' { '2' } else { '0' })
+                        .collect(),
+                    false => exact.clone(),
+                };
+                if mask == now {
+                    continue;
+                }
+                self.post("membership.cgi", &[("config", &format!("{id},{name},{mask}"))]).await?;
+                self.verify(*id, &name, Some(&mask)).await?;
+                changed = true;
+            }
+        }
+        if changed {
+            tracing::info!("the GS108T at {} has its ports as the plan says", self.at);
+        }
+        Ok(PortsApplied { changed })
     }
 
     async fn admin_password(&mut self, password: &str) -> Result<StepOutcome, Failure> {
@@ -297,9 +479,7 @@ impl Setup {
         let table = format!("\\{station}\\{own}\\0\\0\\0\\1");
         self.post("snmpset.cgi", &[("input1", &table), ("input2", "0")]).await?;
         let rows = pages::stations(&self.get(STATIONS).await?)?;
-        // The CGI accepts 1 for enabled. Its page uses the opposite convention
-        // for the two trap flags and admin status (ValueToEnable in UseCookies.js).
-        if rows != [[station.to_string(), own.to_string(), "0".into(), "1".into(), "1".into(), "0".into()]] {
+        if rows != [self::station(station, own)] {
             return Err(Failure::new("it didn't keep the router as its only read-only SNMP station"));
         }
         Ok(StepOutcome::default())
@@ -336,6 +516,23 @@ impl Setup {
     }
 }
 
+/// The name a VLAN gets: its name field takes at most eight characters.
+fn vlan_name(id: u16) -> String {
+    format!("ww{id}")
+}
+
+/// The members every plan VLAN gets: its trunks, tagged.
+fn trunk_mask(plan: &AdoptionPlan) -> String {
+    (1..=8).map(|p| if plan.port_roles.get(&p) == Some(&PortRole::Trunk) { '2' } else { '0' }).collect()
+}
+
+/// The router's row in its SNMP stations, as its page reads it back. The CGI accepts 1 for enabled; its
+/// page uses the opposite convention for the two trap flags and admin status (ValueToEnable in
+/// UseCookies.js).
+fn station(station: Ipv4Addr, own: &str) -> [String; 6] {
+    [station.to_string(), own.to_string(), "0".into(), "1".into(), "1".into(), "0".into()]
+}
+
 #[async_trait::async_trait]
 impl Session for Setup {
     async fn run_step(&mut self, step_id: &str, plan: &AdoptionPlan, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
@@ -351,6 +548,14 @@ impl Session for Setup {
         }
     }
 
+    async fn resume(&mut self, plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        Setup::resume(self, plan).await
+    }
+
+    async fn done(&mut self, step_id: &str, plan: &AdoptionPlan, _at: Ipv4Addr) -> Result<bool, Failure> {
+        Setup::done(self, step_id, plan).await
+    }
+
     async fn answers(&mut self, at: Ipv4Addr, plan: &AdoptionPlan) -> bool {
         let Some(own) = plan.snmp_community.as_deref() else { return false };
         snmp::answers(at, self.snmp_port, SNMP_WAIT, own).await
@@ -362,7 +567,7 @@ impl Session for Setup {
 
     fn recovery(&self, _undone: bool) -> String {
         if self.changed {
-            "Press the switch’s Factory Defaults button before trying again.".into()
+            "Try again, or press the switch’s Factory Defaults button to start over.".into()
         } else {
             "Nothing was changed on it.".into()
         }

@@ -352,13 +352,15 @@ async fn a_computer_renewing_with_the_boxs_former_address_is_refused_at_its_rene
         .expect("a lease from the former LAN");
     let leased = Instant::now();
     bed.unplug_foreign_router().await;
+    // The box's answers are recorded before the core applies anything: the desktop renews 5 s into
+    // its lease, which the core's setup may outlast in a full run (#285).
+    bed.record_dhcp_answers_from(2).await;
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(LAN)).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
     // The former LAN address was the box's: the desktop reaches it at the box's hardware address.
     bed.pin_neighbour(&desktop, FOREIGN_ROUTER, &bed.lan_hardware_address().await).await;
-    bed.record_dhcp_answers_from(2).await;
 
     let rebinds = Duration::from_secs(u64::from(REBIND_T2));
     let new = address_where(&bed, &desktop, rebinds.saturating_sub(leased.elapsed()), |a| in_the_lan(a, LAN)).await;

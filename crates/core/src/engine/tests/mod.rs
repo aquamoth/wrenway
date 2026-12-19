@@ -12,6 +12,7 @@ mod check;
 mod community;
 mod devices;
 mod factory;
+mod following;
 mod forget;
 mod group_subnets;
 mod groups;

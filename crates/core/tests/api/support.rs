@@ -181,6 +181,8 @@ impl TestCore {
         let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
         // And sets the shared Wi-Fi on its access points as the program does.
         let wifi = tokio::spawn(engine.clone().keep_wifi());
+        // And sets its adopted switches to the plan as the program does.
+        let switches = tokio::spawn(engine.clone().keep_switches());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = api::router(engine.clone());
@@ -193,7 +195,7 @@ impl TestCore {
         let core = TestCore {
             mock,
             client,
-            tasks: vec![link, reading, wifi, server],
+            tasks: vec![link, reading, wifi, switches, server],
             agents: vec![],
             served: vec![],
             answering: vec![],
@@ -363,14 +365,21 @@ impl TestCore {
 
     /// A GS108T without SNMP, either at its fallback address through the HAL or at a lease.
     pub async fn gs108t(&mut self, mac: &str, fallback: bool, uplink: usize) -> wrenway_fakes::gs108t::Gs108t {
-        use wrenway_core::adoption::{Timing, WebPorts};
-        use wrenway_driver_gs108t::FALLBACK_ADDRESS;
-        use wrenway_hal::{FactoryAnswer, Relay};
-        let at = "127.0.5.48";
         let switch = wrenway_fakes::gs108t::Gs108t::factory(bytes(mac), uplink);
         let mut ports = vec![Port::default(); 8];
         ports[uplink - 1] = crate::links::switch_port(Some(1000), &[crate::links::THE_APPLIANCE], None);
         switch.wire(&ports);
+        self.plug_gs108t(&switch, mac, fallback).await;
+        switch
+    }
+
+    /// `switch` plugged in as [`TestCore::gs108t`] plugs a new one in, as it is: the same one again,
+    /// after the core restarted.
+    pub async fn plug_gs108t(&mut self, switch: &wrenway_fakes::gs108t::Gs108t, mac: &str, fallback: bool) {
+        use wrenway_core::adoption::{Timing, WebPorts};
+        use wrenway_driver_gs108t::FALLBACK_ADDRESS;
+        use wrenway_hal::{FactoryAnswer, Relay};
+        let at = "127.0.5.48";
         let snmp_port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((at, snmp_port)).await.unwrap();
         self.agents.push(tokio::spawn(switch.agent().serve(socket)));
@@ -420,7 +429,6 @@ impl TestCore {
         if !fallback {
             self.mock.report(Observation::presence(Presence::online(mac, Some(at.into()))));
         }
-        switch
     }
 
     /// An OpenWrt switch at its first boot (`wrenway-fakes`), plugged into the box's port `port`: at
@@ -475,11 +483,10 @@ impl TestCore {
     /// A Zyxel NWA access point at its factory settings (`wrenway-fakes`), the password on its
     /// label `label`, cabled to the box's port `port`: it asks for an address on the LAN as
     /// `NWA50AX-PRO` and gets `ip_address` (`127.0.5.x`), where its SSH answers. Its management
-    /// moving to a VLAN takes a lease at `moved_to` there, where its SSH answers too. Gives it.
+    /// stays there, on the LAN untagged (#291). Gives it.
     pub async fn zyxel_nwa(
         &mut self,
         ip_address: &str,
-        moved_to: &str,
         mac: &str,
         port: u32,
         label: &str,
@@ -488,25 +495,7 @@ impl TestCore {
         let unit = wrenway_fakes::zyxel_nwa::ZyxelNwa::factory(label, 3);
         let ssh = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
         let ssh_port = ssh.local_addr().unwrap().port();
-        let moved = tokio::net::TcpListener::bind((moved_to.parse::<IpAddr>().unwrap(), ssh_port)).await.unwrap();
         self.agents.push(tokio::spawn(unit.clone().serve(ssh)));
-        self.agents.push(tokio::spawn(unit.clone().serve(moved)));
-        let (mock, hardware_address, moved_to) = (self.mock.clone(), mac.to_string(), moved_to.to_string());
-        unit.on_management(move |vlan| {
-            if let Some(vlan) = vlan {
-                mock.report(Observation::lease(Lease {
-                    hardware_address: hardware_address.clone(),
-                    ip_address: moved_to.clone(),
-                    hostname: Some("NWA50AX-PRO".into()),
-                    granted: None,
-                    asked_again: false,
-                    client: None,
-                }));
-                mock.report(Observation::presence(
-                    Presence::online(hardware_address.as_str(), Some(moved_to.clone())).on_vlan(Some(vlan)),
-                ));
-            }
-        });
         let timing = Timing {
             answer: Duration::from_secs(2),
             read_back: Duration::from_millis(300),
@@ -962,6 +951,8 @@ fn real_drivers_with_ssh(
                 web,
                 timing,
                 rollback: wrenway_driver_openwrt::OpenWrt::ROLLBACK,
-            })),
+            }))
+            // The fakes come up on the Infrastructure VLAN at once: a wait that ends is one that fails.
+            .with_reached_within(Duration::from_secs(5)),
     )
 }

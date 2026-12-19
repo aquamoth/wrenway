@@ -51,7 +51,9 @@ export function hasPanel(item: Infrastructure): boolean {
 /** Every port of a hub for a cable, in the order it lists them, and what is on each. */
 export function portsOf(item: Infrastructure, live: Live): PortView[] {
   const shown = live.devices.filter(isShown)
-  const on = (id: string) => shown.filter((d) => d.status.attachment_point?.item === id)
+  // Every place each device is on (#256).
+  const placeAt = (d: Device, id: string, port?: number) => d.status.attachment_points.find(({ at }) => at.item === id && (port === undefined || at.port === port))
+  const on = (id: string) => shown.filter((d) => placeAt(d, id))
   const named = (id: string): string => {
     const other = live.infrastructure.find((i) => i.id === id)
     if (other?.spec.kind === 'inferred_switch') return plural(on(id).length, 'device')
@@ -62,7 +64,7 @@ export function portsOf(item: Infrastructure, live: Live): PortView[] {
     .map(({ port, wan, speed_mbps }) => {
       const view: PortView = { port, wan, up: false }
       const link = live.links.find(({ status: { ends } }) => ends.some((e) => e.item === item.id && e.port === port))
-      const here = on(item.id).filter((d) => d.status.attachment_point?.port === port)
+      const here = on(item.id).filter((d) => placeAt(d, item.id, port))
       if (wan) view.far = { kind: 'internet' }
       else if (link) {
         const [near, far] = link.status.ends
@@ -72,7 +74,7 @@ export function portsOf(item: Infrastructure, live: Live): PortView[] {
       } else if (here.length === 1) view.far = { kind: 'device', id: here[0].id, name: here[0].spec.name }
       else if (here.length > 1) view.far = { kind: 'devices', count: here.length }
       const alone = !wan && !link && here.length === 1 ? here[0] : undefined
-      const speed = speed_mbps ?? link?.status.speed_mbps ?? alone?.status.link_speed_mbps
+      const speed = speed_mbps ?? link?.status.speed_mbps ?? (alone && placeAt(alone, item.id, port)?.link_speed_mbps)
       if (speed) view.speed = speed
       // Its own port's, and on its link toward the router the far end's too: its own cable's, as its sheet shows it.
       const ends = [{ item: item.id, port }, ...(view.up ? [link!.status.ends[0]] : [])]

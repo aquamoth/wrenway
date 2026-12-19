@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
+
 use crate::{
-    adoption::{Catalog, from_mac_auth},
+    adoption::{Catalog, ManagedOn, from_mac_auth},
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     plan::{self, Plan, Reported},
     resources::{
@@ -26,7 +28,7 @@ pub fn infrastructure_item(
     catalog: &Catalog,
 ) -> Infrastructure {
     let all = std::slice::from_ref(seen);
-    item(state, seen, checks, online, wiring, &plan(state, all, wiring, catalog), catalog)
+    item(state, seen, checks, online, wiring, &plan(state, all, wiring, catalog, &BTreeSet::new()), catalog)
 }
 
 fn item(
@@ -78,8 +80,18 @@ fn item(
                     mac_authentication: from_mac_auth(catalog.mac_authentication(seen.model.as_deref())),
                     ..plan.unwired.clone()
                 }),
-            },
+            }
+            .map(|setup| managed(setup, catalog.managed_on(seen.model.as_deref()))),
         },
+    }
+}
+
+/// `setup` as its model is managed: one managed on the LAN (#291) leaves its management there,
+/// untagged, so its steps carry no management VLAN or subnet (#292).
+fn managed(setup: HandSetup, on: ManagedOn) -> HandSetup {
+    match on {
+        ManagedOn::InfrastructureVlan => setup,
+        ManagedOn::Lan => HandSetup { infrastructure_vlan: None, infrastructure_subnet: None, ..setup },
     }
 }
 
@@ -112,7 +124,8 @@ pub fn infrastructure(
 ) -> Vec<Infrastructure> {
     let seen = super::known_infrastructure(state, seen);
     let seen = seen.as_ref();
-    let plan = plan(state, seen, wiring, catalog);
+    // Its roles and steps, which no failure to set them changes.
+    let plan = plan(state, seen, wiring, catalog, &BTreeSet::new());
     seen.iter()
         .map(|s| {
             let mut found = item(state, s, checks, online, wiring, &plan, catalog);
@@ -132,7 +145,17 @@ pub fn infrastructure(
 /// Infrastructure network's, in order; the Infrastructure network; the appliance's address there
 /// (on the LAN until it is picked), where its RADIUS server answers, and the secret; and the anomalies
 /// the owner accepted.
-pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wiring, catalog: &Catalog) -> Plan {
+///
+/// `failed`: the adopted switches the router failed to set to the plan though they answered (#259),
+/// whose ports are anomalies again where they differ; every other adopted switch whose ports the
+/// router sets itself has none while it does ([`plan::Facts::following`]).
+pub fn plan(
+    state: &State,
+    infrastructure: &[SeenInfrastructure],
+    wiring: &Wiring,
+    catalog: &Catalog,
+    failed: &BTreeSet<InfrastructureId>,
+) -> Plan {
     let infrastructure = super::known_infrastructure(state, infrastructure);
     let infrastructure = infrastructure.as_ref();
     let asked = super::doing_radius(state, infrastructure);
@@ -162,7 +185,14 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
         .filter(|seen| black_holed(state, seen))
         .map(|seen| (seen.id.clone(), seen.kind))
         .collect();
+    let following: Vec<InfrastructureId> = infrastructure
+        .iter()
+        .filter(|seen| reported.iter().any(|r| r.id == seen.id) && follows(state, seen, catalog))
+        .filter(|seen| !failed.contains(&seen.id))
+        .map(|seen| seen.id.clone())
+        .collect();
     plan::plan(plan::Facts {
+        following: &following,
         wiring,
         reported: &reported,
         vlans: &vlans,
@@ -173,6 +203,13 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
         accepted: &state.accepted_anomalies,
         black_holed: &black_holed,
     })
+}
+
+/// Whether `seen` is an adopted switch whose model's driver sets its ports to the plan (#259).
+pub fn follows(state: &State, seen: &SeenInfrastructure, catalog: &Catalog) -> bool {
+    seen.kind == InfrastructureKind::Switch
+        && state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
+        && catalog.ports_support(seen.model.as_deref()) == crate::adoption::PortsSupport::Follows
 }
 
 /// Every anomaly, as clients see it, accepted or not.
@@ -310,6 +347,7 @@ pub fn wiring(
         wan: super::wan_port(state, Some(&ports.leases)),
         heard: &heard,
         speeds: &ports.speeds,
+        online: &ports.answers_on.keys().cloned().collect(),
         devices,
         known: &known,
         untrusted: &untrusted,
@@ -332,10 +370,15 @@ pub fn wiring(
         }
     }
     wiring.place_dropped(&ports.dropped, &known, &untrusted, &black_holed);
-    // Heard on the LAN untagged, its management isn't on its VLAN (#199).
+    // Heard on the LAN untagged, its management isn't on its VLAN (#199), unless its model is managed
+    // on the LAN (#291).
+    let on_the_lan = |id: &InfrastructureId| {
+        let model = rest.iter().find(|seen| seen.id == *id).and_then(|seen| seen.model.as_deref());
+        catalog.managed_on(model) == crate::adoption::ManagedOn::Lan
+    };
     wiring.untagged = known
         .iter()
-        .filter(|(_, hardware_address)| ports.answers_on.get(hardware_address) == Some(&None))
+        .filter(|(id, hardware_address)| ports.answers_on.get(hardware_address) == Some(&None) && !on_the_lan(id))
         .map(|(id, _)| id.clone())
         .collect();
     wiring
@@ -582,7 +625,9 @@ mod tests {
         assert_eq!(hand_setup(&State::default(), &known_no_mab), None, "no steps before it is trusted (#191)");
         assert_eq!(steps(&trusted, &known_no_mab), MacAuthentication::Unsupported, "its ports aren't read yet");
         assert_eq!(steps(&trusted, &other), MacAuthentication::Unknown);
-        let reported = plan(&trusted, std::slice::from_ref(&known_no_mab), &Wiring::default(), &catalog).anomalies;
+        let reported =
+            plan(&trusted, std::slice::from_ref(&known_no_mab), &Wiring::default(), &catalog, &BTreeSet::new())
+                .anomalies;
         assert_eq!(reported, vec![], "nothing to show before a device connects on it");
     }
 

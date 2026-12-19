@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 pub use counters::{BURST, Counters, STANDS_OUT, StoodOut, rises, stands_out};
 pub use jiff::Timestamp;
 pub use manifest::{
-    DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ModelPattern, ModelSpec, ModelSupport, StepPhase,
-    StepSpec, WifiCapabilities, firmware_token,
+    DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, ModelSupport,
+    PortsSupport, StepPhase, StepSpec, WifiCapabilities, firmware_token,
 };
 pub use reading::{ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station};
 pub use registry::{Catalog, DEFAULT_REACHED_WITHIN, Registry};
@@ -341,6 +341,20 @@ pub struct StepOutcome {
     pub password_persists: bool,
 }
 
+/// What Try again found where it signed in to a device whose adoption failed (#258).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "found", rename_all = "snake_case")]
+pub enum Resumed {
+    /// As the failed adoption left it, or near: Try again skips each step that reads back as done.
+    /// `password`: it took [`AdoptionPlan::admin_password`], so its password step is done.
+    AsLeft { password: bool },
+    /// Back at its factory settings: the adoption starts over, from its first step.
+    Reset,
+    /// It can't be signed in to for now, such as while it locks sign-in after too many wrong
+    /// passwords: `why`. Nothing is guessed, and Try again stays offered for later.
+    NotNow { why: String },
+}
+
 /// The household Wi-Fi specification as generic, serialisable data handed to an access point driver
 /// for reconciliation. Assumes neither RADIUS nor UCI: drivers that lack RADIUS ignore `radius`
 /// and `group_vlans`.
@@ -412,6 +426,49 @@ pub struct WifiApplied {
     pub fast_handover: bool,
 }
 
+/// What an adopted switch's ports and VLANs are to be, as the plan has them now (#259), handed to its
+/// driver ([`Driver::configure_ports`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortsPlan {
+    /// Every VLAN a trunk carries tagged (each group VLAN and the Infrastructure VLAN), each with a
+    /// plain ASCII name. A VLAN no longer in it is left as it is.
+    pub vlans: Vec<(u16, String)>,
+    /// The Infrastructure network's VLAN, where its management is.
+    pub infrastructure_vlan: u16,
+    /// Each port's role.
+    pub port_roles: BTreeMap<u32, PortRole>,
+    /// The port the router reaches it by: a trunk, never taken off the Infrastructure VLAN.
+    pub uplink: u32,
+}
+
+impl PortsPlan {
+    /// Whether this plan keeps the switch's own management on the way the router reaches it by: its
+    /// uplink a trunk, which carries the Infrastructure VLAN. If not, why not, in words; a driver
+    /// sets nothing then.
+    pub fn keeps_its_way(&self) -> Result<(), Failure> {
+        let uplink = self.uplink;
+        if self.port_roles.get(&uplink) != Some(&PortRole::Trunk) {
+            return Err(Failure::new(format!(
+                "port {uplink} is its way to the router, and the change would take its management off it"
+            )));
+        }
+        if !self.vlans.iter().any(|(vlan, _)| *vlan == self.infrastructure_vlan) {
+            return Err(Failure::new(format!(
+                "the change would take the management network (VLAN {}) off its way to the router",
+                self.infrastructure_vlan
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// What setting an adopted switch's ports to a [`PortsPlan`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortsApplied {
+    /// Whether anything differed and had to be set: a hand edit put back, or the plan changed.
+    pub changed: bool,
+}
+
 /// Where a device's web UI answers (used by drivers that speak HTTP/HTTPS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebPorts {
@@ -481,6 +538,20 @@ pub trait Driver: Send + Sync {
         Err(Failure::new("this driver cannot configure Wi-Fi"))
     }
 
+    /// Sets an adopted switch's ports and VLANs to `plan` (#259), over its own channel, signed in with
+    /// what the router kept for it (`creds`): it reads them back, sets only what differs, adds
+    /// whatever a port gains before it takes away what it loses, and never takes the uplink off the
+    /// Infrastructure VLAN ([`PortsPlan::keeps_its_way`]). `Ok(None)` when it didn't answer right
+    /// now; a failure when it answered but refused, or its model can't take the change.
+    async fn configure_ports(
+        &self,
+        _reach: &Reach,
+        _creds: &Credentials,
+        _plan: &PortsPlan,
+    ) -> Result<Option<PortsApplied>, Failure> {
+        Err(Failure::new("its driver doesn't set its ports"))
+    }
+
     /// Opens a counter-watching session for locating devices behind switches without a readable
     /// forwarding table. Returns `Ok(None)` when not needed.
     async fn watch(&self, _reach: &Reach, _creds: &Credentials) -> Result<Option<Box<dyn Watch>>, Unread> {
@@ -505,6 +576,22 @@ pub trait Watch: Send {
 pub trait Session: Send {
     /// Runs one step declared in [`ModelSpec::steps`] by its `step_id`.
     async fn run_step(&mut self, step_id: &str, plan: &AdoptionPlan, at: Ipv4Addr) -> Result<StepOutcome, Failure>;
+
+    /// Try again after a failed adoption (#258): signs in to the device as that adoption left it, with
+    /// [`AdoptionPlan::admin_password`], the password it set (or the one it would have set), over the
+    /// identity key pinned in the session's [`Reach`], and only when the device refuses that one, with
+    /// its factory credentials. `Err` when it doesn't answer, or answers as something this driver
+    /// doesn't recognise: Try again stops there, without guessing.
+    async fn resume(&mut self, _plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        Err(Failure::new("its driver can't pick an adoption up again"))
+    }
+
+    /// Whether step `step_id`, declared [`StepSpec::reads_back`], reads back as done in the session
+    /// [`Session::resume`] signed in to: `Ok(false)` only where running it now is safe, and `Err` where
+    /// it is neither done nor safe to run, such as half done, which stops Try again there.
+    async fn done(&mut self, step_id: &str, _plan: &AdoptionPlan, _at: Ipv4Addr) -> Result<bool, Failure> {
+        Err(Failure::new(format!("its step {step_id} can't be read back")))
+    }
 
     /// Whether the device answers at its new management address `at` after moving.
     async fn answers(&mut self, at: Ipv4Addr, plan: &AdoptionPlan) -> bool;

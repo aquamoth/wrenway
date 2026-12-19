@@ -174,6 +174,14 @@ impl std::fmt::Debug for AdoptRequest {
 /// on the management network. A step that fails stops it with why (`status.error`) and recovers
 /// where the driver can. Once adopted, the router keeps the admin password it gave it
 /// (`GET /infrastructure/{id}/admin-password`), and checks it.
+///
+/// **Try again** (#258): where the last adoption failed after it changed the device
+/// (`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label
+/// password needed: a step `resume` ("Sign in again") signs in with the admin password that
+/// adoption set, wherever the router knew the device, and the steps it finds done on the device are
+/// skipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't
+/// recognise, or a step that may have run be neither readable nor safe to repeat, it stops there and
+/// isn't offered again: a factory reset is the way out.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/adopt",

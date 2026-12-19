@@ -8,7 +8,9 @@
 //   hears it at, and no port at either end.
 // - **Devices** hang off their attachment point: the item, at its port. One on an access point with no
 //   port is on its Wi-Fi, with its signal where the access point tells it; one on the router with no
-//   port is on the router's own Wi-Fi (#275).
+//   port is on the router's own Wi-Fi (#275). A device on the network in several places at once
+//   (`attachment_points`, #256), as a laptop with its cable and its Wi-Fi both up, hangs off the
+//   first and has a line from each other place too (`elsewhere`): drawn once.
 // - **What the appliance can't place yet** (a switch or an access point the owner trusted that no
 //   link reaches, a device with no attachment point, as after the box restarted) hangs off the router
 //   with no port, as the core hangs a device no switch learned off the switch nearest the box.
@@ -70,6 +72,18 @@ export type Node = {
   attention?: boolean
   /** What hangs off it: by port, in port order, then what is on no port. */
   children: Attach[]
+  /** A device's other places on the network (#256): a line from each, besides the one it hangs off. */
+  elsewhere?: Elsewhere[]
+  /** How many devices have a line from it besides those that hang off it (#256). */
+  alsoHere?: number
+}
+
+/** A device's line from another place it is on (#256): `attach` as if it hung off `parent` there. */
+export type Elsewhere = {
+  parent: Node
+  attach: Attach
+  /** Whether `parent` is in the Black hole, or behind one: the device is cut off there. */
+  cut?: boolean
 }
 
 /** How an item hangs off its parent: the cable (or the Wi-Fi) from the parent's port to its own. */
@@ -180,6 +194,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     const parent = (point && nodes.get(point.item)) || root
     const port = parent === root && point?.item !== ROUTER ? undefined : (point?.port ?? undefined)
     const wifi = port === undefined && (parent.kind === 'access_point' || point?.item === ROUTER)
+    const item: Node = { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, os: device.status.likely_os, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, ports: [], children: [] }
     parent.children.push({
       port,
       wifi,
@@ -190,13 +205,25 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
       attention: onPort(parent.id, port),
-      item: { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, os: device.status.likely_os, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, ports: [], children: [] },
+      item,
     })
+    // Each other place it is on, where its item is drawn.
+    for (const { at, link_speed_mbps, signal_dbm } of device.status.attachment_points) {
+      const there = nodes.get(at.item)
+      if (!there || (at.item === point?.item && at.port === point?.port)) continue
+      const p = at.port ?? undefined
+      const onWifi = p === undefined && (there.kind === 'access_point' || at.item === ROUTER)
+      const attach: Attach = { port: p, wifi: onWifi, speed: link_speed_mbps ?? undefined, slow: slow(there.id, p), signal: onWifi ? (signal_dbm ?? undefined) : undefined, attention: onPort(there.id, p), item }
+      item.elsewhere = [...(item.elsewhere ?? []), { parent: there, attach }]
+      there.alsoHere = (there.alsoHere ?? 0) + 1
+    }
   }
 
   for (const node of nodes.values()) node.children = ordered(node.children)
   if (filter.hidden.has('black_hole')) pruneHoled(root)
-  greyFrom(root, false, false)
+  const cut = new Set<Node>()
+  greyFrom(root, false, false, cut)
+  for (const node of nodes.values()) for (const { item } of node.children) for (const e of item.elsewhere ?? []) e.cut = cut.has(e.parent) || undefined
   return root
 }
 
@@ -209,9 +236,9 @@ function pruneHoled(node: Node) {
 /**
  * Greys each switch or access point nobody trusted yet below `node`, and every item of infrastructure
  * behind it (`waiting`), but no device; and each one in the Black hole, and everything behind it,
- * devices too (`cut`).
+ * devices too (`cut`), each such item of infrastructure gathered in `cutOff`.
  */
-function greyFrom(node: Node, waiting: boolean, cut: boolean) {
+function greyFrom(node: Node, waiting: boolean, cut: boolean, cutOff: Set<Node>) {
   for (const { item } of node.children) {
     if (item.kind === 'device') {
       item.dim = cut || undefined
@@ -220,7 +247,8 @@ function greyFrom(node: Node, waiting: boolean, cut: boolean) {
     const holed = cut || item.apart === 'black_hole'
     const waits = waiting || item.apart === 'untrusted'
     item.dim = holed || waits || undefined
-    greyFrom(item, waits, holed)
+    if (holed) cutOff.add(item)
+    greyFrom(item, waits, holed, cutOff)
   }
 }
 

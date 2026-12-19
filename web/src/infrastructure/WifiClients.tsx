@@ -13,7 +13,7 @@ import { useGroups } from '../groups/live'
 import { GroupIcon } from '../groups/GroupIcon'
 import { useOpenSheet } from '../ui/sheets'
 import { Section } from '../ui/Section'
-import { extenders, wifiClients } from './clients'
+import { extenders, wifiClients, wifiSignal } from './clients'
 import type { Follow, Target } from './follow'
 import { HubDisc } from '../pages/network/art'
 import { itemNode } from '../pages/network/tree'
@@ -35,19 +35,19 @@ export function WifiClients({ id, follow }: { id: string; follow?: Follow }) {
         {joined.map(({ item, signal }) => (
           <Row key={`item:${item.id}`} icon={<HubDisc node={itemNode(item, anomalies)} label="Access point" size={32} />} name={item.spec.name} mark="Extender" signal={signal} onClick={() => go({ kind: 'item', id: item.id })} />
         ))}
-        {clients.map(({ id, spec, status }) => (
+        {clients.map((client) => (
           <Row
-            key={`device:${id}`}
-            icon={<DeviceIcon icon={spec.icon} os={status.likely_os} className="text-2xl text-slate-600" />}
-            name={spec.name}
+            key={`device:${client.id}`}
+            icon={<DeviceIcon icon={client.spec.icon} os={client.status.likely_os} className="text-2xl text-slate-600" />}
+            name={client.spec.name}
             mark={
               <>
-                <GroupIcon id={spec.group} className="mr-1 inline-block align-[-0.125em]" />
-                {groups?.find((g) => g.id === spec.group)?.spec.name ?? spec.group}
+                <GroupIcon id={client.spec.group} className="mr-1 inline-block align-[-0.125em]" />
+                {groups?.find((g) => g.id === client.spec.group)?.spec.name ?? client.spec.group}
               </>
             }
-            signal={status.signal_dbm ?? undefined}
-            onClick={() => go({ kind: 'device', id })}
+            signal={wifiSignal(client, id)}
+            onClick={() => go({ kind: 'device', id: client.id })}
           />
         ))}
       </ul>

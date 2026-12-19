@@ -71,23 +71,45 @@ pub struct StepSpec {
     /// Whether this step runs before (`Configure`) or after (`Commit`) the router confirms the
     /// device answers on the Infrastructure network.
     pub phase: StepPhase,
+    /// Whether Try again can read it back on the device, as done or not ([`crate::Session::done`]),
+    /// and skip it when it is (#258).
+    #[serde(default)]
+    pub reads_back: bool,
+    /// Whether running it again on a device it may have run on already is safe. Try again runs again
+    /// a step that may have run and can't be read back only when it is; otherwise it stops there.
+    #[serde(default)]
+    pub repeats: bool,
 }
 
 impl StepSpec {
+    fn new(id: impl Into<String>, label: impl Into<String>, mutates: bool, phase: StepPhase) -> Self {
+        Self { id: id.into(), label: label.into(), mutates, phase, reads_back: false, repeats: false }
+    }
+
     /// A read-only inspection step before the first change.
     pub fn inspect(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { id: id.into(), label: label.into(), mutates: false, phase: StepPhase::Configure }
+        Self::new(id, label, false, StepPhase::Configure)
     }
 
     /// A mutating configuration step run before the device reconnects on the Infrastructure network.
     pub fn configure(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { id: id.into(), label: label.into(), mutates: true, phase: StepPhase::Configure }
+        Self::new(id, label, true, StepPhase::Configure)
     }
 
     /// A finalising step (such as saving settings) run after the device reconnects on the
     /// Infrastructure network.
     pub fn commit(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { id: id.into(), label: label.into(), mutates: true, phase: StepPhase::Commit }
+        Self::new(id, label, true, StepPhase::Commit)
+    }
+
+    /// This step, which Try again reads back on the device ([`StepSpec::reads_back`]).
+    pub fn reads_back(self) -> Self {
+        Self { reads_back: true, ..self }
+    }
+
+    /// This step, which is safe to run again ([`StepSpec::repeats`]).
+    pub fn repeats(self) -> Self {
+        Self { repeats: true, ..self }
     }
 }
 
@@ -123,6 +145,40 @@ pub struct ModelSpec {
     pub wifi: Option<WifiCapabilities>,
     /// If this model's local LLDP port ID is the printed port number `1..=N`, `Some(N)`.
     pub lldp_numeric_ports: Option<u32>,
+    /// Whether, once adopted, its driver keeps its ports and VLANs as the plan has them (#259).
+    #[serde(default)]
+    pub ports: PortsSupport,
+    /// Where its management is once adopted (#291).
+    #[serde(default)]
+    pub managed_on: ManagedOn,
+}
+
+/// Where an adopted model's management is (#291).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedOn {
+    /// On the Infrastructure network's VLAN, tagged: its adoption moves it there, and the router
+    /// waits for it there before its commit steps.
+    #[default]
+    InfrastructureVlan,
+    /// On the LAN untagged, where it is at its factory settings: its adoption never moves it, and the
+    /// router waits for it there. For a model whose firmware has a single management VLAN, where
+    /// tagging it would drop what comes back untagged to its Wi-Fi.
+    Lan,
+}
+
+/// Whether an adopted model's ports and VLANs follow the plan (#259).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortsSupport {
+    /// Its driver sets them to the plan ([`crate::Driver::configure_ports`]) whenever the plan
+    /// changes, and puts back a hand edit.
+    Follows,
+    /// It has one port, its way to the router: there is nothing to set.
+    OnePort,
+    /// Its driver doesn't set them once it is adopted: a change is made by hand, by its steps.
+    #[default]
+    ByHand,
 }
 
 impl ModelSpec {
@@ -136,6 +192,8 @@ impl ModelSpec {
             mac_authentication: MacAuthSupport::Unknown,
             wifi: None,
             lldp_numeric_ports: None,
+            ports: PortsSupport::ByHand,
+            managed_on: ManagedOn::InfrastructureVlan,
         }
     }
 
@@ -149,6 +207,8 @@ impl ModelSpec {
             mac_authentication: MacAuthSupport::Unknown,
             wifi: None,
             lldp_numeric_ports: None,
+            ports: PortsSupport::ByHand,
+            managed_on: ManagedOn::InfrastructureVlan,
         }
     }
 
@@ -299,10 +359,10 @@ mod tests {
         let mut ap = ModelSpec::confirmed(ModelPattern::exact("Example AP"), DeviceKind::AccessPoint, &["1.0.0"]);
         ap.mac_authentication = MacAuthSupport::Unsupported;
         ap.steps = vec![
-            StepSpec::inspect("inspect", "Check settings"),
-            StepSpec::configure("password", "Set admin password"),
+            StepSpec::inspect("inspect", "Check settings").repeats(),
+            StepSpec::configure("password", "Set admin password").reads_back(),
             StepSpec::configure("management", "Move to management network"),
-            StepSpec::commit("save", "Save settings"),
+            StepSpec::commit("save", "Save settings").reads_back().repeats(),
         ];
         ap.wifi = Some(WifiCapabilities {
             group_vlans: FeatureSupport::Unsupported,

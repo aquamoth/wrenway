@@ -35,7 +35,13 @@ struct Switch {
     moved: Option<Arc<dyn Fn(u16) + Send + Sync>>,
     ignore_membership: bool,
     ignore_station: bool,
+    /// Station writes still to ignore, as a busy switch might, before it takes one.
+    ignore_stations: usize,
     ignore_management: bool,
+    /// Its VLANs are refused once it is in 802.1Q mode.
+    ignore_vlans: bool,
+    /// Its management moving is heard only once [`Gs108t::release_moves`] is called: slow to come up.
+    hold_moves: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -68,7 +74,10 @@ impl Gs108t {
             moved: None,
             ignore_membership: false,
             ignore_station: false,
+            ignore_stations: 0,
             ignore_management: false,
+            ignore_vlans: false,
+            hold_moves: false,
         };
         Self { mac, uplink, agent, inner: Arc::new(Mutex::new(inner)) }
     }
@@ -106,6 +115,30 @@ impl Gs108t {
     }
     pub fn ignore_management(&self) {
         self.inner.lock().unwrap().ignore_management = true;
+    }
+    /// Its first SNMP station write is ignored, as a busy switch might; the next is taken (#258).
+    pub fn ignore_station_once(&self) {
+        self.inner.lock().unwrap().ignore_stations = 1;
+    }
+    /// Every VLAN it is asked to make in 802.1Q mode is ignored: its networks end up half made.
+    pub fn ignore_vlans(&self) {
+        self.inner.lock().unwrap().ignore_vlans = true;
+    }
+    /// Its management moving takes effect, but isn't heard until [`Gs108t::release_moves`]: a switch
+    /// slow to come up on its management VLAN.
+    pub fn hold_moves(&self) {
+        self.inner.lock().unwrap().hold_moves = true;
+    }
+    /// It is heard where its management moved, at last.
+    pub fn release_moves(&self) {
+        let (moved, vlan) = {
+            let mut s = self.inner.lock().unwrap();
+            s.hold_moves = false;
+            (s.moved.clone(), s.settings.management)
+        };
+        if let Some(moved) = moved.filter(|_| vlan != 0) {
+            moved(vlan);
+        }
     }
     pub fn power_cycle(&self) {
         self.inner.lock().unwrap().signed_in = false;
@@ -185,7 +218,7 @@ impl Gs108t {
                 s.settings.vlans = BTreeMap::from([(1, (String::new(), "11111111".into()))]);
                 done
             }
-            ("POST", "/vlanconfig.cgi") if s.settings.dot1q && field("action") == "1" => {
+            ("POST", "/vlanconfig.cgi") if s.settings.dot1q && field("action") == "1" && !s.ignore_vlans => {
                 let value = field("config");
                 let (v, name) = value.strip_suffix(',')?.split_once(',')?;
                 if name.len() <= 8 {
@@ -231,6 +264,10 @@ impl Gs108t {
                 if s.ignore_station {
                     return done;
                 }
+                if s.ignore_stations > 0 {
+                    s.ignore_stations -= 1;
+                    return done;
+                }
                 let table = field("input1");
                 let row: Vec<_> = table.split('\\').collect();
                 if row.len() == 7 && row[3..7] == ["0", "0", "0", "1"] && field("input2") == "0" && !row[2].is_empty() {
@@ -257,7 +294,7 @@ impl Gs108t {
                 if !s.ignore_management {
                     s.settings.management = vlan;
                 }
-                let moved = s.moved.clone();
+                let moved = s.moved.clone().filter(|_| !s.hold_moves);
                 drop(s);
                 if let Some(moved) = moved {
                     moved(vlan);

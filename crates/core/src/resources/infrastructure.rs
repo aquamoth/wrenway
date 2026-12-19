@@ -69,7 +69,8 @@ pub struct InfrastructureStatus {
     #[schema(example = "192.0.2.21")]
     pub ip_address: Option<String>,
     /// Whether it is reachable now: the appliance sees a switch's or an access point's hardware
-    /// address on the network, as it sees a device's (`online` of a device); an inferred switch while
+    /// address on the network, as it sees a device's (`online` of a device), or, for one at no
+    /// address, hears it on a box port by its LLDP or its tagged frames; an inferred switch while
     /// any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
     /// is connected, since then the appliance sees nothing.
     pub online: bool,
@@ -180,11 +181,13 @@ pub struct HandSetup {
     /// network's (`infrastructure_vlan`).
     pub vlans: Vec<u16>,
     /// The Infrastructure network's VLAN, which its management address goes on: the network of the
-    /// switches and access points the owner trusted. Null until the appliance has picked it.
+    /// switches and access points the owner trusted. Null until the appliance has picked it, and for a
+    /// model managed on the LAN, untagged, whose management stays there (#292).
     #[schema(example = 99)]
     pub infrastructure_vlan: Option<u16>,
     /// The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
-    /// from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+    /// from (recommended), or which a fixed address is in. Null until the appliance has picked it, and
+    /// for a model managed on the LAN (#292).
     #[schema(example = "192.168.61.0/24")]
     pub infrastructure_subnet: Option<String>,
     /// The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among
@@ -323,6 +326,9 @@ pub struct Adoption {
     /// Last check of the Wi-Fi on an adopted access point after activation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radio: Option<RadioStatus>,
+    /// On an adopted switch whose ports the router sets itself (#259): how that goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ports: Option<PortsStatus>,
     pub state: AdoptionState,
     /// Present when the model or firmware wasn't tested for adoption: the owner must confirm
     /// explicitly (`confirm_untested: true`) to proceed.
@@ -335,6 +341,15 @@ pub struct Adoption {
     /// Adopt asks for the password on its label (`label_password`): each unit has its own.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub asks_label_password: bool,
+    /// Try again (#258): the last adoption failed part-way, and another `adopt` picks it up where it
+    /// failed, signed in with the admin password it set, skipping each step it finds done.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
+    /// What the router last saw of it while the last adoption waited for it, for people: where it
+    /// answered, on which VLANs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Last seen on VLAN 99, at 192.0.2.40, not answering the router there.")]
+    pub last_seen: Option<String>,
     /// Why it isn't offered, or why the last adoption failed and what to do, for people; null while
     /// it is offered, under way or adopted.
     #[schema(example = "It isn't at its factory settings.")]
@@ -393,6 +408,21 @@ pub struct RadioStatus {
     pub restored: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<WifiCapabilities>,
+}
+
+/// How an adopted switch's ports follow the plan (#259): the router sets them itself whenever the
+/// plan for it changes, and puts back a port set otherwise by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PortsStatus {
+    /// Its ports differ from the plan, or the router hasn't set them to it yet, and setting them is
+    /// under way: no failure. One that doesn't answer is set once it does.
+    pub updating: bool,
+    /// Why the router couldn't set its ports to the plan, though it answered: the anomaly on each
+    /// port that differs says what to do by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    /// Its ports whose VLAN settings, as last read back, differ from the plan.
+    pub ports: Vec<u32>,
 }
 
 /// Where a device stands with adoption.

@@ -24,13 +24,13 @@ pub use changesets::{
     AppliedChangeset, AppliedStatus, CONFIRM_WITHIN, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference,
     Preview, PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
-pub use devices::{Device, DeviceStatus, Lockout, Moving};
+pub use devices::{AttachmentPoint, Device, DeviceStatus, Lockout, Moving};
 pub use groups::{Access, Group, GroupStatus};
 pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{
     Adoption, AdoptionState, Check, CheckFailure, CheckReason, HandSetup, Infrastructure, InfrastructureStatus,
-    MacAuthentication, Port, PortRole, RadioStatus, Spec as ItemSpec, UntestedAdoption, UntestedKind, WifiCapabilities,
-    WifiFeatureSupport,
+    MacAuthentication, Port, PortRole, PortsStatus, RadioStatus, Spec as ItemSpec, UntestedAdoption, UntestedKind,
+    WifiCapabilities, WifiFeatureSupport,
 };
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};

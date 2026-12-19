@@ -587,6 +587,50 @@ pub(super) async fn an_adopted_access_point_unplugged_keeps_its_link_and_its_por
     assert!(engine.readings().held.is_empty(), "nothing held for it");
 }
 
+/// Unplugged, the switch stops placing it a moment before presence has it offline: while it still
+/// counts as online, nothing places it. Its port keeps its role all the same, then and once it is
+/// offline (#289).
+#[tokio::test]
+pub(super) async fn an_adopted_access_point_unplaced_while_still_online_keeps_its_link_and_its_port_its_role() {
+    use crate::resources::PortRole;
+    let (engine, _mock, switch, access_point) = an_access_point_behind_a_switch().await;
+    let trust = infrastructure_patch(None, None, Some(true));
+    engine.update_infrastructure(&switch.id, &trust, None).await.unwrap();
+    engine.update_infrastructure(&access_point.id, &trust, None).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+    {
+        let mut store = engine.store();
+        let mut state = store.state().unwrap();
+        crate::adoption::adopt(&mut state, "02:00:00:00:00:16", "kept-password", None);
+        store.save_state(&state).unwrap();
+    }
+    engine.observed(Observation::presence(Presence::online("02:00:00:00:00:16", None))).await.unwrap();
+    let heard_again = || super::wiring::heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:16", 3)]);
+    engine.observed(heard_again()).await.unwrap();
+    let role = |engine: &Engine| engine.infrastructure_item(&switch.id).unwrap().status.ports[1].role;
+    let up = |engine: &Engine| {
+        let links = engine.links().unwrap();
+        let link = links.into_iter().find(|l| l.status.ends[1].item == access_point.id)?;
+        Some((link.status.ends[0].item.clone(), link.status.ends[0].port))
+    };
+    assert_eq!(up(&engine), Some((switch.id.clone(), Some(2))));
+    assert_eq!(role(&engine), Some(PortRole::Trunk));
+
+    // Unplugged: the switch forgets it on its port 2 while presence still has it online.
+    engine.readings().items.get_mut(&switch.id).unwrap().learned.retain(|l| l.port != 2);
+    engine.observed(heard_again()).await.unwrap();
+    assert_eq!(up(&engine), Some((switch.id.clone(), Some(2))), "where it was, while still online");
+    assert_eq!(role(&engine), Some(PortRole::Trunk), "its port keeps its role while still online");
+
+    // Then presence has it offline: still where it was, its port still a trunk.
+    engine.observed(Observation::presence(Presence::offline("02:00:00:00:00:16"))).await.unwrap();
+    engine.observed(heard_again()).await.unwrap();
+    assert_eq!(up(&engine), Some((switch.id.clone(), Some(2))), "where it was, once offline");
+    assert_eq!(role(&engine), Some(PortRole::Trunk), "its port keeps its role once offline");
+    assert!(!engine.readings().held.is_empty(), "its link held");
+}
+
 // ---- the Black hole cuts off a switch or an access point and everything through it (#180) ----
 
 /// The access point behind the trusted switch, the appliance activated, with a phone on the access

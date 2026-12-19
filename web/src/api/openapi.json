@@ -1338,7 +1338,7 @@
           "infrastructure"
         ],
         "summary": "Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by\nhand. Offered for a trusted device reached by cable whose model has a registered driver and is\nat its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).\nModels or firmware not yet tested carry `status.adoption.untested` and require\n`{ \"confirm_untested\": true }`.",
-        "description": "It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step\n(`status.steps`, `status.step`, `status.step_label`), committing only once the device answers\non the management network. A step that fails stops it with why (`status.error`) and recovers\nwhere the driver can. Once adopted, the router keeps the admin password it gave it\n(`GET /infrastructure/{id}/admin-password`), and checks it.",
+        "description": "It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step\n(`status.steps`, `status.step`, `status.step_label`), committing only once the device answers\non the management network. A step that fails stops it with why (`status.error`) and recovers\nwhere the driver can. Once adopted, the router keeps the admin password it gave it\n(`GET /infrastructure/{id}/admin-password`), and checks it.\n\n**Try again** (#258): where the last adoption failed after it changed the device\n(`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label\npassword needed: a step `resume` (\"Sign in again\") signs in with the admin password that\nadoption set, wherever the router knew the device, and the steps it finds done on the device are\nskipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't\nrecognise, or a step that may have run be neither readable nor safe to repeat, it stops there and\nisn't offered again: a factory reset is the way out.",
         "operationId": "adopt",
         "parameters": [
           {
@@ -2812,6 +2812,25 @@
             ],
             "description": "The adoption under way, or the last one since the appliance started, by its job's id."
           },
+          "last_seen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the router last saw of it while the last adoption waited for it, for people: where it\nanswered, on which VLANs.",
+            "example": "Last seen on VLAN 99, at 192.0.2.40, not answering the router there."
+          },
+          "ports": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PortsStatus",
+                "description": "On an adopted switch whose ports the router sets itself (#259): how that goes."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "radio": {
             "oneOf": [
               {
@@ -2826,6 +2845,10 @@
           "recovery_password_available": {
             "type": "boolean",
             "description": "The device saved its new password before a later step failed. The owner\ncan retrieve it from the admin-password endpoint until the core restarts."
+          },
+          "retry": {
+            "type": "boolean",
+            "description": "Try again (#258): the last adoption failed part-way, and another `adopt` picks it up where it\nfailed, signed in with the admin password it set, skipping each step it finds done."
           },
           "state": {
             "$ref": "#/components/schemas/AdoptionState"
@@ -3059,6 +3082,42 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "AttachmentPoint": {
+        "type": "object",
+        "description": "One place a device is on the network now (#256), and how it is there.",
+        "required": [
+          "at",
+          "separation"
+        ],
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/ItemPort",
+            "description": "Where: one of the appliance's ports, its own Wi-Fi (the appliance with no port), or a switch,\nan access point or an inferred switch, with the port where the appliance can tell."
+          },
+          "link_speed_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The speed of the cable it is on there, in Mbit/s, where the appliance can tell.",
+            "minimum": 0
+          },
+          "separation": {
+            "$ref": "#/components/schemas/Separation",
+            "description": "How strongly it is kept apart from other access groups' devices there."
+          },
+          "signal_dbm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Its Wi-Fi signal there, in dBm, while it is online, where the access point tells.",
+            "example": -62
           }
         }
       },
@@ -4446,19 +4505,27 @@
           "hardware_addresses",
           "first_seen",
           "last_seen",
-          "this_device"
+          "this_device",
+          "attachment_points"
         ],
         "properties": {
           "attachment_point": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ItemPort",
-                "description": "Where it joins the network: one of the appliance's ports (`{\"item\": \"appliance\", \"port\": 3}`),\nthe appliance's own Wi-Fi (the appliance with no port), or a switch, an access point or an\ninferred switch (by its id, with the port where the appliance can tell), as the appliance last\nheard it. Null until the appliance has heard it on one of its ports (the WAN's aside) or on\nits own Wi-Fi, and while no HAL is connected."
+                "description": "Where it joins the network: one of the appliance's ports (`{\"item\": \"appliance\", \"port\": 3}`),\nthe appliance's own Wi-Fi (the appliance with no port), or a switch, an access point or an\ninferred switch (by its id, with the port where the appliance can tell), as the appliance last\nheard it. On the network in several places at once (`attachment_points`), the place of its\nnewest hardware address. Null until the appliance has heard it on one of its ports (the WAN's\naside) or on its own Wi-Fi, and while no HAL is connected."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "attachment_points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttachmentPoint"
+            },
+            "description": "Every place it is on the network now, `attachment_point`'s first (#256): a laptop with its\ncable and its Wi-Fi both up is on a port and on an access point's Wi-Fi. One for each of its\nhardware addresses online, by where that was last heard (two at one place are one); with none\nonline, where its newest was last heard. Empty with no attachment point."
           },
           "first_seen": {
             "type": "string",
@@ -4512,7 +4579,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the\nappliance's ports, the speed that port runs at.",
+            "description": "The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the\nappliance's ports, the speed that port runs at. In several places, at `attachment_point`.",
             "minimum": 0
           },
           "lockout": {
@@ -4545,7 +4612,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Separation",
-                "description": "How strongly its attachment point keeps it apart from other access groups' devices: strong\nalone on one of the appliance's ports, weak behind a switch or an inferred switch, and on the\nappliance's own Wi-Fi. Null with no attachment point."
+                "description": "How strongly it is kept apart from other access groups' devices: strong alone on one of the\nappliance's ports, weak behind a switch or an inferred switch, and on the appliance's own\nWi-Fi. In several places, the weakest of them, since another group's device can reach it\nthere. Null with no attachment point."
               },
               {
                 "type": "null"
@@ -4562,7 +4629,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the\naccess point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every\nfew minutes; null on a cable, offline, or where the access point doesn't tell.",
+            "description": "Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the\naccess point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every\nfew minutes; null on a cable, offline, or where the access point doesn't tell. In several\nplaces, at `attachment_point`.",
             "example": -62
           },
           "this_device": {
@@ -5156,7 +5223,7 @@
               "string",
               "null"
             ],
-            "description": "The Infrastructure network's subnet, which the appliance's DHCP server hands it an address\nfrom (recommended), or which a fixed address is in. Null until the appliance has picked it.",
+            "description": "The Infrastructure network's subnet, which the appliance's DHCP server hands it an address\nfrom (recommended), or which a fixed address is in. Null until the appliance has picked it, and\nfor a model managed on the LAN (#292).",
             "example": "192.168.61.0/24"
           },
           "infrastructure_vlan": {
@@ -5165,7 +5232,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The Infrastructure network's VLAN, which its management address goes on: the network of the\nswitches and access points the owner trusted. Null until the appliance has picked it.",
+            "description": "The Infrastructure network's VLAN, which its management address goes on: the network of the\nswitches and access points the owner trusted. Null until the appliance has picked it, and for a\nmodel managed on the LAN, untagged, whose management stays there (#292).",
             "example": 99,
             "minimum": 0
           },
@@ -5478,7 +5545,7 @@
           },
           "online": {
             "type": "boolean",
-            "description": "Whether it is reachable now: the appliance sees a switch's or an access point's hardware\naddress on the network, as it sees a device's (`online` of a device); an inferred switch while\nany address heard behind it is; the appliance while it reaches its hardware. False while no HAL\nis connected, since then the appliance sees nothing."
+            "description": "Whether it is reachable now: the appliance sees a switch's or an access point's hardware\naddress on the network, as it sees a device's (`online` of a device), or, for one at no\naddress, hears it on a box port by its LLDP or its tagged frames; an inferred switch while\nany address heard behind it is; the appliance while it reaches its hardware. False while no HAL\nis connected, since then the appliance sees nothing."
           },
           "over_wifi": {
             "type": "boolean",
@@ -5771,6 +5838,10 @@
           "label"
         ],
         "properties": {
+          "found_done": {
+            "type": "boolean",
+            "description": "Try again (#258) found it done on the device already, and skipped it."
+          },
           "id": {
             "type": "string",
             "description": "Stable identifier within the job (e.g. `way_up`, `inspect`, `save`)."
@@ -6469,6 +6540,36 @@
           "untagged",
           "disabled"
         ]
+      },
+      "PortsStatus": {
+        "type": "object",
+        "description": "How an adopted switch's ports follow the plan (#259): the router sets them itself whenever the\nplan for it changes, and puts back a port set otherwise by hand.",
+        "required": [
+          "updating",
+          "ports"
+        ],
+        "properties": {
+          "failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the router couldn't set its ports to the plan, though it answered: the anomaly on each\nport that differs says what to do by hand."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Its ports whose VLAN settings, as last read back, differ from the plan."
+          },
+          "updating": {
+            "type": "boolean",
+            "description": "Its ports differ from the plan, or the router hasn't set them to it yet, and setting them is\nunder way: no failure. One that doesn't answer is set once it does."
+          }
+        }
       },
       "Preview": {
         "type": "object",

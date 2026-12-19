@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use wrenway_hal::Lease;
@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0014_own_groups.sql"),
     include_str!("migrations/0015_uploaded_icons.sql"),
     include_str!("migrations/0016_what_a_device_told.sql"),
+    include_str!("migrations/0017_held_links.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -440,6 +441,7 @@ impl Store for SqliteStore {
             [], |row| row.get(0))?;
         let mut state: State = serde_json::from_str(&document)?;
         // An adoption changes the AP itself and cannot be undone by restoring the wizard.
+        state.retries = current.retries.clone();
         state.adopted.extend(current.adopted);
         let document = serde_json::to_string(&state)?;
         if state.activated {
@@ -722,6 +724,30 @@ impl Store for SqliteStore {
     fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError> {
         let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
         self.db.execute("UPDATE seen_infrastructure SET over_wifi = 1 WHERE id = ?1", [rowid])?;
+        Ok(())
+    }
+
+    fn held_links(&self) -> Result<BTreeMap<InfrastructureId, crate::wiring::Link>, StoreError> {
+        let mut statement = self.db.prepare_cached("SELECT item, link FROM held_links")?;
+        let rows = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut held = BTreeMap::new();
+        for row in rows {
+            let (item, link) = row?;
+            held.insert(InfrastructureId(item), serde_json::from_str(&link)?);
+        }
+        Ok(held)
+    }
+
+    fn save_held_links(&mut self, held: &BTreeMap<InfrastructureId, crate::wiring::Link>) -> Result<(), StoreError> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM held_links", [])?;
+        for (item, link) in held {
+            tx.execute(
+                "INSERT INTO held_links (item, link) VALUES (?1, ?2)",
+                params![item.0, serde_json::to_string(link)?],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

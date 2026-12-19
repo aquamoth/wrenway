@@ -5,7 +5,7 @@ use std::{net::Ipv4Addr, time::Duration};
 
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckReason, HouseholdWifi, ModelSupport, Reach, ReadAuth,
-    Session, Timestamp, Timing,
+    Resumed, Session, Timestamp, Timing,
 };
 use wrenway_fakes::zyxel_nwa::{Fault, Lockout, ZyxelNwa as Fake};
 
@@ -89,7 +89,9 @@ fn show_version_names_the_confirmed_model_and_firmware() {
     let sibling = manifest.models.iter().find(|m| m.matches("NWA90AX PRO")).unwrap();
     assert_eq!(sibling.support(Some("V7.10(ACGE.4)"), false), ModelSupport::UntestedModel);
     let ids: Vec<&str> = spec.steps.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["sign_in", "password", "inspect", "cloud", "radios", "login", "management", "save"]);
+    assert_eq!(ids, ["sign_in", "password", "inspect", "cloud", "radios", "login", "save"]);
+    assert_eq!(spec.managed_on, wrenway_adoption::ManagedOn::Lan, "a single management VLAN (#291)");
+    assert!(manifest.models.iter().all(|m| m.managed_on == wrenway_adoption::ManagedOn::Lan));
 }
 
 #[test]
@@ -240,7 +242,7 @@ async fn serve(fake: Fake) -> (Fake, ZyxelNwa, Reach) {
     (fake, ZyxelNwa::new(port, timing()), Reach::direct(Ipv4Addr::LOCALHOST))
 }
 
-const CONFIGURE: &[&str] = &["sign_in", "password", "inspect", "cloud", "radios", "login", "management"];
+const CONFIGURE: &[&str] = &["sign_in", "password", "inspect", "cloud", "radios", "login"];
 const COMMIT: &[&str] = &["save"];
 
 /// Runs `steps` in order: the first that fails, with why.
@@ -273,7 +275,7 @@ async fn adopted() -> (Fake, ZyxelNwa, Reach) {
 }
 
 #[tokio::test]
-async fn a_factory_unit_is_adopted_and_saved_only_once_reached_on_the_management_vlan() {
+async fn a_factory_unit_is_adopted_on_the_lan_untagged_and_saved_only_once_reached_there() {
     let (fake, driver, reach) = unit().await;
     let moved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = moved.clone();
@@ -287,7 +289,7 @@ async fn a_factory_unit_is_adopted_and_saved_only_once_reached_on_the_management
     assert!(outcome.password_set && outcome.password_persists);
     assert_eq!(fake.password().as_deref(), Some(PASSWORD));
     run(session.as_mut(), &CONFIGURE[2..], &plan()).await.unwrap();
-    assert_eq!(*moved.lock().unwrap(), [Some(VLAN)]);
+    assert!(moved.lock().unwrap().is_empty(), "its management never moved (#291)");
     assert!(!fake.saved(), "nothing but the password is saved before the router reaches it");
     assert!(fake.saved_config().contains("manager ap vlan vlan-id 1 untag"));
 
@@ -296,7 +298,8 @@ async fn a_factory_unit_is_adopted_and_saved_only_once_reached_on_the_management
     session.close().await;
     assert!(fake.saved());
     let saved = fake.saved_config();
-    assert!(saved.contains(&format!("manager ap vlan vlan-id {VLAN} tag")), "{saved}");
+    assert!(saved.contains("manager ap vlan vlan-id 1 untag"), "on the LAN untagged, as at the factory: {saved}");
+    assert!(!fake.log().iter().any(|line| line.starts_with("manager ap vlan")), "no management VLAN sent");
     assert!(!saved.contains("manager ap login-ip"), "no login address holding Wi-Fi clients: {saved}");
     assert!(saved.contains("manager ap ac-discovery disable"), "{saved}");
     assert!(!fake.netconf(), "cloud management off");
@@ -312,7 +315,6 @@ async fn a_factory_unit_is_adopted_and_saved_only_once_reached_on_the_management
         "no activate",
         "exit",
         NO_LOGIN_ADDRESS,
-        "manager ap vlan vlan-id ",
         "write",
         "configure terminal",
     ];
@@ -470,12 +472,11 @@ async fn a_refused_change_restarts_it_which_drops_everything_unsaved() {
 }
 
 #[tokio::test]
-async fn a_unit_never_reached_on_the_management_vlan_must_be_power_cycled() {
-    let fake = Fake::factory(LABEL, 7);
-    fake.fail_at(Fault::Unreached);
-    let (fake, driver, reach) = serve(fake).await;
+async fn a_unit_the_router_no_longer_reaches_must_be_power_cycled() {
+    let (fake, driver, reach) = unit().await;
     let mut session = driver.session(&reach).await;
     run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
+    fake.fail_at(Fault::Unreached);
     assert!(!session.answers(Ipv4Addr::LOCALHOST, &plan()).await);
     assert!(!session.undo(Ipv4Addr::LOCALHOST).await);
     assert!(session.recovery(false).contains("power-cycle it"));
@@ -624,6 +625,41 @@ async fn leaving_a_radio_or_profile_waits_long_for_its_prompt_through_the_units_
     assert_eq!(impatient.check(&reach, &creds(Some(PASSWORD))).await, Ok(()));
 }
 
+#[tokio::test]
+async fn entering_a_radio_waits_long_for_its_prompt_through_the_units_setup_lines() {
+    let (fake, driver, reach) = adopted().await;
+    // Its prompt after `wlan slot2` comes well after the usual time to answer, between `Setup …`
+    // lines, as a lab unit's did right after it came back (#286).
+    fake.fail_at(Fault::SlowToEnter("wlan slot2".into(), 1200));
+    let impatient = ZyxelNwa::new(driver.ssh_port, Timing { answer: Duration::from_millis(500), ..timing() });
+    let applied = impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    assert!(applied.changed);
+    assert!(fake.log().iter().any(|l| l == "wlan slot2"), "entered slowly");
+    let config = Config::parse(&fake.running_config());
+    assert!(config.slots().iter().all(|(_, b)| b.has("activate")));
+    assert!(!impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap().changed, "read as set");
+}
+
+#[test]
+fn only_entering_or_leaving_a_radio_or_profile_gets_the_long_wait() {
+    let config = Mode::Config("config".into());
+    let slot = Mode::Config("config-wlan-slot".into());
+    for command in ["wlan slot2", "wlan-ssid-profile wrenway", "wlan-security-profile wrenway"] {
+        assert!(ssh::reconfigures(command, Some(&config)), "{command}");
+    }
+    assert!(ssh::reconfigures("exit", Some(&slot)));
+    for (command, mode) in [
+        ("exit", &config),
+        ("show wlan-security-profile wrenway", &config),
+        ("ssid profile 1 wrenway", &slot),
+        ("activate", &slot),
+        ("write", &config),
+        ("show running-config", &config),
+    ] {
+        assert!(!ssh::reconfigures(command, Some(mode)), "{command}");
+    }
+}
+
 #[test]
 fn the_units_setup_lines_are_no_answer_before_or_after_a_prompt() {
     let setup = "Setup 5G 11AX HE160 channel 44";
@@ -690,4 +726,85 @@ async fn an_unreachable_unit_is_no_answer_for_its_wifi() {
     let driver = ZyxelNwa::new(1, timing());
     let reach = Reach { pin: Some("SHA256:x".into()), ..Reach::direct(Ipv4Addr::LOCALHOST) };
     assert_eq!(driver.configure_wifi(&reach, PASSWORD, &house(true)).await, Ok(None));
+}
+
+// --- Try again (#258) ----------------------------------------------------------------------------
+
+/// A session of `driver` that Try again signs in with at `reach`, over the host key pinned for it.
+async fn resumed(driver: &ZyxelNwa, reach: &Reach, fake: &Fake) -> (Box<dyn Session>, Result<Resumed, String>) {
+    let mut session = driver.session(&Reach { pin: Some(fake.pin()), ..reach.clone() }).await;
+    let found = session.resume(&plan()).await.map_err(|f| f.0);
+    (session, found)
+}
+
+#[tokio::test]
+async fn tried_again_where_its_wait_ended_it_signs_in_with_the_kept_password_and_skips_every_change_it_finds() {
+    // Every change made, and not reached in time: nothing undone yet.
+    let (fake, driver, reach) = unit().await;
+    let mut session = driver.session(&reach).await;
+    run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
+    session.close().await;
+    let sign_ins = fake.sign_ins();
+
+    let (mut session, found) = resumed(&driver, &reach, &fake).await;
+    assert_eq!(found, Ok(Resumed::AsLeft { password: true }));
+    assert_eq!(fake.sign_ins(), sign_ins + 1, "once, with the router's password");
+    for step in ["sign_in", "password", "cloud", "radios", "login"] {
+        assert_eq!(session.done(step, &plan(), Ipv4Addr::LOCALHOST).await, Ok(true), "{step}");
+    }
+    // Checked again, though not at its factory settings any more.
+    run(session.as_mut(), &["inspect"], &plan()).await.unwrap();
+    assert!(session.answers(Ipv4Addr::LOCALHOST, &plan()).await);
+    run(session.as_mut(), COMMIT, &plan()).await.unwrap();
+    assert!(fake.saved());
+    assert!(!fake.log().iter().any(|line| line.contains(LABEL)), "its label's password never sent again");
+}
+
+#[tokio::test]
+async fn tried_again_after_its_restart_it_runs_again_what_the_restart_dropped() {
+    let (fake, driver, reach) = unit().await;
+    let mut session = driver.session(&reach).await;
+    run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
+    session.close().await;
+    // Power-cycled, as its failure said: back with its saved settings, the router's password among them.
+    fake.by_hand(&["reboot"]);
+
+    let (mut session, found) = resumed(&driver, &reach, &fake).await;
+    assert_eq!(found, Ok(Resumed::AsLeft { password: true }));
+    assert_eq!(session.done("password", &plan(), Ipv4Addr::LOCALHOST).await, Ok(true));
+    for step in ["cloud", "radios", "login"] {
+        assert_eq!(session.done(step, &plan(), Ipv4Addr::LOCALHOST).await, Ok(false), "{step}: dropped");
+    }
+}
+
+#[tokio::test]
+async fn tried_again_with_its_management_moved_off_the_lan_by_hand_it_isnt_saved() {
+    let (fake, driver, reach) = unit().await;
+    let mut session = driver.session(&reach).await;
+    run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
+    session.close().await;
+    fake.by_hand(&["manager ap vlan vlan-id 50 tag"]);
+
+    let (mut session, found) = resumed(&driver, &reach, &fake).await;
+    assert_eq!(found, Ok(Resumed::AsLeft { password: true }));
+    assert_eq!(session.done("login", &plan(), Ipv4Addr::LOCALHOST).await, Ok(true));
+    let (at, failed) = run(session.as_mut(), COMMIT, &plan()).await.unwrap_err();
+    assert_eq!(at, "save");
+    assert!(failed.contains("isn't on the LAN untagged"), "{failed}");
+    assert!(!fake.saved());
+}
+
+#[tokio::test]
+async fn tried_again_a_locked_unit_is_tried_later_and_a_reset_one_starts_over_with_its_label() {
+    let (fake, driver, reach) = adopted().await;
+    fake.lock_out(Some(Lockout::Banner));
+    let (_, found) = resumed(&driver, &reach, &fake).await;
+    assert_eq!(found, Ok(Resumed::NotNow { why: ssh::LOCKED.into() }));
+
+    // A factory reset brings back the password on its label: the router's is refused.
+    let (fake, driver, reach) = unit().await;
+    let (mut session, found) = resumed(&driver, &reach, &fake).await;
+    assert_eq!(found, Ok(Resumed::Reset));
+    run(session.as_mut(), &CONFIGURE[..3], &plan()).await.unwrap();
+    assert_eq!(fake.password().as_deref(), Some(PASSWORD));
 }

@@ -615,10 +615,14 @@ impl World {
         address: Ipv4Addr,
         answering: Answering,
         box_port: Option<u32>,
+        ignore_station_once: bool,
     ) -> std::io::Result<Answering> {
         let mac =
             bytes(&answering.hardware_address).ok_or_else(|| std::io::Error::other("invalid hardware address"))?;
         let switch = wrenway_fakes::gs108t::Gs108t::factory(mac, 8);
+        if ignore_station_once {
+            switch.ignore_station_once();
+        }
         let listener = tokio::net::TcpListener::bind((address, self.switch_web.1)).await?;
         let task = tokio::spawn(switch.clone().serve_http(listener));
         let (world, item) = (Arc::downgrade(self), answering.hardware_address.clone());
@@ -749,8 +753,9 @@ impl World {
     /// behind a switch or an access point (`on`), as a device is (#251). It asks for a lease with its
     /// hostname at once, at an address of the loopback of its own, where it serves its CLI over SSH
     /// on the access point SSH port: the core recognises it by that hostname and offers to adopt it.
-    /// Its management moving onto a VLAN, its lease is heard there. Gives where it listens, and the
-    /// box's port it is heard on. Plugged in again, it moves.
+    /// Its management moved onto a VLAN (by hand: its adoption leaves it on the LAN, #291), its lease
+    /// is heard there. Gives where it listens, and the box's port it is heard on. Plugged in again, it
+    /// moves.
     pub async fn answer_zyxel_nwa(
         self: &Arc<Self>,
         hardware_address: &str,

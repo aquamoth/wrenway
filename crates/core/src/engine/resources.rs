@@ -366,6 +366,14 @@ impl Engine {
             }
             (state, seen)
         };
+        // An adopted switch whose ports the router sets is read, and set to the plan first where it
+        // differs (#259): a port set otherwise by hand is put back.
+        if derive::follows(&state, &seen, self.catalog()) {
+            if let Err(e) = self.read_item(id).await {
+                tracing::warn!("{} {id} couldn't be read for its check: {e}", seen.kind.as_str());
+            }
+            self.follow_plan(Some(id)).await?;
+        }
         // One whose model has a registered driver is checked through its driver.
         if let Some((manifest, _, driver)) = self.driver_for(seen.model.as_deref()) {
             let checked = self.driver_check(&state, &seen, manifest, driver.as_ref());
@@ -421,7 +429,8 @@ impl Engine {
             (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
-        Ok(crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring, self.catalog()), id))
+        let failed = self.adoptions().failed_switches();
+        Ok(crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring, self.catalog(), &failed), id))
     }
 
     /// Keeps how the check of `seen` went, logs it, and tells clients: the item as it is now. Under

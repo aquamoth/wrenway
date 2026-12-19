@@ -7,8 +7,9 @@
 //!
 //! Its factory running configuration is the captured one. The commands it takes are those the
 //! captures show the unit take, and those the driver sends that the unit's help lists but no
-//! capture shows taken (`netconf inactivate`, `manager ap ac-discovery disable`, `manager ap vlan
-//! vlan-id N tag`, a slot's `activate` and `no activate`), which it takes as the help says. No
+//! capture shows taken (`netconf inactivate`, `manager ap ac-discovery disable`, a slot's `activate`
+//! and `no activate`), which it takes as the help says; and `manager ap vlan vlan-id N tag|untag`,
+//! which the lab saw taken and the driver never sends (#291), as an owner may type it. No
 //! `dot11r` line: the driver never sends one (it can leave the network open on this firmware), so
 //! the fake takes none. Anything else is the unit's parse error. It records what was typed ([`ZyxelNwa::log`]) and
 //! can be told to refuse a command or to behave otherwise ([`Fault`]).
@@ -37,12 +38,17 @@ pub enum Fault {
     Refuse(String),
     /// Stay at the prompt after the forced password change, rather than end the session.
     StaysAfterPasswordChange,
-    /// Don't answer a sign-in at all once the management VLAN moved (the router never reaches it).
+    /// Answer no sign-in, nor anything typed, from the moment it is set: the router no longer
+    /// reaches it, as if it were unplugged.
     Unreached,
     /// Take this long, in milliseconds, to come back to a prompt on leaving a radio, SSID or
     /// security profile, printing `Setup …` lines meanwhile, and one more after the prompt: as a
     /// unit reconfiguring its radios does.
     SlowRadios(u64),
+    /// Take this long, in milliseconds, to come back to a prompt after a command that starts with
+    /// this, such as `wlan slot2`, printing `Setup …` lines meanwhile, and one more after the
+    /// prompt: as a unit entering a radio right after it came back did.
+    SlowToEnter(String, u64),
 }
 
 /// One top-level line of the configuration and the lines of its block.
@@ -201,6 +207,11 @@ impl ZyxelNwa {
 
     pub fn fail_at(&self, fault: Fault) {
         self.inner().faults.insert(fault);
+    }
+
+    /// Every fault it was given is over.
+    pub fn heal(&self) {
+        self.inner().faults.clear();
     }
 
     /// Managed from Nebula, as a unit claimed there is.
@@ -649,8 +660,7 @@ struct Connection {
 impl Connection {
     fn cut_off(&self) -> bool {
         let inner = self.unit.inner();
-        inner.generation != self.generation
-            || (inner.faults.contains(&Fault::Unreached) && management_vlan(&inner.running.config).is_some())
+        inner.generation != self.generation || inner.faults.contains(&Fault::Unreached)
     }
 }
 
@@ -811,15 +821,17 @@ impl server::Handler for Connection {
             }
             let leaving = typed.trim() == "exit" && matches!(self.mode, Mode::Sub(..));
             let slow = self.unit.inner().faults.iter().find_map(|f| match f {
-                Fault::SlowRadios(ms) => Some(Duration::from_millis(*ms)),
+                Fault::SlowRadios(ms) if leaving => Some(Duration::from_millis(*ms)),
+                Fault::SlowToEnter(p, ms) if typed.trim().starts_with(p.as_str()) => Some(Duration::from_millis(*ms)),
                 _ => None,
             });
             let (answer, ends) = self.unit.command(&mut self.mode, &typed);
-            if let (true, Some(slow), false) = (leaving, slow, ends) {
+            if let (Some(slow), false) = (slow, ends) {
                 // The prompt comes long after, between unprompted lines, as the unit's does.
                 let (handle, prompt) = (session.handle(), self.mode.prompt());
                 let setup = "Setup 5G 11AX HE160 channel 44\n";
-                session.data(channel, crlf(&format!("{typed}\n{setup}{setup}")).into_bytes())?;
+                let answer = if answer.is_empty() { answer } else { format!("{answer}\n") };
+                session.data(channel, crlf(&format!("{typed}\n{answer}{setup}{setup}")).into_bytes())?;
                 tokio::spawn(async move {
                     tokio::time::sleep(slow / 2).await;
                     let _ = handle.data(channel, crlf(&setup.repeat(3)).into_bytes()).await;

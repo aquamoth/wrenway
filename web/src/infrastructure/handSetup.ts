@@ -85,7 +85,7 @@ export function noMacAuthentication(item: Infrastructure): string | undefined {
  * The step for its management address: on the Infrastructure network's VLAN (#179), left on DHCP,
  * which is recommended, so the router hands it an address in that network's subnet and keeps track of
  * it. Set last, since it moves the switch or access point off the LAN. While the router hasn't picked
- * the Infrastructure network yet, only DHCP.
+ * the Infrastructure network yet, and for a model managed on the LAN (#292), only DHCP.
  */
 export function addressStep(item: Infrastructure): string {
   const setup = item.status.hand_setup

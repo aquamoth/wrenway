@@ -10,11 +10,11 @@ use crate::support::TestCore;
 const NWA: &str = "02:00:00:00:00:61";
 const LABEL: &str = "label-password";
 
-/// A factory NWA on the box's port 2, at `127.0.5.61` on the LAN, moving to `127.0.5.62` with its
-/// management: gives the core, the unit and its id, once it is offered.
+/// A factory NWA on the box's port 2, at `127.0.5.61` on the LAN: gives the core, the unit and its id,
+/// once it is offered.
 async fn an_nwa() -> (TestCore, wrenway_fakes::zyxel_nwa::ZyxelNwa, String) {
     let mut core = TestCore::signed_in().await;
-    let unit = core.zyxel_nwa("127.0.5.61", "127.0.5.62", NWA, 2, LABEL).await;
+    let unit = core.zyxel_nwa("127.0.5.61", NWA, 2, LABEL).await;
     let list = until(&core, "/api/v1/infrastructure", |l| {
         l["items"]
             .as_array()
@@ -70,14 +70,12 @@ async fn a_factory_nwa_is_recognised_by_its_hostname_and_adopted_with_the_passwo
 
     let job = adopt(&core, &id).await;
     assert_eq!(job["status"]["state"], "done", "{job}");
-    assert!(unit.saved(), "saved once reached on the management VLAN");
+    assert!(unit.saved(), "saved once reached on the LAN");
     assert!(!unit.saved_config().contains("manager ap login-ip"), "no Wi-Fi client held at its login page");
-    assert!(
-        unit.saved_config().contains(&format!("manager ap vlan vlan-id {} tag", crate::support::INFRASTRUCTURE_VLAN))
-    );
+    assert!(unit.saved_config().contains("manager ap vlan vlan-id 1 untag"), "managed on the LAN untagged (#291)");
     let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
     assert_eq!(item["status"]["adoption"]["state"], "adopted");
-    assert_eq!(item["status"]["ip_address"], "127.0.5.62", "at its lease on the management VLAN");
+    assert_eq!(item["status"]["ip_address"], "127.0.5.61", "at its lease on the LAN, as before");
     let (_, kept) = core.get(&format!("{path}/admin-password")).await;
     assert_eq!(Some(kept["admin_password"].clone()), unit.password().map(Value::from), "the router's, kept");
     assert!(!job.to_string().contains(LABEL), "the label's password is never kept: {job}");
@@ -180,6 +178,35 @@ async fn once_activated_an_access_points_adoption_ends_with_the_household_wifi_r
     assert!(radio["failure"].as_str().unwrap().contains("refused `ssid"), "{radio}");
 }
 
+/// Its firmware has a single management VLAN (#291): tagged, the household Wi-Fi's untagged LAN
+/// traffic coming back is dropped. So it stays managed on the LAN untagged, with no anomaly for it.
+#[tokio::test]
+async fn an_nwa_is_adopted_on_the_lan_untagged_with_no_anomaly_about_its_management_and_its_wifi_set() {
+    let (core, unit, id) = an_nwa_once_activated().await;
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let steps: Vec<&str> =
+        job["status"]["steps"].as_array().unwrap().iter().map(|s| s["label"].as_str().unwrap()).collect();
+    assert!(!steps.contains(&"Move to management network"), "{steps:?}");
+    assert!(!unit.log().iter().any(|line| line.starts_with("manager ap vlan")), "{:?}", unit.log());
+    assert!(unit.saved_config().contains("manager ap vlan vlan-id 1 untag"));
+
+    let path = format!("/api/v1/infrastructure/{id}");
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted", "{item}");
+    assert_eq!(item["status"]["ip_address"], "127.0.5.61");
+    assert!(item["status"]["check_failure"].is_null(), "{item}");
+    let (_, anomalies) = core.get("/api/v1/anomalies").await;
+    let untagged = format!("management_vlan:{id}");
+    assert!(anomalies["items"].as_array().unwrap().iter().all(|a| a["id"] != untagged.as_str()), "{anomalies}");
+
+    let (_, wifi) = core.get("/api/v1/wifi").await;
+    let name = wifi["spec"]["name"].as_str().unwrap();
+    assert!(unit.saved_config().contains(&format!("ssid {name}")), "{}", unit.saved_config());
+    let item = until(&core, &path, |i| i["status"]["adoption"]["radio"]["current"] == true).await;
+    assert_eq!(item["status"]["adoption"]["radio"].get("failure"), None, "{item}");
+}
+
 #[tokio::test]
 async fn an_access_point_whose_wifi_doesnt_start_isnt_adopted_and_says_why() {
     let (core, unit, id) = an_nwa_once_activated().await;
@@ -188,13 +215,33 @@ async fn an_access_point_whose_wifi_doesnt_start_isnt_adopted_and_says_why() {
     assert_eq!(job["status"]["state"], "failed", "{job}");
     let why = job["status"]["error"].as_str().unwrap();
     assert!(why.starts_with("Start the household Wi-Fi failed: "), "{why}");
-    assert!(why.ends_with("Its settings were saved on it: factory reset it to adopt it again."), "{why}");
+    assert!(why.ends_with("Its settings were saved on it: try again."), "{why}");
     assert_eq!(unit.reboots(), 0, "nothing put back: its settings are saved");
-    let item = until(&core, &format!("/api/v1/infrastructure/{id}"), |i| {
-        i["status"]["adoption"]["recovery_password_available"] == true
-    })
-    .await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["recovery_password_available"] == true).await;
     assert_ne!(item["status"]["adoption"]["state"], "adopted");
+
+    // Try again (#258), once it takes the Wi-Fi: signed in with the router's password, no label asked
+    // for, every change found made, and its Wi-Fi started.
+    until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    unit.heal();
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(status, 202, "{job}");
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let found: Vec<&str> = job["status"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["found_done"] == true)
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(found, ["sign_in", "password", "cloud", "radios", "login"]);
+    assert_eq!(unit.reboots(), 0);
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "adopted").await;
+    assert_eq!(item["status"]["adoption"]["radio"]["current"], true, "{item}");
 }
 
 #[tokio::test]
@@ -267,8 +314,45 @@ async fn an_access_point_offline_has_no_wifi_line_and_isnt_tried_until_it_is_bac
     assert!(item["status"]["adoption"].get("radio").is_none_or(Value::is_null), "{item}");
 
     // Back: its Wi-Fi is brought up to date.
-    core.mock.report(Observation::presence(Presence::online(NWA, Some("127.0.5.62".into()))));
+    core.mock.report(Observation::presence(Presence::online(NWA, Some("127.0.5.61".into()))));
     let item = until(&core, &path, |i| i["status"]["adoption"]["radio"]["current"] == true).await;
     assert_eq!(item["status"]["adoption"]["radio"].get("failure"), None, "{item}");
     assert!(unit.saved_config().contains("ssid Attic Loft"), "{}", unit.saved_config());
+}
+
+#[tokio::test]
+async fn a_trusted_nwas_hand_setup_steps_leave_its_management_on_the_lan_while_a_gs1900s_move_it_onto_vlan_99() {
+    const GS1900: &str = "02:00:00:00:00:41";
+    let mut core = TestCore::signed_in().await;
+    let mut ports: Vec<_> = (1..=9).map(|_| crate::links::switch_port(None, &[], None)).collect();
+    ports.push(crate::links::switch_port(Some(1000), &[crate::links::THE_APPLIANCE], None));
+    core.gs1900("127.0.5.41", GS1900, &ports).await;
+    core.zyxel_nwa("127.0.5.61", NWA, 2, LABEL).await;
+    core.mock.report(crate::links::heard(&[(GS1900, 4), (NWA, 2)]));
+    core.heard_answering().await;
+
+    // Both reached by cable, so trusted at once (#203), with their steps; neither adopted.
+    let steps = |list: &Value, mac: &str| {
+        list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == mac).unwrap()["status"]
+            ["hand_setup"]
+            .clone()
+    };
+    let list = until(&core, "/api/v1/infrastructure", |l| {
+        [GS1900, NWA]
+            .iter()
+            .all(|mac| l["items"].as_array().unwrap().iter().any(|i| i["status"]["hardware_address"] == *mac))
+            && steps(l, GS1900).is_object()
+            && steps(l, NWA).is_object()
+    })
+    .await;
+    let (nwa, gs1900) = (steps(&list, NWA), steps(&list, GS1900));
+    assert_eq!(
+        (&nwa["infrastructure_vlan"], &nwa["infrastructure_subnet"]),
+        (&Value::Null, &Value::Null),
+        "managed on the LAN untagged (#292): {nwa}"
+    );
+    assert_eq!(gs1900["infrastructure_vlan"], 99, "{gs1900}");
+    assert!(gs1900["infrastructure_subnet"].is_string(), "{gs1900}");
+    // Its other steps stay as they are.
+    assert_eq!((&nwa["vlans"], &nwa["snmp_community"]), (&gs1900["vlans"], &gs1900["snmp_community"]));
 }

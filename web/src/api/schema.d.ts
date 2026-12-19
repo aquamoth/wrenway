@@ -499,6 +499,14 @@ export interface paths {
          *     on the management network. A step that fails stops it with why (`status.error`) and recovers
          *     where the driver can. Once adopted, the router keeps the admin password it gave it
          *     (`GET /infrastructure/{id}/admin-password`), and checks it.
+         *
+         *     **Try again** (#258): where the last adoption failed after it changed the device
+         *     (`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label
+         *     password needed: a step `resume` ("Sign in again") signs in with the admin password that
+         *     adoption set, wherever the router knew the device, and the steps it finds done on the device are
+         *     skipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't
+         *     recognise, or a step that may have run be neither readable nor safe to repeat, it stops there and
+         *     isn't offered again: a factory reset is the way out.
          */
         post: operations["adopt"];
         delete?: never;
@@ -1181,12 +1189,24 @@ export interface components {
             firmware?: string | null;
             /** @description The adoption under way, or the last one since the appliance started, by its job's id. */
             job?: string | null;
+            /**
+             * @description What the router last saw of it while the last adoption waited for it, for people: where it
+             *     answered, on which VLANs.
+             * @example Last seen on VLAN 99, at 192.0.2.40, not answering the router there.
+             */
+            last_seen?: string | null;
+            ports?: components["schemas"]["PortsStatus"] | null;
             radio?: components["schemas"]["RadioStatus"] | null;
             /**
              * @description The device saved its new password before a later step failed. The owner
              *     can retrieve it from the admin-password endpoint until the core restarts.
              */
             recovery_password_available?: boolean;
+            /**
+             * @description Try again (#258): the last adoption failed part-way, and another `adopt` picks it up where it
+             *     failed, signed in with the admin password it set, skipping each step it finds done.
+             */
+            retry?: boolean;
             state: components["schemas"]["AdoptionState"];
             untested?: components["schemas"]["UntestedAdoption"] | null;
             /**
@@ -1295,6 +1315,27 @@ export interface components {
         AppliedStatus: {
             pending?: components["schemas"]["ConfirmWindow"] | null;
             revision?: components["schemas"]["Revision"] | null;
+        };
+        /** @description One place a device is on the network now (#256), and how it is there. */
+        AttachmentPoint: {
+            /**
+             * @description Where: one of the appliance's ports, its own Wi-Fi (the appliance with no port), or a switch,
+             *     an access point or an inferred switch, with the port where the appliance can tell.
+             */
+            at: components["schemas"]["ItemPort"];
+            /**
+             * Format: int32
+             * @description The speed of the cable it is on there, in Mbit/s, where the appliance can tell.
+             */
+            link_speed_mbps?: number | null;
+            /** @description How strongly it is kept apart from other access groups' devices there. */
+            separation: components["schemas"]["Separation"];
+            /**
+             * Format: int32
+             * @description Its Wi-Fi signal there, in dBm, while it is online, where the access point tells.
+             * @example -62
+             */
+            signal_dbm?: number | null;
         };
         /** @description Who made a change: the account, and the kind of client it came through. */
         Author: {
@@ -1813,6 +1854,13 @@ export interface components {
         DeviceStatus: {
             attachment_point?: components["schemas"]["ItemPort"] | null;
             /**
+             * @description Every place it is on the network now, `attachment_point`'s first (#256): a laptop with its
+             *     cable and its Wi-Fi both up is on a port and on an access point's Wi-Fi. One for each of its
+             *     hardware addresses online, by where that was last heard (two at one place are one); with none
+             *     online, where its newest was last heard. Empty with no attachment point.
+             */
+            attachment_points: components["schemas"]["AttachmentPoint"][];
+            /**
              * Format: date-time
              * @description When the appliance first saw it.
              */
@@ -1840,7 +1888,7 @@ export interface components {
             /**
              * Format: int32
              * @description The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
-             *     appliance's ports, the speed that port runs at.
+             *     appliance's ports, the speed that port runs at. In several places, at `attachment_point`.
              */
             link_speed_mbps?: number | null;
             lockout?: components["schemas"]["Lockout"] | null;
@@ -1857,7 +1905,8 @@ export interface components {
              * Format: int32
              * @description Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the
              *     access point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every
-             *     few minutes; null on a cable, offline, or where the access point doesn't tell.
+             *     few minutes; null on a cable, offline, or where the access point doesn't tell. In several
+             *     places, at `attachment_point`.
              * @example -62
              */
             signal_dbm?: number | null;
@@ -2092,14 +2141,16 @@ export interface components {
             extender: boolean;
             /**
              * @description The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
-             *     from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+             *     from (recommended), or which a fixed address is in. Null until the appliance has picked it, and
+             *     for a model managed on the LAN (#292).
              * @example 192.168.61.0/24
              */
             infrastructure_subnet?: string | null;
             /**
              * Format: int32
              * @description The Infrastructure network's VLAN, which its management address goes on: the network of the
-             *     switches and access points the owner trusted. Null until the appliance has picked it.
+             *     switches and access points the owner trusted. Null until the appliance has picked it, and for a
+             *     model managed on the LAN, untagged, whose management stays there (#292).
              * @example 99
              */
             infrastructure_vlan?: number | null;
@@ -2291,7 +2342,8 @@ export interface components {
             model?: string | null;
             /**
              * @description Whether it is reachable now: the appliance sees a switch's or an access point's hardware
-             *     address on the network, as it sees a device's (`online` of a device); an inferred switch while
+             *     address on the network, as it sees a device's (`online` of a device), or, for one at no
+             *     address, hears it on a box port by its LLDP or its tagged frames; an inferred switch while
              *     any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
              *     is connected, since then the appliance sees nothing.
              */
@@ -2450,6 +2502,8 @@ export interface components {
         };
         /** @description One step of an adoption job, declared by the device's driver. */
         JobStep: {
+            /** @description Try again (#258) found it done on the device already, and skipped it. */
+            found_done?: boolean;
             /** @description Stable identifier within the job (e.g. `way_up`, `inspect`, `save`). */
             id: string;
             /** @description Plain-words label shown in the UI and logs. */
@@ -2751,6 +2805,24 @@ export interface components {
          * @enum {string}
          */
         PortRole: "trunk" | "mab" | "untagged" | "disabled";
+        /**
+         * @description How an adopted switch's ports follow the plan (#259): the router sets them itself whenever the
+         *     plan for it changes, and puts back a port set otherwise by hand.
+         */
+        PortsStatus: {
+            /**
+             * @description Why the router couldn't set its ports to the plan, though it answered: the anomaly on each
+             *     port that differs says what to do by hand.
+             */
+            failure?: string | null;
+            /** @description Its ports whose VLAN settings, as last read back, differ from the plan. */
+            ports: number[];
+            /**
+             * @description Its ports differ from the plan, or the router hasn't set them to it yet, and setting them is
+             *     under way: no failure. One that doesn't answer is set once it does.
+             */
+            updating: boolean;
+        };
         /**
          * @description A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`
          *     is the changeset with `base` filled in, ready to apply as it is.

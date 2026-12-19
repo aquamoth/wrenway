@@ -26,6 +26,24 @@ fn simultaneous_aps(caps: &str) -> bool {
     })
 }
 
+/// The band a radio is given: 2.4 GHz when it lists channel 1, 5 GHz otherwise. `iw` prints the
+/// frequency as `2412 MHz` or, since it shows fractions, as `2412.0 MHz`.
+fn band(caps: &str) -> char {
+    let lists_channel_1 = caps.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("* 2412 MHz") || l.starts_with("* 2412.0 MHz")
+    });
+    if lists_channel_1 { 'g' } else { 'a' }
+}
+
+/// Whether an interface serves its network, by what `iw dev … info` says of it. The `ssid` line is
+/// there only while it does: an interface is `type AP` with a channel already while hostapd selects
+/// one, and hostapd that then gives up leaves it with neither a network nor a failed unit.
+fn serving(info: &str) -> bool {
+    let has = |start: &str| info.lines().any(|l| l.trim_start().starts_with(start));
+    info.lines().any(|l| l.trim() == "type AP") && has("channel ") && has("ssid ")
+}
+
 pub(super) async fn radios(sys: &Path) -> Vec<Radio> {
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir(sys.join("class/net")) else { return found };
@@ -48,8 +66,7 @@ pub(super) async fn radios(sys: &Path) -> Vec<Radio> {
             continue;
         }
         let pair = simultaneous_aps(&caps);
-        let band = if caps.contains("2412 MHz") { 'g' } else { 'a' };
-        found.push(Radio { interface: name, address, band, pair });
+        found.push(Radio { interface: name, address, band: band(&caps), pair });
     }
     found.sort_by_key(|r| (!r.pair, r.interface.clone()));
     found
@@ -175,9 +192,7 @@ pub(super) async fn apply(sys: &Path, name: Option<&str>, password: Option<&str>
         let mut ready = true;
         for iface in &expected {
             let info = Command::new("iw").args(["dev", iface, "info"]).output().await.map_err(|e| e.to_string())?;
-            let info = String::from_utf8_lossy(&info.stdout);
-            ready &=
-                info.lines().any(|l| l.trim() == "type AP") && info.lines().any(|l| l.trim().starts_with("channel "));
+            ready &= serving(&String::from_utf8_lossy(&info.stdout));
         }
         if ready {
             for iface in &expected {
@@ -209,6 +224,24 @@ mod tests {
         assert!(!simultaneous_aps("#{ managed } <= 4, #{ AP } <= 1"));
         assert!(simultaneous_aps("#{ managed } <= 1, #{ AP, mesh point } <= 8"));
         assert!(!simultaneous_aps("#{ AP/VLAN } <= 3"));
+    }
+    #[test]
+    fn a_radio_that_lists_channel_1_is_2_4_ghz_however_iw_prints_the_frequency() {
+        let listing = |channels: &str| format!("\tBand 1:\n\t\tFrequencies:\n{channels}\tSupported commands:\n");
+        assert_eq!(band(&listing("\t\t\t* 2412 MHz [1] (20.0 dBm)\n\t\t\t* 5180 MHz [36] (20.0 dBm)\n")), 'g');
+        assert_eq!(band(&listing("\t\t\t* 2412.0 MHz [1] (20.0 dBm)\n\t\t\t* 5180.0 MHz [36] (20.0 dBm)\n")), 'g');
+        assert_eq!(band(&listing("\t\t\t* 5180.0 MHz [36] (20.0 dBm)\n\t\t\t* 5200.0 MHz [40] (20.0 dBm)\n")), 'a');
+    }
+    #[test]
+    fn an_interface_is_up_only_once_it_serves_its_network() {
+        let info = |lines: &str| format!("Interface wlan0\n\tifindex 3\n\taddr 02:00:00:00:01:02\n{lines}\twiphy 0\n");
+        let channel = "\tchannel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz\n";
+        assert!(serving(&info(&format!("\tssid Den\n\ttype AP\n{channel}"))));
+        // While hostapd selects a channel, and after it gave up.
+        assert!(!serving(&info(&format!("\ttype AP\n{channel}"))));
+        assert!(!serving(&info(&format!("\ttype managed\n{channel}"))));
+        assert!(!serving(&info("\tssid Den\n\ttype AP\n")));
+        assert!(!serving(""));
     }
     #[test]
     fn setup_and_household_never_share_a_configuration() {

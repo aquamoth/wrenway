@@ -44,19 +44,27 @@ pub struct DeviceStatus {
     /// Where it joins the network: one of the appliance's ports (`{"item": "appliance", "port": 3}`),
     /// the appliance's own Wi-Fi (the appliance with no port), or a switch, an access point or an
     /// inferred switch (by its id, with the port where the appliance can tell), as the appliance last
-    /// heard it. Null until the appliance has heard it on one of its ports (the WAN's aside) or on
-    /// its own Wi-Fi, and while no HAL is connected.
+    /// heard it. On the network in several places at once (`attachment_points`), the place of its
+    /// newest hardware address. Null until the appliance has heard it on one of its ports (the WAN's
+    /// aside) or on its own Wi-Fi, and while no HAL is connected.
     pub attachment_point: Option<ItemPort>,
-    /// How strongly its attachment point keeps it apart from other access groups' devices: strong
-    /// alone on one of the appliance's ports, weak behind a switch or an inferred switch, and on the
-    /// appliance's own Wi-Fi. Null with no attachment point.
+    /// Every place it is on the network now, `attachment_point`'s first (#256): a laptop with its
+    /// cable and its Wi-Fi both up is on a port and on an access point's Wi-Fi. One for each of its
+    /// hardware addresses online, by where that was last heard (two at one place are one); with none
+    /// online, where its newest was last heard. Empty with no attachment point.
+    pub attachment_points: Vec<AttachmentPoint>,
+    /// How strongly it is kept apart from other access groups' devices: strong alone on one of the
+    /// appliance's ports, weak behind a switch or an inferred switch, and on the appliance's own
+    /// Wi-Fi. In several places, the weakest of them, since another group's device can reach it
+    /// there. Null with no attachment point.
     pub separation: Option<Separation>,
     /// The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
-    /// appliance's ports, the speed that port runs at.
+    /// appliance's ports, the speed that port runs at. In several places, at `attachment_point`.
     pub link_speed_mbps: Option<u32>,
     /// Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the
     /// access point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every
-    /// few minutes; null on a cable, offline, or where the access point doesn't tell.
+    /// few minutes; null on a cable, offline, or where the access point doesn't tell. In several
+    /// places, at `attachment_point`.
     #[schema(example = -62)]
     pub signal_dbm: Option<i32>,
     /// While it holds an address from one of the appliance's subnets other than the one it is served
@@ -73,6 +81,21 @@ pub struct DeviceStatus {
     /// set by anyone; null when nothing it sent tells. The web UI shows it only as the device's
     /// default icon, which an icon of its own (`spec.icon`) replaces.
     pub likely_os: Option<LikelyOs>,
+}
+
+/// One place a device is on the network now (#256), and how it is there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct AttachmentPoint {
+    /// Where: one of the appliance's ports, its own Wi-Fi (the appliance with no port), or a switch,
+    /// an access point or an inferred switch, with the port where the appliance can tell.
+    pub at: ItemPort,
+    /// How strongly it is kept apart from other access groups' devices there.
+    pub separation: Separation,
+    /// The speed of the cable it is on there, in Mbit/s, where the appliance can tell.
+    pub link_speed_mbps: Option<u32>,
+    /// Its Wi-Fi signal there, in dBm, while it is online, where the access point tells.
+    #[schema(example = -62)]
+    pub signal_dbm: Option<i32>,
 }
 
 /// A device on its way to the subnet it is served from: what it waits for, and by when (#197).

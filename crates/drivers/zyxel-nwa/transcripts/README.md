@@ -62,8 +62,23 @@ password, and never counts it as one.
 **Leaving a radio's or a profile's settings is slow.** After `exit` from `config-wlan-slot…`,
 `config-wlan-ssid …` or `config-wlan-security …`, the unit sets its radios up again: it prints
 unprompted lines such as `Setup 5G 11AX HE160 channel 44`, before and after its prompt, which
-takes 10 to 20 seconds to come back. The driver waits up to 60 seconds for that prompt and skips
-those lines; the fake unit does the same when told to (`Fault::SlowRadios`).
+takes 10 to 20 seconds to come back. Entering one (`wlan slot2`) took over 5 seconds right after
+the unit came back. The driver waits up to 60 seconds for the prompt on entering or leaving one and
+skips those lines; the fake unit does the same when told to (`Fault::SlowRadios`,
+`Fault::SlowToEnter`).
+
+**Its management stays on the LAN untagged** (#291). The unit has a single management VLAN, tagged
+or untagged, and nothing else on it takes untagged frames from its cable. Its help says so:
+`manager ap vlan vlan-id <id>` takes `tag` or `untag` alone (`command-help.txt`); `interface` takes
+only `<wlan ap interface>` (from the lab's notes); and an SSID profile has only `vlan-id <1..4094>`
+and `data-forward localbridge|nat|tunnel` (`profile-help.txt`). With its management moved onto
+the Infrastructure VLAN, tagged (`manager ap vlan vlan-id 99 tag`, which leaves `interface vlan99`
+with `vlan-id 99 tag`, and `interface lan` joining it), the household Wi-Fi's LAN traffic went out
+untagged, but what came back untagged was dropped: a client got no address. `manager ap vlan
+vlan-id 1 untag`, unsaved, moved its management back at once; it took its address again by DHCP,
+and a client then joined, with an address, DNS and HTTPS. So the driver never sends a
+`manager ap vlan` line: the unit stays at `manager ap vlan vlan-id 1 untag`, as at the factory, its
+admin sign-in protected by the password the router set, and `save` checks it is still there.
 
 What these never show, the driver's report lists as unproven until a lab run: among others the
-commands that turn cloud management and the radios off, and move management to a tagged VLAN.
+commands that turn cloud management and the radios off.
