@@ -174,6 +174,12 @@ pub struct Adoptions {
     /// The certificate or host-key fingerprint each device found at a factory address showed when
     /// it was first recognised, by hardware address: pinned until its adoption keeps it (#218).
     pub pins: BTreeMap<String, String>,
+    /// The adopted devices that refused the admin password the router kept for them, or locked the
+    /// router out for its wrong tries (#296), by hardware address (lowercase): reset, as like as not.
+    /// The router signs in to none with that password again, nor counts it adopted ([`kept`]), until it
+    /// is adopted again; a restart doesn't lift it, since the password kept is the same after one.
+    /// Kept in memory only: after the core restarts, one more try tells it again.
+    pub shut_out: BTreeSet<String>,
 }
 
 /// What Try again needs of a device, as the state keeps it (#258).
@@ -210,6 +216,12 @@ impl Adoptions {
     pub fn forget_refused_labels(&mut self, id: &InfrastructureId) {
         self.refused_labels.remove(id);
     }
+}
+
+/// What the router kept for the device at `hardware_address` (lowercase) when it adopted it: none
+/// once it refused that (#296, [`Adoptions::shut_out`]), so that the router signs in with it no more.
+pub fn kept<'a>(state: &'a State, adoptions: &Adoptions, hardware_address: &str) -> Option<&'a AdoptedSwitch> {
+    state.adopted.get(hardware_address).filter(|_| !adoptions.shut_out.contains(hardware_address))
 }
 
 /// What the adopted switch `id` is set to by the plan (#259): every VLAN a trunk carries, named as
@@ -468,7 +480,15 @@ fn adoption_of(
         return None;
     }
     let hardware_address = item.status.hardware_address.as_deref()?.to_ascii_lowercase();
-    let adopted = state.adopted.get(&hardware_address);
+    // One that refused the password kept for it is offered as if never adopted (#296).
+    let adopted = kept(state, adoptions, &hardware_address);
+    let again = adoptions.shut_out.contains(&hardware_address).then(|| {
+        match matched.is_some_and(|(manifest, _)| manifest.asks_label_password) {
+            true => "Adopt it again with the password on its label.",
+            false => "Adopt it again.",
+        }
+        .to_string()
+    });
     let survey = adoptions.surveys.get(&item.id);
     let ended = adoptions.ended.get(&item.id);
     let failed = ended.and_then(|(_, why)| why.clone());
@@ -591,8 +611,10 @@ fn adoption_of(
     };
     let reachable = item.status.ip_address.is_some() || adoptions.at_factory.contains_key(&hardware_address);
     match (&survey.fresh, failed, adopted) {
-        (Ok(()), failed, _) if reachable && survey.deferred => Some(shown(AdoptionState::Offered, failed, untested)),
-        (Ok(()), ..) if reachable => Some(shown(AdoptionState::Offered, None, untested)),
+        (Ok(()), failed, _) if reachable && survey.deferred => {
+            Some(shown(AdoptionState::Offered, failed.or(again), untested))
+        }
+        (Ok(()), ..) if reachable => Some(shown(AdoptionState::Offered, again, untested)),
         (Ok(()), Some(why), _) => Some(shown(AdoptionState::Failed, Some(why), None)),
         (Ok(()), None, Some(_)) => Some(shown(AdoptionState::Adopted, None, None)),
         (Ok(()), None, None) => None,

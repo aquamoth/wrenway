@@ -481,7 +481,8 @@ impl Engine {
         };
         let fail = |reason, why: &str| Ok(Err(CheckFailure::new(reason, why.to_string())));
         let mac = seen.hardware_address.to_ascii_lowercase();
-        let kept = state.adopted.get(&mac);
+        // Not with the password it refused (#296): as one never adopted.
+        let kept = crate::adoption::kept(state, &self.adoptions(), &mac);
         if let Some(kept) = kept
             && manifest.requires_pin
             && kept.pin.is_none()
@@ -494,7 +495,7 @@ impl Engine {
         let creds = Credentials {
             trusted: true,
             at_factory: false,
-            hardware_address: mac,
+            hardware_address: mac.clone(),
             snmp_community: state.snmp_community.clone(),
             admin_password: kept.map(|k| k.admin_password.clone()),
             held_by_another,
@@ -502,6 +503,9 @@ impl Engine {
         match driver.check(&reach, &creds).await {
             Ok(()) => Ok(Ok(())),
             Err(failed) => {
+                if failed.reason == DriverCheckReason::Password && kept.is_some() {
+                    self.shut_out(&seen.id, &mac);
+                }
                 let reason = match failed.reason {
                     DriverCheckReason::NoAnswer => CheckReason::NoAnswer,
                     DriverCheckReason::SomethingElse => CheckReason::SomethingElse,

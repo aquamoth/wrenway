@@ -82,7 +82,10 @@ struct Inner {
     sign_ins: u32,
     /// How it shows it locked sign-in, while it does.
     lockout: Option<Lockout>,
-    /// The wrong passwords that lock it, and how it shows it then; and how many it was given.
+    /// The wrong passwords that lock it, and how it shows it then; and how many it was given. As
+    /// the unit at its factory settings (`users retry-count 5`, [`RETRY_COUNT`]) unless told
+    /// otherwise; it stays locked until told, where the unit locks for a while (`users
+    /// lockout-period 30`), so that a router that keeps trying a wrong password is caught (#296).
     locks_after: Option<(u32, Lockout)>,
     wrong: u32,
     stations: Vec<(String, i32)>,
@@ -104,6 +107,9 @@ pub enum Lockout {
     /// A new connection is offered sign-in by public key alone.
     PublicKeyOnly,
 }
+
+/// The wrong passwords in a row that lock a unit at its factory settings (`users retry-count 5`).
+pub const RETRY_COUNT: u32 = 5;
 
 /// The line a locked unit sends a new connection instead of its SSH banner.
 pub const NOT_ALLOWED: &str = "Not allowed at this time";
@@ -183,7 +189,7 @@ impl ZyxelNwa {
                 shown_security: BTreeMap::new(),
                 sign_ins: 0,
                 lockout: None,
-                locks_after: None,
+                locks_after: Some((RETRY_COUNT, Lockout::Banner)),
                 wrong: 0,
                 stations: Vec::new(),
                 faults: BTreeSet::new(),
@@ -266,6 +272,27 @@ impl ZyxelNwa {
         let mut inner = self.inner();
         inner.running.admin = Some(password.into());
         inner.saved.admin = Some(password.into());
+    }
+
+    /// Factory reset by its owner (#296): running and saved, its settings and its admin password as
+    /// they came from the factory, the password on its label to be changed at the next sign-in; its
+    /// sessions cut off. Its host key stays.
+    pub fn factory_reset(&self) {
+        let mut inner = self.inner();
+        let kept = Kept { config: parse(FACTORY), admin: None, netconf: true };
+        inner.running = kept.clone();
+        inner.saved = kept;
+        inner.standalone = true;
+        inner.registered = false;
+        inner.set_up = false;
+        inner.shown_security.clear();
+        inner.lockout = None;
+        inner.wrong = 0;
+        inner.generation += 1;
+        if let Some(f) = inner.on_management.clone() {
+            drop(inner);
+            f(None);
+        }
     }
 
     /// Set up already, by hand or by its web wizard.

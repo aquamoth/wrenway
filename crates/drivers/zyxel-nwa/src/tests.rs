@@ -399,9 +399,10 @@ async fn the_wrong_password_that_locks_the_unit_counts_as_its_lockout_not_as_ref
     let (why, refused) = sign_in_with(&driver, &reach, LABEL).await.unwrap_err();
     assert_eq!((why.as_str(), refused), (ssh::LOCKED, false));
     assert_eq!(fake.sign_ins(), 2);
-    // Read with the router's password meanwhile, it answers nothing, and says why: never refused.
+    // Read with the router's password meanwhile: refused, since only the router's own wrong tries
+    // lock it (#296).
     let read = driver.read(&Reach { pin: Some(fake.pin()), ..reach.clone() }, &creds(Some(PASSWORD))).await;
-    assert_eq!(read.auth, ReadAuth::NoAnswer(ssh::LOCKED.into()));
+    assert!(matches!(read.auth, ReadAuth::Refused(_)), "{:?}", read.auth);
 }
 
 #[tokio::test]
@@ -510,6 +511,26 @@ async fn an_adopted_unit_is_read_and_checked_over_its_pinned_host_key_alone() {
     let refused = driver.check(&other_key, &creds(Some(PASSWORD))).await.unwrap_err();
     assert_eq!(refused.reason, DriverCheckReason::Pin);
     assert_eq!(driver.read(&other_key, &creds(Some(PASSWORD))).await.auth, ReadAuth::OtherPin);
+}
+
+/// Reset, or locked by the router's wrong tries alone, it refused the kept password (#296): read,
+/// checked and its Wi-Fi set, each tells so, whatever words it gives.
+#[tokio::test]
+async fn an_adopted_unit_reset_or_locked_refuses_the_kept_password_on_every_sign_in() {
+    let (fake, driver, reach) = adopted().await;
+    fake.factory_reset();
+    for _ in 0..2 {
+        assert!(matches!(driver.read(&reach, &creds(Some(PASSWORD))).await.auth, ReadAuth::Refused(_)));
+        let checked = driver.check(&reach, &creds(Some(PASSWORD))).await.unwrap_err();
+        assert_eq!(checked.reason, DriverCheckReason::Password);
+        assert!(driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap_err().was_refused());
+        // Then locked, as after too many wrong passwords.
+        fake.lock_out(Some(Lockout::Banner));
+    }
+    // A Wi-Fi it can't take is no refusal.
+    let (fake, driver, reach) = adopted().await;
+    fake.fail_at(wrenway_fakes::zyxel_nwa::Fault::Refuse("ssid".into()));
+    assert!(!driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap_err().was_refused());
 }
 
 #[tokio::test]

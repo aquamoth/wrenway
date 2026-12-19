@@ -216,11 +216,11 @@ impl Driver for ZyxelNwa {
         let mut shell = match self.configuring(reach, password).await {
             Ok(shell) => shell,
             Err(ssh::Error::OtherPin) => return DriverRead { reading: None, survey: None, auth: ReadAuth::OtherPin },
-            Err(ssh::Error::Password) => {
+            // Locked by the router's own wrong tries alone: as refused (#296).
+            Err(ssh::Error::Password | ssh::Error::Locked) => {
                 let why = "It refuses the password the router gave it.".to_string();
                 return DriverRead { reading: None, survey: None, auth: ReadAuth::Refused(why) };
             }
-            Err(ssh::Error::Locked) => return DriverRead::no_answer(ssh::LOCKED),
             Err(ssh::Error::NoAnswer(why)) => return DriverRead::no_answer(why),
         };
         let stations = shell.run("show wireless-hal station info").await;
@@ -257,13 +257,10 @@ impl Driver for ZyxelNwa {
                 DriverCheckReason::Pin,
                 "It shows another host key than the access point that was adopted: replaced or reset?",
             ),
-            Err(ssh::Error::Password) => fail(
+            // Locked by the router's own wrong tries alone: as refused (#296).
+            Err(ssh::Error::Password | ssh::Error::Locked) => fail(
                 DriverCheckReason::Password,
                 "It refuses the password the router gave it: factory reset it, and adopt it again.",
-            ),
-            Err(ssh::Error::Locked) => fail(
-                DriverCheckReason::NoAnswer,
-                "It is refusing sign-ins for now after too many wrong passwords. Wait a while, then check again.",
             ),
             Err(ssh::Error::NoAnswer(_)) => Err(DriverCheckFailure {
                 reason: DriverCheckReason::NoAnswer,
@@ -301,6 +298,10 @@ impl Driver for ZyxelNwa {
         let mut shell = match self.configuring(reach, password).await {
             Ok(shell) => shell,
             Err(ssh::Error::NoAnswer(_)) => return Ok(None),
+            // Locked by the router's own wrong tries alone: as refused (#296).
+            Err(e @ (ssh::Error::Password | ssh::Error::Locked)) => {
+                return Err(Failure::refused(e.failure("couldn't sign in to it").0));
+            }
             Err(e) => return Err(e.failure("couldn't sign in to it")),
         };
         let applied = wifi::reconcile(&mut shell, house).await;

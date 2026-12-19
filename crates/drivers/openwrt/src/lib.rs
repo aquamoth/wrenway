@@ -244,7 +244,8 @@ impl Driver for OpenWrt {
         let mut ubus = match self.signed_in(reach, password).await {
             Ok(client) => client,
             Err(Unread::NoAnswer(_)) => return Ok(None),
-            Err(_) => return Err(Failure::new("couldn't verify the access point")),
+            Err(Unread::Password) => return Err(Failure::refused("it refuses the password the router gave it")),
+            Err(Unread::OtherPin) => return Err(Failure::new("couldn't verify the access point")),
         };
         wifi::reconcile(&mut ubus, reach.at, house).await.map(Some)
     }

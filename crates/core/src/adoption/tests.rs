@@ -291,6 +291,36 @@ fn one_under_way_is_adopting_one_failed_says_why_and_one_adopted_shows_its_passw
 }
 
 #[test]
+fn an_adopted_one_that_refused_the_kept_password_is_offered_again_as_if_never_adopted() {
+    let id = InfrastructureId("2".into());
+    let mut state = State::default();
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
+    // Refused, it is still adopted until the router stops signing in with that password (#296).
+    let mut adoptions =
+        Adoptions { refused: BTreeMap::from([(id.clone(), "It refuses.".into())]), ..Adoptions::default() };
+    assert_eq!(shown(switch(MODEL), &state, &adoptions).status.adoption.unwrap().state, AdoptionState::Adopted);
+
+    // Shut out: read without it, it tells what one never adopted tells.
+    adoptions.shut_out.insert("02:00:00:00:00:21".into());
+    assert_eq!(kept(&state, &adoptions, "02:00:00:00:00:21"), None);
+    let refused = shown(switch(MODEL), &state, &adoptions).status.adoption.unwrap();
+    assert_eq!((refused.state, refused.why.as_deref()), (AdoptionState::NeedsFactoryReset, Some("It refuses.")));
+    adoptions.refused.clear();
+    for deferred in [false, true] {
+        adoptions.surveys.insert(id.clone(), Survey { firmware: Some(FIRMWARE.into()), deferred, fresh: Ok(()) });
+        let offered = shown(switch(MODEL), &state, &adoptions);
+        let adoption = offered.status.adoption.unwrap();
+        assert_eq!((adoption.state, adoption.why.as_deref()), (AdoptionState::Offered, Some("Adopt it again.")));
+        assert!(offered.status.adoptable && adoption.radio.is_none() && adoption.ports.is_none());
+    }
+
+    // Adopted again: as adopted, and signed in to.
+    adoptions.shut_out.clear();
+    adoptions.own.insert(id);
+    assert_eq!(shown(switch(MODEL), &state, &adoptions).status.adoption.unwrap().state, AdoptionState::Adopted);
+}
+
+#[test]
 fn an_admin_password_has_sixteen_characters_with_a_letter_and_a_digit() {
     let mut n = 0;
     let password = admin_password(|len| {

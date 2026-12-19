@@ -72,6 +72,20 @@ impl Engine {
             {
                 let _conn = self.connection.lock().await;
                 let before = self.shown()?;
+                // It refused the password kept for it (#296): it is set no more until it is adopted again.
+                if let Err(e) = &applied
+                    && e.was_refused()
+                {
+                    tracing::warn!("switch {}: {e}", f.id);
+                    {
+                        let mut live = self.adoptions();
+                        live.switches.remove(&f.id);
+                        live.follow_again.remove(&f.id);
+                    }
+                    self.shut_out(&f.id, &f.creds.hardware_address);
+                    self.announce_all(before.changes(self.shown()?));
+                    continue;
+                }
                 {
                     let mut live = self.adoptions();
                     match applied {
@@ -145,7 +159,8 @@ impl Engine {
             .filter_map(|seen| {
                 let (manifest, driver) = registry.ports_driver(seen.model.as_deref())?;
                 let mac = seen.hardware_address.to_ascii_lowercase();
-                let adopted = state.adopted.get(&mac)?;
+                // Not one that refused the password kept for it (#296).
+                let adopted = crate::adoption::kept(&state, &live, &mac)?;
                 if manifest.requires_pin && adopted.pin.is_none() {
                     return None;
                 }

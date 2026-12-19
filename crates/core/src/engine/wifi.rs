@@ -83,9 +83,7 @@ impl Engine {
             trusted.contains(&ap.id)
                 && !ap.over_wifi
                 && online.contains(&ap.hardware_address)
-                && state
-                    .adopted
-                    .get(&ap.hardware_address.to_ascii_lowercase())
+                && crate::adoption::kept(&state, &live, &ap.hardware_address.to_ascii_lowercase())
                     .is_some_and(|a| !manifest.requires_pin || a.pin.is_some())
                 && (live.rejected_wifi.contains(&ap.id) || live.radios.get(&ap.id).is_none_or(|(spec, _)| spec != wifi))
         }))
@@ -160,12 +158,15 @@ impl Engine {
                 live.rejected_wifi.remove(&ap.id);
             }
         }
+        // Not one that refused the password kept for it (#296).
+        let shut_out = self.adoptions().shut_out.clone();
         let work = seen
             .iter()
             .filter(|ap| trusted.contains(&ap.id) && !ap.over_wifi && online.contains(&ap.hardware_address))
             .filter_map(|ap| {
                 let (manifest, caps, driver) = registry.wifi_driver(ap.model.as_deref())?;
-                let adopted = state.adopted.get(&ap.hardware_address.to_ascii_lowercase())?;
+                let mac = ap.hardware_address.to_ascii_lowercase();
+                let adopted = state.adopted.get(&mac).filter(|_| !shut_out.contains(&mac))?;
                 if manifest.requires_pin && adopted.pin.is_none() {
                     return None;
                 }
@@ -182,16 +183,17 @@ impl Engine {
                 house.moved_stations = moved_stations;
                 let password = adopted.admin_password.clone();
                 Some(async move {
-                    let Some(at) = ap.address() else { return (&ap.id, caps, Ok(None), moved_deadlines) };
+                    let Some(at) = ap.address() else { return (ap, caps, Ok(None), moved_deadlines) };
                     let reach = Reach { pin, ..Reach::direct(at) };
                     let result =
                         tokio::time::timeout(WIFI_WITHIN, driver.configure_wifi(&reach, &password, &house)).await;
                     let result = result.unwrap_or_else(|_| Err(adoption::Failure::new("it took too long")));
-                    (&ap.id, caps, result, moved_deadlines)
+                    (ap, caps, result, moved_deadlines)
                 })
             });
         futures_util::future::try_join_all(work.map(|job| async {
-            let (id, caps, applied, moved) = job.await;
+            let (ap, caps, applied, moved) = job.await;
+            let id = &ap.id;
             let _conn = self.connection.lock().await;
             if !base_house.active {
                 self.adoptions().radios.remove(id);
@@ -199,6 +201,20 @@ impl Engine {
                 return Ok(());
             }
             let before = self.shown()?;
+            // It refused the password kept for it (#296): it is set no more until it is adopted again.
+            if let Err(e) = &applied
+                && e.was_refused()
+            {
+                tracing::warn!("access point {id}: {e}");
+                {
+                    let mut live = self.adoptions();
+                    live.radios.remove(id);
+                    live.rejected_wifi.remove(id);
+                }
+                self.shut_out(id, &ap.hardware_address);
+                self.announce_all(before.changes(self.shown()?));
+                return Ok(());
+            }
             {
                 let mut live = self.adoptions();
                 let applied = match applied {
