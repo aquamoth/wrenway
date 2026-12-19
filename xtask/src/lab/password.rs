@@ -6,15 +6,9 @@
 //! run makes and keeps in memory ([`sealed`]): the log holds only the key's public half and the seal.
 //! On the shipped image, which has no shell, it fails at once.
 
-use std::{
-    fs,
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fs, path::Path, time::Duration};
 
-use super::{Lab, sealed};
+use super::{Lab, console::Console, sealed};
 
 /// The core on the box, and its store, as its unit starts it.
 const CORE: &str = "/usr/libexec/wrenway/wrenway-core";
@@ -101,31 +95,8 @@ fn answer(transcript: &str, tag: u32) -> Option<Answer> {
 /// Types `line` on the box's console and gives what it printed until the answer is all there, or
 /// fails after [`ANSWER_WITHIN`].
 fn on_console(console: &Path, line: &str, tag: u32) -> Result<String, String> {
-    let failed = |e: std::io::Error| format!("{}: {e}", console.display());
-    let mut stream = UnixStream::connect(console).map_err(failed)?;
-    stream.set_read_timeout(Some(Duration::from_millis(200))).map_err(failed)?;
-    stream.set_write_timeout(Some(Duration::from_secs(5))).map_err(failed)?;
-    // Ctrl-U and Enter first, on a line of their own: whatever was half typed at the prompt is dropped.
-    stream.write_all(format!("\x15\n{line}\n").as_bytes()).map_err(failed)?;
-    let started = Instant::now();
-    let mut transcript = Vec::new();
-    let mut buffer = [0u8; 4096];
-    while started.elapsed() < ANSWER_WITHIN {
-        match stream.read(&mut buffer) {
-            Ok(0) => return Err(format!("{}: the console closed", console.display())),
-            Ok(n) => transcript.extend_from_slice(&buffer[..n]),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(e) => return Err(failed(e)),
-        }
-        let text = String::from_utf8_lossy(&transcript);
-        if answer(&text, tag).is_some() {
-            return Ok(text.into_owned());
-        }
-    }
-    Err(format!(
-        "the box's console didn't answer within {} s: the box may still be starting, or another terminal has its console open",
-        ANSWER_WITHIN.as_secs()
-    ))
+    // Ctrl-U and Enter discard whatever was half typed at the prompt.
+    Console::connect(console)?.exchange(&format!("\x15\n{line}\n"), ANSWER_WITHIN, |text| answer(text, tag).is_some())
 }
 
 #[cfg(test)]
