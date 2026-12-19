@@ -64,10 +64,14 @@
 //! signal: on an access point's radio, or behind its link, it is on the access point's Wi-Fi all the
 //! same.
 //!
-//! A device is where its newest hardware address that the HAL heard was last heard, so a device
-//! that moves port, or comes back with another address, follows. Nothing heard is ever taken out,
-//! so a device that left is still counted where it was last heard: its attachment point stays where
-//! it was. Not even a HAL that starts again, and has heard nobody yet, moves anyone: each stays
+//! **A device is where each of its hardware addresses on the network now was last heard** (#256), so a
+//! laptop with its cable and its Wi-Fi both up is in two places: [`Wiring::attachments`] holds the
+//! place of its newest address, [`Wiring::elsewhere`] the others. Two of its addresses at one place
+//! are one place, so they never make an inferred switch. With none of them on the network, it is where
+//! its newest heard address was last heard, so a device that moves port, or comes back with another
+//! address, follows, and an old address that went away doesn't keep it on a port. Nothing heard is
+//! ever taken out, so a device that left is still counted where it was last heard: its attachment
+//! point stays where it was. Not even a HAL that starts again, and has heard nobody yet, moves anyone: each stays
 //! where the HAL before it last heard them until the new one hears them
 //! ([`crate::observations::Ports::heard`]), so a switch keeps its port, and the port its trunk,
 //! across the restart (#204). The WAN's port is the internet's: nothing heard there is wired.

@@ -30,11 +30,10 @@ export function anomaliesOf(item: Infrastructure, anomalies: Anomaly[], links: S
   })
 }
 
-/** The anomalies the owner hasn't accepted on the port `device` is alone on: its own cable's. */
+/** The anomalies the owner hasn't accepted on each port `device` is alone on: its own cables' (#256). */
 export function anomaliesOfDevice(device: Device, anomalies: Anomaly[]): Anomaly[] {
-  const point = device.status.attachment_point
-  if (point?.port == null) return []
-  return anomalies.filter(({ spec, status: { on } }) => !spec.accepted && on.item === point.item && on.port === point.port)
+  const ports = device.status.attachment_points.map(({ at }) => at).filter((at) => at.port != null)
+  return anomalies.filter(({ spec, status: { on } }) => !spec.accepted && ports.some((at) => on.item === at.item && on.port === at.port))
 }
 
 export function ItemAnomalies({ item }: { item: Infrastructure }) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Device, Infrastructure, Schemas } from '../api/client'
-import { extenders, wifiClients } from './clients'
+import { extenders, wifiClients, wifiSignal } from './clients'
 
 const device = (id: string, name: string, online: boolean, at: [string, number | null] | null, signal: number | null = null): Device => ({
   id,
@@ -13,6 +13,7 @@ const device = (id: string, name: string, online: boolean, at: [string, number |
     hardware_addresses: [`02:00:00:00:00:0${id}`],
     this_device: false,
     attachment_point: at ? { item: at[0], port: at[1] } : null,
+    attachment_points: at ? [{ at: { item: at[0], port: at[1] }, separation: 'weak', signal_dbm: signal }] : [],
     signal_dbm: signal,
   },
 })
@@ -35,6 +36,14 @@ describe('an access point’s Wi-Fi clients', () => {
 
   it('leave out one on a port of its, which is a cable', () => {
     expect(wifiClients('ap', [device('1', 'desktop', true, ['ap', 1])])).toEqual([])
+  })
+
+  it('include one on its cable elsewhere too, with the signal it has here (#256)', () => {
+    const laptop = device('1', 'laptop', true, ['office', 2])
+    laptop.status.attachment_points.push({ at: { item: 'ap', port: null }, separation: 'weak', signal_dbm: -58 })
+    expect(wifiClients('ap', [laptop])).toEqual([laptop])
+    expect(wifiSignal(laptop, 'ap')).toBe(-58)
+    expect(wifiSignal(laptop, 'office')).toBeUndefined()
   })
 })
 

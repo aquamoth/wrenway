@@ -28,6 +28,7 @@ const device = (id: string, name: string, group: string, online: boolean, at?: [
     hardware_addresses: [`02:00:00:00:00:0${id}`],
     this_device: false,
     attachment_point: at ? { item: at[0], port: at[1] } : null,
+    attachment_points: at ? [{ at: { item: at[0], port: at[1] }, separation: 'weak', link_speed_mbps: at[0] === 'appliance' ? 1000 : null, signal_dbm: at[0] === '2' ? -67 : null }] : [],
     link_speed_mbps: at?.[0] === 'appliance' ? 1000 : null,
     signal_dbm: at?.[0] === '2' ? -67 : null,
   },
@@ -280,5 +281,42 @@ describe('the map’s tree', () => {
 
   it('has no tree until the appliance lists itself', () => {
     expect(tree(infrastructure.filter((i) => i.id !== 'appliance'), links, devices, EVERY_DEVICE)).toBeUndefined()
+  })
+})
+
+describe('a device on the network in several places at once (#256)', () => {
+  // The desktop's cable alone on the router's port 2, its Wi-Fi on the attic access point.
+  const desktop = device('1', 'desktop', 'home', true, ['appliance', 2])
+  const both: Device = {
+    ...desktop,
+    status: {
+      ...desktop.status,
+      attachment_points: [
+        { at: { item: 'appliance', port: 2 }, separation: 'strong', link_speed_mbps: 1000 },
+        { at: { item: '2', port: null }, separation: 'weak', signal_dbm: -60 },
+      ],
+    },
+  }
+
+  it('hangs it once, off the place of its newest address, with a line from each other place', () => {
+    const root = tree(infrastructure, links, [both], EVERY_DEVICE)!
+    const all = index(root)
+    const node = all.get('device:1')!
+    expect(node.up?.parent.id).toBe('appliance')
+    expect([...all.values()].filter(({ node: n }) => n.id === '1' && n.kind === 'device')).toHaveLength(1)
+    expect(node.node.elsewhere?.map(({ parent, attach }) => [parent.id, attach.port, attach.wifi, attach.signal])).toEqual([['2', undefined, true, -60]])
+    expect(all.get('item:2')!.node.alsoHere).toBe(1)
+  })
+
+  it('draws no line from a place whose item isn’t on the map', () => {
+    const away: Device = { ...both, status: { ...both.status, attachment_points: [both.status.attachment_points[0], { at: { item: 'gone', port: 3 }, separation: 'weak' }] } }
+    expect(index(tree(infrastructure, links, [away], EVERY_DEVICE)!).get('device:1')!.node.elsewhere).toBeUndefined()
+  })
+
+  it('greys only the line from a place in the Black hole', () => {
+    const holed = infrastructure.map((i) => (i.id === '2' ? { ...i, spec: { ...i.spec, black_hole: true } } : i))
+    const node = index(tree(holed, links, [both], EVERY_DEVICE)!).get('device:1')!.node
+    expect(node.dim).toBeUndefined()
+    expect(node.elsewhere?.[0].cut).toBe(true)
   })
 })

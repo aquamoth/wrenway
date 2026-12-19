@@ -29,6 +29,7 @@ const device = (id: string, name: string, at: [string, number | null], extra: { 
     hardware_addresses: [`02:00:00:00:00:0${id}`],
     this_device: false,
     attachment_point: { item: at[0], port: at[1] },
+    attachment_points: [{ at: { item: at[0], port: at[1] }, separation: 'weak', link_speed_mbps: extra.speed ?? null }],
     link_speed_mbps: extra.speed ?? null,
   },
 })

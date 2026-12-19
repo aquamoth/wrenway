@@ -74,7 +74,8 @@ pub struct Serving<'a> {
 }
 
 /// The bounces for the devices moved from one group subnet to another, from `before` to `after`, by
-/// where `wiring` has each of `devices`: each box port once, then each Disconnect once, in order.
+/// where `wiring` has each of `devices`, in each place it is on (#256): each box port once, then each
+/// Disconnect once, in order.
 /// A device attached to a switch or an access point in `radius` gets a Disconnect for each of its
 /// hardware addresses that moved, wherever on it the wiring has it: one the switch holds no session
 /// for is refused by the switch, and changes nothing.
