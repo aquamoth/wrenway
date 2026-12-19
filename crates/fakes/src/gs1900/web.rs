@@ -4,10 +4,9 @@
 //!
 //! **Its pages are the real ones** of firmware V2.90(AAZI.3), as captured from a GS1900-10HP
 //! (`crates/drivers/gs1900/pages/`), each with its own token and what it holds now in
-//! place: the forced password change, its answer, the communities, the IP page and the restart's
-//! answer. The communities' add page (`cmd=2573`) and the restart form (`cmd=5888`) aren't captured
-//! yet: those two are the fake's own. Each form's answer takes the fields its form has, as the
-//! driver fills them (#210).
+//! place: the forced password change, its answer, the communities, their add page, the IP page and
+//! the restart's answer. The restart form (`cmd=5888`) isn't captured yet: that one is the fake's
+//! own. Each form's answer takes the fields its form has, as the driver fills them (#210).
 //!
 //! - **Login**, two POSTs: `username`, the password obfuscated ([`super::deobfuscate`]) and
 //!   `login=true;`, answered with an `authId`; then `authId` with `login_chk=true`, answered `OK` once
@@ -275,8 +274,8 @@ impl Gs1900 {
     }
 }
 
-/// Its real pages (`crates/drivers/gs1900/pages/`), and the two the fake makes up until
-/// they are captured.
+/// Its real pages (`crates/drivers/gs1900/pages/`), and the one the fake makes up until it is
+/// captured.
 mod real {
     use wrenway_snmp::Access;
 
@@ -292,18 +291,9 @@ mod real {
     pub const CHANGE_PASSWORD: &str = captured!("30-change-password.html");
     pub const PASSWORD_CHANGED: &str = captured!("31-password-changed.html");
     const COMMUNITIES: &str = captured!("2572-communities.html");
+    pub const ADD_COMMUNITY: &str = captured!("2573-community-add.html");
     const IP: &str = captured!("516-ip.html");
     pub const RESTARTING: &str = captured!("5889-rebooting.html");
-
-    /// The fake's own add page (`cmd=2573`), not captured yet: a name, an access right, Apply.
-    pub const ADD_COMMUNITY: &str = "<html><body>\n<form method=\"post\" action=\"/cgi-bin/dispatcher.cgi\" >\n\
-        <input type=\"hidden\" name=\"XSSID\" value=\"0123456789ABCDEF0123456789ABCDEF\">\n\
-        <input type=\"text\" name=\"comm_name\" value=\"\" maxlength=\"32\">\n\
-        <select name=\"comm_access\"><option value=\"0\" selected>Read-Only</option><option value=\"1\">Read-Write</option></select>\n\
-        <input type=\"hidden\" name=\"cmd\" value=\"2575\">\n\
-        <input name=\"sysSubmit\" value=\"Apply\" class=\"font-btn\" type=\"submit\">\n\
-        <input name=\"Cancel\" value=\"Cancel\" class=\"font-btn\" type=\"button\" onclick=\"history.back();\">\n\
-        </form>\n</body></html>\n";
 
     /// The fake's own restart form (`cmd=5888`), not captured yet.
     pub const RESTART: &str = "<html><body>\n<form method=\"post\" action=\"/cgi-bin/dispatcher.cgi\" >\n\

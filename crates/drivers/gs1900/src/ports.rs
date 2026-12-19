@@ -21,8 +21,8 @@ use crate::{LAN, memberships, number, padded, status_words, web};
 
 /// What every community the driver adds to write with is named after: the rest is random.
 const WRITER: &str = "wrenwayw";
-/// How many random characters follow it.
-const WRITER_RANDOM: usize = 16;
+/// How many random characters follow it: the name is as long as its add page takes.
+const WRITER_RANDOM: usize = web::COMMUNITY_NAME_MAX - WRITER.len();
 /// The access right `comm_access` takes for a community that may write.
 const READ_WRITE: &str = "1";
 

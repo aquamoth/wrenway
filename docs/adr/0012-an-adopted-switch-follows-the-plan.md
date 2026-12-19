@@ -32,4 +32,3 @@ Each driver sets ports over its own channel, through the forms and calls its ado
 
 - The GS1900's read-write community lives only while the driver sets the ports, a few seconds. If the router stops meanwhile, the next round removes any community it left behind before it adds another.
 - A GS108T keeps VLANs the plan no longer has, harmless and named `ww{id}`.
-- The GS1900 form that adds a read-write community, and its options, came from the driver's own fake, not from a capture. A capture from the real firmware is still needed.

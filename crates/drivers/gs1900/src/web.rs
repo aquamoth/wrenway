@@ -15,6 +15,8 @@
 //! `usrPass`, `usrPass2` and `usrPassEncode`, each obfuscated as at the login, sent by its script, no
 //! button); the communities' page, each name in a row's first cell and its delete link
 //! (`cmd=2576&_del=N`, its index, kept after another row is deleted), and its Add form (`cmd=2573`);
+//! the add page's form (`cmd=2575`: `comm_name`, 20 characters at most, `comm_access` 0 read-only or
+//! 1 read-write, its button `sysSubmit`);
 //! the IP page's form (`cmd=517`, `mode` 1 for DHCP, `management_vlan`, its button `sysSubmit`); the
 //! restart (`cmd=5888`'s form, posting `cmd=5889` with `sysSubmit`).
 
@@ -29,6 +31,8 @@ use wrenway_adoption::{
 const DISPATCHER: &str = "/cgi-bin/dispatcher.cgi";
 /// Its admin user's name.
 const USER: &str = "admin";
+/// The longest community name its add page takes (`comm_name`, `maxlength="20"`).
+pub const COMMUNITY_NAME_MAX: usize = 20;
 
 /// The lines of its pages' script that [`obfuscated`] copies, as firmware V2.90 has them: a page
 /// that doesn't have every one encodes passwords some other way, and the driver stops before it
@@ -292,6 +296,7 @@ mod tests {
                     "30-change-password.html",
                     "31-password-changed.html",
                     "2572-communities.html",
+                    "2573-community-add.html",
                     "516-ip.html",
                     "5889-rebooting.html",
                 ] {
@@ -362,6 +367,28 @@ mod tests {
                 sent(&add, &[], Some("sysSubmit")),
                 pairs(&[("XSSID", TOKEN), ("cmd", "2573"), ("sysSubmit", " Add ")])
             );
+        }
+
+        #[test]
+        fn its_communities_add_page_sends_a_community_that_writes_as_the_driver_fills_it() {
+            let page = page!("2573-community-add.html");
+            let form = form_on(page, 2573, 2575).unwrap();
+            let name_max = format!("name=\"comm_name\" id=\"comm_name\" value=\"\" maxlength=\"{COMMUNITY_NAME_MAX}\"");
+            assert!(page.contains(&name_max), "a name of {COMMUNITY_NAME_MAX} characters at most");
+            assert_eq!(form.names(), ["XSSID", "comm_name", "comm_access", "cmd", "sysSubmit", "Cancel"]);
+            assert_eq!(form.value("comm_access").as_deref(), Some("0"), "read-only unless chosen");
+            let set = [("comm_name", "wrenwayw0123456789ab"), ("comm_access", "1")];
+            assert_eq!(
+                sent(&form, &set, pressed(&form)),
+                pairs(&[
+                    ("XSSID", TOKEN),
+                    ("comm_name", "wrenwayw0123456789ab"),
+                    ("comm_access", "1"),
+                    ("cmd", "2575"),
+                    ("sysSubmit", "Apply"),
+                ])
+            );
+            assert!(form.filled(&[("comm_access", "2")], None).is_err(), "read-only (0) or read-write (1) alone");
         }
 
         #[test]

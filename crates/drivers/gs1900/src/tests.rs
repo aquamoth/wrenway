@@ -367,6 +367,19 @@ async fn an_adopted_switch_is_set_to_the_plan_through_a_community_that_writes_on
 }
 
 #[tokio::test]
+async fn the_fake_s_communities_add_page_is_the_real_one() {
+    let bench = adopted().await;
+    let mut ui = web::Ui { web: Web::new(bench.driver.web, bench.driver.timing.answer) };
+    assert!(ui.login(AT, PASSWORD, bench.driver.timing.read_back).await.unwrap());
+    let (page, _) = ui.page(AT, 2572).await.unwrap();
+    let add = web::form_on(&page, 2572, 2573).unwrap();
+    let page = ui.submit(AT, 2572, &add, &[], web::pressed(&add)).await.unwrap().unwrap();
+    let token = web::field_value(&page, "XSSID").unwrap();
+    let real = include_str!("../pages/v2.90-aazi.3/2573-community-add.html");
+    assert_eq!(page.replace(&token, "0123456789ABCDEF0123456789ABCDEF"), real);
+}
+
+#[tokio::test]
 async fn a_change_that_takes_its_management_off_its_uplink_is_refused_before_anything_is_sent() {
     let bench = adopted().await;
     let before = bench.switch.log().len();

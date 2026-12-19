@@ -18,12 +18,12 @@ trial (#156).
 | `30-change-password.html` | `cmd=30`, the forced password change, every page while the admin password is the factory one. Its script holds the obfuscation (`encode`) the driver copies. |
 | `31-password-changed.html` | The answer to its form (`cmd=31`): signed out, to log in again. |
 | `2572-communities.html` | `cmd=2572`, the SNMP communities, at the factory: `public` alone. |
+| `2573-community-add.html` | `cmd=2573`, the answer to their Add: a name (`comm_name`, 20 characters at most) and an access right (`comm_access`, `0` read-only, checked, or `1` read-write), its form posting `cmd=2575` with `sysSubmit`. |
 | `516-ip.html` | `cmd=516`, IPv4 and the management VLAN, by DHCP, VLAN 1. |
 | `5889-rebooting.html` | The answer to a restart (`cmd=5889`). |
 
-Still to capture from this version: the login page (`cmd=0`), the communities' add page (the answer
-to their Add, `cmd=2573`), the restart form (`cmd=5888`), and the communities with a second row.
-Until then the fake serves its own add page and restart form.
+Still to capture from this version: the login page (`cmd=0`), the restart form (`cmd=5888`), and
+the communities with a second row. Until then the fake serves its own restart form.
 
 ## Another firmware version
 
