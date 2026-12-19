@@ -49,6 +49,10 @@ pub enum Fault {
     /// this, such as `wlan slot2`, printing `Setup …` lines meanwhile, and one more after the
     /// prompt: as a unit entering a radio right after it came back did.
     SlowToEnter(String, u64),
+    /// Answer nothing, not even its echo or a prompt, to the next this many commands that start
+    /// with this, such as `show running-config`, the session left open: as a lab unit busy with a
+    /// radio change did once (#297).
+    Misses(String, u32),
 }
 
 /// One top-level line of the configuration and the lines of its block.
@@ -90,6 +94,8 @@ struct Inner {
     wrong: u32,
     stations: Vec<(String, i32)>,
     faults: BTreeSet<Fault>,
+    /// How many commands it answered nothing to ([`Fault::Misses`]).
+    missed: u32,
     log: Vec<String>,
     reboots: u32,
     /// Raised at every restart and management move: a session of an older one is cut off.
@@ -193,6 +199,7 @@ impl ZyxelNwa {
                 wrong: 0,
                 stations: Vec::new(),
                 faults: BTreeSet::new(),
+                missed: 0,
                 log: Vec::new(),
                 reboots: 0,
                 generation: 0,
@@ -213,6 +220,28 @@ impl ZyxelNwa {
 
     pub fn fail_at(&self, fault: Fault) {
         self.inner().faults.insert(fault);
+    }
+
+    /// Whether it answers nothing to `typed` ([`Fault::Misses`]): one fewer to miss then.
+    fn misses(&self, typed: &str) -> bool {
+        let mut inner = self.inner();
+        let typed = typed.trim();
+        let Some(Fault::Misses(prefix, times)) =
+            inner.faults.iter().find(|f| matches!(f, Fault::Misses(p, _) if typed.starts_with(p.as_str()))).cloned()
+        else {
+            return false;
+        };
+        inner.missed += 1;
+        inner.faults.remove(&Fault::Misses(prefix.clone(), times));
+        if times > 1 {
+            inner.faults.insert(Fault::Misses(prefix, times - 1));
+        }
+        true
+    }
+
+    /// How many commands it answered nothing to ([`Fault::Misses`]).
+    pub fn missed(&self) -> u32 {
+        self.inner().missed
     }
 
     /// Every fault it was given is over.
@@ -844,6 +873,9 @@ impl server::Handler for Connection {
                         session.close(channel)?;
                     }
                 }
+                continue;
+            }
+            if self.unit.misses(&typed) {
                 continue;
             }
             let leaving = typed.trim() == "exit" && matches!(self.mode, Mode::Sub(..));

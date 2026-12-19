@@ -661,6 +661,25 @@ async fn entering_a_radio_waits_long_for_its_prompt_through_the_units_setup_line
     assert!(!impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap().changed, "read as set");
 }
 
+#[tokio::test]
+async fn reading_its_running_configuration_waits_longer_than_other_commands_and_a_missed_answer_fails() {
+    let (fake, driver, reach) = adopted().await;
+    // Busy with its radios, its prompt after `show running-config` comes after the usual time to
+    // answer, within three times it (#297).
+    fake.fail_at(Fault::SlowToEnter("show running-config".into(), 1200));
+    let impatient = ZyxelNwa::new(driver.ssh_port, Timing { answer: Duration::from_millis(500), ..timing() });
+    assert!(impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap().changed);
+    fake.heal();
+    // One it misses fails once the longer wait is over, and the next try is answered.
+    fake.fail_at(Fault::Misses("show running-config".into(), 1));
+    let started = std::time::Instant::now();
+    let missed = impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap_err();
+    assert!(missed.0.contains("`show running-config` got no answer"), "{missed}");
+    assert!(!missed.was_refused());
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(!impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap().changed, "read as set");
+}
+
 #[test]
 fn only_entering_or_leaving_a_radio_or_profile_gets_the_long_wait() {
     let config = Mode::Config("config".into());
@@ -678,6 +697,13 @@ fn only_entering_or_leaving_a_radio_or_profile_gets_the_long_wait() {
         ("show running-config", &config),
     ] {
         assert!(!ssh::reconfigures(command, Some(mode)), "{command}");
+    }
+    // A read whose answer is long waits longer than the usual time, shorter than a reconfiguring one.
+    for command in ["show running-config", "show wireless-hal station info"] {
+        assert!(ssh::answers_long(command), "{command}");
+    }
+    for command in ["show version", "show netconf status", "write", "wlan slot2"] {
+        assert!(!ssh::answers_long(command), "{command}");
     }
 }
 

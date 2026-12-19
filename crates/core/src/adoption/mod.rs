@@ -135,6 +135,9 @@ pub struct Adoptions {
     pub moved_stations: BTreeMap<InfrastructureId, BTreeMap<String, tokio::time::Instant>>,
     /// An AP answered but could not verify the new credentials.
     pub rejected_wifi: BTreeSet<InfrastructureId>,
+    /// The access points whose last try to set the shared Wi-Fi failed: only a second failure in a
+    /// row shows (#297).
+    pub missed_wifi: BTreeSet<InfrastructureId>,
     /// The passwords on its label each device refused, as salted digests ([`Adoptions::label_digest`]):
     /// one refused again is refused at once, without asking the device, so retyping it never counts
     /// toward the device's own lockout. A different one is always sent. Forgotten whenever the
