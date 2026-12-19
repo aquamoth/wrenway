@@ -335,6 +335,15 @@ pub struct Adoption {
     /// Adopt asks for the password on its label (`label_password`): each unit has its own.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub asks_label_password: bool,
+    /// Try again (#258): the last adoption failed part-way, and another `adopt` picks it up where it
+    /// failed, signed in with the admin password it set, skipping each step it finds done.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
+    /// What the router last saw of it while the last adoption waited for it, for people: where it
+    /// answered, on which VLANs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Last seen on VLAN 99, at 192.0.2.40, not answering the router there.")]
+    pub last_seen: Option<String>,
     /// Why it isn't offered, or why the last adoption failed and what to do, for people; null while
     /// it is offered, under way or adopted.
     #[schema(example = "It isn't at its factory settings.")]
