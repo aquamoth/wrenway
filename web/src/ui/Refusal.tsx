@@ -9,7 +9,7 @@
 // or it has keyboard focus (ui/Lingering.tsx), and the next refusal, from whichever control, takes
 // its place. The control itself keeps the state the appliance has (docs/design/interaction.md: state
 // lives in the control, and Refusal). A change the page can tell is ruled out, such as by the lockout
-// rules (devices/lockout.ts), is never offered: its control is grayed out instead, so it never comes
+// rules (status.lockout), is never offered: its control is grayed out instead, so it never comes
 // to a refusal.
 //
 // A request that didn't get through in time (api/client.ts) shows here too, in the client's words:
