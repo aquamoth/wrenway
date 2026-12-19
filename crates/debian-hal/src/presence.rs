@@ -29,6 +29,9 @@
 //!   answers only over IPv6 is online with no address and no VLAN.
 //! - **A departed device's entries are forgotten**, deleted from the table, so the kernel doesn't
 //!   probe them for ever. So is a failed entry of a device that isn't online.
+//! - **Started again, it takes over what the HAL told** ([`Neighbours::told`]): each device told
+//!   online is online until its grace period ends, and stays only if one of its entries answers. A
+//!   device that left while presence was down is offline then, as any device that leaves (#284).
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
@@ -175,6 +178,18 @@ impl Neighbours {
     /// A neighbour table with `grace` as its offline grace period.
     pub fn with_grace(grace: Duration) -> Self {
         Neighbours { entries: BTreeMap::new(), online: BTreeMap::new(), leaving: BTreeMap::new(), grace }
+    }
+
+    /// What the HAL told the core before presence started, `now`: each hardware address `told`
+    /// online. Presence starts again after a panic while the HAL keeps what it told (#284); each one
+    /// is online as told and counts as leaving, so it stays only if one of its entries answers
+    /// within the grace period.
+    pub fn told(&mut self, told: impl IntoIterator<Item = Presence>, now: Instant) {
+        for presence in told.into_iter().filter(|p| p.online) {
+            let at = presence.ip_address.as_deref().and_then(|a| a.parse().ok()).map(|ip| (ip, presence.vlan));
+            self.online.insert(presence.hardware_address.clone(), at);
+            self.leaving.entry(presence.hardware_address).or_insert(now + self.grace);
+        }
     }
 
     /// The kernel reported `entry`, new or changed.
@@ -439,6 +454,28 @@ mod tests {
         assert_eq!((failed, before), (vec![], vec![]));
         assert_eq!(table.next_tick(), None);
         assert_eq!(after, [Action::Forget((LAN, ip(10))), offline(TABLET)]);
+    }
+
+    /// Presence starts again after a panic (#284) while the HAL keeps what it told the core: the
+    /// tablet still answers, and the phone left meanwhile, its managed entry failed with no hardware
+    /// address. The phone is offline within the grace period, like any device that leaves.
+    #[test]
+    fn presence_started_again_takes_over_who_was_told_online_and_one_that_left_meanwhile_goes_offline() {
+        let mut table = Neighbours::default();
+        let start = Instant::now();
+        let told =
+            [Presence::online(TABLET, Some(ip(10).to_string())), Presence::online(PHONE, Some(ip(11).to_string()))];
+
+        table.told(told, start);
+        let listed =
+            table.dumped(vec![entry(10, State::Confirmed, Some(TABLET)), entry(11, State::Failed, None)], start);
+        let within = table.tick(start + GRACE - Duration::from_millis(1));
+        let after = table.tick(start + GRACE);
+
+        assert_eq!(listed, [Action::Forget((LAN, ip(11)))], "the tablet as told; the phone's entry left over");
+        assert_eq!(within, []);
+        assert_eq!(after, [offline(PHONE)]);
+        assert_eq!(table.next_tick(), None, "the tablet stays");
     }
 
     #[test]

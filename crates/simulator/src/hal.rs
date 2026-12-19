@@ -10,7 +10,7 @@ use wrenway_hal::{
     Networks, Observation, Radius, RateLimits, Reachability, Relay,
 };
 
-use crate::world::{self, Power, World};
+use crate::world::{Power, Radio, World};
 
 /// The box's model, as the simulator's handshake names it: a configuration file made on it records it.
 pub const MODEL: &str = "Simulated box";
@@ -26,12 +26,13 @@ pub struct SimHal {
 impl Hal for SimHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
         println!("core connected");
+        let radio = self.world.radio();
         Ok(Handshake {
-            radio: false,
-            setup_radio: false,
+            radio: radio != Radio::None,
+            setup_radio: radio == Radio::Pair,
             contract_version: self.contract_version,
             product: "wrenway-simulator".into(),
-            ports: world::PORTS.collect(),
+            ports: self.world.ports().collect(),
             box_id: self.box_id.clone(),
             model: MODEL.into(),
             live: self.world.live(),
@@ -52,6 +53,18 @@ impl Hal for SimHal {
 
     async fn heard_now(&self) -> Result<Heard, HalError> {
         Ok(self.world.heard())
+    }
+
+    /// The box's own radio is handed its Wi-Fi: recorded, and never the password printed. A radio that
+    /// serves one network at a time serves no setup Wi-Fi, as the Debian HAL's doesn't.
+    async fn apply_wifi(&self, name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
+        match (&name, self.world.radio()) {
+            (Some(name), _) => println!("core handed Wi-Fi: the household's, {name:?}"),
+            (None, Radio::Pair) => println!("core handed Wi-Fi: the setup Wi-Fi"),
+            (None, _) => println!("core handed Wi-Fi: the setup Wi-Fi, which this radio can't serve"),
+        }
+        self.world.handed_wifi(name);
+        Ok(())
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
@@ -171,5 +184,63 @@ impl Hal for SimHal {
             })
             .chain(futures_util::stream::pending());
         Ok(stream.boxed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A simulated box as `run` makes it, before the options that shape it.
+    fn hal() -> SimHal {
+        let world = World::new(([127, 0, 0, 1], 8443).into(), 0);
+        SimHal { world: Arc::new(world), contract_version: wrenway_hal::CONTRACT_VERSION, box_id: "a box".into() }
+    }
+
+    #[tokio::test]
+    async fn the_box_has_four_ports_and_no_radio_unless_started_otherwise() {
+        let handshake = hal().handshake().await.unwrap();
+
+        assert_eq!(handshake.ports, [1, 2, 3, 4]);
+        assert_eq!((handshake.radio, handshake.setup_radio), (false, false));
+    }
+
+    #[tokio::test]
+    async fn a_box_started_with_one_port_names_that_port_alone() {
+        let hal = hal();
+        hal.world.set_ports(1);
+
+        assert_eq!(hal.handshake().await.unwrap().ports, [1]);
+        assert_eq!(hal.world.ports(), 1..=1);
+    }
+
+    #[tokio::test]
+    async fn the_handshake_tells_of_the_radio_and_whether_it_serves_the_setup_pair() {
+        let hal = hal();
+        let says = async |radio| {
+            hal.world.set_radio(radio);
+            let handshake = hal.handshake().await.unwrap();
+            (handshake.radio, handshake.setup_radio)
+        };
+
+        assert_eq!(says(Radio::None).await, (false, false));
+        assert_eq!(says(Radio::Pair).await, (true, true));
+        assert_eq!(says(Radio::OneNetwork).await, (true, false), "a radio, but no setup pair");
+    }
+
+    #[tokio::test]
+    async fn the_wifi_the_core_hands_the_radio_is_recorded_and_forgotten_at_a_restart() {
+        let hal = hal();
+        hal.world.set_radio(Radio::OneNetwork);
+        assert_eq!(hal.world.areas().wifi, None);
+
+        hal.apply_wifi(None, None).await.unwrap();
+        assert_eq!(hal.world.areas().wifi, Some(crate::world::HandedWifi { name: None }), "the setup Wi-Fi");
+
+        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into())).await.unwrap();
+        assert_eq!(hal.world.areas().wifi.unwrap().name.as_deref(), Some("Attic Loft"));
+
+        hal.world.booted();
+        assert_eq!(hal.world.areas().wifi, None, "a fresh HAL has been handed nothing");
     }
 }

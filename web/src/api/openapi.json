@@ -1338,7 +1338,7 @@
           "infrastructure"
         ],
         "summary": "Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by\nhand. Offered for a trusted device reached by cable whose model has a registered driver and is\nat its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).\nModels or firmware not yet tested carry `status.adoption.untested` and require\n`{ \"confirm_untested\": true }`.",
-        "description": "It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step\n(`status.steps`, `status.step`, `status.step_label`), committing only once the device answers\non the management network. A step that fails stops it with why (`status.error`) and recovers\nwhere the driver can. Once adopted, the router keeps the admin password it gave it\n(`GET /infrastructure/{id}/admin-password`), and checks it.",
+        "description": "It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step\n(`status.steps`, `status.step`, `status.step_label`), committing only once the device answers\non the management network. A step that fails stops it with why (`status.error`) and recovers\nwhere the driver can. Once adopted, the router keeps the admin password it gave it\n(`GET /infrastructure/{id}/admin-password`), and checks it.\n\n**Try again** (#258): where the last adoption failed after it changed the device\n(`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label\npassword needed: a step `resume` (\"Sign in again\") signs in with the admin password that\nadoption set, wherever the router knew the device, and the steps it finds done on the device are\nskipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't\nrecognise, or a step that may have run be neither readable nor safe to repeat, it stops there and\nisn't offered again: a factory reset is the way out.",
         "operationId": "adopt",
         "parameters": [
           {
@@ -2812,6 +2812,14 @@
             ],
             "description": "The adoption under way, or the last one since the appliance started, by its job's id."
           },
+          "last_seen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the router last saw of it while the last adoption waited for it, for people: where it\nanswered, on which VLANs.",
+            "example": "Last seen on VLAN 99, at 192.0.2.40, not answering the router there."
+          },
           "ports": {
             "oneOf": [
               {
@@ -2837,6 +2845,10 @@
           "recovery_password_available": {
             "type": "boolean",
             "description": "The device saved its new password before a later step failed. The owner\ncan retrieve it from the admin-password endpoint until the core restarts."
+          },
+          "retry": {
+            "type": "boolean",
+            "description": "Try again (#258): the last adoption failed part-way, and another `adopt` picks it up where it\nfailed, signed in with the admin password it set, skipping each step it finds done."
           },
           "state": {
             "$ref": "#/components/schemas/AdoptionState"
@@ -5489,7 +5501,7 @@
           },
           "online": {
             "type": "boolean",
-            "description": "Whether it is reachable now: the appliance sees a switch's or an access point's hardware\naddress on the network, as it sees a device's (`online` of a device); an inferred switch while\nany address heard behind it is; the appliance while it reaches its hardware. False while no HAL\nis connected, since then the appliance sees nothing."
+            "description": "Whether it is reachable now: the appliance sees a switch's or an access point's hardware\naddress on the network, as it sees a device's (`online` of a device), or, for one at no\naddress, hears it on a box port by its LLDP or its tagged frames; an inferred switch while\nany address heard behind it is; the appliance while it reaches its hardware. False while no HAL\nis connected, since then the appliance sees nothing."
           },
           "over_wifi": {
             "type": "boolean",
@@ -5782,6 +5794,10 @@
           "label"
         ],
         "properties": {
+          "found_done": {
+            "type": "boolean",
+            "description": "Try again (#258) found it done on the device already, and skipped it."
+          },
           "id": {
             "type": "string",
             "description": "Stable identifier within the job (e.g. `way_up`, `inspect`, `save`)."

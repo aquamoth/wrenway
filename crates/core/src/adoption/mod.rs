@@ -24,8 +24,8 @@ pub use wrenway_adoption::{
     AdoptionPlan, Catalog, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
     DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport,
     ModelPattern, ModelSpec, ModelSupport, MovedStation, PortsApplied, PortsPlan, PortsSupport, RadiusServer, Reach,
-    ReadAuth, Recognised, Registry, Session, StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch, WebPorts,
-    WifiApplied, WifiCapabilities, form, http,
+    ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch,
+    WebPorts, WifiApplied, WifiCapabilities, form, http,
 };
 
 use crate::{
@@ -35,7 +35,7 @@ use crate::{
         Adoption, AdoptionState, Infrastructure, JobId, MacAuthentication, PortRole, PortsStatus, RadioStatus,
         UntestedAdoption, UntestedKind, WifiCapabilities as ResourceWifiCapabilities, WifiFeatureSupport,
     },
-    state::{AdoptedSwitch, InfrastructureId, InfrastructureKind, State, WifiSpec},
+    state::{AdoptedSwitch, AdoptionRetry, InfrastructureId, InfrastructureKind, State, WifiSpec},
     wiring::Wiring,
 };
 
@@ -175,6 +175,9 @@ pub struct Adoptions {
     /// it was first recognised, by hardware address: pinned until its adoption keeps it (#218).
     pub pins: BTreeMap<String, String>,
 }
+
+/// What Try again needs of a device, as the state keeps it (#258).
+pub type Retry = AdoptionRetry;
 
 impl Adoptions {
     /// The salted digest a refused label password is kept as.
@@ -503,17 +506,31 @@ fn adoption_of(
         status
     });
     let ports = ports.filter(|_| adopted.is_some() && item.spec.kind == InfrastructureKind::Switch);
-    let shown = |state: AdoptionState, why: Option<String>, untested: Option<UntestedAdoption>| Adoption {
-        radio: radio.clone(),
-        ports: ports.clone().filter(|_| state == AdoptionState::Adopted),
-        state,
-        untested,
-        why,
-        recovery_password_available: adoptions.recovery.contains_key(&item.id) && running.is_none(),
-        asks_label_password: matched.is_some_and(|(manifest, _)| manifest.asks_label_password),
-        firmware: survey.and_then(|s| s.firmware.clone()),
-        job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),
-        user: matched.and_then(|(manifest, _)| manifest.admin_user.clone()),
+    // Kept across a restart, with why it failed, which only the job tells until then (#258).
+    let kept_retry = state.retries.get(&hardware_address);
+    let failed = match ended {
+        Some(_) => failed,
+        None => kept_retry.map(|retry| retry.why.clone()),
+    };
+    let retry = kept_retry.filter(|_| failed.is_some());
+    // Only beside the failure it picks up from: failed, or offered again with it (#258).
+    let shown = |state: AdoptionState, why: Option<String>, untested: Option<UntestedAdoption>| {
+        let beside = state == AdoptionState::Failed || (state == AdoptionState::Offered && why.is_some());
+        let retry = retry.filter(|_| beside);
+        Adoption {
+            radio: radio.clone(),
+            ports: ports.clone().filter(|_| state == AdoptionState::Adopted),
+            retry: retry.is_some_and(|r| r.offered),
+            last_seen: retry.and_then(|r| r.last_seen.clone()),
+            state,
+            untested,
+            why,
+            recovery_password_available: adoptions.recovery.contains_key(&item.id) && running.is_none(),
+            asks_label_password: matched.is_some_and(|(manifest, _)| manifest.asks_label_password),
+            firmware: survey.and_then(|s| s.firmware.clone()),
+            job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),
+            user: matched.and_then(|(manifest, _)| manifest.admin_user.clone()),
+        }
     };
     if running.is_some() {
         return Some(shown(AdoptionState::Adopting, None, None));
@@ -618,11 +635,13 @@ pub fn vlan_name(vlan: u16, infrastructure: u16) -> String {
 }
 
 /// `state` with every adopted switch `current` has that it hasn't: a rollback, a revert or a restore
-/// to before an adoption keeps the admin password the switch has now.
+/// to before an adoption keeps the admin password the switch has now. What Try again needs (#258) is
+/// `current`'s alone: it tells each device as it is now, whatever an older state or a file says.
 pub fn kept_from(mut state: State, current: &State) -> State {
     for (address, adopted) in &current.adopted {
         state.adopted.entry(address.clone()).or_insert_with(|| adopted.clone());
     }
+    state.retries = current.retries.clone();
     state
 }
 

@@ -6,7 +6,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use wrenway_adoption::{
     AdoptionPlan, Catalog, Credentials, Driver, DriverCheckReason, MacAuthSupport, ModelSupport, PortVlans, Reach,
-    ReadAuth, ReadPort, Timing, WebPorts,
+    ReadAuth, ReadPort, Resumed, Timing, WebPorts,
 };
 use wrenway_fakes::openwrt::{Fault, OpenWrt as Fake, REVISION, VERSION};
 
@@ -557,7 +557,64 @@ async fn one_whose_password_was_set_back_goes_back_by_itself_and_one_whose_wasnt
     adopt(&mut *session, 4).await.unwrap();
     assert!(!session.undo(AT).await, "out of reach");
     assert_eq!(out.device.password().as_deref(), Some(PASSWORD));
-    assert_eq!(session.way_back(false), "factory reset it to bring back its first-boot settings.");
+    assert_eq!(session.way_back(false), "try again, or factory reset it to start over.");
+}
+
+#[tokio::test]
+async fn one_at_its_first_boot_password_is_tried_again_from_the_start() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    assert_eq!(session.resume(&plan()).await.unwrap(), Resumed::Reset);
+}
+
+#[tokio::test]
+async fn one_whose_password_wasnt_set_back_is_staged_again_from_its_first_boot_settings() {
+    let bench = bench().await;
+    bench.device.set_root_password(PASSWORD);
+    let plan = plan();
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    assert_eq!(session.resume(&plan).await.unwrap(), Resumed::AsLeft { password: true });
+    assert!(!session.done("inspect", &plan, AT).await.unwrap(), "at its first boot: checked again");
+    session.run_step("inspect", &plan, AT).await.unwrap();
+    assert!(!session.done("vlans", &plan, AT).await.unwrap(), "nothing staged in a new session");
+    session.run_step("vlans", &plan, AT).await.unwrap();
+    assert!(session.done("vlans", &plan, AT).await.unwrap());
+    assert!(!session.done("ports", &plan, AT).await.unwrap());
+    session.run_step("ports", &plan, AT).await.unwrap();
+    assert!(session.done("password", &plan, AT).await.unwrap());
+    assert!(!session.done("management", &plan, AT).await.unwrap());
+    adopt_rest(&mut *session).await;
+    assert_eq!(bench.device.running("network", "lan", "device"), Some(json!("switch.99")));
+    assert!(changes(&bench.device).iter().all(|l| l != "setPassword"), "its password isn't set again");
+}
+
+#[tokio::test]
+async fn one_set_up_and_saved_reads_back_as_done_and_one_changed_since_stops_the_retry() {
+    let bench = bench().await;
+    let plan = plan();
+    adopt(&mut *bench.driver.session(&Reach::direct(AT)).await, ALL).await.unwrap();
+    let before = changes(&bench.device).len();
+
+    let mut again = bench.driver.session(&Reach::direct(AT)).await;
+    assert_eq!(again.resume(&plan).await.unwrap(), Resumed::AsLeft { password: true });
+    for step in ["inspect", "vlans", "ports", "password", "management", "save"] {
+        assert!(again.done(step, &plan, AT).await.unwrap(), "{step} reads back as done");
+    }
+    assert_eq!(changes(&bench.device).len(), before, "nothing sent: {:?}", changes(&bench.device));
+
+    bench.device.set_running("network", "wrenway_vlan10", "ports", json!(["lan1:t"]));
+    let mut third = bench.driver.session(&Reach::direct(AT)).await;
+    third.resume(&plan).await.unwrap();
+    assert!(third.done("inspect", &plan, AT).await.unwrap());
+    assert!(third.done("vlans", &plan, AT).await.unwrap());
+    let changed = third.done("ports", &plan, AT).await.unwrap_err();
+    assert!(changed.to_string().contains("changed since"), "{changed}");
+
+    bench.device.set_running("network", "lan", "device", json!("switch.50"));
+    let mut fourth = bench.driver.session(&Reach::direct(AT)).await;
+    fourth.resume(&plan).await.unwrap();
+    let elsewhere = fourth.done("inspect", &plan, AT).await.unwrap_err();
+    assert!(elsewhere.to_string().contains("neither at its first-boot settings"), "{elsewhere}");
 }
 
 fn ports_plan(roles: BTreeMap<u32, PortRole>) -> PortsPlan {

@@ -467,6 +467,208 @@ async fn existing_port_based_vlans_are_never_replaced_by_a_gs108t_mode_change() 
     assert!(before == switch.settings());
 }
 
+/// The ids of a job's steps, those Try again found done alone with `found_done`.
+fn step_ids(job: &Value, found_done: bool) -> Vec<String> {
+    let steps = job["status"]["steps"].as_array().unwrap().iter();
+    steps.filter(|s| !found_done || s["found_done"] == true).map(|s| s["id"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_gs108t_that_failed_at_its_last_wait_is_tried_again_with_its_kept_password_and_adopted() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, false, 2).await;
+    // Slow to come up on its management VLAN: the router's wait for it ends first.
+    switch.hold_moves();
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!((status["state"].as_str(), status["step"].as_str()), (Some("failed"), Some("reached")), "{status}");
+    assert!(
+        status["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("Try again, or press the switch’s Factory Defaults button to start over."),
+        "{status}"
+    );
+    let item = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    // What the router saw of it while it waited: still on the LAN, where it was.
+    assert_eq!(item["status"]["adoption"]["last_seen"], "Last seen on the LAN untagged, at 127.0.5.48.");
+    let (password, sign_ins) = (switch.settings().password, switch.sign_ins());
+
+    // It comes up there at last, and Try again picks the adoption up.
+    switch.release_moves();
+    until(&core, &path, |i| i["status"]["ip_address"] == "127.0.5.49").await;
+    let (code, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(code, 202, "{job}");
+    assert_eq!(
+        step_ids(&job, false),
+        ["way_up", "resume", "inspect", "vlans", "ports", "password", "snmp", "management", "reached", "save"]
+    );
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    assert_eq!(step_ids(&job, true), ["inspect", "vlans", "ports", "password", "snmp", "management"]);
+    assert_eq!(switch.sign_ins(), sign_ins + 1, "signed in once, with the password the router kept");
+    let settings = switch.settings();
+    assert_eq!((settings.password, settings.management), (password.clone(), INFRASTRUCTURE_VLAN));
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    assert_eq!(item["status"]["adoption"].get("retry"), None);
+    assert_eq!(core.get(&format!("{path}/admin-password")).await.1["admin_password"], password);
+}
+
+#[tokio::test]
+async fn what_try_again_needs_outlives_a_restart_of_the_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let mut core = TestCore::start_on(&db).await;
+    assert_eq!(core.client.save_password(crate::support::PASSWORD).await.0, 201);
+    let switch = core.gs108t(NETGEAR, false, 2).await;
+    switch.hold_moves();
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(status["step"], "reached", "{status}");
+    let failed = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    let password = switch.settings().password;
+    drop(core);
+
+    let stored = String::from_utf8_lossy(&std::fs::read(&db).unwrap()).into_owned();
+    assert!(stored.contains(&password), "kept in the store, as an adopted one's admin password is");
+
+    // The core starts again on its store: the failure, and Try again, are still there.
+    let mut core = TestCore::start_on(&db).await;
+    assert_eq!(core.client.sign_in(crate::support::PASSWORD).await.0, 204);
+    core.plug_gs108t(&switch, NETGEAR, false).await;
+    let item = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    assert_eq!(item["status"]["adoption"]["state"], "failed", "{item}");
+    assert_eq!(item["status"]["adoption"]["why"], failed["status"]["adoption"]["why"]);
+    assert_eq!(item["status"]["adoption"]["last_seen"], failed["status"]["adoption"]["last_seen"]);
+    let sign_ins = switch.sign_ins();
+
+    switch.release_moves();
+    // Read again over SNMP, as the adoption left it: its ports' roles are known once more.
+    let has_roles = |i: &Value| i["status"]["ports"].as_array().is_some_and(|p| p.iter().any(|p| p["role"] == "trunk"));
+    until(&core, &path, |i| i["status"]["ip_address"] == "127.0.5.49" && has_roles(i)).await;
+    let (code, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(code, 202, "{job}");
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    assert_eq!(step_ids(&job, true), ["inspect", "vlans", "ports", "password", "snmp", "management"]);
+    assert_eq!(switch.sign_ins(), sign_ins + 1, "signed in once, with the password the store kept");
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    assert_eq!(core.get(&format!("{path}/admin-password")).await.1["admin_password"], password);
+    drop(core);
+    let stored = rusqlite_state(&db);
+    assert!(stored.get("retries").is_none(), "gone once adopted: {stored}");
+}
+
+#[tokio::test]
+async fn a_restore_keeps_what_try_again_needs_as_the_device_is_now() {
+    use crate::support::PASSWORD;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let mut core = TestCore::start_on(&db).await;
+    core.client.save_password(PASSWORD).await;
+    assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
+    let (_, before_failure, _) = core.client.download(PASSWORD).await;
+    let switch = core.gs108t(NETGEAR, false, 2).await;
+    switch.hold_moves();
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(status["step"], "reached", "{status}");
+    until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    let password = switch.settings().password;
+    let (_, after_failure, _) = core.client.download(PASSWORD).await;
+
+    // A file from before the failure keeps what the router knows of the device now.
+    let (code, window) = core.client.restore("/api/v1/system/restore", &before_failure, PASSWORD, None).await;
+    assert_eq!(code, 201, "{window}");
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await.0, 204);
+    let item = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    assert_eq!(item["status"]["adoption"]["state"], "failed");
+    assert_eq!(rusqlite_state(&db)["retries"][NETGEAR]["admin_password"], password);
+
+    switch.release_moves();
+    until(&core, &path, |i| i["status"]["ip_address"] == "127.0.5.49").await;
+    let (_, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+
+    // A file from while it waited for Try again brings none back: it is adopted now.
+    let (code, window) = core.client.restore("/api/v1/system/restore", &after_failure, PASSWORD, None).await;
+    assert_eq!(code, 201, "{window}");
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await.0, 204);
+    assert_eq!(rusqlite_state(&db).get("retries"), None);
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted", "{item}");
+    assert_eq!(item["status"]["adoption"].get("retry"), None);
+    assert_eq!(core.get(&format!("{path}/admin-password")).await.1["admin_password"], password);
+}
+
+#[tokio::test]
+async fn a_factory_reset_of_the_router_erases_what_try_again_needs() {
+    use crate::support::PASSWORD;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let mut core = TestCore::start_on(&db).await;
+    core.client.save_password(PASSWORD).await;
+    let switch = core.gs108t(NETGEAR, false, 2).await;
+    switch.hold_moves();
+    let (path, _) = adopt_netgear(&core).await;
+    until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    let password = switch.settings().password;
+
+    let answer = core.post("/api/v1/system/factory-reset", json!({ "password": PASSWORD })).await;
+    assert_eq!(answer.0, 202, "{answer:?}");
+    drop(core);
+    // As the core finishes it once it stopped: the HAL erases its part, the core its files.
+    let files = wrenway_core::factory_reset::Files::beside(&db);
+    let hal = wrenway_hal::mock::MockHal::new();
+    wrenway_core::factory_reset::finish(&files, hal.as_ref(), Duration::from_millis(10)).await.unwrap();
+
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let file = std::fs::read(entry.unwrap().path()).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&file).contains(&password), "its admin password is gone");
+    }
+    assert_eq!(rusqlite_state(&db).get("retries"), None);
+}
+
+/// The state document the store at `db` keeps.
+fn rusqlite_state(db: &std::path::Path) -> Value {
+    use wrenway_core::store::Store;
+    let state = wrenway_core::store::SqliteStore::open(db).unwrap().state().unwrap();
+    serde_json::to_value(state).unwrap()
+}
+
+#[tokio::test]
+async fn a_gs108t_whose_networks_were_half_made_is_tried_again_only_up_to_them() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 8).await;
+    switch.ignore_vlans();
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!((status["state"].as_str(), status["step"].as_str()), (Some("failed"), Some("vlans")), "{status}");
+    until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    let before = switch.settings();
+
+    // Its VLAN mode changed: changing it again would replace what it has, so Try again stops there.
+    let (code, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(code, 202, "{job}");
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!((job["status"]["state"].as_str(), job["status"]["step"].as_str()), (Some("failed"), Some("vlans")));
+    assert_eq!(step_ids(&job, true), ["inspect"]);
+    assert_eq!(
+        job["status"]["error"],
+        "Configure networks failed: its networks are half made. Factory reset it to adopt it again."
+    );
+    assert!(before == switch.settings(), "nothing changed");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["why"] == job["status"]["error"]).await;
+    assert_eq!(item["status"]["adoption"].get("retry"), None, "offered no more: {item}");
+}
+
 // ---- an adopted switch follows the plan (#259) ----
 
 const ATTIC_AP: &str = "02:00:00:00:00:42";

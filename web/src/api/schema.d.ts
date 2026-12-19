@@ -499,6 +499,14 @@ export interface paths {
          *     on the management network. A step that fails stops it with why (`status.error`) and recovers
          *     where the driver can. Once adopted, the router keeps the admin password it gave it
          *     (`GET /infrastructure/{id}/admin-password`), and checks it.
+         *
+         *     **Try again** (#258): where the last adoption failed after it changed the device
+         *     (`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label
+         *     password needed: a step `resume` ("Sign in again") signs in with the admin password that
+         *     adoption set, wherever the router knew the device, and the steps it finds done on the device are
+         *     skipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't
+         *     recognise, or a step that may have run be neither readable nor safe to repeat, it stops there and
+         *     isn't offered again: a factory reset is the way out.
          */
         post: operations["adopt"];
         delete?: never;
@@ -1181,6 +1189,12 @@ export interface components {
             firmware?: string | null;
             /** @description The adoption under way, or the last one since the appliance started, by its job's id. */
             job?: string | null;
+            /**
+             * @description What the router last saw of it while the last adoption waited for it, for people: where it
+             *     answered, on which VLANs.
+             * @example Last seen on VLAN 99, at 192.0.2.40, not answering the router there.
+             */
+            last_seen?: string | null;
             ports?: components["schemas"]["PortsStatus"] | null;
             radio?: components["schemas"]["RadioStatus"] | null;
             /**
@@ -1188,6 +1202,11 @@ export interface components {
              *     can retrieve it from the admin-password endpoint until the core restarts.
              */
             recovery_password_available?: boolean;
+            /**
+             * @description Try again (#258): the last adoption failed part-way, and another `adopt` picks it up where it
+             *     failed, signed in with the admin password it set, skipping each step it finds done.
+             */
+            retry?: boolean;
             state: components["schemas"]["AdoptionState"];
             untested?: components["schemas"]["UntestedAdoption"] | null;
             /**
@@ -2292,7 +2311,8 @@ export interface components {
             model?: string | null;
             /**
              * @description Whether it is reachable now: the appliance sees a switch's or an access point's hardware
-             *     address on the network, as it sees a device's (`online` of a device); an inferred switch while
+             *     address on the network, as it sees a device's (`online` of a device), or, for one at no
+             *     address, hears it on a box port by its LLDP or its tagged frames; an inferred switch while
              *     any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
              *     is connected, since then the appliance sees nothing.
              */
@@ -2451,6 +2471,8 @@ export interface components {
         };
         /** @description One step of an adoption job, declared by the device's driver. */
         JobStep: {
+            /** @description Try again (#258) found it done on the device already, and skipped it. */
+            found_done?: boolean;
             /** @description Stable identifier within the job (e.g. `way_up`, `inspect`, `save`). */
             id: string;
             /** @description Plain-words label shown in the UI and logs. */

@@ -9,7 +9,7 @@ use wrenway_hal::{
 };
 
 use super::snmp::Answering;
-use crate::world::{Areas, Disconnected, World};
+use crate::world::{Areas, Disconnected, HandedWifi, World};
 
 /// What a drift can be in: each area by its hook's name, and the standing rules.
 const DRIFT_AREAS: [&str; 7] =
@@ -51,7 +51,7 @@ pub struct Asked {
 
 #[zlink::interface(
     "org.wrenway.simulator.Areas",
-    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk, Disconnected, RadiusRequest]
+    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk, Disconnected, HandedWifi, RadiusRequest]
 )]
 impl AreasInterface {
     /// The desired state the core last handed each area, and what answers SNMP.

@@ -654,10 +654,13 @@ impl Shown {
     ) -> Shown {
         let wiring = derive::wiring(state, seen, infrastructure, ports, readings, catalog);
         // A switch heard on a box port by its LLDP or its tagged frames is on the network, though it
-        // may answer at no address (#207).
+        // answers at no address (#207). One at an address is reachable only while the HAL sees it
+        // answer there: a unit that no longer does is offline, whatever it still sends (#284).
         let mut reachable = online.clone();
         if let Some(ports) = ports {
-            reachable.extend(ports.heard_on_ports());
+            let at_an_address: BTreeSet<&str> =
+                infrastructure.iter().filter(|i| i.ip_address.is_some()).map(|i| i.hardware_address.as_str()).collect();
+            reachable.extend(ports.heard_on_ports().into_iter().filter(|a| !at_an_address.contains(a.as_str())));
             // The factory relay sees the reply in its own network namespace.
             // It proves reachability even without a neighbour on the LAN.
             reachable.extend(adoptions.at_factory.keys().cloned());

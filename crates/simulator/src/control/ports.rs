@@ -5,7 +5,7 @@ use std::{net::Ipv4Addr, sync::Arc};
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{DroppedVlan, LldpCapability, LldpNeighbour, PortSpeed, Upstream, UpstreamLease};
 
-use crate::world::{PORTS, World};
+use crate::world::World;
 
 pub struct PortsInterface(pub Arc<World>);
 
@@ -44,7 +44,7 @@ impl PortsInterface {
         internet: Option<bool>,
         address: Option<String>,
     ) -> Result<Reported, PortsError> {
-        check_port(port)?;
+        check_port(&self.0, port)?;
         let address = match address {
             Some(address) => Some(address.parse::<Ipv4Addr>().map_err(|_| PortsError::InvalidAddress { address })?),
             None => None,
@@ -54,13 +54,13 @@ impl PortsInterface {
 
     /// The cable on this port is pulled.
     async fn unplug(&self, port: u32) -> Result<Reported, PortsError> {
-        check_port(port)?;
+        check_port(&self.0, port)?;
         Ok(self.reported(self.0.unplug(port)))
     }
 
     /// The internet beyond this port's upstream comes up or goes down.
     async fn internet(&self, port: u32, up: bool) -> Result<Reported, PortsError> {
-        check_port(port)?;
+        check_port(&self.0, port)?;
         let upstream = self.0.internet(port, up).ok_or(PortsError::NoUpstream { port })?;
         Ok(self.reported(upstream))
     }
@@ -85,7 +85,7 @@ impl PortsInterface {
             println!("switch port speed: {}", serde_json::to_string(&port_speed).unwrap_or_default());
             return Ok(Running { port_speed });
         }
-        check_port(port)?;
+        check_port(&self.0, port)?;
         let port_speed = self.0.set_speed(port, speed_mbps, can_mbps);
         println!("reported port speed: {}", serde_json::to_string(&port_speed).unwrap_or_default());
         Ok(Running { port_speed })
@@ -104,7 +104,7 @@ impl PortsInterface {
         name: Option<String>,
         vlan: Option<u16>,
     ) -> Result<HeardOnPort, PortsError> {
-        check_port(port)?;
+        check_port(&self.0, port)?;
         let lldp = lldp.unwrap_or(true);
         if !lldp && vlan.is_none() {
             return Err(PortsError::SaysNothing);
@@ -150,14 +150,14 @@ pub trait PortsProxy {
     ) -> zlink::Result<Result<HeardOnPort, PortsError>>;
 }
 
-fn check_port(port: u32) -> Result<(), PortsError> {
-    if PORTS.contains(&port) { Ok(()) } else { Err(PortsError::InvalidPort { port }) }
+fn check_port(world: &World, port: u32) -> Result<(), PortsError> {
+    if world.ports().contains(&port) { Ok(()) } else { Err(PortsError::InvalidPort { port }) }
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]
 #[zlink(interface = "org.wrenway.simulator.Ports")]
 pub enum PortsError {
-    /// The simulated box has no such port: its ports are 1 to 4.
+    /// The simulated box has no such port: its ports are numbered from 1, as many as it was started with (`run --ports`).
     InvalidPort { port: u32 },
     /// The port has no upstream, so there is no internet beyond it to come up or go down.
     NoUpstream { port: u32 },

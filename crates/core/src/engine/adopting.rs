@@ -7,6 +7,15 @@
 //! router's own configuration but the admin password it keeps, and reverting router revisions
 //! can't undo a device. Each driver knows how to recover from a failed step. A device that
 //! saves every change can still need its new password after a later step fails.
+//!
+//! **Try again** (#258): one that failed after it changed the device can be adopted again from where
+//! it failed. The retry signs in again ("Sign in again") with the password the failed adoption set,
+//! wherever the router knew the device, falling back to its factory credentials only if it was reset,
+//! and then starts over. As it was left, each step that reads back as done is skipped and marked so,
+//! one that can't be read back runs again only if its driver says that is safe, and the wait on the
+//! Infrastructure network runs again. Where it would guess, it stops, and isn't offered again. What
+//! it picks up ([`State::retries`](crate::state::State::retries)), the admin password above all, is
+//! kept in the store, as an adopted device's is, so it outlives a restart of the core.
 
 use std::time::Duration;
 
@@ -14,7 +23,7 @@ use super::*;
 use crate::{
     adoption::{
         AdoptionPlan, Adoptions, Catalog, Driver, DriverManifest, FactoryProbe, Failure, ModelSpec, Reach, ReadAuth,
-        Registry, StepPhase, StepSpec, WifiCapabilities, household_wifi, http::Connector,
+        Registry, Resumed, Retry, Session, StepPhase, StepSpec, WifiCapabilities, household_wifi, http::Connector,
     },
     resources::{AdoptionState, JobStep},
 };
@@ -27,6 +36,8 @@ const REACHED_POLL: Duration = Duration::from_millis(500);
 
 /// Core-owned step id: verify the path from the router carries the Infrastructure network.
 const STEP_WAY_UP: &str = "way_up";
+/// Core-owned step id, on Try again alone: sign in to it again, as the failed adoption left it.
+const STEP_RESUME: &str = "resume";
 /// Core-owned step id: wait until the device answers on the Infrastructure network.
 const STEP_REACHED: &str = "reached";
 /// Core-owned step id: an access point's first setting of the household Wi-Fi, its adoption's last
@@ -57,6 +68,8 @@ struct Target {
 #[derive(Clone)]
 enum RunStep {
     WayUp,
+    /// Try again's sign-in, where the router knew the device (#258).
+    Resume,
     Driver(StepSpec),
     Reached,
     /// The household Wi-Fi set on an access point of a model with these capabilities.
@@ -67,6 +80,7 @@ impl RunStep {
     fn id(&self) -> &str {
         match self {
             RunStep::WayUp => STEP_WAY_UP,
+            RunStep::Resume => STEP_RESUME,
             RunStep::Driver(s) => &s.id,
             RunStep::Reached => STEP_REACHED,
             RunStep::Wifi(_) => STEP_WIFI,
@@ -76,6 +90,7 @@ impl RunStep {
     fn label(&self) -> &str {
         match self {
             RunStep::WayUp => "Check connection to router",
+            RunStep::Resume => "Sign in again",
             RunStep::Driver(s) => &s.label,
             RunStep::Reached => "Wait for device on management network",
             RunStep::Wifi(_) => "Start the household Wi-Fi",
@@ -83,13 +98,16 @@ impl RunStep {
     }
 
     fn job_step(&self) -> JobStep {
-        JobStep { id: self.id().to_string(), label: self.label().to_string() }
+        JobStep { id: self.id().to_string(), label: self.label().to_string(), found_done: false }
     }
 }
 
-fn build_steps(driver_steps: &[StepSpec], wifi: Option<WifiCapabilities>) -> Vec<RunStep> {
-    let mut steps = Vec::with_capacity(driver_steps.len() + 3);
+fn build_steps(driver_steps: &[StepSpec], wifi: Option<WifiCapabilities>, retry: bool) -> Vec<RunStep> {
+    let mut steps = Vec::with_capacity(driver_steps.len() + 4);
     steps.push(RunStep::WayUp);
+    if retry {
+        steps.push(RunStep::Resume);
+    }
     for step in driver_steps.iter().filter(|s| s.phase == StepPhase::Configure) {
         steps.push(RunStep::Driver(step.clone()));
     }
@@ -158,6 +176,11 @@ impl Engine {
     /// An access point's adoption ends with setting the household Wi-Fi on it once the router is
     /// activated ("Start the household Wi-Fi"): it is adopted only once that runs. Before Activate,
     /// the Wi-Fi starts then.
+    ///
+    /// Where its last adoption failed after changing it, and Try again is offered
+    /// (`status.adoption.retry`, #258), it is Try again: it picks that adoption up where it failed,
+    /// without asking again for a go-ahead, nor for the password on its label, which it uses only
+    /// should the device turn out reset.
     pub async fn adopt_with(
         self: &Arc<Self>,
         id: &InfrastructureId,
@@ -167,7 +190,9 @@ impl Engine {
     ) -> Result<Job, Error> {
         let item = self.infrastructure_item(id)?;
         let not_adoptable = |why: &str| Refusal::invalid("not_adoptable", why.to_string());
+        let retry = item.status.adoption.as_ref().is_some_and(|a| a.retry);
         match &item.status.adoption {
+            Some(_) if retry => {}
             Some(adoption) if adoption.state == AdoptionState::Offered => {
                 if let Some(untested) = &adoption.untested
                     && !confirm_untested
@@ -204,6 +229,7 @@ impl Engine {
         let password_max_length = manifest.password_max_length;
         let label_password =
             match manifest.asks_label_password {
+                true if retry => label_password.filter(|p| !p.is_empty()),
                 true => Some(label_password.filter(|p| !p.is_empty()).ok_or_else(|| {
                     Refusal::invalid("label_password", "Enter the password on its label.".to_string())
                 })?),
@@ -227,13 +253,21 @@ impl Engine {
             }
             _ => None,
         };
-        let run_steps = build_steps(&model_spec.steps, wifi);
+        let run_steps = build_steps(&model_spec.steps, wifi, retry);
         let job_steps: Vec<JobStep> = run_steps.iter().map(RunStep::job_step).collect();
         let conn = self.connection.lock().await;
         conn.hal.as_ref().ok_or_else(|| no_hal("it can't adopt a device"))?;
         let at = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
         let at = at.ok_or_else(|| no_hal("it can't adopt a device"))?.timestamp();
         let target = self.target(&item)?;
+        // What Try again picks up, as the store keeps it; a fresh one forgets it.
+        let from = match retry {
+            true => self.store().state()?.retries.get(&target.hardware_address).cloned(),
+            false => None,
+        };
+        if !retry {
+            self.keep_retry(&target.hardware_address, None);
+        }
         let before = self.shown()?;
         let job = {
             let mut adoptions = self.adoptions();
@@ -270,6 +304,7 @@ impl Engine {
             at,
             target,
             label_password,
+            from,
         ));
         Ok(job)
     }
@@ -324,6 +359,11 @@ impl Engine {
 
     /// Stop at the first failed step. Each driver reports whether it can undo its
     /// changes or needs the owner to restore factory settings.
+    ///
+    /// Try again (`from`, #258) signs in again first (`RunStep::Resume`). Found as the failed
+    /// adoption left it, each driver step that reads back as done is skipped (`found_done`), one that
+    /// can't be read back and may have run already (up to the step that failed) runs again only if it
+    /// repeats safely, and the core's own steps all run again. Where it stops, it isn't offered again.
     #[expect(clippy::too_many_arguments, reason = "background adoption job context")]
     async fn run_adoption(
         self: Arc<Self>,
@@ -335,6 +375,7 @@ impl Engine {
         started: jiff::Timestamp,
         mut target: Target,
         label_password: Option<String>,
+        from: Option<Retry>,
     ) {
         // At a factory address, through the HAL's relay to it alone; at its lease, once it moved,
         // directly; the identity key it showed when it was found pinned throughout.
@@ -347,7 +388,11 @@ impl Engine {
         };
         let reach = Reach { at: target.address, connector, pin: target.pin.clone() };
         let mut session = driver.session(&reach).await;
-        let picked_password = crate::adoption::admin_password_for(password_max_length, crate::random::below);
+        // Try again signs in with the password the failed adoption set, and keeps it.
+        let picked_password = from
+            .as_ref()
+            .map(|from| from.admin_password.clone())
+            .unwrap_or_else(|| crate::adoption::admin_password_for(password_max_length, crate::random::below));
         let named_vlans: Vec<(u16, String)> =
             target.vlans.iter().map(|v| (*v, crate::adoption::vlan_name(*v, target.infrastructure_vlan))).collect();
         let port_roles: BTreeMap<u32, wrenway_adoption::PortRole> =
@@ -369,6 +414,16 @@ impl Engine {
         let mut mutated = false;
         let mut at = target.address;
         let mut failed: Option<(RunStep, Failure)> = None;
+        // Try again: whether it found the device as the failed adoption left it, the last step that
+        // may have run then, and whether it stopped where it would guess.
+        let mut as_left = false;
+        let may_have_run = from.as_ref().map(|from| steps.iter().position(|s| s.id() == from.failed_at));
+        let mut stopped = false;
+        // Try again found it couldn't sign in for now: what it would pick up stays as it was.
+        let mut not_now = false;
+        // Where it answered on the Infrastructure network, and what the router saw of it while it waited.
+        let mut reached_at: Option<std::net::Ipv4Addr> = None;
+        let mut last_seen: Option<String> = None;
 
         for (index, step) in steps.iter().enumerate() {
             self.change_job(&job, |status| {
@@ -377,11 +432,66 @@ impl Engine {
                 true
             });
             tracing::info!("adopting device {id}: {}", lowered(step.label()));
+            if as_left && let RunStep::Driver(spec) = step {
+                // Up to the step that failed, it may have run; one not found there, any may have.
+                let ran = may_have_run.flatten().is_none_or(|failed_at| index <= failed_at);
+                match found_done(session.as_mut(), spec, &plan, at, ran).await {
+                    Ok(true) => {
+                        tracing::info!("adopting device {id}: {} was done already", lowered(step.label()));
+                        self.change_job(&job, |status| {
+                            if let Some(shown) = status.steps.get_mut(index) {
+                                shown.found_done = true;
+                            }
+                            status.progress.done = (index + 1) as u32;
+                            true
+                        });
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(why) => {
+                        stopped = true;
+                        failed = Some((step.clone(), why));
+                        break;
+                    }
+                }
+            }
             let done = match step {
                 RunStep::WayUp => match unrelayed.take() {
                     Some(failure) => Err(failure),
                     None => self.way_up(&id),
                 },
+                RunStep::Resume => {
+                    let from = from.as_ref().expect("Try again's steps alone sign in again");
+                    match self.resume(&driver, &target, from, &plan).await {
+                        Ok((resumed, place, found)) => {
+                            session.close().await;
+                            session = resumed;
+                            (target.address, target.factory) = place;
+                            at = place.0;
+                            match found {
+                                Resumed::AsLeft { password } => {
+                                    as_left = true;
+                                    mutated = true;
+                                    password_set |= password;
+                                    Ok(())
+                                }
+                                // Its saved password is gone with the rest.
+                                Resumed::Reset => {
+                                    self.adoptions().recovery.remove(&id);
+                                    Ok(())
+                                }
+                                Resumed::NotNow { why } => {
+                                    not_now = true;
+                                    Err(Failure::new(why))
+                                }
+                            }
+                        }
+                        Err(why) => {
+                            stopped = true;
+                            Err(why)
+                        }
+                    }
+                }
                 RunStep::Driver(spec) => {
                     if spec.mutates {
                         mutated = true;
@@ -395,7 +505,7 @@ impl Engine {
                                 password_persists = true;
                             }
                             if let Some(reading) = outcome.reading {
-                                self.apply_inspect_reading(&id, &mut target, &mut plan, reading).await
+                                self.apply_inspect_reading(&id, &mut target, &mut plan, reading, as_left).await
                             } else {
                                 Ok(())
                             }
@@ -403,9 +513,10 @@ impl Engine {
                         Err(e) => Err(e),
                     }
                 }
-                RunStep::Reached => match self.reached(&id, &target, &plan, session.as_mut()).await {
+                RunStep::Reached => match self.reached(&id, &target, &plan, session.as_mut(), &mut last_seen).await {
                     Ok(now) => {
                         at = now;
+                        reached_at = Some(now);
                         Ok(())
                     }
                     Err(e) => Err(e),
@@ -439,7 +550,7 @@ impl Engine {
             failed = Some((last.clone(), why));
         }
 
-        let error = match failed {
+        let error = match &failed {
             None => {
                 tracing::warn!(
                     "device {id} is adopted: set up and saved, managed on VLAN {}",
@@ -450,10 +561,10 @@ impl Engine {
             Some((step, why)) => {
                 tracing::warn!("adopting device {id} failed at \"{}\": {why}", lowered(step.label()));
                 let back = match step {
+                    // Where it would guess: the factory reset is the way out, as before Try again.
+                    _ if stopped => "Factory reset it to adopt it again.".to_string(),
                     // Everything else was saved on it already: there is nothing to put back.
-                    RunStep::Wifi(_) => {
-                        "Its settings were saved on it: factory reset it to adopt it again.".to_string()
-                    }
+                    RunStep::Wifi(_) => "Its settings were saved on it: try again.".to_string(),
                     // Nothing to undo before the first mutating step.
                     _ if !mutated => "Nothing was changed on it.".to_string(),
                     _ => {
@@ -488,6 +599,39 @@ impl Engine {
                 adoptions.recovery.insert(id.clone(), Arc::new(credentials));
             }
         }
+        // What Try again picks up: where it was, and what this one set on it (#258), kept in the
+        // store, as the admin password of one adopted is.
+        let retry = match (&failed, &error) {
+            (None, _) => None,
+            // Not now: what it picks up is as it was, and why it failed is this one's.
+            (_, Some(why)) if not_now => from.clone().map(|from| Retry { why: why.clone(), ..from }),
+            (Some((step, _)), Some(why)) if mutated || stopped => {
+                let mut places = from.as_ref().map(|from| from.places.clone()).unwrap_or_default();
+                let reached = reached_at.map(|address| state::RetryPlace { address, factory: None });
+                for place in
+                    [state::RetryPlace { address: target.address, factory: target.factory }].into_iter().chain(reached)
+                {
+                    if !places.contains(&place) {
+                        places.push(place);
+                    }
+                }
+                Some(Retry {
+                    offered: !stopped,
+                    failed_at: step.id().to_string(),
+                    why: why.clone(),
+                    places,
+                    // Set, or being set: it may have taken it even where no answer came back.
+                    admin_password: plan.admin_password.clone(),
+                    pin: session
+                        .pinned()
+                        .or_else(|| target.pin.clone())
+                        .or_else(|| from.as_ref().and_then(|from| from.pin.clone())),
+                    last_seen,
+                })
+            }
+            _ => None,
+        };
+        self.keep_retry(&target.hardware_address, retry);
         self.change_job(&job, |status| {
             status.state = if error.is_some() { JobState::Failed } else { JobState::Done };
             status.error = error.clone();
@@ -512,18 +656,67 @@ impl Engine {
         self.read_soon();
     }
 
+    /// Try again's sign-in (#258): a session of `driver`, signed in to the device wherever the router
+    /// knew it, as `target` has it now, then where the failed adoption `from` reached it, over the
+    /// identity key it pinned; with where it answered, and how it was found. `Err` when it answers
+    /// nowhere, or as something its driver doesn't recognise.
+    async fn resume(
+        &self,
+        driver: &Arc<dyn Driver>,
+        target: &Target,
+        from: &Retry,
+        plan: &AdoptionPlan,
+    ) -> Result<(Box<dyn Session>, (std::net::Ipv4Addr, Option<FactoryProbe>), Resumed), Failure> {
+        let mut places = vec![(target.address, target.factory)];
+        for place in &from.places {
+            if !places.contains(&(place.address, place.factory)) {
+                places.push((place.address, place.factory));
+            }
+        }
+        let pin = from.pin.clone().or_else(|| target.pin.clone());
+        let mut nowhere = Vec::new();
+        for (address, factory) in places {
+            let connector = match factory {
+                Some(probe) => match self.relay_to(&target.hardware_address, probe.address, probe.port).await {
+                    Ok(connector) => connector,
+                    Err(why) => {
+                        nowhere.push(format!("at {address}: it can't be reached: {why}"));
+                        continue;
+                    }
+                },
+                None => Connector::direct(),
+            };
+            let mut session = driver.session(&Reach { at: address, connector, pin: pin.clone() }).await;
+            match session.resume(plan).await {
+                Ok(found) => {
+                    tracing::info!("adopting device at {address} again: found it {found:?}");
+                    return Ok((session, (address, factory), found));
+                }
+                Err(why) => {
+                    session.close().await;
+                    nowhere.push(format!("at {address}: {why}"));
+                }
+            }
+        }
+        Err(Failure::new(nowhere.join("; ")))
+    }
+
     /// Records a wiring reading returned by a driver's inspection step (e.g. a device with no
     /// public forwarding table before sign-in), recomputes the adoption plan from it, and verifies
-    /// the device and its path didn't change during inspection.
+    /// the device and its path didn't change during inspection. `as_left`: on Try again, found as the
+    /// failed adoption left it, not at its factory settings.
     async fn apply_inspect_reading(
         &self,
         id: &InfrastructureId,
         target: &mut Target,
         plan: &mut AdoptionPlan,
         reading: crate::readings::ItemReading,
+        as_left: bool,
     ) -> Result<(), Failure> {
         // A successful factory inspection proves any previous recovery password is stale.
-        self.adoptions().recovery.remove(id);
+        if !as_left {
+            self.adoptions().recovery.remove(id);
+        }
         let _conn = self.connection.lock().await;
         let before = self.shown().map_err(|e| Failure::new(e.to_string()))?;
         self.readings().items.insert(id.clone(), reading);
@@ -627,28 +820,33 @@ impl Engine {
 
     /// Waits until device `id` answers through the router on the Infrastructure VLAN: the router
     /// hears it there, and its driver session confirms it answers there. Returns its new address.
+    /// Should it not, `last_seen` tells what the router saw of it meanwhile (#258).
     async fn reached(
         &self,
         id: &InfrastructureId,
         target: &Target,
         plan: &AdoptionPlan,
         session: &mut dyn crate::adoption::Session,
+        last_seen: &mut Option<String>,
     ) -> Result<std::net::Ipv4Addr, Failure> {
         let within = self.drivers.get().map_or(Duration::from_secs(90), |d| d.reached_within());
         let deadline = tokio::time::Instant::now() + within;
         let hardware_address = target.hardware_address.to_ascii_lowercase();
+        let mut seen = Seen::default();
         loop {
-            let on_vlan = self.ports().as_ref().and_then(|p| p.answers_on.get(&hardware_address).copied())
-                == Some(Some(target.infrastructure_vlan));
+            let answers_on = self.ports().as_ref().and_then(|p| p.answers_on.get(&hardware_address).copied());
+            let on_vlan = answers_on == Some(Some(target.infrastructure_vlan));
             let address = self.store().seen_infrastructure_item(id).ok().flatten().and_then(|s| s.address());
-            if on_vlan
-                && let Some(address) = address
-                && session.answers(address, plan).await
-            {
-                tracing::info!("device {id} answers at {address} on VLAN {}", target.infrastructure_vlan);
-                return Ok(address);
+            seen.heard(answers_on, address);
+            if on_vlan && let Some(address) = address {
+                if session.answers(address, plan).await {
+                    tracing::info!("device {id} answers at {address} on VLAN {}", target.infrastructure_vlan);
+                    return Ok(address);
+                }
+                seen.unanswered = true;
             }
             if tokio::time::Instant::now() >= deadline {
+                *last_seen = Some(seen.line());
                 return Err(Failure::new(format!(
                     "it didn't answer on the management network within {} seconds",
                     within.as_secs()
@@ -666,6 +864,22 @@ impl Engine {
         crate::adoption::adopt(&mut state, hardware_address, password, pin);
         store.save_state(&state).map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
         Ok(())
+    }
+
+    /// Keeps in the store what Try again picks up of the device at `hardware_address` (#258), or
+    /// forgets it (`None`). Logged, never failing what asked, should the store refuse.
+    pub(super) fn keep_retry(&self, hardware_address: &str, retry: Option<Retry>) {
+        let mut store = self.store();
+        let kept = store.state().and_then(|mut state| {
+            let changed = match retry {
+                Some(retry) => state.retries.insert(hardware_address.to_string(), retry.clone()) != Some(retry),
+                None => state.retries.remove(hardware_address).is_some(),
+            };
+            if changed { store.save_state(&state) } else { Ok(()) }
+        });
+        if let Err(e) = kept {
+            tracing::error!("what Try again needs of the device at {hardware_address} couldn't be kept: {e}");
+        }
     }
 
     /// Records the authentication outcome and optional adoption survey from reading `id`.
@@ -706,6 +920,66 @@ impl Engine {
             }
             ReadAuth::OtherPin => {}
         }
+    }
+}
+
+/// Whether Try again skips the driver step `spec`, found done on the device (#258): `Ok(true)` when it
+/// reads back as done, `Ok(false)` to run it, and `Err` to stop there, where it neither reads back
+/// nor repeats safely and may have run already (`ran`).
+async fn found_done(
+    session: &mut dyn Session,
+    spec: &StepSpec,
+    plan: &AdoptionPlan,
+    at: std::net::Ipv4Addr,
+    ran: bool,
+) -> Result<bool, Failure> {
+    if spec.reads_back {
+        return session.done(&spec.id, plan, at).await;
+    }
+    if spec.repeats || !ran {
+        return Ok(false);
+    }
+    Err(Failure::new("it can't be told whether it was done, and it isn't safe to do again"))
+}
+
+/// What the router saw of a device while it waited for it on the Infrastructure network (#258): the
+/// VLANs it answered the box on (none: the LAN untagged), its last address, and whether it was there
+/// but didn't answer its driver.
+#[derive(Debug, Default)]
+struct Seen {
+    vlans: Vec<Option<u16>>,
+    address: Option<std::net::Ipv4Addr>,
+    unanswered: bool,
+}
+
+impl Seen {
+    fn heard(&mut self, answers_on: Option<Option<u16>>, address: Option<std::net::Ipv4Addr>) {
+        if let Some(vlan) = answers_on
+            && !self.vlans.contains(&vlan)
+        {
+            self.vlans.push(vlan);
+        }
+        if answers_on.is_some() {
+            self.address = address.or(self.address);
+        }
+    }
+
+    /// In one line, for people.
+    fn line(&self) -> String {
+        if self.vlans.is_empty() {
+            return "Not seen while the router waited.".into();
+        }
+        let on: Vec<String> = self
+            .vlans
+            .iter()
+            .map(|vlan| match vlan {
+                None => "the LAN untagged".to_string(),
+                Some(vlan) => format!("VLAN {vlan}"),
+            })
+            .collect();
+        let at = self.address.map(|a| format!(", at {a}")).unwrap_or_default();
+        let unanswered = if self.unanswered { ", not answering the router there" } else { "" };
+        format!("Last seen on {}{at}{unanswered}.", on.join(" and "))
     }
 }
 

@@ -5,7 +5,8 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use tokio::net::{TcpListener, UdpSocket};
 use wrenway_adoption::{
-    AdoptionPlan, Catalog, Credentials, Driver, MacAuthSupport, ModelSupport, Reach, ReadAuth, Timing, WebPorts,
+    AdoptionPlan, Catalog, Credentials, Driver, MacAuthSupport, ModelSupport, Reach, ReadAuth, Resumed, Timing,
+    WebPorts,
 };
 use wrenway_fakes::gs1900::{FACTORY_PASSWORD, Fault, Gs1900 as Fake, TESTED_FIRMWARE};
 use wrenway_snmp::{Access, in_list};
@@ -305,6 +306,70 @@ async fn a_page_whose_form_lacks_a_field_the_driver_sets_is_sent_nothing() {
     );
     assert!(!bench.switch.log().iter().any(|l| l.starts_with("web: management")), "{:?}", bench.switch.log());
     assert_eq!(bench.switch.running().management_vlan, 1);
+}
+
+#[tokio::test]
+async fn one_its_undo_restarted_is_tried_again_from_its_factory_settings() {
+    let bench = bench(true).await;
+    let plan = plan();
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    session.run_step("vlans", &plan, AT).await.unwrap();
+    assert!(session.undo(AT).await);
+
+    let mut again = bench.driver.session(&Reach::direct(AT)).await;
+    assert_eq!(again.resume(&plan).await.unwrap(), Resumed::Reset);
+}
+
+#[tokio::test]
+async fn one_that_couldnt_be_restarted_is_tried_again_from_where_it_stopped() {
+    let bench = bench(true).await;
+    let plan = plan();
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    for step in ["inspect", "vlans", "ports", "password", "snmp"] {
+        session.run_step(step, &plan, AT).await.unwrap();
+    }
+    let before = bench.switch.log().len();
+
+    let mut again = bench.driver.session(&Reach::direct(AT)).await;
+    assert_eq!(again.resume(&plan).await.unwrap(), Resumed::AsLeft { password: true });
+    for step in ["inspect", "vlans", "ports", "password", "snmp"] {
+        assert!(again.done(step, &plan, AT).await.unwrap(), "{step} reads back as done");
+    }
+    assert!(!again.done("management", &plan, AT).await.unwrap(), "its management is where it came");
+    again.run_step("management", &plan, AT).await.unwrap();
+    again.run_step("save", &plan, AT).await.unwrap();
+    let saved = bench.switch.saved();
+    assert_eq!((saved.password.as_str(), saved.management_vlan), (PASSWORD, 99));
+    let sent: Vec<_> = bench.switch.log()[before..].iter().filter(|l| *l != "web: login").cloned().collect();
+    assert_eq!(sent, ["web: management VLAN 99", "web: save"], "nothing done is sent again");
+}
+
+#[tokio::test]
+async fn a_retry_stops_at_what_it_can_t_tell_was_done() {
+    let bench = bench(true).await;
+    let plan = plan();
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    for step in ["inspect", "vlans", "ports", "password"] {
+        session.run_step(step, &plan, AT).await.unwrap();
+    }
+    // The router's community added, but public not yet removed.
+    bench.switch.agent().communities([(wrenway_snmp::PUBLIC, Access::ReadWrite), (OWN, Access::ReadOnly)]);
+    let mut again = bench.driver.session(&Reach::direct(AT)).await;
+    assert_eq!(again.resume(&plan).await.unwrap(), Resumed::AsLeft { password: true });
+    assert!(again.done("ports", &plan, AT).await.unwrap());
+    let half = again.done("snmp", &plan, AT).await.unwrap_err();
+    assert!(half.to_string().contains("half set"), "{half}");
+
+    // Its management moved by hand onto another VLAN than the plan's.
+    let moved = AdoptionPlan { infrastructure_vlan: 50, ..plan.clone() };
+    session.run_step("management", &plan, AT).await.unwrap();
+    let elsewhere = again.done("management", &moved, AT).await.unwrap_err();
+    assert!(elsewhere.to_string().contains("another VLAN"), "{elsewhere}");
+
+    // Signed in to with neither the router's password nor its factory one.
+    let other = AdoptionPlan { admin_password: "another-password-1".into(), ..plan };
+    let mut third = bench.driver.session(&Reach::direct(AT)).await;
+    assert!(third.resume(&other).await.is_err());
 }
 
 /// What the router kept of a switch it adopted, as the core hands it to its driver.

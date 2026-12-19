@@ -318,6 +318,36 @@ fn an_admin_password_never_shows_in_a_debug_print() {
     assert!(!format!("{state:?}").contains("k7mq2xv9pt4hn3wa"));
 }
 
+fn retry(password: &str) -> Retry {
+    Retry {
+        offered: true,
+        failed_at: "reached".into(),
+        why: "Wait for device on management network failed.".into(),
+        places: vec![crate::state::RetryPlace { address: std::net::Ipv4Addr::new(192, 0, 2, 40), factory: None }],
+        admin_password: password.into(),
+        pin: None,
+        last_seen: None,
+    }
+}
+
+#[test]
+fn a_rollback_or_a_restore_keeps_what_try_again_needs_as_the_devices_are_now() {
+    let mut current = State::default();
+    current.retries.insert("02:00:00:00:00:21".into(), retry("k7mq2xv9pt4hn3wa"));
+    let mut older = State::default();
+    // One since adopted, and one tried again since with another password: as they are now alone.
+    older.retries.insert("02:00:00:00:00:22".into(), retry("older-one-22"));
+    older.retries.insert("02:00:00:00:00:21".into(), retry("older-one-21"));
+    assert_eq!(kept_from(older, &current).retries, current.retries);
+}
+
+#[test]
+fn the_admin_password_try_again_keeps_never_shows_in_a_debug_print() {
+    let mut state = State::default();
+    state.retries.insert("02:00:00:00:00:21".into(), retry("k7mq2xv9pt4hn3wa"));
+    assert!(!format!("{state:?}").contains("k7mq2xv9pt4hn3wa"));
+}
+
 #[test]
 fn vlans_are_named_for_the_infrastructure_network_and_their_group() {
     assert_eq!(vlan_name(99, 99), "infrastructure");
