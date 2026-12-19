@@ -26,7 +26,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use wrenway_core::{
     api,
-    engine::{Engine, READ_EVERY},
+    engine::{Engine, READ_EVERY, WIFI_EVERY},
     factory_reset::{self, Files},
     hal_link,
     kept_password::{self, KeptPassword},
@@ -288,7 +288,7 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
         restarting("the link to the HAL", || hal_link::run(engine.clone(), hal.clone(), Duration::from_millis(500)));
     tokio::spawn({
         let engine = engine.clone();
-        restarting("updating adopted access points", move || engine.clone().keep_wifi())
+        restarting("updating adopted access points", move || engine.clone().keep_wifi(WIFI_EVERY))
     });
     tokio::spawn({
         let engine = engine.clone();

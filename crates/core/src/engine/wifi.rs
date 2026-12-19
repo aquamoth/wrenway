@@ -17,6 +17,10 @@ use crate::{
 /// their radios (a Zyxel NWA took 10 to 20 seconds each time it left a radio's settings).
 pub(super) const WIFI_WITHIN: Duration = Duration::from_secs(300);
 
+/// How often the Wi-Fi loop sets the shared Wi-Fi on each adopted access point, besides at once on
+/// a change ([`Engine::keep_wifi`]).
+pub const WIFI_EVERY: Duration = Duration::from_secs(15);
+
 /// What an access point's radios show after an attempt to set the shared Wi-Fi `spec` on it, with
 /// its model's `caps`: `applied` when it answered, why not otherwise; `previous` is what they showed
 /// before, for the same Wi-Fi or another.
@@ -128,14 +132,15 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn keep_wifi(self: Arc<Self>) {
+    /// Sets the shared Wi-Fi on each adopted access point at once on a change, and `every` so often.
+    pub async fn keep_wifi(self: Arc<Self>, every: Duration) {
         loop {
             if let Err(e) = self.sync_wifi().await {
                 tracing::warn!("couldn't check access points: {e}");
             }
             tokio::select! {
                 ()=self.wifi_changed.notified()=>{},
-                ()=tokio::time::sleep(Duration::from_secs(15))=>{},
+                ()=tokio::time::sleep(every)=>{},
             }
         }
     }
@@ -158,6 +163,7 @@ impl Engine {
             for ap in seen.iter().filter(|ap| !online.contains(&ap.hardware_address)) {
                 live.radios.remove(&ap.id);
                 live.rejected_wifi.remove(&ap.id);
+                live.missed_wifi.remove(&ap.id);
             }
         }
         // Not one that refused the password kept for it (#296).
@@ -198,8 +204,10 @@ impl Engine {
             let id = &ap.id;
             let _conn = self.connection.lock().await;
             if !base_house.active {
-                self.adoptions().radios.remove(id);
-                self.adoptions().rejected_wifi.remove(id);
+                let mut live = self.adoptions();
+                live.radios.remove(id);
+                live.rejected_wifi.remove(id);
+                live.missed_wifi.remove(id);
                 return Ok(());
             }
             let before = self.shown()?;
@@ -212,6 +220,7 @@ impl Engine {
                     let mut live = self.adoptions();
                     live.radios.remove(id);
                     live.rejected_wifi.remove(id);
+                    live.missed_wifi.remove(id);
                 }
                 self.shut_out(id, &ap.hardware_address);
                 self.announce_all(before.changes(self.shown()?));
@@ -219,6 +228,7 @@ impl Engine {
             }
             {
                 let mut live = self.adoptions();
+                let live = &mut *live;
                 let applied = match applied {
                     Ok(applied) => {
                         if applied.is_some()
@@ -236,7 +246,17 @@ impl Engine {
                     }
                 };
                 let previous = live.radios.get(id);
-                let status = radio_status(caps, previous, &wifi_spec, applied.as_ref().map_err(String::as_str));
+                let mut status = radio_status(caps, previous, &wifi_spec, applied.as_ref().map_err(String::as_str));
+                // One that fails once is tried again before its failure shows (#297): it shows what
+                // it showed of this Wi-Fi, or this Wi-Fi under way.
+                if applied.is_ok() {
+                    live.missed_wifi.remove(id);
+                } else if live.missed_wifi.insert(id.clone()) {
+                    status = match previous {
+                        Some((spec, shown)) if *spec == wifi_spec => shown.clone(),
+                        _ => RadioStatus { updating: true, failure: None, ..status },
+                    };
+                }
                 if status.restored && !previous.is_some_and(|(_, s)| s.restored) {
                     tracing::warn!("restored the shared Wi-Fi on access point {id}");
                 }
