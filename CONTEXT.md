@@ -133,6 +133,7 @@ _Avoid_: group network, zone
 
 **Group VLAN**:
 The VLAN that carries one access group's devices behind a reported or adopted switch or access point, with an ID the appliance picks and shows, which the owner may change to fit a switch set up by hand. The box's port to such a switch or access point carries every group VLAN tagged, and the Infrastructure network's VLAN; no other port carries any, since devices plugged in elsewhere never tag their traffic. Before Activate it carries the Infrastructure network's VLAN alone.
+A group subnet is on its group VLAN and on the LAN untagged at once, whatever the household's switches and access points can do. An attachment point decides which of the two a device is on: one that puts it on its group VLAN (a port with MAC authentication, the Wi-Fi of an access point that gives each device its group VLAN), or one that leaves it on the LAN untagged (a port of the box, an inferred switch, a port without MAC authentication, the Wi-Fi of an access point that can't, bridged onto the LAN untagged). So where the access points are mixed, a device that roams between the two kinds keeps its address and its group's rules, and the box follows it within seconds without the device asking for anything; where every access point gives group VLANs, a device on Wi-Fi is on its group VLAN wherever it roams.
 _Avoid_: group network, VLAN 1 (that is the LAN subnet, untagged)
 
 **LAN bridge**:
@@ -172,7 +173,7 @@ Where a device joins the network: a port on the appliance or on a switch, or an 
 _Avoid_: level, port (too narrow), location
 
 **Separation**:
-How strongly an attachment point keeps an access group's devices apart from other groups' devices. It is strong when traffic between groups has to pass the appliance, and weak when devices can reach each other directly on the same wire or Wi-Fi. A device has the separation of the attachment point it is on now.
+How strongly an attachment point keeps an access group's devices apart from other groups' devices. It is strong when traffic between groups has to pass the appliance, and weak when devices can reach each other directly on the same wire or Wi-Fi. A device has the separation of the attachment point it is on now: one that roams from an access point that puts it on its group VLAN to one that bridges its Wi-Fi onto the LAN untagged goes from strong to weak, and back, with its address and its group's rules unchanged.
 _Avoid_: level, security level, isolation level
 
 ## System

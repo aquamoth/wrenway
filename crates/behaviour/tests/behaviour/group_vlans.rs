@@ -287,3 +287,60 @@ async fn a_device_on_a_groups_vlan_behind_a_trunk_reaches_the_box_throughout_a_r
     let laptops = address_of(&bed, &laptop).await;
     assert!(in_subnet_of(&laptops, HOME), "{laptops}");
 }
+
+/// Mixed access points (#253): one bridges its Wi-Fi onto the LAN untagged, another puts each device
+/// on its group's VLAN, and a device roams between them, here on an access port of the switch that
+/// moves between VLAN 1 and Visitors' VLAN. Each group subnet is on both, so the phone keeps its
+/// address and Visitors' rules wherever it is, the HAL handed nothing new. It asks for nothing as it
+/// roams, as a device on Wi-Fi doesn't: the box follows it by where its bridge learns it, within
+/// seconds, both ways and again.
+#[tokio::test]
+async fn a_device_roaming_between_the_untagged_lan_and_its_groups_vlan_keeps_its_address_and_its_groups_rules() {
+    let bed = Testbed::start().await;
+    bed.plug_isp(1).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(trunked(&[2])).await.unwrap();
+    core.apply_reachability(reachability(&[TABLET], &[PHONE])).await.unwrap();
+    core.apply_dhcp(dhcp(&[TABLET], &[PHONE])).await.unwrap();
+    core.heard(0, Duration::from_secs(10), |o| o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.is_some()))
+        .await
+        .expect("the WAN's lease");
+    let switch = bed.plug_vlan_switch(2, &[HOME_VLAN, VISITORS_VLAN]).await;
+    let phone = bed.plug_dhcp_client_into(&switch, "phone", PHONE).await;
+    let tablet = bed.plug_dhcp_client(3, "tablet", TABLET).await;
+    let (phones, tablets) = (address_of(&bed, &phone).await, address_of(&bed, &tablet).await);
+    assert!(in_subnet_of(&phones, VISITORS), "{phones}: untagged, served by its hardware address");
+    // The internet, but not Home; Home reaches it. Each probe tries for about a second, so a
+    // connection's first packet, lost while the box catches up, is sent again within it.
+    const VISITORS_RULES: [bool; 3] = [true, false, true];
+    let rules_hold_within = |seconds: u64| {
+        let (bed, phone, tablet, phones, tablets) = (&bed, &phone, &tablet, &phones, &tablets);
+        async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
+            loop {
+                let answered = bed
+                    .answered(&[
+                        (phone, tcp(format!("{INTERNET}:7"))),
+                        (phone, tcp(format!("{tablets}:22"))),
+                        (tablet, tcp(format!("{phones}:22"))),
+                    ])
+                    .await;
+                if answered == VISITORS_RULES || std::time::Instant::now() > deadline {
+                    return answered;
+                }
+            }
+        }
+    };
+    assert_eq!(rules_hold_within(0).await, VISITORS_RULES, "untagged");
+
+    for round in 1..=2 {
+        bed.move_to_vlan(&switch, &phone, VISITORS_VLAN).await;
+        assert_eq!(rules_hold_within(8).await, VISITORS_RULES, "on Visitors' VLAN, round {round}");
+        assert_eq!(address_of(&bed, &phone).await, phones, "on Visitors' VLAN, the same address, round {round}");
+
+        bed.move_off_vlan(&switch, &phone, VISITORS_VLAN).await;
+        assert_eq!(rules_hold_within(10).await, VISITORS_RULES, "untagged again, round {round}");
+        assert_eq!(address_of(&bed, &phone).await, phones, "untagged again, the same address, round {round}");
+    }
+}
