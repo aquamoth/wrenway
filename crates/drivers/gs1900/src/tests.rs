@@ -31,6 +31,7 @@ fn plan() -> AdoptionPlan {
         admin_password: PASSWORD.into(),
         snmp_community: Some(OWN.into()),
         started: wrenway_adoption::Timestamp::UNIX_EPOCH,
+        label_password: None,
     }
 }
 

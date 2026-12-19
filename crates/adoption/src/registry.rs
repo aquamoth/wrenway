@@ -172,6 +172,11 @@ impl Registry {
         Some((manifest, wifi, driver))
     }
 
+    /// What the first registered driver that knows the DHCP hostname `hostname` takes it for.
+    pub fn recognise_hostname(&self, hostname: &str) -> Option<crate::Recognised> {
+        self.drivers.iter().find_map(|driver| driver.recognise_hostname(hostname))
+    }
+
     /// Every factory/fallback probe declared by registered drivers.
     pub fn factory_probes(&self) -> impl Iterator<Item = (&DriverManifest, FactoryProbe, Arc<dyn Driver>)> {
         self.catalog.manifests.iter().zip(&self.drivers).flat_map(|(manifest, driver)| {

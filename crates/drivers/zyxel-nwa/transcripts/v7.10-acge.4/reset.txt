@@ -1,0 +1,60 @@
+apply /conf/system-default.conf
+% Already started hardware watchdog.
+Set software watchdog timeout to 30 secs
+Total 0 user has been forced logout
+Setup 2.4G 11AX HE20 channel 6
+Setup 2.4G 11AX HE20 channel 6
+Setup 2.4G 11AX HE20 channel 6
+Setup 2.4G 11AX HE20 channel 6
+Setup 2.4G 11AX HE20 channel 6
+Setup 2.4G 11AX HE20 channel 6
+Setup 2.4G 11AX HE20 channel 6
+
+
+
+
+
+Setup 5G 11AX HE80 channel 36
+Setup 5G 11AX HE80 channel 36
+Setup 5G 11AX HE80 channel 36
+Setup 5G 11AX HE80 channel 36
+Setup 5G 11AX HE80 channel 36
+Setup 5G 11AX HE80 channel 36
+Setup 5G 11AX HE80 channel 36
+
+
+
+
+
+System-log suppression: enable
+mail server '1' log_category(all) is:all
+mail server '2' log_category(all) is:all
+Router(config)#
+
+show apply status
+apply status code: 0
+apply status message: No configuration file has been applied
+Router(config)#
+
+dir /conf
+File Name                                          Size     Modified Time
+===============================================================================
+startup-config.conf                                4885     2026-12-19 09:17:19
+system-default.conf                                4194     2026-12-18 21:05:38
+lastgood.conf.md5                                  68       2026-12-18 21:06:18
+startup-config.conf.md5                            74       2026-12-19 09:17:19
+lastgood.conf                                      4486     2026-12-18 21:06:18
+Router(config)#
+
+write
+Router(config)#
+
+dir /conf
+File Name                                          Size     Modified Time
+===============================================================================
+startup-config.conf                                4486     2026-12-19 09:21:28
+system-default.conf                                4194     2026-12-18 21:05:38
+lastgood.conf.md5                                  68       2026-12-18 21:06:18
+startup-config.conf.md5                            74       2026-12-19 09:21:28
+lastgood.conf                                      4486     2026-12-18 21:06:18
+Router(config)#

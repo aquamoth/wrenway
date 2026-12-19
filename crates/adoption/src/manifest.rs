@@ -34,6 +34,11 @@ pub struct DriverManifest {
     /// required before sending passwords or Wi-Fi settings after adoption.
     #[serde(default)]
     pub requires_pin: bool,
+    /// Whether Adopt asks the owner for the password on the device's label, which differs on each
+    /// unit and is used once, to sign in at the start of its adoption
+    /// ([`crate::AdoptionPlan::label_password`]).
+    #[serde(default)]
+    pub asks_label_password: bool,
 }
 
 impl DriverManifest {
@@ -47,6 +52,7 @@ impl DriverManifest {
             factory_probes: Vec::new(),
             probes_lan: false,
             requires_pin: false,
+            asks_label_password: false,
         }
     }
 }
@@ -309,6 +315,7 @@ mod tests {
             factory_probes: vec![FactoryProbe { address: Ipv4Addr::new(192, 0, 2, 1), port: 22 }],
             probes_lan: true,
             requires_pin: true,
+            asks_label_password: true,
             ..DriverManifest::new("example-ap", vec![ap])
         };
         let encoded = serde_json::to_string(&manifest).unwrap();

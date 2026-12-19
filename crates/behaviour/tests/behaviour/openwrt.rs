@@ -112,6 +112,7 @@ pub(crate) fn plan_for(roles: BTreeMap<u32, PortRole>) -> AdoptionPlan {
         admin_password: PASSWORD.into(),
         snmp_community: None,
         started: jiff::Timestamp::UNIX_EPOCH,
+        label_password: None,
     }
 }
 
