@@ -12,6 +12,6 @@
 #   address of the dev host's is in the image.
 #
 # netconsole first sends what the kernel logged since power on, then each message as it comes, at
-# the console's log level (loglevel=7 on the debug Pi image's command line). It stops if the port
+# every log level (ignore_loglevel on the debug Pi image's command line). It stops if the port
 # joins a bridge. xtask/src/board.rs checks these parameters against what it listens for.
 ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0", RUN+="/usr/sbin/modprobe netconsole netconsole=6665@169.254.0.1/$attr{address},6666@255.255.255.255/"
