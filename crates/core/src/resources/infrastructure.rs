@@ -69,7 +69,8 @@ pub struct InfrastructureStatus {
     #[schema(example = "192.0.2.21")]
     pub ip_address: Option<String>,
     /// Whether it is reachable now: the appliance sees a switch's or an access point's hardware
-    /// address on the network, as it sees a device's (`online` of a device); an inferred switch while
+    /// address on the network, as it sees a device's (`online` of a device), or, for one at no
+    /// address, hears it on a box port by its LLDP or its tagged frames; an inferred switch while
     /// any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
     /// is connected, since then the appliance sees nothing.
     pub online: bool,

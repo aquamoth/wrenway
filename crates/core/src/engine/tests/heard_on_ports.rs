@@ -167,3 +167,34 @@ pub(super) async fn a_switch_known_by_its_lldp_chassis_id_not_the_port_address_i
     assert_eq!(found[0].status.ip_address.as_deref(), Some("192.0.2.65"));
     assert_eq!(engine.devices().unwrap(), vec![], "nor a device besides");
 }
+
+/// As in the lab (#284): a unit at an address, heard by its LLDP on a box port too, no longer answers
+/// there. The HAL says it is offline, its DHCP renewal comes in just after, and its LLDP goes on.
+/// Offline: it is reachable only while it answers at its address; neither its LLDP nor a lease makes
+/// it so.
+#[tokio::test]
+pub(super) async fn a_unit_at_an_address_that_no_longer_answers_is_offline_though_its_lldp_goes_on() {
+    let (engine, _mock, _) = hearing(vec![answering(65, 2, false, "GS1900")]).await;
+    hear(&engine, 65).await;
+    engine.observed(lldp(&[neighbour(SWITCH, 1, Some("GS1900"), None)])).await.unwrap();
+    assert!(found_items(&engine)[0].status.online);
+
+    engine.observed(Observation::presence(Presence::offline(SWITCH))).await.unwrap();
+    engine
+        .observed(Observation::lease(Lease {
+            hardware_address: SWITCH.into(),
+            ip_address: "192.0.2.65".into(),
+            hostname: None,
+            granted: None,
+            asked_again: false,
+            client: None,
+        }))
+        .await
+        .unwrap();
+    engine.observed(lldp(&[neighbour(SWITCH, 1, Some("GS1900 again"), None)])).await.unwrap();
+
+    let found = found_items(&engine);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(!found[0].status.online, "offline: {:?}", found[0].status);
+    assert_eq!(found[0].status.ip_address.as_deref(), Some("192.0.2.65"));
+}
