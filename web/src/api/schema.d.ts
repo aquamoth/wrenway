@@ -489,19 +489,16 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only
-         *     for a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory
-         *     settings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and
-         *     `status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`
-         *     topic), step by step (`status.step`), each read back before the next: the router's port toward
-         *     it carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin
-         *     password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
-         *     management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
-         *     only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
-         *     saved on the switch, which the router brings back to its factory settings where it can, and where
-         *     it can't, the error says what the owner does instead (a power cycle, or a factory reset for one
-         *     whose password holds through a restart). Once adopted, the router keeps the admin password it gave
-         *     it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
+         * Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
+         *     hand. Offered for a trusted device reached by cable whose model has a registered driver and is
+         *     at its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).
+         *     Models or firmware not yet tested carry `status.adoption.untested` and require
+         *     `{ "confirm_untested": true }`.
+         * @description It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step
+         *     (`status.steps`, `status.step`, `status.step_label`), committing only once the device answers
+         *     on the management network. A step that fails stops it with why (`status.error`) and recovers
+         *     where the driver can. Once adopted, the router keeps the admin password it gave it
+         *     (`GET /infrastructure/{id}/admin-password`), and checks it.
          */
         post: operations["adopt"];
         delete?: never;
@@ -1159,14 +1156,19 @@ export interface components {
             /** @description Its admin password, as its model's user (`Adoption.user`), for its own settings page. */
             admin_password: string;
         };
+        /** @description Optional body for `POST /infrastructure/{id}/adopt`. */
+        AdoptRequest: {
+            /** @description Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set). */
+            confirm_untested?: boolean;
+        };
         /**
-         * @description Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than
-         *     the owner by hand, by the same steps, each read back, and saves only once the switch answers
-         *     through the router on the Infrastructure VLAN.
+         * @description Adoption of a switch or access point the appliance can adopt (#205): it sets the device up
+         *     itself, rather than the owner by hand, step by step through its driver, and commits only once
+         *     the router reaches it on the Infrastructure network.
          */
         Adoption: {
             /**
-             * @description Its firmware, as it tells it over SNMP, where it does.
+             * @description Its firmware, as it tells it, where it does.
              * @example V2.90(AAZI.3)
              */
             firmware?: string | null;
@@ -1174,11 +1176,12 @@ export interface components {
             job?: string | null;
             radio?: components["schemas"]["RadioStatus"] | null;
             /**
-             * @description The switch saved its new password before a later step failed. The owner
+             * @description The device saved its new password before a later step failed. The owner
              *     can retrieve it from the admin-password endpoint until the core restarts.
              */
             recovery_password_available?: boolean;
             state: components["schemas"]["AdoptionState"];
+            untested?: components["schemas"]["UntestedAdoption"] | null;
             /**
              * @description The user the admin password the router gives it signs in as, on its own settings page:
              *     `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
@@ -1188,21 +1191,15 @@ export interface components {
             /**
              * @description Why it isn't offered, or why the last adoption failed and what to do, for people; null while
              *     it is offered, under way or adopted.
-             * @example It isn't at its factory settings: it has another SNMP community.
+             * @example It isn't at its factory settings.
              */
             why?: string | null;
         };
         /**
-         * @description Where a switch stands with adoption.
+         * @description Where a device stands with adoption.
          * @enum {string}
          */
-        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "untested_firmware" | "placing" | "after_another";
-        /**
-         * @description How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back
-         *     before the next, and nothing is saved on the switch before the last.
-         * @enum {string}
-         */
-        AdoptionStep: "way_up" | "inspect" | "vlans" | "ports" | "password" | "snmp" | "management" | "reached" | "save";
+        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "placing" | "after_another";
         /**
          * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
          *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
@@ -1372,7 +1369,7 @@ export interface components {
          *     then its ports, then its management.
          * @enum {string}
          */
-        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan" | "certificate" | "password";
+        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan" | "pin" | "password";
         /** @description What a client sends on the socket. */
         ClientMessage: {
             topic: components["schemas"]["Topic"];
@@ -2434,7 +2431,22 @@ export interface components {
             started_by?: components["schemas"]["Author"] | null;
             /** @description Whether it runs, is done, or failed. */
             state: components["schemas"]["JobState"];
-            step?: components["schemas"]["AdoptionStep"] | null;
+            /**
+             * @description The id of the step an adoption is at, or failed at: null for any other job. `progress.done`
+             *     counts the steps done.
+             */
+            step?: string | null;
+            /** @description Plain-words label of the step an adoption is at, or failed at: null for any other job. */
+            step_label?: string | null;
+            /** @description The steps of an adoption job, in order, declared by its driver; empty for any other job. */
+            steps: components["schemas"]["JobStep"][];
+        };
+        /** @description One step of an adoption job, declared by the device's driver. */
+        JobStep: {
+            /** @description Stable identifier within the job (e.g. `way_up`, `inspect`, `save`). */
+            id: string;
+            /** @description Plain-words label shown in the UI and logs. */
+            label: string;
         };
         /**
          * @description The operating system a device likely runs, as the appliance guesses it from what the device sent.
@@ -2777,7 +2789,9 @@ export interface components {
          *     be broadcasting the previous password.
          */
         RadioStatus: {
+            capabilities?: components["schemas"]["WifiCapabilities"] | null;
             current: boolean;
+            fast_handover?: boolean | null;
             group_vlans?: boolean | null;
             restored: boolean;
         };
@@ -3170,6 +3184,20 @@ export interface components {
          * @enum {string}
          */
         Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice";
+        /** @description Warning for an untested model or firmware offered with an explicit go-ahead. */
+        UntestedAdoption: {
+            kind: components["schemas"]["UntestedKind"];
+            /**
+             * @description Plain one-line warning for the owner.
+             * @example Untested firmware (V2.80): adopt anyway, or set it up by hand.
+             */
+            warning: string;
+        };
+        /**
+         * @description Why an offered adoption is untested and needs an explicit go-ahead.
+         * @enum {string}
+         */
+        UntestedKind: "untested_model" | "untested_firmware";
         /**
          * @description An image of one's own, uploaded to be a device's or an access group's icon (#225), as the router
          *     keeps it: a square PNG of at most 256 pixels a side that it encoded itself. Nobody sets it: it is
@@ -3304,6 +3332,22 @@ export interface components {
             spec: components["schemas"]["WifiSpec"];
             status: components["schemas"]["WifiStatus"];
         };
+        /** @description What Wi-Fi features an adopted access point's model supports, from its driver manifest. */
+        WifiCapabilities: {
+            /** @description Fast handover between access points (802.11r). */
+            fast_handover: components["schemas"]["WifiFeatureSupport"];
+            /** @description Per-device group separation over Wi-Fi. */
+            group_vlans: components["schemas"]["WifiFeatureSupport"];
+            /** @description Whether the router reads connected Wi-Fi clients and signal from the access point. */
+            reads_clients: boolean;
+            /** @description Whether the router restores hand edits made directly on the access point. */
+            restores_hand_edits: boolean;
+        };
+        /**
+         * @description Whether an access point model supports a Wi-Fi capability.
+         * @enum {string}
+         */
+        WifiFeatureSupport: "supported" | "depends_on_device" | "unsupported";
         /**
          * @description The household's Wi-Fi as people set it: what every device sees in its list of networks, and the
          *     password it joins with. The password is a secret the owner must be able to read and share, so it
@@ -4444,12 +4488,17 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The switch's id */
+                /** @description The switch's or access point's id */
                 id: string;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional confirmation for an untested model or firmware */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AdoptRequest"] | null;
+            };
+        };
         responses: {
             /** @description The adoption, running */
             202: {
@@ -4477,7 +4526,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It isn't offered for adoption, with why (`not_adoptable`), it waits while the appliance finds where it or another switch on its port is cabled (`placing`), a switch nearer the router is to be adopted or set up first, named in the message (`out_of_order`), or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

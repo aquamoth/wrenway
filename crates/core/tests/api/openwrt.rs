@@ -140,20 +140,27 @@ async fn one_that_shows_another_certificate_after_its_adoption_fails_its_check_a
     let (core, switch, id) = an_openwrt().await;
     let path = format!("/api/v1/infrastructure/{id}");
     until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
-    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "done");
+    assert_eq!(
+        job["status"]["steps"].as_array().unwrap().len(),
+        8,
+        "OpenWrt has no SNMP step: {:?}",
+        job["status"]["steps"]
+    );
     until(&core, &path, |i| i["status"]["check"] == "passed").await;
 
     // Replaced, or reset and set up by someone else, at the same address.
     switch.new_certificate();
-    // A reading that reached it before then may still sign in, under the certificate it had.
+    // A reading that reached it before then may still sign in, under the key it had.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let before = switch.log();
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("failed")), "{checked}");
-    assert_eq!(checked["status"]["check_failure"]["reason"], "certificate");
+    assert_eq!(checked["status"]["check_failure"]["reason"], "pin");
     assert_eq!(
         checked["status"]["check_failure"]["why"],
-        "It shows another certificate than the switch that was adopted: replaced or reset?"
+        "It shows a different identity key than the device that was adopted: replaced or reset?"
     );
     assert_eq!(switch.log(), before, "no sign-in reached it");
 }

@@ -53,7 +53,9 @@ impl Jobs {
                 started_at: at,
                 phase: None,
                 item: None,
+                steps: Vec::new(),
                 step: None,
+                step_label: None,
                 error: None,
             },
         };

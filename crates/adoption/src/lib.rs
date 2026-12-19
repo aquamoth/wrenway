@@ -1,5 +1,5 @@
 //! The core's adoption interface: the narrow, serialisable contract that every adoption driver
-//! crate implements, and that the core uses without knowing any model.
+//! crate implements, and that the core uses without knowing any model or channel.
 //!
 //! Every value crossing [`Driver`], [`Session`] and [`Watch`] is plain, serialisable data so each
 //! driver crate can later move into its own `Adoption1` Varlink plugin service without redesign.
@@ -12,6 +12,7 @@ pub mod manifest;
 pub mod random;
 pub mod reading;
 pub mod registry;
+pub mod snmp;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,8 +26,8 @@ use serde::{Deserialize, Serialize};
 pub use counters::{BURST, Counters, STANDS_OUT, StoodOut, rises, stands_out};
 pub use jiff::Timestamp;
 pub use manifest::{
-    DriverManifest, FactoryProbe, FeatureSupport, LanProbe, MacAuthSupport, ModelPattern, ModelSpec, ModelSupport,
-    WifiCapabilities, firmware_token,
+    DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ModelPattern, ModelSpec, ModelSupport, StepPhase,
+    StepSpec, WifiCapabilities, firmware_token,
 };
 pub use reading::{ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station};
 pub use registry::{Catalog, DEFAULT_REACHED_WITHIN, Registry};
@@ -56,7 +57,7 @@ pub enum PortRole {
     Disabled,
 }
 
-/// What a switch tells of itself over SNMP with `public`, as it came, that says whether it is at its
+/// What an SNMP switch tells of itself with `public`, as it came, that says whether it is at its
 /// factory settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FactorySigns {
@@ -74,7 +75,7 @@ pub struct FactorySigns {
     pub contact: Option<String>,
 }
 
-/// What a model's SNMP system group says as it comes from the factory.
+/// What an SNMP model's system group says as it comes from the factory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Factory {
     pub name: &'static str,
@@ -112,20 +113,32 @@ impl FactorySigns {
 /// What a driver read of a device it can adopt before changing anything.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Survey {
-    /// Its firmware, as it tells it; `None` when it doesn't.
+    /// Its firmware, as it tells it; `None` when unreadable or deferred.
     pub firmware: Option<String>,
+    /// Whether firmware and factory state are verified on sign-in during adoption (before the first
+    /// write) rather than before Adopt is pressed.
+    #[serde(default)]
+    pub deferred: bool,
     /// Whether it is at its factory settings, and if not, why not.
     pub fresh: Result<(), String>,
 }
 
-/// What a driver recognised at a factory address or silent LAN address.
+impl Survey {
+    /// A survey for a device whose firmware and factory state cannot be read before sign-in and
+    /// are verified during adoption before the first write.
+    pub fn deferred() -> Self {
+        Self { firmware: None, deferred: true, fresh: Ok(()) }
+    }
+}
+
+/// What a driver recognised at a factory/fallback address or silent LAN address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recognised {
     /// Model name to record for this device (must match one of the driver's declared [`ModelSpec`]s).
     pub model: String,
     /// Whether it is a switch or an access point.
     pub kind: DeviceKind,
-    /// Pinned credential fingerprint (e.g. TLS certificate or SSH host key SHA-256), if any.
+    /// Pinned identity key fingerprint (e.g. TLS certificate or SSH host key SHA-256), if any.
     pub pin: Option<String>,
     /// Optional prefix for the default display name when the device reports no system name
     /// (formatted as `"{prefix} {last_5_mac_chars}"`); `None` falls back to `"Switch"` / `"Access point"`.
@@ -151,16 +164,16 @@ impl Failure {
 }
 
 /// How a driver reaches one device: its address, the way there (direct or through a HAL relay),
-/// and the fingerprint it must show when pinned.
+/// and the identity key fingerprint it must show when pinned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reach {
-    /// Its address: its factory address while it is at it, or its LAN/Infrastructure address.
+    /// Its address: its factory/fallback address while it is at it, or its LAN/Infrastructure address.
     pub at: Ipv4Addr,
     /// How its connections get there: through the HAL's relay while at its factory address,
     /// directly elsewhere.
     pub connector: http::Connector,
-    /// The fingerprint of the certificate or host key it must show when pinned. Another is refused
-    /// before anything is sent.
+    /// The fingerprint of the identity key (TLS certificate or SSH host key) it must show when
+    /// pinned. Another is refused before anything is sent.
     pub pin: Option<String>,
 }
 
@@ -171,27 +184,156 @@ impl Reach {
     }
 }
 
-/// Why a device read over its driver's own channel wasn't read, or wasn't signed in to.
+/// What the core knows for reaching and authenticating to a device.
+///
+/// Each driver owns its own factory credentials and sign-in order: the core never passes a factory
+/// password.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Credentials {
+    /// Whether the owner trusts this item (only trusted items receive the router's secrets).
+    pub trusted: bool,
+    /// Whether `reach` is targeting a factory/fallback address via a HAL relay.
+    pub at_factory: bool,
+    /// The admin password the router gave this device when adopting it, if adopted.
+    pub admin_password: Option<String>,
+    /// The router's read-only SNMP community, when trusted and picked.
+    pub snmp_community: Option<String>,
+    /// The device's expected hardware address (lowercase), for identity checks.
+    pub hardware_address: String,
+    /// Whether another known device or item holds this IP address.
+    pub held_by_another: bool,
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials")
+            .field("trusted", &self.trusted)
+            .field("at_factory", &self.at_factory)
+            .field("admin_password", &self.admin_password.as_ref().map(|_| "[redacted]"))
+            .field("snmp_community", &self.snmp_community.as_ref().map(|_| "[redacted]"))
+            .field("hardware_address", &self.hardware_address)
+            .field("held_by_another", &self.held_by_another)
+            .finish()
+    }
+}
+
+/// Outcome of reading a device over its driver's channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriverRead {
+    /// Wiring, ports, VLANs and Wi-Fi stations, when read.
+    pub reading: Option<ItemReading>,
+    /// Adoption readiness survey, when trusted and readable without changing anything.
+    pub survey: Option<Survey>,
+    /// Which credentials the device accepted.
+    pub auth: ReadAuth,
+}
+
+impl DriverRead {
+    pub fn no_answer(why: impl Into<String>) -> Self {
+        Self { reading: None, survey: None, auth: ReadAuth::NoAnswer(why.into()) }
+    }
+}
+
+/// Which credentials a device accepted when read by its driver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "why", rename_all = "snake_case")]
+pub enum ReadAuth {
+    /// Answered with the router's own credentials (kept password or router's SNMP community).
+    Own,
+    /// Answered with factory credentials or an unauthenticated factory check.
+    Factory,
+    /// Answered, but refused both the router's and factory credentials (set up elsewhere).
+    Refused(String),
+    /// Showed a different identity key (TLS certificate or SSH host key) than pinned; nothing was sent.
+    OtherPin,
+    /// Did not answer right now.
+    NoAnswer(String),
+}
+
+/// Why a driver's check of an item failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriverCheckFailure {
+    pub reason: DriverCheckReason,
+    pub why: String,
+}
+
+/// What failed a driver's check of an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverCheckReason {
+    NoAnswer,
+    SomethingElse,
+    Public,
+    Writes,
+    Pin,
+    Password,
+}
+
+/// Why a device wasn't signed in to over its driver's channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", content = "why", rename_all = "snake_case")]
 pub enum Unread {
     /// It answered, but refused the password.
     Password,
-    /// It showed another certificate or host key than the one pinned for it: nothing was sent.
-    OtherCertificate,
+    /// It showed a different identity key (TLS certificate or SSH host key) than the one pinned for
+    /// it: nothing was sent.
+    OtherPin,
     /// It didn't answer, or not in a way that reads: why.
     NoAnswer(String),
 }
 
-/// What a driver can verify or use when inspecting a device before its first change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Inspection {
+/// Everything the core knows for adopting one device: plain, serialisable data.
+///
+/// A driver uses only the fields its device needs (for example, an access point without switch
+/// ports ignores `port_roles`, and a device without SNMP ignores `snmp_community`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptionPlan {
+    /// Lowercase hardware address of the device being adopted.
     pub hardware_address: String,
     /// The router on the Infrastructure network, for devices that restrict management or SNMP by
     /// station address.
     pub station: Ipv4Addr,
+    /// The Infrastructure network's VLAN ID, where management moves.
+    pub infrastructure_vlan: u16,
+    /// Every VLAN to carry (group VLANs and the Infrastructure VLAN), each with a plain ASCII name.
+    pub vlans: Vec<(u16, String)>,
+    /// Each port's role in the wiring plan (empty when unknown before inspect, or on devices
+    /// without switch ports).
+    pub port_roles: BTreeMap<u32, PortRole>,
+    /// The new admin password the router picked for this device (respecting `password_max_length`).
+    pub admin_password: String,
+    /// The router's read-only SNMP community, when picked (for drivers that configure SNMP).
+    pub snmp_community: Option<String>,
     /// When the adoption started, from the HAL's clock.
     pub started: jiff::Timestamp,
+}
+
+impl fmt::Debug for AdoptionPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AdoptionPlan")
+            .field("hardware_address", &self.hardware_address)
+            .field("station", &self.station)
+            .field("infrastructure_vlan", &self.infrastructure_vlan)
+            .field("vlans", &self.vlans)
+            .field("port_roles", &self.port_roles)
+            .field("admin_password", &"[redacted]")
+            .field("snmp_community", &self.snmp_community.as_ref().map(|_| "[redacted]"))
+            .field("started", &self.started)
+            .finish()
+    }
+}
+
+/// What one driver adoption step produced for the core.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepOutcome {
+    /// Wiring read during this step (for example, when only signing in exposes a switch's address
+    /// table), which the core incorporates and uses to refresh [`AdoptionPlan::port_roles`].
+    pub reading: Option<ItemReading>,
+    /// Whether this step verified and set `plan.admin_password` on the device.
+    pub password_set: bool,
+    /// Whether a verified password change persists even if a later step fails (so the core keeps it
+    /// in memory for recovery until restart).
+    pub password_persists: bool,
 }
 
 /// The household Wi-Fi specification as generic, serialisable data handed to an access point driver
@@ -298,23 +440,26 @@ impl Timing {
 /// One adoption driver: handles one family of switch or access point models.
 #[async_trait::async_trait]
 pub trait Driver: Send + Sync {
-    /// The models, probes, and capabilities this driver declares.
+    /// The models, probes, adoption steps, and capabilities this driver declares.
     fn manifest(&self) -> DriverManifest;
 
-    /// What the device reached by `reach` tells at its factory settings without changing anything:
-    /// its firmware, and whether it is fresh. `None` when it doesn't answer or defers checks to
-    /// [`Session::inspect`] (`manifest().provisional_offer`).
-    async fn survey(&self, reach: &Reach) -> Option<Survey>;
+    /// Reads wiring, ports, VLANs, stations and (when trusted and at factory settings) adoption
+    /// survey over whichever channel and credentials this driver owns.
+    async fn read(&self, reach: &Reach, creds: &Credentials) -> DriverRead;
 
-    /// An adoption of the device reached by `reach`, step by step.
+    /// Verifies that the router can manage or monitor the device reached by `reach` with the
+    /// router's credentials `creds`.
+    async fn check(&self, reach: &Reach, creds: &Credentials) -> Result<(), DriverCheckFailure>;
+
+    /// An adoption session for the device reached by `reach`, step by step.
     async fn session(&self, reach: &Reach) -> Box<dyn Session>;
 
-    /// Recognise a device at a factory address or silent LAN address.
+    /// Recognises a device at a factory/fallback address or silent LAN address.
     async fn recognise(&self, _reach: &Reach) -> Result<Recognised, String> {
         Err("its driver finds nothing without SNMP".into())
     }
 
-    /// Reconcile the household Wi-Fi on an adopted access point. Returns `Ok(None)` when the
+    /// Reconciles the household Wi-Fi on an adopted access point. Returns `Ok(None)` when the
     /// access point did not answer right now.
     async fn configure_wifi(
         &self,
@@ -325,21 +470,10 @@ pub trait Driver: Send + Sync {
         Err(Failure::new("this driver cannot configure Wi-Fi"))
     }
 
-    /// For a driver with `manifest().reads_own_channel`: whether `password` signs it in.
-    async fn signs_in(&self, _reach: &Reach, _password: &str) -> Result<(), Unread> {
-        Err(Unread::NoAnswer("it isn't read over its driver's channel".into()))
-    }
-
-    /// For a driver with `manifest().reads_own_channel`: what it tells of its wiring, ports,
-    /// VLANs, and Wi-Fi stations.
-    async fn read(&self, _reach: &Reach, _password: &str) -> Result<ItemReading, Unread> {
-        Err(Unread::NoAnswer("it isn't read over its driver's channel".into()))
-    }
-
-    /// For a driver with `manifest().reads_own_channel`: a session that reads its ports' counters
-    /// repeatedly while the core sends locating bursts.
-    async fn watch(&self, _reach: &Reach, _password: &str) -> Result<Box<dyn Watch>, Unread> {
-        Err(Unread::NoAnswer("it isn't read over its driver's channel".into()))
+    /// Opens a counter-watching session for locating devices behind switches without a readable
+    /// forwarding table. Returns `Ok(None)` when not needed.
+    async fn watch(&self, _reach: &Reach, _creds: &Credentials) -> Result<Option<Box<dyn Watch>>, Unread> {
+        Ok(None)
     }
 
     /// A burst of at least [`BURST`] frames toward a device reached at its factory address,
@@ -353,43 +487,16 @@ pub trait Watch: Send {
     async fn counters(&mut self) -> Result<Counters, Failure>;
 }
 
-/// An adoption under way. Each step reads back what it set. Where a separate save is possible it
-/// waits until the router has reached the new management address on the Infrastructure VLAN.
+/// An adoption under way. Each step declared in [`ModelSpec::steps`] runs in order via
+/// [`Session::run_step`]. Where a separate save is possible, commit steps run after the router has
+/// reached the new management address on the Infrastructure network.
 #[async_trait::async_trait]
 pub trait Session: Send {
-    /// Checks, changing nothing, that the device is as the driver knows it. A failure here stops
-    /// the adoption before its first change. Returns wiring when only signing in makes it readable.
-    async fn inspect(&mut self, context: &Inspection) -> Result<Option<ItemReading>, Failure>;
+    /// Runs one step declared in [`ModelSpec::steps`] by its `step_id`.
+    async fn run_step(&mut self, step_id: &str, plan: &AdoptionPlan, at: Ipv4Addr) -> Result<StepOutcome, Failure>;
 
-    /// Makes each of `vlans`, with its name, that it hasn't.
-    async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure>;
-
-    /// Sets each port of `roles` as its role says.
-    async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<(), Failure>;
-
-    /// Replaces its factory admin password with `password` and verifies it.
-    async fn admin_password(&mut self, password: &str) -> Result<(), Failure>;
-
-    /// Whether a confirmed password change survives a failed adoption.
-    fn password_persists(&self) -> bool {
-        false
-    }
-
-    /// Configures the router's read-only SNMP community `own` and removes `public`. Drivers for
-    /// devices with no SNMP agent leave this as a no-op.
-    async fn community(&mut self, _own: &str) -> Result<(), Failure> {
-        Ok(())
-    }
-
-    /// Moves management onto `vlan`, its address by DHCP. It may answer no more at its old address.
-    async fn management(&mut self, vlan: u16) -> Result<(), Failure>;
-
-    /// Whether it answers at its new management address `at` (with SNMP community `own`, or over
-    /// the driver's own channel).
-    async fn answers(&mut self, at: Ipv4Addr, own: &str) -> bool;
-
-    /// Saves its settings or verifies persistence once reached at `at`.
-    async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure>;
+    /// Whether the device answers at its new management address `at` after moving.
+    async fn answers(&mut self, at: Ipv4Addr, plan: &AdoptionPlan) -> bool;
 
     /// Undoes changes after a failed step; returns `false` when the owner must recover it by hand.
     async fn undo(&mut self, at: Ipv4Addr) -> bool;
@@ -413,10 +520,11 @@ pub trait Session: Send {
         }
     }
 
-    /// Releases an exclusive management session, including after a failed inspection.
+    /// Releases an exclusive management session, including after a failed step.
     async fn close(&mut self) {}
 
-    /// The fingerprint of the certificate or host key pinned during adoption, if any.
+    /// The fingerprint of the identity key (TLS certificate or SSH host key) pinned during
+    /// adoption, if any.
     fn pinned(&self) -> Option<String> {
         None
     }
@@ -427,7 +535,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn household_wifi_redacts_secrets_in_debug() {
+    fn household_wifi_and_credentials_redact_secrets_in_debug() {
         let wifi = HouseholdWifi {
             name: "Home Wi-Fi".into(),
             password: "super-secret-password".into(),
@@ -440,5 +548,31 @@ mod tests {
         assert!(!printed.contains("super-secret-password"), "{printed}");
         assert!(!printed.contains("radius-secret-value"), "{printed}");
         assert!(printed.contains("Home Wi-Fi"), "{printed}");
+
+        let creds = Credentials {
+            trusted: true,
+            at_factory: false,
+            admin_password: Some("admin-secret".into()),
+            snmp_community: Some("snmp-secret".into()),
+            hardware_address: "02:00:00:00:00:01".into(),
+            held_by_another: false,
+        };
+        let printed = format!("{creds:?}");
+        assert!(!printed.contains("admin-secret"), "{printed}");
+        assert!(!printed.contains("snmp-secret"), "{printed}");
+
+        let plan = AdoptionPlan {
+            hardware_address: "02:00:00:00:00:01".into(),
+            station: Ipv4Addr::new(192, 0, 2, 1),
+            infrastructure_vlan: 99,
+            vlans: vec![],
+            port_roles: BTreeMap::new(),
+            admin_password: "plan-password".into(),
+            snmp_community: Some("plan-community".into()),
+            started: Timestamp::UNIX_EPOCH,
+        };
+        let printed = format!("{plan:?}");
+        assert!(!printed.contains("plan-password"), "{printed}");
+        assert!(!printed.contains("plan-community"), "{printed}");
     }
 }

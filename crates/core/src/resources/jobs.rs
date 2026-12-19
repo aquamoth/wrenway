@@ -42,11 +42,24 @@ pub struct JobStatus {
     /// The switch or access point an adoption adopts, by id: null for any other job.
     #[schema(value_type = Option<String>)]
     pub item: Option<crate::state::InfrastructureId>,
-    /// The step an adoption is at, or failed at: null for any other job. `progress.done` counts
-    /// the steps done.
-    pub step: Option<AdoptionStep>,
+    /// The steps of an adoption job, in order, declared by its driver; empty for any other job.
+    pub steps: Vec<JobStep>,
+    /// The id of the step an adoption is at, or failed at: null for any other job. `progress.done`
+    /// counts the steps done.
+    pub step: Option<String>,
+    /// Plain-words label of the step an adoption is at, or failed at: null for any other job.
+    pub step_label: Option<String>,
     /// Why it failed, when it did.
     pub error: Option<String>,
+}
+
+/// One step of an adoption job, declared by the device's driver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct JobStep {
+    /// Stable identifier within the job (e.g. `way_up`, `inspect`, `save`).
+    pub id: String,
+    /// Plain-words label shown in the UI and logs.
+    pub label: String,
 }
 
 /// What a job does.
@@ -55,7 +68,7 @@ pub struct JobStatus {
 pub enum JobKind {
     /// Installing the system onto the box's disk, from the install stick, carrying the setup.
     Install,
-    /// Adopting a switch: the router sets it up itself, step by step (`step`).
+    /// Adopting a switch or access point: the router sets it up itself, step by step (`steps`).
     Adopt,
 }
 
@@ -87,71 +100,4 @@ pub enum InstallPhase {
     Finishing,
     /// The disk is ready: pull the USB stick, and the box restarts from its disk.
     RemoveStick,
-}
-
-/// How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back
-/// before the next, and nothing is saved on the switch before the last.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AdoptionStep {
-    /// The router's port toward it carries the Infrastructure VLAN, and so does every switch between.
-    WayUp,
-    /// Nothing changed: it is as its driver knows it, its web UI (or an OpenWrt's ubus) as on a firmware
-    /// adoption was tested on (#210).
-    Inspect,
-    /// Its VLANs: every group VLAN and the Infrastructure VLAN, over SNMP (an OpenWrt's over ubus).
-    Vlans,
-    /// Its ports by role, over SNMP (an OpenWrt's over ubus): trunks, the LAN untagged, disabled.
-    Ports,
-    /// A new admin password, which the router picked, over its web UI.
-    Password,
-    /// The router's SNMP community, read-only, and `public` removed, over its web UI. Nothing on an
-    /// OpenWrt, which has no SNMP agent.
-    Snmp,
-    /// Its management on the Infrastructure VLAN, by DHCP, over its web UI.
-    Management,
-    /// The router waits until it answers through the router on the Infrastructure VLAN.
-    Reached,
-    /// Its settings saved, which a restart then keeps.
-    Save,
-}
-
-impl AdoptionStep {
-    /// Every step, in order.
-    pub const ALL: [AdoptionStep; 9] = [
-        AdoptionStep::WayUp,
-        AdoptionStep::Inspect,
-        AdoptionStep::Vlans,
-        AdoptionStep::Ports,
-        AdoptionStep::Password,
-        AdoptionStep::Snmp,
-        AdoptionStep::Management,
-        AdoptionStep::Reached,
-        AdoptionStep::Save,
-    ];
-
-    /// Whether it changes anything on the switch: a failure before its first change needs no undo.
-    pub fn changes_the_switch(self) -> bool {
-        !matches!(self, AdoptionStep::WayUp | AdoptionStep::Inspect)
-    }
-
-    /// Its number, from 1.
-    pub fn number(self) -> u32 {
-        AdoptionStep::ALL.iter().position(|s| *s == self).map_or(0, |at| at as u32 + 1)
-    }
-
-    /// What it does, as a log line and a failure say it.
-    pub fn doing(self) -> &'static str {
-        match self {
-            AdoptionStep::WayUp => "Checking its way up",
-            AdoptionStep::Inspect => "Checking its settings",
-            AdoptionStep::Vlans => "Making its VLANs",
-            AdoptionStep::Ports => "Setting its ports",
-            AdoptionStep::Password => "Setting its admin password",
-            AdoptionStep::Snmp => "Setting its SNMP community",
-            AdoptionStep::Management => "Moving its management",
-            AdoptionStep::Reached => "Waiting for it on the Infrastructure VLAN",
-            AdoptionStep::Save => "Saving its settings",
-        }
-    }
 }

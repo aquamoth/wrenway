@@ -243,17 +243,17 @@ impl Done {
     }
 }
 
-/// A switch the appliance adopted, as the state keeps it (#205).
+/// A switch or access point the appliance adopted, as the state keeps it (#205).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdoptedSwitch {
     /// The admin password the appliance gave it: the owner signs in to its own settings page with
     /// it, as its model's user (`admin` on a GS1900, `root` on OpenWrt).
     pub admin_password: String,
-    /// The SHA-256 fingerprint of the certificate it showed while it was adopted (#218), where it
-    /// was reached over HTTPS: every later connection must show it, or nothing is sent. None for one
-    /// adopted before it was kept, or over plain HTTP.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub certificate: Option<String>,
+    /// The SHA-256 fingerprint of the identity key (TLS certificate or SSH host key) it showed
+    /// while it was adopted (#218): every later connection must show it, or nothing is sent. None
+    /// for one adopted before it was kept, or over an unpinned channel.
+    #[serde(default, alias = "certificate", skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
 }
 
 impl std::fmt::Debug for AdoptedSwitch {

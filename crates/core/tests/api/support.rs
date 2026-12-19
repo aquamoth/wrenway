@@ -348,7 +348,8 @@ impl TestCore {
     /// A GS108T without SNMP, either at its fallback address through the HAL or at a lease.
     pub async fn gs108t(&mut self, mac: &str, fallback: bool, uplink: usize) -> wrenway_fakes::gs108t::Gs108t {
         use wrenway_core::adoption::{Timing, WebPorts};
-        use wrenway_hal::{FactoryAnswer, GS108T_FALLBACK, Relay};
+        use wrenway_driver_gs108t::FALLBACK_ADDRESS;
+        use wrenway_hal::{FactoryAnswer, Relay};
         let at = "127.0.5.48";
         let switch = wrenway_fakes::gs108t::Gs108t::factory(bytes(mac), uplink);
         let mut ports = vec![Port::default(); 8];
@@ -367,7 +368,7 @@ impl TestCore {
             poll: Duration::from_millis(20),
         };
         self.engine.adopts_with(real_drivers(snmp_port, web, timing));
-        let factory = GS108T_FALLBACK.to_string();
+        let factory = FALLBACK_ADDRESS.to_string();
         if fallback {
             self.mock.add_factory(&factory, FactoryAnswer { hardware_address: mac.into(), port: Some(2) });
             self.mock.set_relay(

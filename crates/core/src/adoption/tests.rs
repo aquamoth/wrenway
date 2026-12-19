@@ -53,7 +53,10 @@ fn switch(model: &str) -> Infrastructure {
 
 fn surveyed(fresh: Result<(), String>, firmware: Option<&str>) -> Adoptions {
     Adoptions {
-        surveys: BTreeMap::from([(InfrastructureId("2".into()), Survey { firmware: firmware.map(Into::into), fresh })]),
+        surveys: BTreeMap::from([(
+            InfrastructureId("2".into()),
+            Survey { firmware: firmware.map(Into::into), deferred: false, fresh },
+        )]),
         ..Adoptions::default()
     }
 }
@@ -167,7 +170,7 @@ fn nothing_else_is_offered() {
 }
 
 #[test]
-fn one_not_fresh_needs_a_factory_reset_and_untested_firmware_or_sibling_says_so() {
+fn one_not_fresh_needs_a_factory_reset_and_untested_firmware_or_sibling_is_offered_with_a_warning() {
     let state = State::default();
     let not_fresh =
         shown(switch(MODEL), &state, &surveyed(Err("It isn't at its factory settings.".into()), Some(FIRMWARE)));
@@ -180,29 +183,31 @@ fn one_not_fresh_needs_a_factory_reset_and_untested_firmware_or_sibling_says_so(
 
     let untested = shown(switch(MODEL), &state, &surveyed(Ok(()), Some("V2.80(TEST.1) | 01/02/2024")));
     let adoption = untested.status.adoption.unwrap();
-    assert_eq!(adoption.state, AdoptionState::UntestedFirmware);
-    assert_eq!(
-        adoption.why.as_deref(),
-        Some("Its firmware V2.80(TEST.1) isn't tested for adoption: set it up by hand.")
-    );
-    assert!(!untested.status.adoptable);
+    assert_eq!(adoption.state, AdoptionState::Offered);
+    let warning = adoption.untested.expect("untested firmware warning");
+    assert_eq!(warning.kind, UntestedKind::UntestedFirmware);
+    assert_eq!(warning.warning, "Untested firmware (V2.80(TEST.1)): adopt anyway, or set it up by hand.");
+    assert!(untested.status.adoptable);
 
     let sibling = shown(switch(SIBLING), &state, &surveyed(Ok(()), Some(FIRMWARE)));
-    assert_eq!(sibling.status.adoption.as_ref().unwrap().state, AdoptionState::UntestedFirmware);
-    assert!(!sibling.status.adoptable);
+    let sibling_adoption = sibling.status.adoption.as_ref().unwrap();
+    assert_eq!(sibling_adoption.state, AdoptionState::Offered);
+    assert_eq!(
+        sibling_adoption.untested.as_ref().map(|u| (u.kind, u.warning.as_str())),
+        Some((UntestedKind::UntestedModel, "Untested model: adopt anyway, or set it up by hand."))
+    );
+    assert!(sibling.status.adoptable);
 
     let own = Adoptions { own: [InfrastructureId("2".into())].into(), ..Adoptions::default() };
     let set_up = shown(switch(MODEL), &state, &own).status.adoption.unwrap();
     assert_eq!(set_up.state, AdoptionState::NeedsFactoryReset);
+    assert_eq!(set_up.why.as_deref(), Some("It is set up already."));
 
     let silent = Adoptions { silent: [InfrastructureId("2".into())].into(), ..Adoptions::default() };
     let quiet = shown(switch(MODEL), &state, &silent).status.adoption.unwrap();
     assert_eq!(
         (quiet.state, quiet.why.as_deref()),
-        (
-            AdoptionState::NeedsFactoryReset,
-            Some("It doesn't answer the SNMP community public, as it does at its factory settings.")
-        )
+        (AdoptionState::NeedsFactoryReset, Some("It doesn't answer at its factory settings."))
     );
     let mut offline = switch(MODEL);
     offline.status.online = false;
@@ -311,7 +316,7 @@ fn named(id: &str, name: &str) -> Infrastructure {
 }
 
 fn both_fresh() -> Adoptions {
-    let fresh = || Survey { firmware: Some(FIRMWARE.into()), fresh: Ok(()) };
+    let fresh = || Survey { firmware: Some(FIRMWARE.into()), deferred: false, fresh: Ok(()) };
     Adoptions {
         surveys: BTreeMap::from([(InfrastructureId("1".into()), fresh()), (InfrastructureId("2".into()), fresh())]),
         ..Adoptions::default()

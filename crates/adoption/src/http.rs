@@ -35,9 +35,9 @@ use wrenway_hal::varlink::Endpoint;
 
 use crate::{Failure, WebPorts};
 
-/// Why a connection was refused when the device showed another certificate than the one pinned
+/// Why a connection was refused when the device showed a different identity key than the one pinned
 /// for it: nothing was sent.
-pub const OTHER_CERTIFICATE: &str = "it showed another certificate than the one pinned for it: replaced or reset?";
+pub const OTHER_PIN: &str = "it showed a different identity key than the one pinned for it: replaced or reset?";
 
 /// A certificate's SHA-256 fingerprint, as it is pinned and kept: 64 lowercase hex digits.
 pub fn fingerprint(der: &[u8]) -> String {
@@ -370,7 +370,7 @@ impl ServerCertVerifier for Pin {
         match pinned.as_deref() {
             None => *pinned = Some(shown),
             Some(pin) if pin == shown => {}
-            Some(_) => return Err(rustls::Error::General(OTHER_CERTIFICATE.into())),
+            Some(_) => return Err(rustls::Error::General(OTHER_PIN.into())),
         }
         Ok(ServerCertVerified::assertion())
     }
@@ -510,7 +510,7 @@ mod tests {
         };
 
         let refused = web(&"0".repeat(64)).request(at, "POST", "/login", Some("password=secret")).await.unwrap_err();
-        assert_eq!(refused.0, OTHER_CERTIFICATE);
+        assert_eq!(refused.0, OTHER_PIN);
         assert!(read.lock().unwrap().is_empty(), "nothing was sent: {:?}", read.lock().unwrap());
 
         let answer = web(&pin).request(at, "GET", "/", None).await.unwrap().expect("an answer");

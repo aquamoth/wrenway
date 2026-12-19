@@ -4,24 +4,23 @@
 
 mod pages;
 
-use std::{
-    collections::BTreeMap,
-    net::{Ipv4Addr, SocketAddr},
-    time::Duration,
-};
+use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use wrenway_adoption::{
-    BURST, DeviceKind, Driver, DriverManifest, FactoryProbe, Failure, Inspection, ItemReading, LanProbe,
-    MacAuthSupport, ModelPattern, ModelSpec, PortRole, Reach, Recognised, Session, Survey, Timing, WebPorts,
-    firmware_token,
+    AdoptionPlan, BURST, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, FactoryProbe,
+    Failure, MacAuthSupport, ModelPattern, ModelSpec, PortRole, Reach, ReadAuth, Recognised, Session, StepOutcome,
+    StepSpec, Survey, Timing, WebPorts, firmware_token,
     http::{self, Web},
+    snmp,
 };
-use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
+use wrenway_snmp::PUBLIC;
 
 /// Only the first generation speaks this web protocol. Later revisions are different switches.
 pub const MODEL: &str = "GS108T v1";
 /// Firmware versions proven on a real GS108T v1 unit.
 pub const CONFIRMED_FIRMWARE: &[&str] = &["3.0.4.7"];
+/// The DHCP fallback address a factory GS108T v1 falls back to without a lease.
+pub const FALLBACK_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 239);
 
 // The published factory setting. Only used after an explicit Adopt.
 const DEFAULT: &str = "password";
@@ -42,20 +41,49 @@ impl Gs108t {
     }
 }
 
+fn steps() -> Vec<StepSpec> {
+    vec![
+        StepSpec::inspect("inspect", "Check settings"),
+        StepSpec::configure("vlans", "Configure networks"),
+        StepSpec::configure("ports", "Configure ports"),
+        StepSpec::configure("password", "Set admin password"),
+        StepSpec::configure("snmp", "Enable monitoring"),
+        StepSpec::configure("management", "Move to management network"),
+        StepSpec::commit("save", "Verify settings"),
+    ]
+}
+
 #[async_trait::async_trait]
 impl Driver for Gs108t {
     fn manifest(&self) -> DriverManifest {
         let mut model = ModelSpec::confirmed(ModelPattern::exact(MODEL), DeviceKind::Switch, CONFIRMED_FIRMWARE);
         model.mac_authentication = MacAuthSupport::Unsupported;
+        model.steps = steps();
         DriverManifest {
             // The v1 web password form takes at most 15 printable characters (manual §5).
             password_max_length: Some(15),
-            factory_probe: Some(FactoryProbe { address: wrenway_hal::GS108T_FALLBACK, port: self.web.http }),
-            lan_probe: Some(LanProbe { allow_loopback: self.web.http != 80 }),
-            provisional_offer: true,
-            preserves_recognised_model: true,
+            factory_probes: vec![FactoryProbe { address: FALLBACK_ADDRESS, port: self.web.http }],
+            probes_lan: true,
             ..DriverManifest::new("gs108t", vec![model])
         }
+    }
+
+    async fn read(&self, reach: &Reach, creds: &Credentials) -> DriverRead {
+        if !creds.at_factory
+            && creds.trusted
+            && let Some(own) = creds.snmp_community.as_deref()
+            && let Some(reading) = snmp::read_own(reach.at, self.snmp_port, SNMP_WAIT, own).await
+        {
+            return DriverRead { reading: Some(reading), survey: None, auth: ReadAuth::Own };
+        }
+        if creds.trusted && self.recognise(reach).await.is_ok() {
+            return DriverRead { reading: None, survey: Some(Survey::deferred()), auth: ReadAuth::Factory };
+        }
+        DriverRead::no_answer(format!("nothing answers on GS108T at {}", reach.at))
+    }
+
+    async fn check(&self, reach: &Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
+        snmp::check(reach.at, self.snmp_port, SNMP_WAIT, creds).await
     }
 
     async fn recognise(&self, reach: &Reach) -> Result<Recognised, String> {
@@ -65,10 +93,6 @@ impl Driver for Gs108t {
         } else {
             Err("no GS108T v1 login form".into())
         }
-    }
-
-    async fn survey(&self, _reach: &Reach) -> Option<Survey> {
-        None
     }
 
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {
@@ -82,7 +106,6 @@ impl Driver for Gs108t {
             table: BTreeMap::new(),
             pending_vlan: None,
             changed: false,
-            station: Ipv4Addr::UNSPECIFIED,
             millis: 0,
             community: String::new(),
         })
@@ -108,7 +131,6 @@ struct Setup {
     table: pages::Vlans,
     pending_vlan: Option<u16>,
     changed: bool,
-    station: Ipv4Addr,
     millis: i64,
     community: String,
 }
@@ -126,27 +148,6 @@ impl Setup {
             .request(self.at, "POST", &format!("/{action}"), Some(&http::form(fields)))
             .await?
             .ok_or_else(|| Failure::new(format!("it didn't answer {action}")))
-    }
-
-    async fn snmp_answers(&self, at: Ipv4Addr, community: &str) -> bool {
-        let Ok(client) = Client::connect(SocketAddr::from((at, self.snmp_port)), community, SNMP_WAIT).await else {
-            return false;
-        };
-        client.get(&[Oid::new(mib::SYS_DESCR), Oid::new(mib::SYS_NAME), Oid::new(mib::SYS_SERVICES)]).await.is_ok()
-    }
-
-    async fn snmp_writes(&self, at: Ipv4Addr, community: &str) -> Option<bool> {
-        let client = Client::connect(SocketAddr::from((at, self.snmp_port)), community, SNMP_WAIT).await.ok()?;
-        let location = Oid::new(mib::SYS_LOCATION);
-        let value = match client.get(std::slice::from_ref(&location)).await.ok()?.into_iter().next()? {
-            Answer::Value(_, value) => value,
-            Answer::Missing => Value::text(""),
-        };
-        match client.set(&[(location, value)]).await {
-            Ok(_) => Some(true),
-            Err(wrenway_snmp::Error::Status(_)) => Some(false),
-            Err(_) => None,
-        }
     }
 
     async fn sign_in(&mut self, password: &str) -> Result<(), Failure> {
@@ -169,7 +170,9 @@ impl Setup {
         self.signed_in = page.contains("Software Version");
         let (mac, version) = pages::identity(&page)?;
         if !CONFIRMED_FIRMWARE.contains(&firmware_token(&version)) {
-            return Err(Failure::new("the GS108T firmware isn't supported. This driver requires 3.0.4.7"));
+            tracing::warn!(
+                "adoption: GS108T v1 runs untested firmware {version}; continuing only if every page matches"
+            );
         }
         if !self.mac.is_empty() && self.mac != mac {
             return Err(Failure::new("another switch answered"));
@@ -196,14 +199,13 @@ impl Setup {
             tokio::time::sleep(self.timing.poll).await;
         }
     }
-}
 
-#[async_trait::async_trait]
-impl Session for Setup {
-    async fn inspect(&mut self, context: &Inspection) -> Result<Option<ItemReading>, Failure> {
-        self.millis = context.started.as_millisecond();
-        self.station = context.station;
+    async fn inspect(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
+        self.millis = plan.started.as_millisecond();
         tracing::warn!("the GS108T v1 only serves HTTP, so its settings travel in the clear");
+        if plan.snmp_community.is_none() {
+            return Err(Failure::new("the router has no SNMP community yet"));
+        }
         self.sign_in(DEFAULT).await?;
         let vlans = self.get(VLANS).await?;
         self.table = pages::vlans(&vlans, pages::Mode::Factory)?;
@@ -220,14 +222,21 @@ impl Session for Setup {
             return Err(Failure::new("it has an SNMP management station. Factory reset it first"));
         }
         pages::management(&self.get("/managementIp.html").await?)?;
-        if !self.mac.eq_ignore_ascii_case(&context.hardware_address) {
+        if !self.mac.eq_ignore_ascii_case(&plan.hardware_address) {
             return Err(Failure::new("another device holds its address"));
         }
-        pages::wiring(&self.get("/dynamic_addr.html").await?, &self.mac).map(Some)
+        let reading = pages::wiring(&self.get("/dynamic_addr.html").await?, &self.mac)?;
+        Ok(StepOutcome { reading: Some(reading), ..StepOutcome::default() })
     }
 
-    async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {
-        if vlans.len() > 255 {
+    async fn vlans(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
+        if plan.port_roles.len() != 8
+            || !plan.port_roles.values().any(|r| *r == PortRole::Trunk)
+            || plan.port_roles.values().any(|r| *r == PortRole::Disabled)
+        {
+            return Err(Failure::new("its uplink is unknown or a port must be disabled. Check the wiring first"));
+        }
+        if plan.vlans.len() > 255 {
             return Err(Failure::new("a GS108T has room for only 256 VLANs including the LAN"));
         }
         // The v1 factory mode is port-based. Switching modes replaces the VLAN table.
@@ -238,40 +247,37 @@ impl Session for Setup {
         if self.table.len() != 1 {
             return Err(Failure::new("the switch didn't return to VLAN 1 alone in 802.1Q mode"));
         }
-        for (id, _) in vlans {
+        for (id, _) in &plan.vlans {
             // The name field takes at most eight characters.
             let name = format!("ww{id}");
             self.post("vlanconfig.cgi", &[("action", "1"), ("config", &format!("{id},{name},"))]).await?;
             self.verify(*id, &name, None).await?;
         }
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<(), Failure> {
-        let mask: String = (1..=8).map(|p| if roles.get(&p) == Some(&PortRole::Trunk) { '2' } else { '0' }).collect();
-        if !mask.contains('2') || roles.len() != 8 {
+    async fn ports(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
+        let mask: String =
+            (1..=8).map(|p| if plan.port_roles.get(&p) == Some(&PortRole::Trunk) { '2' } else { '0' }).collect();
+        if !mask.contains('2') || plan.port_roles.len() != 8 {
             return Err(Failure::new("its eight port roles weren't known"));
         }
-        for id in vlans {
+        for (id, _) in &plan.vlans {
             let name = self.table.get(id).ok_or_else(|| Failure::new("a VLAN disappeared"))?.0.clone();
             self.post("membership.cgi", &[("config", &format!("{id},{name},{mask}"))]).await?;
             self.verify(*id, &name, Some(&mask)).await?;
         }
         // Each read returns the whole table. A later write must not have displaced an
         // earlier membership, especially the path to the management VLAN.
-        if self.table.len() != vlans.len() + 1
-            || vlans.iter().any(|id| self.table.get(id).is_none_or(|(_, members)| *members != mask))
+        if self.table.len() != plan.vlans.len() + 1
+            || plan.vlans.iter().any(|(id, _)| self.table.get(id).is_none_or(|(_, members)| *members != mask))
         {
             return Err(Failure::new("the VLAN memberships changed while its ports were being set"));
         }
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    fn password_persists(&self) -> bool {
-        true
-    }
-
-    async fn admin_password(&mut self, password: &str) -> Result<(), Failure> {
+    async fn admin_password(&mut self, password: &str) -> Result<StepOutcome, Failure> {
         self.post(
             "password.cgi",
             &[(PASSWORD_FIELDS[0], DEFAULT), (PASSWORD_FIELDS[1], password), (PASSWORD_FIELDS[2], password)],
@@ -279,11 +285,13 @@ impl Session for Setup {
         .await?;
         self.close().await;
         self.web = self.web.alongside();
-        self.sign_in(password).await
+        self.sign_in(password).await?;
+        Ok(StepOutcome { reading: None, password_set: true, password_persists: true })
     }
 
-    async fn community(&mut self, own: &str) -> Result<(), Failure> {
-        let station = self.station;
+    async fn community(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
+        let own = plan.snmp_community.as_deref().ok_or_else(|| Failure::new("the router has no SNMP community yet"))?;
+        let station = plan.station;
         self.community = own.into();
         // A single row: station, community, write access, two traps, enabled.
         let table = format!("\\{station}\\{own}\\0\\0\\0\\1");
@@ -294,10 +302,10 @@ impl Session for Setup {
         if rows != [[station.to_string(), own.to_string(), "0".into(), "1".into(), "1".into(), "0".into()]] {
             return Err(Failure::new("it didn't keep the router as its only read-only SNMP station"));
         }
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn management(&mut self, vlan: u16) -> Result<(), Failure> {
+    async fn management(&mut self, vlan: u16) -> Result<StepOutcome, Failure> {
         let f = pages::management(&self.get("/managementIp.html").await?)?;
         let interface = f.value("ifname").unwrap_or_default();
         let body = http::form(&[("ifname", &interface), ("management_vlan", &vlan.to_string())]);
@@ -307,14 +315,10 @@ impl Session for Setup {
         if !reply.as_deref().is_some_and(|page| pages::management_on(page, vlan)) {
             self.pending_vlan = Some(vlan);
         }
-        Ok(())
+        Ok(StepOutcome::default())
     }
 
-    async fn answers(&mut self, at: Ipv4Addr, own: &str) -> bool {
-        self.snmp_answers(at, own).await
-    }
-
-    async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure> {
+    async fn save(&mut self, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
         // VLAN 0 (all) can also answer tagged requests. Check the actual setting.
         self.at = at;
         if let Some(vlan) = self.pending_vlan
@@ -323,10 +327,33 @@ impl Session for Setup {
             return Err(Failure::new(format!("it didn't confirm DHCP and management VLAN {vlan}")));
         }
         // Apply is persistent. Require the SNMP access check at the new address before success.
-        if self.snmp_writes(at, &self.community).await != Some(false) || self.snmp_answers(at, PUBLIC).await {
+        if snmp::writes(at, self.snmp_port, SNMP_WAIT, &self.community).await != Some(false)
+            || snmp::answers(at, self.snmp_port, SNMP_WAIT, PUBLIC).await
+        {
             return Err(Failure::new("the switch didn't confirm read-only SNMP access for the router alone"));
         }
-        Ok(())
+        Ok(StepOutcome::default())
+    }
+}
+
+#[async_trait::async_trait]
+impl Session for Setup {
+    async fn run_step(&mut self, step_id: &str, plan: &AdoptionPlan, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
+        match step_id {
+            "inspect" => self.inspect(plan).await,
+            "vlans" => self.vlans(plan).await,
+            "ports" => self.ports(plan).await,
+            "password" => self.admin_password(&plan.admin_password).await,
+            "snmp" => self.community(plan).await,
+            "management" => self.management(plan.infrastructure_vlan).await,
+            "save" => self.save(at).await,
+            other => Err(Failure::new(format!("unknown adoption step {other:?}"))),
+        }
+    }
+
+    async fn answers(&mut self, at: Ipv4Addr, plan: &AdoptionPlan) -> bool {
+        let Some(own) = plan.snmp_community.as_deref() else { return false };
+        snmp::answers(at, self.snmp_port, SNMP_WAIT, own).await
     }
 
     async fn undo(&mut self, _at: Ipv4Addr) -> bool {
@@ -355,18 +382,20 @@ mod tests {
     use wrenway_adoption::ModelSupport;
 
     #[test]
-    fn manifest_declares_gs108t_v1_exact_match_and_capabilities() {
+    fn manifest_declares_gs108t_v1_exact_match_steps_and_capabilities() {
         let driver = Gs108t { web: WebPorts::STANDARD, timing: Timing::REAL, snmp_port: 161 };
         let manifest = driver.manifest();
         assert_eq!(manifest.models.len(), 1);
         let spec = &manifest.models[0];
         assert!(spec.matches("GS108T v1"));
         assert!(!spec.matches("GS108T v2"));
-        assert_eq!(spec.support(Some("3.0.4.7")), ModelSupport::Confirmed);
-        assert_eq!(spec.support(Some("3.0.5.0")), ModelSupport::UntestedFirmware);
+        assert_eq!(spec.support(Some("3.0.4.7"), false), ModelSupport::Confirmed);
+        assert_eq!(spec.support(Some("3.0.5.0"), false), ModelSupport::UntestedFirmware);
+        assert_eq!(spec.support(None, true), ModelSupport::Confirmed);
         assert_eq!(spec.mac_authentication, MacAuthSupport::Unsupported);
         assert_eq!(manifest.password_max_length, Some(15));
-        assert!(manifest.provisional_offer);
-        assert!(manifest.preserves_recognised_model);
+        assert!(manifest.probes_lan);
+        assert_eq!(manifest.factory_probes, vec![FactoryProbe { address: FALLBACK_ADDRESS, port: 80 }]);
+        assert_eq!(spec.steps.len(), 7);
     }
 }

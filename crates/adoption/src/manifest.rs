@@ -1,8 +1,8 @@
 //! What an adoption driver declares about itself and the models it handles.
 //!
-//! Pure, serialisable data: the core uses it for discovery, hand-setup facts, adoption eligibility,
-//! household Wi-Fi feature reporting, and (later) the signed plugin index and `Adoption1` Varlink
-//! registration.
+//! Pure, serialisable data: the core uses it for discovery, hand-setup facts, adoption eligibility
+//! and steps, household Wi-Fi feature reporting, and (later) the signed plugin index and
+//! `Adoption1` Varlink registration.
 
 use std::net::Ipv4Addr;
 
@@ -23,24 +23,17 @@ pub struct DriverManifest {
     /// Maximum admin password length accepted by this family, when shorter than the core's default
     /// (16 characters).
     pub password_max_length: Option<usize>,
-    /// Fixed factory or DHCP fallback address to probe through the HAL, if any.
-    pub factory_probe: Option<FactoryProbe>,
+    /// Fixed factory or DHCP fallback addresses (and TCP ports) to probe through the HAL.
+    #[serde(default)]
+    pub factory_probes: Vec<FactoryProbe>,
     /// Whether to probe a device heard on a served LAN address when SNMP gives no answer (for
     /// models with SNMP disabled at the factory, or with no SNMP agent at all).
-    pub lan_probe: Option<LanProbe>,
-    /// Whether the device is read, checked, and watched over this driver's own channel rather than
-    /// over SNMP.
-    pub reads_own_channel: bool,
-    /// Whether a pinned credential (such as a TLS certificate or SSH host key fingerprint) is
+    #[serde(default)]
+    pub probes_lan: bool,
+    /// Whether a pinned identity key (such as a TLS certificate or SSH host key fingerprint) is
     /// required before sending passwords or Wi-Fi settings after adoption.
+    #[serde(default)]
     pub requires_pin: bool,
-    /// Whether adoption is offered provisionally without a pre-adopt survey (and before port roles
-    /// are known), verifying firmware, factory state, and wiring during [`crate::Session::inspect`]
-    /// before the first write.
-    pub provisional_offer: bool,
-    /// Whether the model recognised by this driver should be preserved when SNMP later answers
-    /// with a less specific description (for example, omitting a hardware revision).
-    pub preserves_recognised_model: bool,
 }
 
 impl DriverManifest {
@@ -51,14 +44,56 @@ impl DriverManifest {
             models,
             admin_user: None,
             password_max_length: None,
-            factory_probe: None,
-            lan_probe: None,
-            reads_own_channel: false,
+            factory_probes: Vec::new(),
+            probes_lan: false,
             requires_pin: false,
-            provisional_offer: false,
-            preserves_recognised_model: false,
         }
     }
+}
+
+/// One step in a driver's adoption sequence, declared in plain words for the UI and logs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepSpec {
+    /// Stable identifier within the driver (e.g. `"inspect"`, `"password"`, `"save"`).
+    pub id: String,
+    /// Plain-English description shown to the owner (avoid technical jargon such as SNMP, VLAN or
+    /// LLDP).
+    pub label: String,
+    /// Whether this step can change settings on the device. Failures before the first mutating
+    /// step require no undo or recovery.
+    pub mutates: bool,
+    /// Whether this step runs before (`Configure`) or after (`Commit`) the router confirms the
+    /// device answers on the Infrastructure network.
+    pub phase: StepPhase,
+}
+
+impl StepSpec {
+    /// A read-only inspection step before the first change.
+    pub fn inspect(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { id: id.into(), label: label.into(), mutates: false, phase: StepPhase::Configure }
+    }
+
+    /// A mutating configuration step run before the device reconnects on the Infrastructure network.
+    pub fn configure(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { id: id.into(), label: label.into(), mutates: true, phase: StepPhase::Configure }
+    }
+
+    /// A finalising step (such as saving settings) run after the device reconnects on the
+    /// Infrastructure network.
+    pub fn commit(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { id: id.into(), label: label.into(), mutates: true, phase: StepPhase::Commit }
+    }
+}
+
+/// Whether a driver step runs before or after the router confirms the device answers on the
+/// Infrastructure network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepPhase {
+    /// Runs before the router waits for the device to reconnect on the Infrastructure network.
+    Configure,
+    /// Runs after the router confirms the device answers at its new management address.
+    Commit,
 }
 
 /// One model, or family of sibling models, that a driver handles.
@@ -72,6 +107,9 @@ pub struct ModelSpec {
     /// whitespace or `|`. Empty for an untested sibling model (a sibling running the same firmware
     /// line that has not yet been tested on a real unit).
     pub confirmed_firmware: Vec<String>,
+    /// The adoption steps this driver takes for this model, in order, in plain words.
+    #[serde(default)]
+    pub steps: Vec<StepSpec>,
     /// Whether this model is known to lack wired MAC authentication (MAB).
     pub mac_authentication: MacAuthSupport,
     /// For an access point: which household Wi-Fi features this model can deliver. `None` for a
@@ -88,6 +126,7 @@ impl ModelSpec {
             pattern,
             kind,
             confirmed_firmware: firmware.iter().map(|v| (*v).to_string()).collect(),
+            steps: Vec::new(),
             mac_authentication: MacAuthSupport::Unknown,
             wifi: None,
             lldp_numeric_ports: None,
@@ -100,6 +139,7 @@ impl ModelSpec {
             pattern,
             kind,
             confirmed_firmware: Vec::new(),
+            steps: Vec::new(),
             mac_authentication: MacAuthSupport::Unknown,
             wifi: None,
             lldp_numeric_ports: None,
@@ -113,13 +153,15 @@ impl ModelSpec {
 
     /// Whether this entry and `firmware` (if read) represent a confirmed model at a confirmed
     /// firmware version, a confirmed model at an untested firmware version, or an untested sibling
-    /// model.
-    pub fn support(&self, firmware: Option<&str>) -> ModelSupport {
+    /// model. When `deferred` is true and no firmware could be read before sign-in, a confirmed
+    /// model is offered without a firmware warning (its pages/commands are still checked before
+    /// the first write); an untested sibling model still reports [`ModelSupport::UntestedModel`].
+    pub fn support(&self, firmware: Option<&str>, deferred: bool) -> ModelSupport {
         if self.confirmed_firmware.is_empty() {
             return ModelSupport::UntestedModel;
         }
         let Some(firmware) = firmware else {
-            return ModelSupport::UntestedFirmware;
+            return if deferred { ModelSupport::Confirmed } else { ModelSupport::UntestedFirmware };
         };
         let version = firmware_token(firmware);
         if self.confirmed_firmware.iter().any(|tested| tested == version) {
@@ -226,14 +268,6 @@ pub struct FactoryProbe {
     pub port: u16,
 }
 
-/// Configuration for probing a device heard on a served LAN address when SNMP gives no answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LanProbe {
-    /// Whether loopback addresses are also probed (enabled in development/tests when non-standard
-    /// device ports are configured; false on real hardware).
-    pub allow_loopback: bool,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,21 +275,29 @@ mod tests {
     #[test]
     fn model_support_distinguishes_confirmed_untested_firmware_and_untested_siblings() {
         let confirmed = ModelSpec::confirmed(ModelPattern::exact("Example-10"), DeviceKind::Switch, &["V2.90(AAZI.3)"]);
-        assert_eq!(confirmed.support(Some("V2.90(AAZI.3) | 10/05/2026")), ModelSupport::Confirmed);
-        assert_eq!(confirmed.support(Some("V2.90(AAZI.3)")), ModelSupport::Confirmed);
-        assert_eq!(confirmed.support(Some("V2.80(AAZI.0) | 01/02/2024")), ModelSupport::UntestedFirmware);
-        assert_eq!(confirmed.support(None), ModelSupport::UntestedFirmware);
+        assert_eq!(confirmed.support(Some("V2.90(AAZI.3) | 10/05/2026"), false), ModelSupport::Confirmed);
+        assert_eq!(confirmed.support(Some("V2.90(AAZI.3)"), false), ModelSupport::Confirmed);
+        assert_eq!(confirmed.support(Some("V2.80(AAZI.0) | 01/02/2024"), false), ModelSupport::UntestedFirmware);
+        assert_eq!(confirmed.support(None, false), ModelSupport::UntestedFirmware);
+        assert_eq!(confirmed.support(None, true), ModelSupport::Confirmed);
 
         let sibling = ModelSpec::untested_sibling(ModelPattern::prefix("Example-"), DeviceKind::Switch);
         assert!(sibling.matches("example-24"));
-        assert_eq!(sibling.support(Some("V2.90(AAZI.3)")), ModelSupport::UntestedModel);
-        assert_eq!(sibling.support(None), ModelSupport::UntestedModel);
+        assert_eq!(sibling.support(Some("V2.90(AAZI.3)"), false), ModelSupport::UntestedModel);
+        assert_eq!(sibling.support(None, false), ModelSupport::UntestedModel);
+        assert_eq!(sibling.support(None, true), ModelSupport::UntestedModel);
     }
 
     #[test]
     fn manifest_round_trips_as_json() {
         let mut ap = ModelSpec::confirmed(ModelPattern::exact("Example AP"), DeviceKind::AccessPoint, &["1.0.0"]);
         ap.mac_authentication = MacAuthSupport::Unsupported;
+        ap.steps = vec![
+            StepSpec::inspect("inspect", "Check settings"),
+            StepSpec::configure("password", "Set admin password"),
+            StepSpec::configure("management", "Move to management network"),
+            StepSpec::commit("save", "Save settings"),
+        ];
         ap.wifi = Some(WifiCapabilities {
             group_vlans: FeatureSupport::Unsupported,
             fast_handover: FeatureSupport::DependsOnDevice,
@@ -264,8 +306,9 @@ mod tests {
         });
         let manifest = DriverManifest {
             admin_user: Some("admin".into()),
-            factory_probe: Some(FactoryProbe { address: Ipv4Addr::new(192, 0, 2, 1), port: 22 }),
-            lan_probe: Some(LanProbe { allow_loopback: false }),
+            factory_probes: vec![FactoryProbe { address: Ipv4Addr::new(192, 0, 2, 1), port: 22 }],
+            probes_lan: true,
+            requires_pin: true,
             ..DriverManifest::new("example-ap", vec![ap])
         };
         let encoded = serde_json::to_string(&manifest).unwrap();

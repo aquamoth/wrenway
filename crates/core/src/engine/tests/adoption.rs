@@ -1,19 +1,23 @@
-//! The engine's tests: adoption (#205). A switch is offered only when it may be; an adoption runs
-//! its steps in order and saves only at its end; one that fails at any step stops there, saves
-//! nothing and restarts the switch; and the admin password it picks is kept but never logged. The
-//! driver is a fake at the trait: what each step does to a real one is the GS1900 driver's tests'.
+//! The engine's tests: adoption (#205). A device is offered only when it may be; untested models
+//! and firmware are offered with a warning and need an explicit go-ahead; an adoption runs its
+//! driver's declared steps in order and commits only at its end; one that fails at any step stops
+//! there, saves nothing and recovers; a non-SNMP access point driver fits with no SNMP reader and
+//! no switch steps; and the admin password it picks is kept but never logged.
 
 use std::{
-    collections::BTreeMap,
     sync::{Mutex, OnceLock},
     time::Duration,
 };
 
 use crate::{
-    adoption::{self, DeviceKind, Driver, DriverManifest, Failure, ModelPattern, ModelSpec, Registry, Session, Survey},
+    adoption::{
+        self, AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
+        DriverRead, Failure, FeatureSupport, ModelPattern, ModelSpec, ReadAuth, Recognised, Registry, Session,
+        StepOutcome, StepSpec, Survey, WifiCapabilities,
+    },
     readings::{ItemReading, Learned, ReadPort},
-    resources::{AdoptionState, AdoptionStep, JobState},
-    state::State,
+    resources::{AdoptionState, Check, CheckReason, JobState, UntestedKind, WifiFeatureSupport},
+    state::{State, WifiSpec},
 };
 
 use super::*;
@@ -24,17 +28,33 @@ const TABLET: &str = "02:00:00:00:00:32";
 const AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 21);
 const FIRMWARE: &str = "V2.90(AAZI.3) | 10/05/2026";
 
-/// A GS1900 as the engine reads it over SNMP, and as a fake driver sets it up: what it answers, and
-/// every call the driver had, in order.
+fn switch_steps() -> Vec<StepSpec> {
+    vec![
+        StepSpec::inspect("inspect", "Check settings"),
+        StepSpec::configure("vlans", "Configure networks"),
+        StepSpec::configure("ports", "Configure ports"),
+        StepSpec::configure("password", "Set admin password"),
+        StepSpec::configure("snmp", "Enable monitoring"),
+        StepSpec::configure("management", "Move to management network"),
+        StepSpec::commit("save", "Save settings"),
+    ]
+}
+
+/// A GS1900 as the engine reads it through its driver, and as a fake driver sets it up: what it
+/// answers, and every call the driver had, in order.
 #[derive(Default)]
 struct Bench {
     /// The community it answers besides `public`, once the adoption set one; `public` no more then.
     own: Mutex<Option<String>>,
     calls: Mutex<Vec<String>>,
-    /// The step it fails at.
-    fails_at: Mutex<Option<AdoptionStep>>,
+    /// The step id it fails at.
+    fails_at: Mutex<Option<String>>,
     /// Whether it is at its factory settings.
     fresh: Mutex<bool>,
+    /// Firmware reported in its survey.
+    firmware: Mutex<String>,
+    /// Model reported during SNMP discovery.
+    model: Mutex<String>,
     engine: OnceLock<std::sync::Weak<Engine>>,
 }
 
@@ -43,9 +63,9 @@ impl Bench {
         self.calls.lock().unwrap().clone()
     }
 
-    fn call(&self, step: Option<AdoptionStep>, what: String) -> Result<(), Failure> {
+    fn call(&self, step: &str, what: String) -> Result<(), Failure> {
         self.calls.lock().unwrap().push(what);
-        match step.is_some() && *self.fails_at.lock().unwrap() == step {
+        match self.fails_at.lock().unwrap().as_deref() == Some(step) {
             true => Err(Failure::new("the switch said no")),
             false => Ok(()),
         }
@@ -57,13 +77,25 @@ impl Bench {
             None => community == wrenway_snmp::PUBLIC,
         }
     }
+
+    fn wiring_reading() -> ItemReading {
+        let port = |port| ReadPort { port, speed_mbps: Some(1000), both_can_mbps: None, wifi: false };
+        ItemReading {
+            ports: (1..=8).map(port).collect(),
+            learned: vec![
+                Learned { hardware_address: DESKTOP.into(), port: 1 },
+                Learned { hardware_address: TABLET.into(), port: 8 },
+            ],
+            ..ItemReading::default()
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl crate::snmp::Reader for Bench {
     async fn read(&self, address: std::net::Ipv4Addr, community: &str) -> Option<crate::snmp::Reading> {
         let (_, mut reading) = super::heard::answering(21, 2, false, "hall-switch");
-        reading.description = Some("GS1900-10HP".into());
+        reading.description = Some(self.model.lock().unwrap().clone());
         reading.interfaces[0].hardware_address = vec![2, 0, 0, 0, 0, 0x15];
         (address == AT && self.answers(community)).then_some(reading)
     }
@@ -73,18 +105,7 @@ impl crate::snmp::Reader for Bench {
     }
 
     async fn read_wiring(&self, address: std::net::Ipv4Addr, community: &str) -> Option<ItemReading> {
-        if address != AT || !self.answers(community) {
-            return None;
-        }
-        let port = |port| ReadPort { port, speed_mbps: Some(1000), both_can_mbps: None, wifi: false };
-        Some(ItemReading {
-            ports: (1..=8).map(port).collect(),
-            learned: vec![
-                Learned { hardware_address: DESKTOP.into(), port: 1 },
-                Learned { hardware_address: TABLET.into(), port: 8 },
-            ],
-            ..ItemReading::default()
-        })
+        (address == AT && self.answers(community)).then(Self::wiring_reading)
     }
 }
 
@@ -97,23 +118,59 @@ struct FakeDriver(Arc<Bench>);
 #[async_trait::async_trait]
 impl Driver for FakeDriver {
     fn manifest(&self) -> DriverManifest {
-        let mut model =
+        let mut confirmed =
             ModelSpec::confirmed(ModelPattern::exact("GS1900-10HP"), DeviceKind::Switch, &["V2.90(AAZI.3)"]);
-        model.mac_authentication = adoption::MacAuthSupport::Unsupported;
-        model.lldp_numeric_ports = Some(10);
-        let mut manifest = DriverManifest::new("fake-switch", vec![model]);
+        confirmed.mac_authentication = adoption::MacAuthSupport::Unsupported;
+        confirmed.lldp_numeric_ports = Some(10);
+        confirmed.steps = switch_steps();
+
+        let mut sibling = ModelSpec::untested_sibling(ModelPattern::prefix("GS1900"), DeviceKind::Switch);
+        sibling.mac_authentication = adoption::MacAuthSupport::Unsupported;
+        sibling.steps = switch_steps();
+
+        let mut manifest = DriverManifest::new("fake-switch", vec![confirmed, sibling]);
         manifest.admin_user = Some("admin".into());
         manifest
     }
 
-    async fn survey(&self, reach: &adoption::Reach) -> Option<Survey> {
-        let at = reach.at;
-        let fresh = *self.0.fresh.lock().unwrap();
-        self.0.calls.lock().unwrap().push(format!("survey {at}"));
-        Some(Survey {
-            firmware: Some(FIRMWARE.into()),
-            fresh: if fresh { Ok(()) } else { Err("It isn't at its factory settings.".into()) },
-        })
+    async fn read(&self, reach: &adoption::Reach, creds: &Credentials) -> DriverRead {
+        if reach.at != AT {
+            return DriverRead::no_answer("wrong address");
+        }
+        if creds.trusted
+            && let Some(own) = creds.snmp_community.as_deref()
+            && self.0.answers(own)
+        {
+            return DriverRead { reading: Some(Bench::wiring_reading()), survey: None, auth: ReadAuth::Own };
+        }
+        if !self.0.answers(wrenway_snmp::PUBLIC) {
+            return DriverRead::no_answer("no public");
+        }
+        let survey = creds.trusted.then(|| {
+            let fresh = *self.0.fresh.lock().unwrap();
+            let firmware = self.0.firmware.lock().unwrap().clone();
+            self.0.calls.lock().unwrap().push(format!("survey {}", reach.at));
+            Survey {
+                firmware: Some(firmware),
+                deferred: false,
+                fresh: if fresh { Ok(()) } else { Err("It isn't at its factory settings.".into()) },
+            }
+        });
+        DriverRead { reading: Some(Bench::wiring_reading()), survey, auth: ReadAuth::Factory }
+    }
+
+    async fn check(&self, reach: &adoption::Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
+        if reach.at != AT {
+            return Err(DriverCheckFailure { reason: DriverCheckReason::NoAnswer, why: "no answer".into() });
+        }
+        let Some(own) = creds.snmp_community.as_deref() else {
+            return Err(DriverCheckFailure { reason: DriverCheckReason::NoAnswer, why: "no community".into() });
+        };
+        if self.0.answers(own) && !self.0.answers(wrenway_snmp::PUBLIC) {
+            Ok(())
+        } else {
+            Err(DriverCheckFailure { reason: DriverCheckReason::Public, why: "public still on".into() })
+        }
     }
 
     async fn session(&self, _reach: &adoption::Reach) -> Box<dyn Session> {
@@ -125,51 +182,60 @@ struct FakeSession(Arc<Bench>);
 
 #[async_trait::async_trait]
 impl Session for FakeSession {
-    async fn inspect(
+    async fn run_step(
         &mut self,
-        _context: &crate::adoption::Inspection,
-    ) -> Result<Option<crate::readings::ItemReading>, Failure> {
-        self.0.call(Some(AdoptionStep::Inspect), "inspect".into()).map(|_| None)
-    }
-
-    async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure> {
-        let named: Vec<String> = vlans.iter().map(|(v, name)| format!("{v} {name}")).collect();
-        self.0.call(Some(AdoptionStep::Vlans), format!("vlans {}", named.join(", ")))
-    }
-
-    async fn ports(&mut self, roles: &BTreeMap<u32, wrenway_adoption::PortRole>, vlans: &[u16]) -> Result<(), Failure> {
-        let roles: Vec<String> = roles.iter().map(|(p, r)| format!("{p} {r:?}")).collect();
-        self.0.call(Some(AdoptionStep::Ports), format!("ports {} on {vlans:?}", roles.join(", ")))
-    }
-
-    async fn admin_password(&mut self, password: &str) -> Result<(), Failure> {
-        assert_eq!(password.len(), adoption::PASSWORD_LENGTH);
-        self.0.call(Some(AdoptionStep::Password), "admin password".into())
-    }
-
-    async fn community(&mut self, own: &str) -> Result<(), Failure> {
-        self.0.call(Some(AdoptionStep::Snmp), "community".into())?;
-        *self.0.own.lock().unwrap() = Some(own.to_string());
-        Ok(())
-    }
-
-    async fn management(&mut self, vlan: u16) -> Result<(), Failure> {
-        self.0.call(Some(AdoptionStep::Management), format!("management {vlan}"))?;
-        // It moves onto the VLAN, and asks for an address there: the box hears it there.
-        if *self.0.fails_at.lock().unwrap() != Some(AdoptionStep::Reached)
-            && let Some(engine) = self.0.engine.get().and_then(|e| e.upgrade())
-        {
-            tokio::spawn(async move { super::heard::on_the_infrastructure_vlan(&engine, 0x15).await });
+        step: &str,
+        plan: &AdoptionPlan,
+        at: std::net::Ipv4Addr,
+    ) -> Result<StepOutcome, Failure> {
+        match step {
+            "inspect" => {
+                self.0.call("inspect", "inspect".into())?;
+                Ok(StepOutcome::default())
+            }
+            "vlans" => {
+                let named: Vec<String> = plan.vlans.iter().map(|(v, name)| format!("{v} {name}")).collect();
+                self.0.call("vlans", format!("vlans {}", named.join(", ")))?;
+                Ok(StepOutcome::default())
+            }
+            "ports" => {
+                let vlans: Vec<u16> = plan.vlans.iter().map(|(v, _)| *v).collect();
+                let roles: Vec<String> = plan.port_roles.iter().map(|(p, r)| format!("{p} {r:?}")).collect();
+                self.0.call("ports", format!("ports {} on {vlans:?}", roles.join(", ")))?;
+                Ok(StepOutcome::default())
+            }
+            "password" => {
+                assert_eq!(plan.admin_password.len(), adoption::PASSWORD_LENGTH);
+                self.0.call("password", "admin password".into())?;
+                Ok(StepOutcome { password_set: true, ..StepOutcome::default() })
+            }
+            "snmp" => {
+                let own = plan.snmp_community.as_deref().ok_or_else(|| Failure::new("no community"))?;
+                self.0.call("snmp", "community".into())?;
+                *self.0.own.lock().unwrap() = Some(own.to_string());
+                Ok(StepOutcome::default())
+            }
+            "management" => {
+                self.0.call("management", format!("management {}", plan.infrastructure_vlan))?;
+                // It moves onto the VLAN, and asks for an address there: the box hears it there.
+                if self.0.fails_at.lock().unwrap().as_deref() != Some("reached")
+                    && let Some(engine) = self.0.engine.get().and_then(|e| e.upgrade())
+                {
+                    tokio::spawn(async move { super::heard::on_the_infrastructure_vlan(&engine, 0x15).await });
+                }
+                Ok(StepOutcome::default())
+            }
+            "save" => {
+                self.0.call("save", format!("save at {at}"))?;
+                Ok(StepOutcome::default())
+            }
+            other => Err(Failure::new(format!("unknown step {other}"))),
         }
-        Ok(())
     }
 
-    async fn answers(&mut self, at: std::net::Ipv4Addr, own: &str) -> bool {
-        self.0.answers(own) && at == std::net::Ipv4Addr::new(192, 0, 2, 0x15)
-    }
-
-    async fn save(&mut self, at: std::net::Ipv4Addr) -> Result<(), Failure> {
-        self.0.call(Some(AdoptionStep::Save), format!("save at {at}"))
+    async fn answers(&mut self, at: std::net::Ipv4Addr, plan: &AdoptionPlan) -> bool {
+        plan.snmp_community.as_deref().is_some_and(|own| self.0.answers(own))
+            && at == std::net::Ipv4Addr::new(192, 0, 2, 0x15)
     }
 
     async fn undo(&mut self, _at: std::net::Ipv4Addr) -> bool {
@@ -179,9 +245,15 @@ impl Session for FakeSession {
 }
 
 /// An engine that found a factory GS1900 on the box's port 3, with a desktop behind it on its port
-/// 1 and the tablet alone on the box's port 2 (which it learned on its uplink, port 8), and read it: trusted, reached by cable. Gives the switch's id.
-async fn a_factory_gs1900(fresh: bool) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
-    let bench = Arc::new(Bench { fresh: Mutex::new(fresh), ..Bench::default() });
+/// 1 and the tablet alone on the box's port 2 (which it learned on its uplink, port 8), and read it:
+/// trusted, reached by cable. Gives the switch's id.
+async fn a_factory_switch(fresh: bool, model: &str, firmware: &str) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
+    let bench = Arc::new(Bench {
+        fresh: Mutex::new(fresh),
+        firmware: Mutex::new(firmware.into()),
+        model: Mutex::new(model.into()),
+        ..Bench::default()
+    });
     let engine = Engine::with_snmp(SqliteStore::open_in_memory().unwrap(), SnmpReader { reader: bench.clone() });
     engine.adopts_with(fake_drivers(bench.clone()));
     let _ = bench.engine.set(Arc::downgrade(&engine));
@@ -192,6 +264,10 @@ async fn a_factory_gs1900(fresh: bool) -> (Arc<Engine>, Arc<Bench>, Infrastructu
     engine.read_infrastructure().await.unwrap();
     let id = found_items(&engine)[0].id.clone();
     (engine, bench, id)
+}
+
+async fn a_factory_gs1900(fresh: bool) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
+    a_factory_switch(fresh, "GS1900-10HP", FIRMWARE).await
 }
 
 fn adoption_of(engine: &Engine, id: &InfrastructureId) -> Option<Box<crate::resources::Adoption>> {
@@ -216,14 +292,36 @@ pub(super) async fn a_trusted_cabled_gs1900_at_its_factory_settings_is_offered_a
     assert!(bench.calls().contains(&format!("survey {AT}")), "read with public for adoption");
     let adoption = adoption_of(&engine, &id).expect("offered");
     assert_eq!((adoption.state, adoption.firmware.as_deref()), (AdoptionState::Offered, Some(FIRMWARE)));
+    assert_eq!(adoption.untested, None);
     assert!(engine.infrastructure_item(&id).unwrap().status.adoptable);
 
     let (engine, _, id) = a_factory_gs1900(false).await;
     let adoption = adoption_of(&engine, &id).expect("said why not");
     assert_eq!(adoption.state, AdoptionState::NeedsFactoryReset);
     assert!(!engine.infrastructure_item(&id).unwrap().status.adoptable);
-    let refused = engine.adopt(&id, None).await.unwrap_err();
+    let refused = engine.adopt(&id, None, false).await.unwrap_err();
     assert!(matches!(refused, Error::Refused(r) if r.code() == "not_adoptable"));
+}
+
+#[tokio::test]
+pub(super) async fn untested_model_and_firmware_require_explicit_go_ahead_then_adopt() {
+    for (model, firmware, kind) in [
+        ("GS1900-10HP", "V2.80(AAZI.1) | 01/02/2024", UntestedKind::UntestedFirmware),
+        ("GS1900-24", FIRMWARE, UntestedKind::UntestedModel),
+    ] {
+        let (engine, _, id) = a_factory_switch(true, model, firmware).await;
+        let adoption = adoption_of(&engine, &id).expect("offered with warning");
+        assert_eq!(adoption.state, AdoptionState::Offered);
+        assert_eq!(adoption.untested.as_ref().map(|u| u.kind), Some(kind));
+
+        let refused = engine.adopt(&id, None, false).await.unwrap_err();
+        assert!(matches!(refused, Error::Refused(ref r) if r.code() == "confirm_untested"), "{refused:?}");
+
+        let job = engine.adopt(&id, None, true).await.unwrap();
+        let job = ended(&engine, &job.id).await;
+        assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
+        assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopted);
+    }
 }
 
 #[tokio::test]
@@ -246,10 +344,14 @@ pub(super) async fn an_adoption_runs_every_step_in_order_saves_last_and_keeps_th
     let vlan = engine.store().state().unwrap().infrastructure_network.unwrap().vlan;
 
     let (job, log) = logged(async {
-        let job = engine.adopt(&id, super::heard::root()).await.unwrap();
+        let job = engine.adopt(&id, super::heard::root(), false).await.unwrap();
         assert_eq!((job.status.kind, job.status.item.as_ref()), (JobKind::Adopt, Some(&id)));
+        assert_eq!(job.status.steps.len(), 9);
+        assert_eq!(job.status.steps[0].id, "way_up");
+        assert_eq!(job.status.steps[7].id, "reached");
+        assert_eq!(job.status.steps[8].id, "save");
         assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopting);
-        assert!(matches!(engine.adopt(&id, None).await, Err(Error::Refused(r)) if r.code() == "adopting"));
+        assert!(matches!(engine.adopt(&id, None, false).await, Err(Error::Refused(r)) if r.code() == "adopting"));
         ended(&engine, &job.id).await
     })
     .await;
@@ -289,31 +391,33 @@ pub(super) async fn an_adoption_runs_every_step_in_order_saves_last_and_keeps_th
 
 #[tokio::test]
 pub(super) async fn an_adoption_that_fails_at_any_step_stops_there_saves_nothing_and_restarts_the_switch() {
-    for step in [
-        AdoptionStep::Vlans,
-        AdoptionStep::Ports,
-        AdoptionStep::Password,
-        AdoptionStep::Snmp,
-        AdoptionStep::Management,
-        AdoptionStep::Reached,
-        AdoptionStep::Save,
-    ] {
+    let cases = [
+        ("vlans", "Configure networks", 2),
+        ("ports", "Configure ports", 3),
+        ("password", "Set admin password", 4),
+        ("snmp", "Enable monitoring", 5),
+        ("management", "Move to management network", 6),
+        ("reached", "Wait for device on management network", 7),
+        ("save", "Save settings", 8),
+    ];
+    for (step, label, done_before) in cases {
         let (engine, bench, id) = a_factory_gs1900(true).await;
-        *bench.fails_at.lock().unwrap() = Some(step);
+        *bench.fails_at.lock().unwrap() = Some(step.into());
         bench.calls.lock().unwrap().clear();
 
-        let job = engine.adopt(&id, None).await.unwrap();
+        let job = engine.adopt(&id, None, false).await.unwrap();
         let job = ended(&engine, &job.id).await;
 
-        assert_eq!(job.status.state, JobState::Failed, "{step:?}");
-        assert_eq!(job.status.step, Some(step));
-        assert_eq!(job.status.progress.done, step.number() - 1, "{step:?}");
+        assert_eq!(job.status.state, JobState::Failed, "{step}");
+        assert_eq!(job.status.step.as_deref(), Some(step));
+        assert_eq!(job.status.step_label.as_deref(), Some(label));
+        assert_eq!(job.status.progress.done, done_before, "{step}");
         let error = job.status.error.unwrap();
-        assert!(error.starts_with(&format!("{} failed: ", step.doing())), "{error}");
+        assert!(error.starts_with(&format!("{label} failed: ")), "{error}");
         assert!(error.ends_with("Nothing was saved on it: it was restarted, back at its factory settings."), "{error}");
         let calls = bench.calls();
-        assert_eq!(calls.last().map(String::as_str), Some("restart"), "{step:?}: {calls:?}");
-        assert!(engine.store().state().unwrap().adopted.is_empty(), "{step:?}: no password kept");
+        assert_eq!(calls.last().map(String::as_str), Some("restart"), "{step}: {calls:?}");
+        assert!(engine.store().state().unwrap().adopted.is_empty(), "{step}: no password kept");
         let adoption = adoption_of(&engine, &id).unwrap();
         assert_eq!((adoption.state, adoption.why), (AdoptionState::Failed, Some(error)));
     }
@@ -322,16 +426,18 @@ pub(super) async fn an_adoption_that_fails_at_any_step_stops_there_saves_nothing
 #[tokio::test]
 pub(super) async fn a_switch_that_isnt_as_its_driver_knows_it_is_left_as_it_was() {
     let (engine, bench, id) = a_factory_gs1900(true).await;
-    *bench.fails_at.lock().unwrap() = Some(AdoptionStep::Inspect);
+    *bench.fails_at.lock().unwrap() = Some("inspect".into());
     bench.calls.lock().unwrap().clear();
 
-    let job = engine.adopt(&id, None).await.unwrap();
+    let job = engine.adopt(&id, None, false).await.unwrap();
     let job = ended(&engine, &job.id).await;
 
-    assert_eq!((job.status.state, job.status.step), (JobState::Failed, Some(AdoptionStep::Inspect)));
+    assert_eq!(job.status.state, JobState::Failed);
+    assert_eq!(job.status.step.as_deref(), Some("inspect"));
+    assert_eq!(job.status.step_label.as_deref(), Some("Check settings"));
     assert_eq!(job.status.progress.done, 1, "its way up alone");
     let error = job.status.error.unwrap();
-    assert_eq!(error, "Checking its settings failed: the switch said no. Nothing was changed on it.");
+    assert_eq!(error, "Check settings failed: the switch said no. Nothing was changed on it.");
     let calls: Vec<String> = bench.calls().into_iter().filter(|c| !c.starts_with("survey")).collect();
     assert_eq!(calls, ["inspect"], "nothing changed, and no restart");
 }
@@ -339,9 +445,220 @@ pub(super) async fn a_switch_that_isnt_as_its_driver_knows_it_is_left_as_it_was(
 #[tokio::test]
 pub(super) async fn the_admin_password_outlives_a_rollback_to_before_the_adoption() {
     let (engine, _bench, id) = a_factory_gs1900(true).await;
-    let job = engine.adopt(&id, None).await.unwrap();
+    let job = engine.adopt(&id, None, false).await.unwrap();
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
     let kept = engine.store().state().unwrap().adopted.clone();
     let state = adoption::kept_from(State::default(), &engine.store().state().unwrap());
     assert_eq!(state.adopted, kept);
+}
+
+/// A synthetic SSH-managed AP driver with NO SNMP, NO switch ports, a non-empty factory password
+/// owned by the driver, an SSH host-key pin, and declared `WifiCapabilities`. Proves the core fits
+/// an AP like the Zyxel NWA50AX PRO without any special cases or SNMP reader.
+struct SshApState {
+    host_key: Mutex<String>,
+    password: Mutex<String>,
+    steps_run: Mutex<Vec<String>>,
+    engine: OnceLock<std::sync::Weak<Engine>>,
+}
+
+struct SshApDriver(Arc<SshApState>);
+
+const SSH_AP_MAC: &str = "02:00:00:00:00:66";
+const SSH_AP_IP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 66);
+const SSH_AP_FACTORY_PW: &str = "1234";
+
+#[async_trait::async_trait]
+impl Driver for SshApDriver {
+    fn manifest(&self) -> DriverManifest {
+        let mut ap = ModelSpec::confirmed(ModelPattern::exact("Example SSH AP"), DeviceKind::AccessPoint, &["7.00"]);
+        ap.steps = vec![
+            StepSpec::inspect("inspect", "Check settings"),
+            StepSpec::configure("password", "Set admin password"),
+            StepSpec::configure("management", "Move to management network"),
+            StepSpec::commit("save", "Save settings"),
+        ];
+        ap.wifi = Some(WifiCapabilities {
+            group_vlans: FeatureSupport::Unsupported,
+            fast_handover: FeatureSupport::Unsupported,
+            restores_hand_edits: false,
+            reads_clients: false,
+        });
+        DriverManifest {
+            admin_user: Some("admin".into()),
+            probes_lan: true,
+            requires_pin: true,
+            ..DriverManifest::new("example-ssh-ap", vec![ap])
+        }
+    }
+
+    async fn recognise(&self, reach: &adoption::Reach) -> Result<Recognised, String> {
+        if reach.at != SSH_AP_IP {
+            return Err("not our AP".into());
+        }
+        Ok(Recognised {
+            model: "Example SSH AP".into(),
+            kind: DeviceKind::AccessPoint,
+            pin: Some(self.0.host_key.lock().unwrap().clone()),
+            name_prefix: Some("Example AP".into()),
+        })
+    }
+
+    async fn read(&self, reach: &adoption::Reach, creds: &Credentials) -> DriverRead {
+        let host_key = self.0.host_key.lock().unwrap().clone();
+        if reach.pin.as_deref().is_some_and(|p| p != host_key) {
+            return DriverRead { reading: None, survey: None, auth: ReadAuth::OtherPin };
+        }
+        let current_pw = self.0.password.lock().unwrap().clone();
+        if let Some(own_pw) = creds.admin_password.as_deref() {
+            if own_pw == current_pw {
+                return DriverRead { reading: None, survey: None, auth: ReadAuth::Own };
+            }
+            return DriverRead { reading: None, survey: None, auth: ReadAuth::Refused("wrong password".into()) };
+        }
+        if current_pw == SSH_AP_FACTORY_PW {
+            return DriverRead {
+                reading: None,
+                survey: Some(Survey { firmware: Some("7.00".into()), deferred: false, fresh: Ok(()) }),
+                auth: ReadAuth::Factory,
+            };
+        }
+        DriverRead { reading: None, survey: None, auth: ReadAuth::Refused("factory password changed".into()) }
+    }
+
+    async fn check(&self, reach: &adoption::Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
+        let host_key = self.0.host_key.lock().unwrap().clone();
+        if reach.pin.as_deref() != Some(host_key.as_str()) {
+            return Err(DriverCheckFailure {
+                reason: DriverCheckReason::Pin,
+                why: "It shows another identity key than the device that was adopted: replaced or reset?".into(),
+            });
+        }
+        let current_pw = self.0.password.lock().unwrap().clone();
+        if creds.admin_password.as_deref() == Some(current_pw.as_str()) {
+            Ok(())
+        } else {
+            Err(DriverCheckFailure { reason: DriverCheckReason::Password, why: "password refused".into() })
+        }
+    }
+
+    async fn session(&self, _reach: &adoption::Reach) -> Box<dyn Session> {
+        Box::new(SshApSession { state: self.0.clone(), pinned: self.0.host_key.lock().unwrap().clone() })
+    }
+}
+
+struct SshApSession {
+    state: Arc<SshApState>,
+    pinned: String,
+}
+
+#[async_trait::async_trait]
+impl Session for SshApSession {
+    async fn run_step(
+        &mut self,
+        step: &str,
+        plan: &AdoptionPlan,
+        _at: std::net::Ipv4Addr,
+    ) -> Result<StepOutcome, Failure> {
+        self.state.steps_run.lock().unwrap().push(step.into());
+        match step {
+            "inspect" => Ok(StepOutcome::default()),
+            "password" => {
+                *self.state.password.lock().unwrap() = plan.admin_password.clone();
+                Ok(StepOutcome { password_set: true, ..StepOutcome::default() })
+            }
+            "management" => {
+                if let Some(engine) = self.state.engine.get().and_then(|e| e.upgrade()) {
+                    let vlan = plan.infrastructure_vlan;
+                    tokio::spawn(async move {
+                        let at =
+                            wrenway_hal::Presence::online(SSH_AP_MAC, Some(SSH_AP_IP.to_string())).on_vlan(Some(vlan));
+                        let _ = engine.observed(wrenway_hal::Observation::presence(at)).await;
+                    });
+                }
+                Ok(StepOutcome::default())
+            }
+            "save" => Ok(StepOutcome::default()),
+            other => Err(Failure::new(format!("unexpected step {other}"))),
+        }
+    }
+
+    async fn answers(&mut self, at: std::net::Ipv4Addr, plan: &AdoptionPlan) -> bool {
+        at == SSH_AP_IP && *self.state.password.lock().unwrap() == plan.admin_password
+    }
+
+    async fn undo(&mut self, _at: std::net::Ipv4Addr) -> bool {
+        true
+    }
+
+    fn pinned(&self) -> Option<String> {
+        Some(self.pinned.clone())
+    }
+}
+
+#[tokio::test]
+pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_checks_and_exposes_capabilities() {
+    let ap = Arc::new(SshApState {
+        host_key: Mutex::new("ssh-ed25519-sha256:aaa".into()),
+        password: Mutex::new(SSH_AP_FACTORY_PW.into()),
+        steps_run: Mutex::new(Vec::new()),
+        engine: OnceLock::new(),
+    });
+    // No SNMP reader configured at all.
+    let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+    engine.adopts_with(Arc::new(
+        Registry::new().with_driver(Arc::new(SshApDriver(ap.clone()))).with_reached_within(Duration::from_secs(2)),
+    ));
+    let _ = ap.engine.set(Arc::downgrade(&engine));
+    engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+    engine.observed(online_at(SSH_AP_MAC, &SSH_AP_IP.to_string())).await.unwrap();
+    engine.asked_all().await;
+    engine.observed(super::wiring::heard(&[(SSH_AP_MAC, 2)])).await.unwrap();
+    engine.read_infrastructure().await.unwrap();
+
+    let items = found_items(&engine);
+    assert_eq!(items.len(), 1, "discovered via LAN probe without SNMP");
+    let id = items[0].id.clone();
+    let adoption = adoption_of(&engine, &id).expect("offered");
+    assert_eq!(adoption.state, AdoptionState::Offered);
+
+    let job = engine.adopt(&id, None, false).await.unwrap();
+    assert_eq!(
+        job.status.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["way_up", "inspect", "password", "management", "reached", "save"],
+        "only the AP's declared steps plus core way_up and reached — no VLAN/port/SNMP steps"
+    );
+    let job = ended(&engine, &job.id).await;
+    assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
+    assert_eq!(*ap.steps_run.lock().unwrap(), ["inspect", "password", "management", "save"]);
+
+    // Pin saved in state, and check passes.
+    let saved = engine.store().state().unwrap().adopted[SSH_AP_MAC].clone();
+    assert_eq!(saved.pin.as_deref(), Some("ssh-ed25519-sha256:aaa"));
+    assert_eq!(engine.infrastructure_item(&id).unwrap().status.check, Some(Check::Passed));
+
+    // Rotate SSH host key: check fails with CheckReason::Pin and non-certificate wording.
+    *ap.host_key.lock().unwrap() = "ssh-ed25519-sha256:bbb".into();
+    let checked = engine.check(&id).await.unwrap();
+    assert_eq!(checked.status.check, Some(Check::Failed));
+    let failure = checked.status.check_failure.expect("pin failure");
+    assert_eq!(failure.reason, CheckReason::Pin);
+    assert!(!failure.why.to_ascii_lowercase().contains("certificate"), "{}", failure.why);
+
+    // Activate: RadioStatus immediately reflects declared WifiCapabilities (unsupported group_vlans/fast_handover).
+    {
+        let mut store = engine.store();
+        let mut state = store.state().unwrap();
+        state.activated = true;
+        state.wifi = Some(WifiSpec { name: "Home".into(), password: "long enough password".into() });
+        store.save_state(&state).unwrap();
+    }
+    let radio = adoption_of(&engine, &id).unwrap().radio.expect("radio status after activate");
+    assert_eq!(radio.group_vlans, Some(false));
+    assert_eq!(radio.fast_handover, Some(false));
+    let caps = radio.capabilities.expect("capabilities");
+    assert_eq!(caps.group_vlans, WifiFeatureSupport::Unsupported);
+    assert_eq!(caps.fast_handover, WifiFeatureSupport::Unsupported);
+    assert!(!caps.restores_hand_edits);
+    assert!(!caps.reads_clients);
 }

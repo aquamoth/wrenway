@@ -76,6 +76,37 @@ async fn a_factory_gs1900_is_offered_adopted_by_a_job_and_then_passes_its_check(
 }
 
 #[tokio::test]
+async fn an_untested_gs1900_firmware_is_offered_with_a_warning_and_needs_confirm_untested() {
+    let (core, switch, id) = a_gs1900(false).await;
+    switch.agent().set_value(
+        wrenway_snmp::Oid::new(wrenway_snmp::mib::ZYXEL_SYS_SW_VERSION_STRING),
+        wrenway_snmp::Value::text("V2.80(AAZI.1) | 01/02/2024"),
+    );
+    let path = format!("/api/v1/infrastructure/{id}");
+    // Trigger a fresh read by checking (or waiting for read_soon from check).
+    let _ = core.post(&format!("{path}/check"), json!({})).await;
+    let item = until(&core, &path, |i| {
+        i["status"]["adoption"]["state"] == "offered"
+            && i["status"]["adoption"]["untested"]["kind"] == "untested_firmware"
+    })
+    .await;
+    assert_eq!(item["status"]["adoptable"], true);
+    assert!(item["status"]["adoption"]["untested"]["warning"].as_str().unwrap().contains("V2.80(AAZI.1)"));
+
+    let (status, refused) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("confirm_untested")), "{refused}");
+
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({ "confirm_untested": true })).await;
+    assert_eq!(status, 202, "{job}");
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+}
+
+#[tokio::test]
 async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
     let (core, switch, id) = a_gs1900(true).await;
     let path = format!("/api/v1/infrastructure/{id}");
@@ -285,7 +316,7 @@ async fn a_gs108t_with_no_snmp_is_found_before_activate_without_trying_a_passwor
 
     // Another address heard on the port triggers a new probe. The switch
     // has gone, even though its address is still in the box's hearing.
-    core.mock.remove_factory(&wrenway_hal::GS108T_FALLBACK.to_string(), NETGEAR);
+    core.mock.remove_factory(&wrenway_driver_gs108t::FALLBACK_ADDRESS.to_string(), NETGEAR);
     core.mock.report(heard(&[(NETGEAR, 2), ("02:00:00:00:00:49", 2)]));
     let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
     let gone = until(&core, &path, |i| i["status"]["online"] == false).await;
@@ -338,15 +369,14 @@ async fn the_gs108t_is_adopted_from_its_fallback_address_or_a_lease_using_its_ac
 }
 
 #[tokio::test]
-async fn an_unrecognised_gs108t_firmware_is_refused_before_any_changes() {
+async fn an_untested_gs108t_firmware_with_matching_pages_is_adopted_instead_of_aborting_on_version() {
     let mut core = TestCore::signed_in().await;
     let switch = core.gs108t(NETGEAR, true, 8).await;
     switch.set_firmware("1.2.3.4");
-    let before = switch.settings();
-    let (_, status) = adopt_netgear(&core).await;
-    assert_eq!(status["state"], "failed", "{status}");
-    assert!(status["error"].as_str().unwrap().contains("firmware"), "{status}");
-    assert!(before == switch.settings());
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "done", "{status}");
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
 }
 
 #[tokio::test]

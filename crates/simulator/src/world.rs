@@ -43,6 +43,9 @@ pub type AtFactory = (FactoryAnswer, BTreeMap<u16, SocketAddr>);
 /// The factory address a fresh OpenWrt switch sits at, on the LAN untagged.
 pub const OPENWRT_FACTORY_ADDRESS: &str = "192.168.1.1";
 
+/// The DHCP fallback address a fresh GS108T v1 falls back to.
+pub const GS108T_FALLBACK_ADDRESS: &str = "192.168.0.239";
+
 /// Where the first OpenWrt switch `openwrt` runs listens on the computer's loopback; each next one
 /// at the next address. The relay to one at its factory address leads there, and its lease is there
 /// once its management moved onto a VLAN: the core reads it there directly, as at a real lease.
@@ -478,13 +481,7 @@ impl World {
         }
         if matches!(switch, Some(SimulatedSwitch::Netgear(..))) {
             inner.management.remove(&hardware_address);
-            self.factory_device(
-                &mut inner,
-                &hardware_address,
-                address,
-                &wrenway_hal::GS108T_FALLBACK.to_string(),
-                self.switch_web.1,
-            );
+            self.factory_device(&mut inner, &hardware_address, address, GS108T_FALLBACK_ADDRESS, self.switch_web.1);
         } else {
             self.heard_at(&mut inner, hardware_address, address.to_string());
         }
@@ -549,14 +546,7 @@ impl World {
         switch.on_management(move |vlan| {
             if let Some(world) = world.upgrade() {
                 let mut inner = world.lock();
-                world.management_lease(
-                    &mut inner,
-                    &item,
-                    address,
-                    vlan,
-                    &wrenway_hal::GS108T_FALLBACK.to_string(),
-                    None,
-                );
+                world.management_lease(&mut inner, &item, address, vlan, GS108T_FALLBACK_ADDRESS, None);
             }
         });
         self.answer_as(
@@ -901,7 +891,7 @@ impl World {
         let inner = self.lock();
         let leases = inner.leases.iter().cloned().map(Observation::lease);
         // A GS108T at its fallback address never appeared in the LAN neighbour table.
-        let relayed = inner.factory.get(&wrenway_hal::GS108T_FALLBACK.to_string());
+        let relayed = inner.factory.get(GS108T_FALLBACK_ADDRESS);
         let online = inner.online.iter().filter_map(|(address, at)| {
             if relayed.is_some_and(|there| there.iter().any(|(a, _)| a.hardware_address == *address)) {
                 return None;

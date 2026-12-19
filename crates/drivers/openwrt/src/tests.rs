@@ -5,22 +5,54 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 use serde_json::json;
 use tokio::net::TcpListener;
 use wrenway_adoption::{
-    Catalog, Driver, Inspection, MacAuthSupport, ModelSupport, PortVlans, Reach, ReadPort, Timing, WebPorts,
+    AdoptionPlan, Catalog, Credentials, Driver, DriverCheckReason, MacAuthSupport, ModelSupport, PortVlans, Reach,
+    ReadAuth, ReadPort, Timing, WebPorts,
 };
 use wrenway_fakes::openwrt::{Fault, OpenWrt as Fake, REVISION, VERSION};
 
 use super::*;
 
 const AT: Ipv4Addr = Ipv4Addr::LOCALHOST;
-const OWN: &str = "own-community-for-tests";
 const PASSWORD: &str = "k7mq2xv9pt4hn3wa";
 const INFRASTRUCTURE: u16 = 99;
 
-fn inspection() -> Inspection {
-    Inspection {
+fn plan() -> AdoptionPlan {
+    AdoptionPlan {
         hardware_address: "02:00:00:00:00:01".into(),
         station: Ipv4Addr::LOCALHOST,
+        infrastructure_vlan: INFRASTRUCTURE,
+        vlans: vec![(10, "wrenway-10".into()), (INFRASTRUCTURE, "infrastructure".into())],
+        port_roles: BTreeMap::from([
+            (1, PortRole::Untagged),
+            (2, PortRole::Mab),
+            (3, PortRole::Disabled),
+            (4, PortRole::Trunk),
+        ]),
+        admin_password: PASSWORD.into(),
+        snmp_community: None,
         started: wrenway_adoption::Timestamp::UNIX_EPOCH,
+    }
+}
+
+fn factory_creds() -> Credentials {
+    Credentials {
+        trusted: true,
+        at_factory: true,
+        admin_password: None,
+        snmp_community: None,
+        hardware_address: "02:00:00:00:00:01".into(),
+        held_by_another: false,
+    }
+}
+
+fn adopted_creds(password: &str) -> Credentials {
+    Credentials {
+        trusted: true,
+        at_factory: false,
+        admin_password: Some(password.into()),
+        snmp_community: None,
+        hardware_address: "02:00:00:00:00:01".into(),
+        held_by_another: false,
     }
 }
 
@@ -44,12 +76,8 @@ async fn bench() -> Bench {
     Bench { device, driver: OpenWrt { web, timing, rollback: Duration::from_secs(60) } }
 }
 
-fn vlans() -> Vec<(u16, String)> {
-    vec![(10, "wrenway-10".into()), (INFRASTRUCTURE, "infrastructure".into())]
-}
-
 fn roles() -> BTreeMap<u32, PortRole> {
-    BTreeMap::from([(1, PortRole::Untagged), (2, PortRole::Mab), (3, PortRole::Disabled), (4, PortRole::Trunk)])
+    plan().port_roles
 }
 
 fn changes(device: &Fake) -> Vec<String> {
@@ -57,27 +85,26 @@ fn changes(device: &Fake) -> Vec<String> {
 }
 
 async fn adopt(session: &mut dyn Session, through: usize) -> Result<(), (usize, Failure)> {
-    let vlan_numbers: Vec<u16> = vlans().iter().map(|(v, _)| *v).collect();
+    let plan = plan();
     for step in 0..=through {
         let done = match step {
-            0 => session.inspect(&inspection()).await.map(|_| ()),
-            1 => session.vlans(&vlans()).await,
-            2 => session.ports(&roles(), &vlan_numbers).await,
-            3 => session.admin_password(PASSWORD).await,
-            4 => session.community(OWN).await,
-            5 => session.management(INFRASTRUCTURE).await,
-            6 => match session.answers(AT, OWN).await {
+            0 => session.run_step("inspect", &plan, AT).await.map(|_| ()),
+            1 => session.run_step("vlans", &plan, AT).await.map(|_| ()),
+            2 => session.run_step("ports", &plan, AT).await.map(|_| ()),
+            3 => session.run_step("password", &plan, AT).await.map(|_| ()),
+            4 => session.run_step("management", &plan, AT).await.map(|_| ()),
+            5 => match session.answers(AT, &plan).await {
                 true => Ok(()),
                 false => Err(Failure::new("it didn't answer")),
             },
-            _ => session.save(AT).await,
+            _ => session.run_step("save", &plan, AT).await.map(|_| ()),
         };
         done.map_err(|f| (step, f))?;
     }
     Ok(())
 }
 
-const ALL: usize = 7;
+const ALL: usize = 6;
 
 #[test]
 fn manifest_declares_switch_and_ap_profiles_with_wifi_capabilities() {
@@ -85,8 +112,10 @@ fn manifest_declares_switch_and_ap_profiles_with_wifi_capabilities() {
     let catalog = Catalog::from_manifests(vec![driver.manifest()]);
     let (manifest, switch) = catalog.lookup_for_kind(DeviceKind::Switch, Some(MODEL_SWITCH)).unwrap();
     assert_eq!(manifest.admin_user.as_deref(), Some("root"));
-    assert_eq!(switch.support(Some("25.12.6 (r33311-981c978eff)")), ModelSupport::Confirmed);
-    assert_eq!(switch.support(Some("24.10.4 (r28959-29397011cc)")), ModelSupport::UntestedFirmware);
+    assert_eq!(switch.support(Some("25.12.6 (r33311-981c978eff)"), false), ModelSupport::Confirmed);
+    assert_eq!(switch.support(Some("24.10.4 (r28959-29397011cc)"), false), ModelSupport::UntestedFirmware);
+    assert_eq!(switch.steps.len(), 6);
+    assert!(!switch.steps.iter().any(|s| s.id == "snmp"), "OpenWrt declares no SNMP step");
     assert_eq!(catalog.mac_authentication(Some(MODEL_SWITCH)), MacAuthSupport::Unsupported);
     assert_eq!(catalog.mac_authentication(Some(MODEL_AP)), MacAuthSupport::Unknown);
     assert!(catalog.wifi_capabilities(Some(MODEL_SWITCH)).is_none());
@@ -100,7 +129,9 @@ fn manifest_declares_switch_and_ap_profiles_with_wifi_capabilities() {
 #[tokio::test]
 async fn one_at_its_first_boot_is_surveyed_fresh_on_its_release_and_nothing_is_staged() {
     let bench = bench().await;
-    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
+    let read = bench.driver.read(&Reach::direct(AT), &factory_creds()).await;
+    assert_eq!(read.auth, ReadAuth::Factory);
+    let survey = read.survey.expect("its ubus answers");
     assert_eq!(survey.firmware, Some(format!("{VERSION} ({REVISION})")));
     assert_eq!(survey.fresh, Ok(()));
     assert!(changes(&bench.device).is_empty(), "a survey changes nothing: {:?}", bench.device.log());
@@ -111,11 +142,11 @@ async fn one_whose_root_has_a_password_is_not_fresh_and_fails_its_inspection() {
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, 3).await.unwrap();
-    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("its ubus answers");
-    assert!(survey.fresh.unwrap_err().contains("root has a password"));
+    let read = bench.driver.read(&Reach::direct(AT), &factory_creds()).await;
+    assert!(matches!(read.auth, ReadAuth::Refused(why) if why.contains("root has a password")));
 
     let mut again = bench.driver.session(&Reach::direct(AT)).await;
-    let refused = again.inspect(&inspection()).await.unwrap_err();
+    let refused = again.run_step("inspect", &plan(), AT).await.unwrap_err();
     assert!(refused.0.contains("refused root without a password"), "{refused}");
 }
 
@@ -123,7 +154,7 @@ async fn one_whose_root_has_a_password_is_not_fresh_and_fails_its_inspection() {
 async fn an_adoption_stages_vlans_and_ports_applies_them_with_its_management_and_saves_by_confirming() {
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    adopt(&mut *session, 4).await.unwrap();
+    adopt(&mut *session, 3).await.unwrap();
     assert!(!bench.device.runs("network", "wrenway_vlan10"), "staged alone");
     assert_eq!(bench.device.password().as_deref(), Some(PASSWORD));
 
@@ -147,9 +178,10 @@ async fn an_adoption_stages_vlans_and_ports_applies_them_with_its_management_and
 }
 
 async fn adopt_rest(session: &mut dyn Session) {
-    session.management(INFRASTRUCTURE).await.unwrap();
-    assert!(session.answers(AT, OWN).await);
-    session.save(AT).await.unwrap();
+    let plan = plan();
+    session.run_step("management", &plan, AT).await.unwrap();
+    assert!(session.answers(AT, &plan).await);
+    session.run_step("save", &plan, AT).await.unwrap();
 }
 
 #[tokio::test]
@@ -171,7 +203,7 @@ async fn a_failure_at_any_step_leaves_it_at_its_first_boot_settings() {
         assert_eq!(device.running("network", "lan", "proto"), Some(json!("static")), "{fault:?}");
         assert_eq!(device.running("network", "lan", "device"), Some(json!("switch.1")), "{fault:?}");
         assert_eq!(
-            bench.driver.survey(&Reach::direct(AT)).await.map(|s| s.fresh),
+            bench.driver.read(&Reach::direct(AT), &factory_creds()).await.survey.map(|s| s.fresh),
             Some(Ok(())),
             "{fault:?}: fresh again"
         );
@@ -183,7 +215,7 @@ async fn one_whose_root_session_may_not_apply_is_refused_before_any_change() {
     let bench = bench().await;
     bench.device.fail_at(Fault::NoApply);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    let refused = session.inspect(&inspection()).await.unwrap_err();
+    let refused = session.run_step("inspect", &plan(), AT).await.unwrap_err();
     assert_eq!(refused.0, "its root session may not call uci apply");
     assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
 }
@@ -192,9 +224,9 @@ async fn one_whose_root_session_may_not_apply_is_refused_before_any_change() {
 async fn a_save_after_it_put_its_changes_back_fails_and_says_so() {
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    adopt(&mut *session, 5).await.unwrap();
+    adopt(&mut *session, 4).await.unwrap();
     bench.device.time_out();
-    let failed = session.save(AT).await.unwrap_err();
+    let failed = session.run_step("save", &plan(), AT).await.unwrap_err();
     assert_eq!(failed.0, "it had put its changes back already: the save came too late");
     assert_eq!(bench.device.running("network", "lan", "proto"), Some(json!("static")));
 }
@@ -202,10 +234,12 @@ async fn a_save_after_it_put_its_changes_back_fails_and_says_so() {
 #[tokio::test]
 async fn a_port_its_bridge_lacks_is_refused_before_it_is_staged() {
     let bench = bench().await;
+    let mut plan = plan();
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.inspect(&inspection()).await.unwrap();
-    session.vlans(&vlans()).await.unwrap();
-    let refused = session.ports(&BTreeMap::from([(9, PortRole::Trunk)]), &[10]).await.unwrap_err();
+    session.run_step("inspect", &plan, AT).await.unwrap();
+    session.run_step("vlans", &plan, AT).await.unwrap();
+    plan.port_roles = BTreeMap::from([(9, PortRole::Trunk)]);
+    let refused = session.run_step("ports", &plan, AT).await.unwrap_err();
     assert_eq!(refused.0, "its bridge has no port lan9");
 }
 
@@ -230,11 +264,13 @@ fn its_firmware_is_its_release_and_revision_and_none_for_another_system() {
 #[tokio::test]
 async fn a_vlan_no_port_carries_is_staged_without_ports_as_uci_takes_no_empty_list() {
     let bench = bench().await;
+    let mut plan = plan();
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    session.inspect(&inspection()).await.unwrap();
-    session.vlans(&vlans()).await.unwrap();
-    session.ports(&BTreeMap::from([(1, PortRole::Untagged)]), &[10]).await.expect("VLAN 10 without ports");
-    session.management(INFRASTRUCTURE).await.unwrap();
+    session.run_step("inspect", &plan, AT).await.unwrap();
+    session.run_step("vlans", &plan, AT).await.unwrap();
+    plan.port_roles = BTreeMap::from([(1, PortRole::Untagged)]);
+    session.run_step("ports", &plan, AT).await.expect("VLAN 10 without ports");
+    session.run_step("management", &plan, AT).await.unwrap();
     assert_eq!(bench.device.running("network", "wrenway_vlan10", "ports"), None);
     assert_eq!(
         bench.device.running("network", "lan_vlan", "ports"),
@@ -246,7 +282,7 @@ async fn a_vlan_no_port_carries_is_staged_without_ports_as_uci_takes_no_empty_li
 async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
     let bench = bench().await;
     bench.device.lay_out_as_a_router();
-    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("it answers");
+    let survey = bench.driver.read(&Reach::direct(AT), &factory_creds()).await.survey.expect("it answers");
     assert_eq!(
         survey.fresh,
         Err("It isn't at its first-boot settings: its interface lan isn't on VLAN 1 of a VLAN-aware bridge, as \
@@ -254,7 +290,7 @@ async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
             .to_string())
     );
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    assert!(session.inspect(&inspection()).await.is_err());
+    assert!(session.run_step("inspect", &plan(), AT).await.is_err());
     assert!(changes(&bench.device).is_empty(), "{:?}", bench.device.log());
 }
 
@@ -262,7 +298,7 @@ async fn one_laid_out_as_a_router_rather_than_a_switch_is_refused() {
 async fn one_with_a_port_on_its_lan_set_since_its_first_boot_is_refused() {
     let bench = bench().await;
     bench.device.set_running("network", "lan_vlan", "ports", json!("lan1 lan2:t lan3 lan4"));
-    let survey = bench.driver.survey(&Reach::direct(AT)).await.expect("it answers");
+    let survey = bench.driver.read(&Reach::direct(AT), &factory_creds()).await.survey.expect("it answers");
     assert_eq!(
         survey.fresh,
         Err("It isn't at its first-boot settings: its port lan2:t on VLAN 1 was set since its first boot.".to_string())
@@ -287,9 +323,9 @@ async fn one_its_management_moved_out_of_reach_gets_its_password_back_once_it_pu
     bench.driver.rollback = Duration::from_secs(1);
     bench.device.fail_at(Fault::Unreached);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
-    adopt(&mut *session, 5).await.unwrap();
+    adopt(&mut *session, 4).await.unwrap();
     bench.device.arm_rollback(Duration::from_millis(500));
-    assert!(!session.answers(AT, OWN).await, "out of reach");
+    assert!(!session.answers(AT, &plan()).await, "out of reach");
     assert!(session.undo(AT).await, "set back after its rollback");
     assert_eq!(bench.device.password().as_deref(), Some(""));
     assert_eq!(bench.device.running("network", "lan", "device"), Some(json!("switch.1")));
@@ -300,7 +336,7 @@ fn pin_of(device: &Fake) -> String {
 }
 
 #[tokio::test]
-async fn one_at_its_first_boot_is_recognised_and_its_certificate_is_pinned_changing_nothing() {
+async fn one_at_its_first_boot_is_recognised_and_its_identity_key_is_pinned_changing_nothing() {
     let bench = bench().await;
     let recognised = bench.driver.recognise(&Reach::direct(AT)).await.expect("OpenWrt's switch build");
     assert_eq!(
@@ -425,19 +461,20 @@ fn self_signed() -> std::sync::Arc<rustls::ServerConfig> {
 }
 
 #[tokio::test]
-async fn one_that_shows_another_certificate_than_its_pin_is_sent_nothing() {
+async fn one_that_shows_a_different_identity_key_than_its_pin_is_sent_nothing() {
     let bench = bench().await;
     let pinned = Reach { pin: Some(pin_of(&bench.device)), ..Reach::direct(AT) };
-    assert_eq!(bench.driver.signs_in(&pinned, "").await, Ok(()));
+    assert_eq!(bench.driver.read(&pinned, &factory_creds()).await.auth, ReadAuth::Factory);
     bench.device.new_certificate();
     let before = bench.device.log();
 
-    assert_eq!(bench.driver.signs_in(&pinned, PASSWORD).await, Err(Unread::OtherCertificate));
-    assert_eq!(bench.driver.read(&pinned, PASSWORD).await, Err(Unread::OtherCertificate));
-    assert!(bench.driver.survey(&pinned).await.is_none());
+    let checked = bench.driver.check(&pinned, &adopted_creds(PASSWORD)).await.unwrap_err();
+    assert_eq!(checked.reason, DriverCheckReason::Pin);
+    assert_eq!(bench.driver.read(&pinned, &adopted_creds(PASSWORD)).await.auth, ReadAuth::OtherPin);
+    assert_eq!(bench.driver.read(&pinned, &factory_creds()).await.auth, ReadAuth::OtherPin);
     let mut session = bench.driver.session(&pinned).await;
-    let refused = session.inspect(&inspection()).await.unwrap_err();
-    assert!(refused.0.contains("another certificate"), "{refused}");
+    let refused = session.run_step("inspect", &plan(), AT).await.unwrap_err();
+    assert!(refused.0.contains("different identity key"), "{refused}");
     assert_eq!(bench.device.log(), before, "not even a sign-in reached it");
 }
 
@@ -445,16 +482,17 @@ async fn one_that_shows_another_certificate_than_its_pin_is_sent_nothing() {
 async fn the_password_it_takes_signs_it_in_and_another_is_refused() {
     let bench = bench().await;
     bench.device.set_root_password(PASSWORD);
-    assert_eq!(bench.driver.signs_in(&Reach::direct(AT), PASSWORD).await, Ok(()));
-    assert_eq!(bench.driver.signs_in(&Reach::direct(AT), "").await, Err(Unread::Password));
-    assert_eq!(bench.driver.read(&Reach::direct(AT), "").await, Err(Unread::Password));
+    let pinned = Reach { pin: Some(pin_of(&bench.device)), ..Reach::direct(AT) };
+    assert_eq!(bench.driver.check(&pinned, &adopted_creds(PASSWORD)).await, Ok(()));
+    assert_eq!(bench.driver.check(&pinned, &adopted_creds("")).await.unwrap_err().reason, DriverCheckReason::Password);
+    assert!(matches!(bench.driver.read(&pinned, &factory_creds()).await.auth, ReadAuth::Refused(_)));
 }
 
 #[tokio::test]
 async fn a_reading_has_its_ports_their_links_its_uplink_by_a_burst_and_its_vlans() {
     let bench = bench().await;
     bench.device.busy(1, 3);
-    let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
+    let reading = bench.driver.read(&Reach::direct(AT), &factory_creds()).await.reading.expect("read");
     let port = |port, speed| ReadPort { port, speed_mbps: speed, both_can_mbps: None, wifi: false };
     assert_eq!(reading.ports, [port(1, Some(1000)), port(2, None), port(3, None), port(4, Some(1000))]);
     assert_eq!(reading.uplink, Some(4), "the burst came in on lan4, a little traffic on lan1");
@@ -469,7 +507,7 @@ async fn a_switch_adopted_reads_with_each_ports_vlans_as_its_role_set_them() {
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, ALL).await.unwrap();
-    let reading = bench.driver.read(&Reach::direct(AT), PASSWORD).await.expect("read");
+    let reading = bench.driver.read(&Reach::direct(AT), &adopted_creds(PASSWORD)).await.reading.expect("read");
     let vlans = reading.vlans.expect("its VLAN settings");
     assert_eq!(vlans[&4].pvid, Some(1));
     assert_eq!(vlans[&4].tagged, [10, INFRASTRUCTURE].into(), "the trunk");
@@ -482,7 +520,7 @@ async fn a_switch_adopted_reads_with_each_ports_vlans_as_its_role_set_them() {
 async fn no_uplink_is_told_when_another_port_is_as_busy_as_the_burst() {
     let bench = bench().await;
     bench.device.chatter(2, wrenway_fakes::openwrt::PACKETS_PER_REQUEST);
-    let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
+    let reading = bench.driver.read(&Reach::direct(AT), &factory_creds()).await.reading.expect("read");
     assert_eq!(reading.uplink, None);
     assert_eq!(reading.ports.len(), 4, "read all the same");
 }
@@ -491,7 +529,7 @@ async fn no_uplink_is_told_when_another_port_is_as_busy_as_the_burst() {
 async fn a_busy_client_port_isnt_taken_for_the_uplink() {
     let bench = bench().await;
     bench.device.busy(1, 4000);
-    let reading = bench.driver.read(&Reach::direct(AT), "").await.expect("read");
+    let reading = bench.driver.read(&Reach::direct(AT), &factory_creds()).await.reading.expect("read");
     assert_eq!(reading.uplink, Some(4));
 }
 
@@ -499,7 +537,7 @@ async fn a_busy_client_port_isnt_taken_for_the_uplink() {
 async fn no_uplink_is_told_when_the_burst_comes_in_on_none_of_its_ports() {
     let bench = bench().await;
     bench.device.set_uplink(None);
-    assert_eq!(bench.driver.read(&Reach::direct(AT), "").await.expect("read").uplink, None);
+    assert_eq!(bench.driver.read(&Reach::direct(AT), &factory_creds()).await.reading.expect("read").uplink, None);
 }
 
 #[tokio::test]
@@ -515,7 +553,7 @@ async fn one_whose_password_was_set_back_goes_back_by_itself_and_one_whose_wasnt
     out.driver.rollback = Duration::from_secs(1);
     out.device.fail_at(Fault::Unreached);
     let mut session = out.driver.session(&Reach::direct(AT)).await;
-    adopt(&mut *session, 5).await.unwrap();
+    adopt(&mut *session, 4).await.unwrap();
     assert!(!session.undo(AT).await, "out of reach");
     assert_eq!(out.device.password().as_deref(), Some(PASSWORD));
     assert_eq!(session.way_back(false), "factory reset it to bring back its first-boot settings.");

@@ -141,36 +141,51 @@ async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Res
     Ok(Json(engine.check(&InfrastructureId(id)).await?))
 }
 
-/// Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only
-/// for a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory
-/// settings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and
-/// `status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`
-/// topic), step by step (`status.step`), each read back before the next: the router's port toward
-/// it carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin
-/// password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
-/// management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
-/// only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
-/// saved on the switch, which the router brings back to its factory settings where it can, and where
-/// it can't, the error says what the owner does instead (a power cycle, or a factory reset for one
-/// whose password holds through a restart). Once adopted, the router keeps the admin password it gave
-/// it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
+/// Optional body for `POST /infrastructure/{id}/adopt`.
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptRequest {
+    /// Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set).
+    #[serde(default)]
+    pub confirm_untested: bool,
+}
+
+/// Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
+/// hand. Offered for a trusted device reached by cable whose model has a registered driver and is
+/// at its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).
+/// Models or firmware not yet tested carry `status.adoption.untested` and require
+/// `{ "confirm_untested": true }`.
+///
+/// It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step
+/// (`status.steps`, `status.step`, `status.step_label`), committing only once the device answers
+/// on the management network. A step that fails stops it with why (`status.error`) and recovers
+/// where the driver can. Once adopted, the router keeps the admin password it gave it
+/// (`GET /infrastructure/{id}/admin-password`), and checks it.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/adopt",
     tag = "infrastructure",
-    params(("id" = String, Path, description = "The switch's id")),
+    params(("id" = String, Path, description = "The switch's or access point's id")),
+    request_body(content = Option<AdoptRequest>, description = "Optional confirmation for an untested model or firmware"),
     responses(
         (status = 202, description = "The adoption, running", body = Job),
         (status = 404, body = ApiError),
         (status = 409, description = "An adoption runs already (`adopting`)", body = ApiError),
-        (status = 422, description = "It isn't offered for adoption, with why (`not_adoptable`), it waits while the appliance finds where it or another switch on its port is cabled (`placing`), a switch nearer the router is to be adopted or set up first, named in the message (`out_of_order`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+        (status = 422, description = "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)", body = ApiError)
     )
 )]
 async fn adopt(
     State(engine): State<Arc<Engine>>,
     by: Option<Extension<Author>>,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<Job>), Rejection> {
-    let job = engine.adopt(&InfrastructureId(id), by.map(|Extension(author)| author)).await?;
+    let request: AdoptRequest = if body.is_empty() {
+        AdoptRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", e.to_string()))?
+    };
+    let job = engine.adopt(&InfrastructureId(id), by.map(|Extension(author)| author), request.confirm_untested).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
