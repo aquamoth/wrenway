@@ -43,6 +43,10 @@ pub enum Fault {
     /// security profile, printing `Setup …` lines meanwhile, and one more after the prompt: as a
     /// unit reconfiguring its radios does.
     SlowRadios(u64),
+    /// Take this long, in milliseconds, to come back to a prompt after a command that starts with
+    /// this, such as `wlan slot2`, printing `Setup …` lines meanwhile, and one more after the
+    /// prompt: as a unit entering a radio right after it came back did.
+    SlowToEnter(String, u64),
 }
 
 /// One top-level line of the configuration and the lines of its block.
@@ -816,15 +820,17 @@ impl server::Handler for Connection {
             }
             let leaving = typed.trim() == "exit" && matches!(self.mode, Mode::Sub(..));
             let slow = self.unit.inner().faults.iter().find_map(|f| match f {
-                Fault::SlowRadios(ms) => Some(Duration::from_millis(*ms)),
+                Fault::SlowRadios(ms) if leaving => Some(Duration::from_millis(*ms)),
+                Fault::SlowToEnter(p, ms) if typed.trim().starts_with(p.as_str()) => Some(Duration::from_millis(*ms)),
                 _ => None,
             });
             let (answer, ends) = self.unit.command(&mut self.mode, &typed);
-            if let (true, Some(slow), false) = (leaving, slow, ends) {
+            if let (Some(slow), false) = (slow, ends) {
                 // The prompt comes long after, between unprompted lines, as the unit's does.
                 let (handle, prompt) = (session.handle(), self.mode.prompt());
                 let setup = "Setup 5G 11AX HE160 channel 44\n";
-                session.data(channel, crlf(&format!("{typed}\n{setup}{setup}")).into_bytes())?;
+                let answer = if answer.is_empty() { answer } else { format!("{answer}\n") };
+                session.data(channel, crlf(&format!("{typed}\n{answer}{setup}{setup}")).into_bytes())?;
                 tokio::spawn(async move {
                     tokio::time::sleep(slow / 2).await;
                     let _ = handle.data(channel, crlf(&setup.repeat(3)).into_bytes()).await;
