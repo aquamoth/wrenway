@@ -57,6 +57,7 @@ mod tests {
     fn notice(summary: &str) -> RevertNotice {
         RevertNotice {
             status: RevertNoticeStatus {
+                confirm_seconds: 90,
                 summary: summary.into(),
                 reverted_at: "2030-01-01T00:01:30Z".parse().unwrap(),
             },
@@ -85,5 +86,12 @@ mod tests {
         std::fs::write(dir.path().join(FILE), "{ cut off").unwrap();
 
         assert_eq!(read(&files), None);
+    }
+
+    #[test]
+    fn a_notice_saved_before_the_duration_was_recorded_still_reads() {
+        let mut old = serde_json::to_value(notice("Rolled back")).unwrap();
+        old["status"].as_object_mut().unwrap().remove("confirm_seconds");
+        assert_eq!(serde_json::from_value::<RevertNotice>(old).unwrap(), notice("Rolled back"));
     }
 }

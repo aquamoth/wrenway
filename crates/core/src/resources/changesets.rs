@@ -6,6 +6,13 @@ use crate::{
     state::{DeviceId, GroupId, InfrastructureId, ScheduleId},
 };
 
+/// The time allowed for confirmation after each change.
+pub const CONFIRM_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(90);
+
+fn confirm_seconds() -> i64 {
+    CONFIRM_WITHIN.as_secs()
+}
+
 /// The confirm window: a risky change was applied at once, and it reverts unless the client that
 /// made it confirms before the deadline. Every change made while it is open joins it, risky or not,
 /// and restarts the 90 seconds: they are confirmed or reverted together. While it is open, every
@@ -22,6 +29,8 @@ pub struct ConfirmWindow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ConfirmWindowStatus {
+    /// Time allowed for confirmation after the latest change, in seconds.
+    pub confirm_seconds: i64,
     /// The revisions pending in it, oldest first: applied, and reverted together unless confirmed.
     pub revisions: Vec<Revision>,
     /// The revision a revert returns to: the last one confirmed.
@@ -43,6 +52,10 @@ pub struct RevertNotice {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct RevertNoticeStatus {
+    /// Time allowed for confirmation when the window reverted. Older notices omit it.
+    #[serde(default = "confirm_seconds")]
+    #[schema(required = true)]
+    pub confirm_seconds: i64,
     /// What was reverted: the History summary of each change in the window, oldest first, joined
     /// with commas.
     #[schema(example = "Restored a configuration")]

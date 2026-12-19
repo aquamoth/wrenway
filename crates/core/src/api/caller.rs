@@ -84,12 +84,14 @@ impl Caller {
 
     /// A preview with each device in its diff marked, before and after.
     pub(super) fn mark_preview(&self, mut preview: Preview) -> Preview {
-        for difference in &mut preview.status.diff {
+        preview.status.diff.retain_mut(|difference| {
             if let Difference::Devices { before, after, .. } = difference {
                 *before = before.take().map(|device| self.mark(device));
                 *after = after.take().map(|device| self.mark(device));
+                return before != after;
             }
-        }
+            true
+        });
         preview
     }
 }

@@ -32,6 +32,8 @@ fn switch(model: &str) -> Infrastructure {
             trusted: Some(true),
         },
         status: InfrastructureStatus {
+            shown: true,
+            waits_for: None,
             model: Some(model.into()),
             hardware_address: Some("02:00:00:00:00:21".into()),
             ip_address: Some("192.0.2.21".into()),

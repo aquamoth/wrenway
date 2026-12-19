@@ -10,6 +10,7 @@ const item = (ports: { port: number; wifi?: boolean }[], setup: Setup, kind: 'sw
   status: {
     adoptable: false,
     over_wifi: false,
+    shown: true,
     online: true,
     ports: ports.map(({ port, wifi }) => ({ port, wan: false, wifi: !!wifi })),
     hand_setup: { extender: false, disabled: [], mac_authentication: 'unknown', ...setup, vlans: [10, 20, 30, 40], infrastructure_vlan: 99, infrastructure_subnet: '192.168.77.0/24', radius_server: '192.168.77.1', radius_port: 1812, radius_secret: 'abc', disconnect_port: 3799 },

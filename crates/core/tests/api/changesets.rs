@@ -40,6 +40,7 @@ fn rollback_window() -> Value {
         "status": {
             "revisions": [by_root("3", "2030-01-01T00:00:00Z", "Rolled back to revision 1", true)],
             "reverts_to": "2",
+            "confirm_seconds": 90,
             "deadline": "2030-01-01T00:01:30+00:00"
         }
     })
@@ -141,7 +142,7 @@ async fn a_revert_leaves_a_notice_that_every_client_hears_until_one_dismisses_it
 
     core.mock.jump_to("2030-01-01T00:01:30Z".parse().unwrap());
 
-    let notice = json!({ "status": { "summary": "Rolled back to revision 1", "reverted_at": "2030-01-01T00:01:30Z" } });
+    let notice = json!({ "status": { "summary": "Rolled back to revision 1", "confirm_seconds": 90, "reverted_at": "2030-01-01T00:01:30Z" } });
     for live in [&mut first, &mut second] {
         assert_eq!(live.next().await, json!({ "topic": "revert_notice", "kind": "snapshot", "items": [notice] }));
     }
@@ -227,6 +228,7 @@ fn joined_window() -> Value {
                 by_root("4", "2030-01-01T00:01:00Z", "Renamed access group \"Home\" to \"Family\"", true)
             ],
             "reverts_to": "2",
+            "confirm_seconds": 90,
             "deadline": "2030-01-01T00:02:30+00:00"
         }
     })
@@ -429,6 +431,7 @@ async fn a_preview_answers_the_diff_and_the_revision_it_was_made_against_and_cha
 
     let mut after = tablet.clone();
     after["spec"] = json!({ "name": "Kitchen tablet", "group": "home", "paused": false });
+    after["status"]["shown"] = json!(true);
     assert_eq!(status, 200);
     assert_eq!(
         preview,
@@ -592,6 +595,7 @@ async fn a_changeset_that_may_cut_management_access_is_risky_in_its_preview_and_
         "status": {
             "revisions": [by_root("2", "2030-01-01T00:00:00Z", summary, true)],
             "reverts_to": "1",
+            "confirm_seconds": 90,
             "deadline": "2030-01-01T00:01:30+00:00"
         }
     });
@@ -649,6 +653,35 @@ async fn a_changeset_applied_while_a_change_is_pending_joins_its_window_and_one_
     assert_eq!((status, refused["code"].as_str()), (409, Some("reverted")));
     assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["name"], "Home", "reverted with the window");
     assert_eq!(core.get("/api/v1/groups/visitors").await.1["spec"]["paused"], false);
+}
+
+#[tokio::test]
+async fn only_the_callers_device_lists_the_exact_lockout_refusals_and_follows_group_changes() {
+    let core = TestCore::activated().await;
+    let (tablet, browser) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
+    let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+    core.patch(&path, json!({"spec":{"group":"home"}})).await;
+    assert!(core.get(&path).await.1["status"]["lockout"].is_null());
+    let mut live = browser.live().await;
+    live.subscribe("devices").await;
+    let snapshot = live.next().await;
+    let why = &snapshot["items"][0]["status"]["lockout"];
+    assert_eq!(why, &browser.get(&path).await.1["status"]["lockout"]);
+    assert!(why["move_to"]["home"].is_null());
+    assert!(why["pause_group"]["visitors"].is_null());
+    let pause = json!({"spec":{"paused":true}});
+    for (reason, (status, refusal)) in [
+        (&why["pause"], browser.patch(&path, pause.clone()).await),
+        (&why["pause_group"]["home"], browser.patch("/api/v1/groups/home", pause.clone()).await),
+        (&why["move_to"]["visitors"], browser.patch(&path, json!({"spec":{"group":"visitors"}})).await),
+        (&why["forget"], browser.delete(&path).await),
+    ] {
+        assert_eq!(status, 422);
+        assert_eq!(reason, &refusal["message"]);
+    }
+    core.patch("/api/v1/groups/home", pause).await;
+    let changed = live.next().await;
+    assert_eq!(changed["item"]["status"]["lockout"]["pause_group"], json!({}), "resuming is allowed");
 }
 
 #[tokio::test]

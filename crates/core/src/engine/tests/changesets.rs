@@ -152,7 +152,9 @@ pub(super) async fn a_preview_answers_what_would_change_and_the_revision_it_was_
     };
     assert_eq!((device_id, device_before), (&tablet, &device));
     let renamed = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false, icon: None };
-    assert_eq!(device_after, &Device { spec: renamed, ..device.clone() });
+    assert_eq!(device_after.id, tablet);
+    assert_eq!(device_after.spec, renamed);
+    assert!(device_after.status.shown, "placed in Home even while offline");
     // Home is no different as people set it, but the schedule covers it now: its next block.
     assert_eq!((group_id, group_before), (&GroupId::home(), &home));
     assert_eq!(times(&group_after.status.next_block), from_to("2030-01-01T11:00:00Z", "2030-01-01T13:00:00Z"));

@@ -39,15 +39,19 @@ fn item(
     catalog: &Catalog,
 ) -> Infrastructure {
     let planned = plan.items.get(&seen.id);
+    let spec = spec(state, seen);
+    let online = online.contains(&seen.hardware_address);
     let role = |port: u32| planned.and_then(|p| p.roles.get(&port)).copied();
     Infrastructure {
         id: seen.id.clone(),
-        spec: spec(state, seen).into(),
+        spec: spec.clone().into(),
         status: InfrastructureStatus {
+            shown: online || spec.trusted || spec.black_hole,
+            waits_for: None,
             model: seen.model.clone(),
             hardware_address: Some(seen.hardware_address.clone()),
             ip_address: seen.ip_address.clone(),
-            online: online.contains(&seen.hardware_address),
+            online,
             over_wifi: seen.over_wifi,
             adoptable: false,
             adoption: None,
@@ -69,7 +73,7 @@ fn item(
             // only once it is trusted (#191), and one in the Black hole none either.
             hand_setup: match planned {
                 Some(planned) => Some(planned.hand_setup.clone()),
-                None => (spec(state, seen).trusted && !spec(state, seen).black_hole).then(|| HandSetup {
+                None => (spec.trusted && !spec.black_hole).then(|| HandSetup {
                     extender: wiring.over_wifi(&seen.id),
                     mac_authentication: from_mac_auth(catalog.mac_authentication(seen.model.as_deref())),
                     ..plan.unwired.clone()
@@ -110,7 +114,13 @@ pub fn infrastructure(
     let seen = seen.as_ref();
     let plan = plan(state, seen, wiring, catalog);
     seen.iter()
-        .map(|s| item(state, s, checks, online, wiring, &plan, catalog))
+        .map(|s| {
+            let mut found = item(state, s, checks, online, wiring, &plan, catalog);
+            if found.spec.trusted == Some(false) {
+                found.status.waits_for = waits_behind(state, seen, wiring, &s.id).map(|up| up.id.clone());
+            }
+            found
+        })
         .chain(std::iter::once(appliance(state, wiring, hal)))
         .chain(wiring.inferred.iter().map(|i| inferred(i, online, |id| name_of(state, seen, id))))
         .collect()
@@ -191,6 +201,8 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
         id: wiring::appliance(),
         spec: ItemSpec { kind: InfrastructureKind::Appliance, name: "Router".into(), black_hole: None, trusted: None },
         status: InfrastructureStatus {
+            shown: true,
+            waits_for: None,
             model: None,
             hardware_address: None,
             ip_address: state.lan.map(|lan| lan.address().to_string()),
@@ -233,6 +245,8 @@ fn inferred(
         id: inferred.id.clone(),
         spec: ItemSpec { kind: InfrastructureKind::InferredSwitch, name, black_hole: None, trusted: None },
         status: InfrastructureStatus {
+            shown: true,
+            waits_for: None,
             model: None,
             hardware_address: None,
             ip_address: None,
@@ -935,5 +949,27 @@ mod tests {
         assert_eq!(link_to(&wiring, "2"), Some([at("appliance", 4), at("2", 8)]));
         let uplink = wiring.items[&InfrastructureId("2".into())].iter().find(|p| p.port == 8).unwrap();
         assert_eq!(uplink.link, Some(wiring::appliance()));
+    }
+
+    #[test]
+    fn hidden_while_offline_unless_trusted_or_in_the_black_hole() {
+        for kind in [InfrastructureKind::Switch, InfrastructureKind::AccessPoint] {
+            let item = SeenInfrastructure { over_wifi: true, ..seen(kind, None) };
+            let shown = |state: &State, online: &Online| {
+                infrastructure_item(state, &item, &Checks::new(), online, &Wiring::default(), &Catalog::empty())
+                    .status
+                    .shown
+            };
+            let mut state = State::default();
+            assert!(!shown(&state, &Online::new()));
+            assert!(shown(&state, &Online::from([item.hardware_address.clone()])));
+            for (trusted, black_hole) in [(true, false), (false, true)] {
+                state
+                    .infrastructure
+                    .insert(item.id.clone(), InfrastructureIntent { trusted, black_hole, ..default_intent(&item) });
+                assert!(shown(&state, &Online::new()));
+            }
+        }
+        assert!(appliance(&State::default(), &Wiring::default(), false).status.shown);
     }
 }

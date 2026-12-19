@@ -59,7 +59,6 @@ import { FollowLink } from './FollowLink'
 import { ItemLinks, speedText } from './ItemLinks'
 import { hasPanel } from './ports'
 import { PortPanel } from './PortPanel'
-import { waitsFor } from './trust'
 import { TrustBar } from './TrustBar'
 import { onePort, connectedTo } from './connectedTo'
 import { WifiClients } from './WifiClients'
@@ -76,7 +75,6 @@ async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPat
 
 export function InfrastructureSheet({ id, open, onClose, onSettings, port, follow }: SheetProps & { id: string; onSettings?: () => void; port?: number; follow?: Follow }) {
   const infrastructure = useLive('infrastructure')
-  const links = useLive('links')
   const item = infrastructure?.find((i) => i.id === id)
   // The bar at its foot and its anomalies are Set up by hand's alone: Adoption has neither.
   const [tab, pickTab] = useSetupTab(item)
@@ -90,7 +88,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
     : [{ label: 'Move to the Black hole', onClick: () => change(item, { black_hole: true }) }, { label: 'Untrust', away: !item.spec.trusted, onClick: () => change(item, { trusted: false }) }]
   // Out of the Black hole and on Set up by hand, Trust or Open settings, and Check settings, pinned above the rest.
   const byHand = holed || tab === 'hand'
-  const bar = holed || tab !== 'hand' ? undefined : <TrustBar item={item} blocker={waitsFor(item, infrastructure ?? [], links ?? [])} />
+  const bar = holed || tab !== 'hand' ? undefined : <TrustBar item={item} blocker={infrastructure?.find((i) => i.id === item.status.waits_for)} />
 
   return (
     <BottomSheet open={open} onClose={onClose} label={item.spec.name} actions={actions} bar={bar}>

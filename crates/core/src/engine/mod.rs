@@ -188,10 +188,7 @@ pub enum Changed {
     RevertNotice(Option<RevertNotice>),
 }
 
-/// How long a risky change stays pending, by the HAL's clock, before it reverts unless the client
-/// that made it confirms: 90 seconds, time enough for a client to reach the appliance again under the
-/// new state.
-pub const CONFIRM_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(90);
+pub use crate::resources::CONFIRM_WITHIN;
 
 pub struct Engine {
     store: Mutex<Box<dyn Store>>,

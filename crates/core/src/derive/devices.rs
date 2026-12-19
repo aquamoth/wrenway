@@ -3,7 +3,7 @@ use jiff::Zoned;
 use super::HandedOver;
 use crate::{
     observations::{Online, SeenDevice},
-    resources::{Device, DeviceStatus},
+    resources::{Device, DeviceStatus, Group},
     state::{DeviceSpec, GroupId, State},
     wiring::Wiring,
 };
@@ -21,12 +21,30 @@ pub fn device(
     handed: &HandedOver,
     now: Option<&Zoned>,
 ) -> Device {
+    describe(state, seen, online, wiring, handed, now, &super::groups(state, None))
+}
+
+fn describe(
+    state: &State,
+    seen: &SeenDevice,
+    online: &Online,
+    wiring: &Wiring,
+    handed: &HandedOver,
+    now: Option<&Zoned>,
+    groups: &[Group],
+) -> Device {
     let attachment = wiring.attachments.get(&seen.id);
+    let spec = spec(state, seen);
+    let online_now = seen.is_online(online);
+    let shown = online_now || spec.group != GroupId::untrusted();
+    let lockout = Some(crate::rules::lockouts(groups, &spec));
     Device {
         id: seen.id.clone(),
-        spec: spec(state, seen),
+        spec,
         status: DeviceStatus {
-            online: seen.is_online(online),
+            online: online_now,
+            shown,
+            lockout,
             hardware_addresses: seen.hardware_addresses.clone(),
             ip_address: seen.ip_address.clone(),
             hostname: seen.hostname.clone(),
@@ -37,7 +55,7 @@ pub fn device(
             attachment_point: attachment.map(|a| a.point.clone()),
             separation: attachment.map(|a| a.separation),
             link_speed_mbps: attachment.and_then(|a| a.link_speed_mbps),
-            signal_dbm: attachment.and_then(|a| a.signal_dbm).filter(|_| seen.is_online(online)),
+            signal_dbm: attachment.and_then(|a| a.signal_dbm).filter(|_| online_now),
             moving: super::addresses::moving(state, seen, online, handed, now),
             likely_os: seen.likely_os(),
         },
@@ -107,7 +125,8 @@ pub fn devices(
     now: Option<&Zoned>,
 ) -> Vec<Device> {
     let seen = super::known_devices(state, seen);
-    seen.iter().map(|s| device(state, s, online, wiring, handed, now)).collect()
+    let groups = super::groups(state, None);
+    seen.iter().map(|s| describe(state, s, online, wiring, handed, now, &groups)).collect()
 }
 
 #[cfg(test)]
@@ -229,5 +248,19 @@ mod tests {
             .status
             .online
         );
+    }
+
+    #[test]
+    fn only_an_offline_device_in_untrusted_is_hidden() {
+        let tablet = seen("1", "tablet");
+        let mut state = State::default();
+        for group in GroupId::built_in() {
+            state.devices.insert(tablet.id.clone(), DeviceSpec { group: group.clone(), ..spec(&state, &tablet) });
+            let shown = |online: &Online| {
+                device(&state, &tablet, online, &Wiring::default(), &HandedOver::new(), None).status.shown
+            };
+            assert_eq!(shown(&Online::new()), group != GroupId::untrusted());
+            assert!(shown(&tablet.hardware_addresses.iter().cloned().collect()));
+        }
     }
 }

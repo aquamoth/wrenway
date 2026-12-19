@@ -238,7 +238,9 @@ impl Engine {
     /// survives a restart that follows at once. Gives what clients must hear. One that can't be
     /// written is logged, and kept in memory still.
     pub(super) fn note_revert(&self, summary: String, at: jiff::Timestamp) -> Changed {
-        let notice = RevertNotice { status: RevertNoticeStatus { summary, reverted_at: at } };
+        let notice = RevertNotice {
+            status: RevertNoticeStatus { confirm_seconds: CONFIRM_WITHIN.as_secs(), summary, reverted_at: at },
+        };
         // Held while the file is written, so a dismiss never comes in between.
         let mut kept = self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(files) = self.files.get()
