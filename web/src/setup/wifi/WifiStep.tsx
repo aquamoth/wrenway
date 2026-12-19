@@ -8,6 +8,10 @@
 // Each field saves as it is typed, as every inline field does; "New name" and "New password" ask the
 // appliance for another suggestion and save it. A value the appliance refuses outlines its field red
 // and Next says what it needs, so the page is left only with what is saved.
+//
+// On a box with a radio of its own it asks which country the box is in (#274), with the one the time
+// zone suggests preselected: a pick saves at once, and Next saves the one shown if none is saved yet.
+// Without an answer the radio stays on 2.4 GHz. A box served only by access points isn't asked.
 import { useState } from 'react'
 import { api, isUnreachable, MAX_WIFI_NAME, MAX_WIFI_PASSWORD, type Schemas } from '../../api/client'
 import { useLive } from '../../api/live'
@@ -17,6 +21,7 @@ import { InlineField } from '../../ui/InlineField'
 import { blocked, useSend } from '../../ui/send'
 import { Spinner } from '../../ui/Spinner'
 import { needs as refusedNeeds, type WifiField } from '../../wifi/change'
+import { CountryPicker } from '../../wifi/CountryPicker'
 import { wifiInstructions } from './coverage'
 import { StepActions, type StepProps } from '../step'
 
@@ -26,6 +31,8 @@ export function WifiStep({ next }: StepProps) {
   // What each field needs, while the appliance refuses what was typed in it.
   const [needs, setNeeds] = useState<Record<WifiField, string | null>>({ name: null, password: null })
   const [copied, setCopied] = useState(false)
+  // The country picked, shown until the live Wi-Fi has it.
+  const [picked, setPicked] = useState<string | null>(null)
 
   const { hint, pending, send } = useSend()
 
@@ -62,6 +69,16 @@ export function WifiStep({ next }: StepProps) {
   )
 
   const points = found?.filter((item) => wifi?.status.access_points.includes(item.id))
+  const builtIn = !!wifi?.status.built_in
+  const country = picked ?? wifi?.spec.country ?? wifi?.status.suggested_country ?? ''
+  const pickCountry = (code: string) => {
+    setPicked(code)
+    return change({ country: code })
+  }
+  const onNext = async () => {
+    if (builtIn && country && country !== wifi?.spec.country && !(await pickCountry(country))) return false
+    return next()
+  }
   const needed = needs.name ?? needs.password
   const label = needed ? `Next · needs ${needed}` : 'Next'
 
@@ -94,13 +111,18 @@ export function WifiStep({ next }: StepProps) {
               )}
             </div>
           </div>
+          {builtIn && (
+            <div className="mt-6">
+              <CountryPicker value={country} onChange={(code) => void pickCountry(code)} />
+            </div>
+          )}
           <div className="mt-6 space-y-2 text-slate-600" role="status">
             {wifiInstructions(points).map((line) => <p key={line}>{line}</p>)}
             {wifi.status.access_points.length === 0 && <p>No access points are serving this Wi-Fi. Your settings will be saved.</p>}
           </div>
         </>
       )}
-      <StepActions actions={[{ label, primary: true, leaves: true, disabled: needed !== null, onClick: next }]} />
+      <StepActions actions={[{ label, primary: true, leaves: true, disabled: needed !== null, onClick: onNext }]} />
     </div>
   )
 }

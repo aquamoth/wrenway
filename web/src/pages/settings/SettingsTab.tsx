@@ -4,7 +4,8 @@
 //
 // One page that scrolls as a whole, with no action bar of its own (#128):
 //
-// - **The everyday rows** first: Download configuration and Restart.
+// - **The everyday rows** first: Download configuration, Restart, and Wi-Fi country on a box with a
+//   radio of its own (#274).
 // - **The danger zone** last, a card outlined red that says what installing, restoring and a factory
 //   reset erase or replace before anything is tapped, with a red row for each: Install on this box
 //   (only while the router runs live from the USB stick and a disk can take it), Restore a
@@ -19,10 +20,11 @@
 // None is in History but the restore, which is pending until a page confirms it: a restart changes
 // nothing, a download neither, and a factory reset erases History too.
 import { useId, type ReactNode } from 'react'
+import { useLive } from '../../api/live'
 import { useOpenSheet } from '../../ui/sheets'
 import { useSystem } from '../../system/install'
 import { cx } from '../../ui/cx'
-import { DownloadSheet, FactoryResetSheet, ICON, InstallSheet, RestartSheet, RestoreSheet } from './SettingsSheets'
+import { CountrySheet, DownloadSheet, FactoryResetSheet, ICON, InstallSheet, RestartSheet, RestoreSheet } from './SettingsSheets'
 
 /** A row that opens an action's sheet: its icon, its name, and a chevron; red in the danger zone. */
 function ActionRow({ icon, label, danger = false, onOpen }: { icon: string; label: string; danger?: boolean; onOpen: () => void }) {
@@ -55,6 +57,7 @@ export function SettingsTab() {
   const live = system?.live ?? false
   const disks = system?.disks ?? []
   const installable = live && disks.length > 0
+  const radio = !!useLive('wifi')?.[0]?.status.built_in
 
   return (
     <div>
@@ -62,6 +65,7 @@ export function SettingsTab() {
       <Rows>
         <ActionRow icon={ICON.download} label="Download configuration" onOpen={() => openSheet((sheet) => <DownloadSheet {...sheet} />)} />
         <ActionRow icon={ICON.restart} label="Restart" onOpen={() => openSheet((sheet) => <RestartSheet live={live} {...sheet} />)} />
+        {radio && <ActionRow icon={ICON.country} label="Wi-Fi country" onOpen={() => openSheet((sheet) => <CountrySheet {...sheet} />)} />}
       </Rows>
       <section aria-labelledby={heading} className="mt-8 rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500">
         <h2 id={heading} className="text-xs font-bold tracking-wide text-red-700 uppercase">Danger zone</h2>

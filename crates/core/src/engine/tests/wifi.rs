@@ -39,7 +39,7 @@ async fn on_a_one_network_radio() -> (Arc<Engine>, Arc<MockHal>) {
 }
 
 pub(super) fn wifi_patch(name: Option<&str>, password: Option<&str>) -> WifiSpecPatch {
-    WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into) }
+    WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into), country: None }
 }
 
 #[tokio::test]
@@ -120,7 +120,10 @@ pub(super) async fn the_wifi_is_renamed_and_given_a_new_password_and_clients_hea
 
     let changed = engine.update_wifi(&wifi_patch(Some(" Attic Loft "), Some("my own words here")), None).await.unwrap();
 
-    assert_eq!(changed.spec, state::WifiSpec { name: "Attic Loft".into(), password: "my own words here".into() });
+    assert_eq!(
+        changed.spec,
+        state::WifiSpec { name: "Attic Loft".into(), password: "my own words here".into(), country: None }
+    );
     assert_eq!(engine.wifi().unwrap(), Some(changed.clone()));
     assert_eq!(live.try_recv().unwrap(), Changed::Wifi(Some(changed.clone())));
     assert_eq!(mock.calls().len(), calls, "the router can't change an access point set up by hand");
@@ -279,4 +282,96 @@ async fn a_capable_radio_says_so_and_serves_the_setup_pair_as_before() {
 
     assert_eq!(mock.wifi(), Some(None), "the setup Wi-Fi");
     assert_eq!(engine.wifi().unwrap().unwrap().status.built_in, capable_radio());
+}
+
+/// A change to the country the box is in, as a client sends it.
+fn country(code: &str) -> WifiSpecPatch {
+    WifiSpecPatch { country: Some(code.into()), ..WifiSpecPatch::default() }
+}
+
+#[tokio::test]
+async fn the_time_zone_suggests_the_country_and_the_one_answered_goes_to_the_radio_with_the_household_wifi() {
+    let (engine, mock) = connected_engine().await;
+    mock.set_radio(true, false);
+    engine.handshake_has_radio(one_network_radio());
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+    engine.save_password(PASSWORD, Some("America/Santiago"), None).await.unwrap();
+    let wifi = engine.wifi().unwrap().unwrap();
+    assert_eq!((wifi.spec.country, wifi.status.suggested_country.as_deref()), (None, Some("CL")));
+
+    let answered = engine.update_wifi(&country("CL"), None).await.unwrap();
+
+    assert_eq!(answered.spec.country.as_deref(), Some("CL"));
+    assert_eq!(mock.wifi_country(), Some(None), "the setup Wi-Fi follows no country");
+    let activated = engine.activate(root()).await.unwrap();
+    assert_eq!(mock.wifi_country(), Some(Some("CL".into())), "the household's follows the one answered");
+    engine.confirm(activated.id, activated.id, root()).await.unwrap();
+}
+
+#[tokio::test]
+async fn without_an_answer_the_household_wifi_goes_to_the_radio_with_no_country() {
+    let (engine, mock) = on_a_one_network_radio().await;
+
+    let activated = engine.activate(root()).await.unwrap();
+
+    assert_eq!(mock.wifi(), Some(Some(engine.wifi().unwrap().unwrap().spec.name)));
+    assert_eq!(mock.wifi_country(), Some(None));
+    engine.confirm(activated.id, activated.id, root()).await.unwrap();
+}
+
+#[tokio::test]
+async fn after_activate_a_new_country_is_a_revision_handed_to_the_radio_and_unconfirmed_it_reverts() {
+    let (engine, mock) = on_a_one_network_radio().await;
+    let activated = engine.activate(root()).await.unwrap();
+    engine.confirm(activated.id, activated.id, root()).await.unwrap();
+    clock_at(&engine, &mock, "2030-01-01T00:05:00Z").await;
+    let calls = mock.calls().len();
+
+    let changed = engine.update_wifi(&country("KE"), root()).await.unwrap();
+
+    assert_eq!(changed.spec.country.as_deref(), Some("KE"));
+    assert_eq!(summaries(&engine).last().map(String::as_str), Some("Set the country to Kenya"));
+    assert_eq!(mock.wifi_country(), Some(Some("KE".into())), "handed to the radio at once");
+    let handed: Vec<Call> =
+        mock.calls().split_off(calls).into_iter().filter(|c| !matches!(c, Call::Now | Call::ApplyAlarm(_))).collect();
+    assert!(matches!(handed.as_slice(), [Call::ApplyWifi(..)]), "no area but the radio's: {handed:?}");
+    assert!(engine.confirm_window().unwrap().is_some(), "the radio restarts, perhaps on another band");
+    let both = WifiSpecPatch { name: Some("Attic Loft".into()), ..country("NZ") };
+    assert_eq!(
+        engine.update_wifi(&both, root()).await.unwrap().spec,
+        state::WifiSpec { country: Some("NZ".into()), name: "Attic Loft".into(), ..changed.spec.clone() }
+    );
+    assert_eq!(
+        summaries(&engine).last().map(String::as_str),
+        Some("Renamed the Wi-Fi to \"Attic Loft\" and set its country to New Zealand")
+    );
+
+    clock_at(&engine, &mock, "2030-01-01T00:06:30Z").await;
+
+    assert_eq!(engine.wifi().unwrap().unwrap().spec.country, None, "unconfirmed, it reverts");
+    assert_eq!(mock.wifi_country(), Some(None));
+    let Err(Error::Refused(refusal)) = engine.update_wifi(&country("XX"), root()).await else { panic!("refused") };
+    assert_eq!(refusal.code(), "unknown_country");
+}
+
+#[tokio::test]
+async fn a_box_with_one_port_and_a_radio_has_the_wifi_step_and_no_your_network_step() {
+    let (engine, mock) = connected_engine().await;
+    mock.set_radio(true, false);
+    engine.handshake_has_radio(one_network_radio());
+    engine.is_on_box(crate::configuration::Origin { id: "board".into(), model: String::new(), ports: vec![1] });
+    engine.connected(mock.clone(), vec![1]).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+
+    let setup = engine.setup().unwrap();
+
+    assert_eq!(
+        setup.status.steps,
+        [Step::Welcome, Step::Check, Step::Password, Step::Wifi, Step::Devices, Step::Ready]
+    );
+    let Err(Error::Refused(refusal)) = engine.update_setup(&SetupSpecPatch { step: Some(Step::Scan) }) else {
+        panic!("refused")
+    };
+    assert_eq!(refusal.code(), "no_lan_ports");
+    assert_eq!(engine.update_setup(&SetupSpecPatch { step: Some(Step::Wifi) }).unwrap().spec.step, Step::Wifi);
 }
