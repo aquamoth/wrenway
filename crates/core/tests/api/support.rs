@@ -96,6 +96,13 @@ impl TestCore {
         Self::with_store(SqliteStore::open_in_memory().unwrap(), None, wrenway_hal::mock::MOCK_BOX, false).await
     }
 
+    /// A fresh appliance on another box than the mock's own, with four ports and no radio: `the_box`
+    /// makes the mock HAL that box before the core connects, so its handshake tells of it
+    /// (`|hal| hal.set_ports(vec![1])`, a box with one port).
+    pub async fn on_box(the_box: impl FnOnce(&MockHal)) -> Self {
+        Self::with_box(SqliteStore::open_in_memory().unwrap(), None, the_box).await
+    }
+
     /// A fresh appliance that runs live, from the install stick: its mock HAL says so.
     pub async fn running_live() -> Self {
         Self::with_store(SqliteStore::open_in_memory().unwrap(), None, wrenway_hal::mock::MOCK_BOX, true).await
@@ -147,6 +154,14 @@ impl TestCore {
     }
 
     async fn with_store(store: SqliteStore, files: Option<Files>, box_id: &str, live: bool) -> Self {
+        Self::with_box(store, files, |hal| {
+            hal.set_box_id(box_id);
+            hal.set_live(live);
+        })
+        .await
+    }
+
+    async fn with_box(store: SqliteStore, files: Option<Files>, the_box: impl FnOnce(&MockHal)) -> Self {
         let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let snmp = SnmpReader::snmp(snmp_port.local_addr().unwrap().port());
         let engine = Engine::with_snmp(store, snmp);
@@ -154,8 +169,7 @@ impl TestCore {
             engine.erases(files);
         }
         let mock = MockHal::new();
-        mock.set_box_id(box_id);
-        mock.set_live(live);
+        the_box(&mock);
         let link = tokio::spawn({
             let (engine, mock) = (engine.clone(), mock.clone());
             async move {
