@@ -4,11 +4,12 @@
 //! Recognised by the hostname it asks DHCP for, with nothing sent to it before Adopt. Adopt signs in
 //! with the password on its label and answers the forced first password change with the router's
 //! (which it saves at once), checks it is standalone and at its factory settings, then changes the
-//! rest without saving: cloud management off, the factory Wi-Fi off, its management onto the
-//! Infrastructure VLAN, tagged. Only once the router reaches it there is it saved (`write`); a
-//! failure before restarts it (`reboot`), which drops everything unsaved. The household Wi-Fi is
-//! reconciled afterwards ([`wifi`]), onto the uplink's untagged LAN: the model has no RADIUS, so no
-//! group VLANs.
+//! rest without saving: cloud management off, the factory Wi-Fi off, no login page for Wi-Fi
+//! clients. Its management stays on the LAN untagged, as at its factory settings (#291): the firmware
+//! has a single management VLAN, and tagged, it drops what comes back to its Wi-Fi untagged. Only once
+//! the router reaches it there, its management still on the LAN, is it saved (`write`); a failure
+//! before restarts it (`reboot`), which drops everything unsaved. The household Wi-Fi is reconciled
+//! afterwards ([`wifi`]), onto the uplink's untagged LAN: the model has no RADIUS, so no group VLANs.
 //!
 //! **Try again** (#258) signs in over the pinned host key with the password the failed adoption set,
 //! which it saved at once: the label sign-in and the password change are done then. Checked again
@@ -27,9 +28,9 @@ use std::net::Ipv4Addr;
 
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest, DriverRead,
-    Failure, FeatureSupport, HouseholdWifi, ItemReading, MacAuthSupport, ModelPattern, ModelSpec, PortsSupport, Reach,
-    ReadAuth, Recognised, Resumed, Session, Station, StepOutcome, StepSpec, Survey, Timing, WifiApplied,
-    WifiCapabilities, http::Connector,
+    Failure, FeatureSupport, HouseholdWifi, ItemReading, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec,
+    PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, Station, StepOutcome, StepSpec, Survey, Timing,
+    WifiApplied, WifiCapabilities, http::Connector,
 };
 
 use crate::{
@@ -69,9 +70,12 @@ pub const SSH_PORT: u16 = 22;
 /// HTTP or HTTPS reaches the wire. Removed, clients are free at once; saved, it outlasts a restart.
 /// `no manager ap login-ip` is a parse error: `no` goes after `manager ap`.
 pub const NO_LOGIN_ADDRESS: &str = "manager ap no login-ip";
+/// Its management as at its factory settings, and as the router keeps it (#291): VLAN 1, untagged,
+/// its address by DHCP (`manager ap vlan vlan-id 1 untag`).
+pub const ON_THE_LAN: cli::Management = cli::Management { vlan: 1, tagged: false, dhcp: true };
 
-/// The adoption steps, in the order they run; the router's wait on the Infrastructure network
-/// comes between the configuring steps and `save`.
+/// The adoption steps, in the order they run; the router's wait for it on the LAN comes between the
+/// configuring steps and `save`.
 fn steps() -> Vec<StepSpec> {
     vec![
         StepSpec::inspect("sign_in", "Sign in with the label password").reads_back(),
@@ -80,7 +84,6 @@ fn steps() -> Vec<StepSpec> {
         StepSpec::configure("cloud", "Turn off cloud management").reads_back().repeats(),
         StepSpec::configure("radios", "Turn off the factory Wi-Fi").reads_back().repeats(),
         StepSpec::configure("login", "Let Wi-Fi clients through").reads_back(),
-        StepSpec::configure("management", "Move to management network").reads_back(),
         StepSpec::commit("save", "Save settings").repeats(),
     ]
 }
@@ -171,6 +174,8 @@ impl Driver for ZyxelNwa {
             wifi: Some(capabilities()),
             // One port, its uplink: nothing on it to set.
             ports: PortsSupport::OnePort,
+            // A single management VLAN: tagged, its Wi-Fi's untagged LAN traffic is dropped (#291).
+            managed_on: ManagedOn::Lan,
             ..spec
         };
         let mut models =
@@ -423,7 +428,7 @@ impl Adopting {
     }
 
     /// Whether step `step` reads back as done, as Try again asks.
-    async fn done(&mut self, step: &str, plan: &AdoptionPlan) -> Result<bool, Failure> {
+    async fn done(&mut self, step: &str) -> Result<bool, Failure> {
         let shell = self.shell()?;
         match step {
             // Signed in with the router's password: it took it, the label's no more.
@@ -434,17 +439,6 @@ impl Adopting {
             }
             "radios" => Ok(!running(shell).await?.slots().into_iter().any(|(_, block)| block.has("activate"))),
             "login" => Ok(login_removed(&running(shell).await?).is_ok()),
-            "management" => {
-                let now = cli::management(&shell.run("show manager vlan").await?)
-                    .ok_or_else(|| Failure::new("`show manager vlan` didn't tell its management VLAN"))?;
-                if now == (cli::Management { vlan: plan.infrastructure_vlan, tagged: true, dhcp: true }) {
-                    Ok(true)
-                } else if now == (cli::Management { vlan: 1, tagged: false, dhcp: true }) {
-                    Ok(false)
-                } else {
-                    Err(Failure::new("its management is on another VLAN than the router set"))
-                }
-            }
             other => Err(Failure::new(format!("its step {other} can't be read back"))),
         }
     }
@@ -516,35 +510,15 @@ impl Adopting {
         Ok(StepOutcome::default())
     }
 
-    async fn management(&mut self, plan: &AdoptionPlan) -> Result<StepOutcome, Failure> {
-        let vlan = plan.infrastructure_vlan;
-        if !(2..=4094).contains(&vlan) {
-            return Err(Failure::new(format!("VLAN {vlan} can't be its management VLAN")));
-        }
-        let shell = self.shell()?;
-        let now = cli::management(&shell.run("show manager vlan").await?)
-            .ok_or_else(|| Failure::new("`show manager vlan` didn't tell its management VLAN"))?;
-        if !now.dhcp {
-            return Err(Failure::new("its management address isn't by DHCP"));
-        }
-        // Its address goes with the VLAN: the session ends here.
-        let said = shell.send_last(&format!("manager ap vlan vlan-id {vlan} tag")).await?;
-        if let Some(why) = cli::refusal(&said) {
-            return Err(Failure::new(format!("it refused its management VLAN: {why}")));
-        }
-        self.drop_shell().await;
-        Ok(StepOutcome::default())
-    }
-
-    async fn save(&mut self, plan: &AdoptionPlan, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
+    async fn save(&mut self, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
         if self.shell.as_ref().is_none_or(|s| s.at != at) {
             self.sign_in_again(at).await?;
         }
         let shell = self.shell()?;
         let management = cli::management(&shell.run("show manager vlan").await?)
             .ok_or_else(|| Failure::new("`show manager vlan` didn't tell its management VLAN"))?;
-        if management != (cli::Management { vlan: plan.infrastructure_vlan, tagged: true, dhcp: true }) {
-            return Err(Failure::new(format!("its management isn't on VLAN {} as set", plan.infrastructure_vlan)));
+        if management != ON_THE_LAN {
+            return Err(Failure::new("its management isn't on the LAN untagged"));
         }
         let netconf = cli::fields(&shell.run("show netconf status").await?);
         if netconf.get("active").map(String::as_str) != Some("no") {
@@ -598,7 +572,7 @@ pub fn factory(config: &Config, status: Option<&str>, management: &cli::Manageme
             return Err(format!("its radio {slot} has other networks"));
         }
     }
-    if *management != (cli::Management { vlan: 1, tagged: false, dhcp: true }) {
+    if *management != ON_THE_LAN {
         return Err("its management was moved".into());
     }
     Ok(())
@@ -614,8 +588,7 @@ impl Session for Adopting {
             "cloud" => self.cloud_off().await,
             "radios" => self.radios_off().await,
             "login" => self.login_off_the_internet().await,
-            "management" => self.management(plan).await,
-            "save" => self.save(plan, at).await,
+            "save" => self.save(at).await,
             other => Err(Failure::new(format!("unknown step {other}"))),
         }
     }
@@ -624,8 +597,8 @@ impl Session for Adopting {
         Adopting::resume(self, plan).await
     }
 
-    async fn done(&mut self, step_id: &str, plan: &AdoptionPlan, _at: Ipv4Addr) -> Result<bool, Failure> {
-        Adopting::done(self, step_id, plan).await
+    async fn done(&mut self, step_id: &str, _plan: &AdoptionPlan, _at: Ipv4Addr) -> Result<bool, Failure> {
+        Adopting::done(self, step_id).await
     }
 
     async fn answers(&mut self, at: Ipv4Addr, _plan: &AdoptionPlan) -> bool {

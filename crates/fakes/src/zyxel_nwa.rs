@@ -7,8 +7,9 @@
 //!
 //! Its factory running configuration is the captured one. The commands it takes are those the
 //! captures show the unit take, and those the driver sends that the unit's help lists but no
-//! capture shows taken (`netconf inactivate`, `manager ap ac-discovery disable`, `manager ap vlan
-//! vlan-id N tag`, a slot's `activate` and `no activate`), which it takes as the help says. No
+//! capture shows taken (`netconf inactivate`, `manager ap ac-discovery disable`, a slot's `activate`
+//! and `no activate`), which it takes as the help says; and `manager ap vlan vlan-id N tag|untag`,
+//! which the lab saw taken and the driver never sends (#291), as an owner may type it. No
 //! `dot11r` line: the driver never sends one (it can leave the network open on this firmware), so
 //! the fake takes none. Anything else is the unit's parse error. It records what was typed ([`ZyxelNwa::log`]) and
 //! can be told to refuse a command or to behave otherwise ([`Fault`]).
@@ -37,7 +38,8 @@ pub enum Fault {
     Refuse(String),
     /// Stay at the prompt after the forced password change, rather than end the session.
     StaysAfterPasswordChange,
-    /// Don't answer a sign-in at all once the management VLAN moved (the router never reaches it).
+    /// Answer no sign-in, nor anything typed, from the moment it is set: the router no longer
+    /// reaches it, as if it were unplugged.
     Unreached,
     /// Take this long, in milliseconds, to come back to a prompt on leaving a radio, SSID or
     /// security profile, printing `Setup …` lines meanwhile, and one more after the prompt: as a
@@ -658,8 +660,7 @@ struct Connection {
 impl Connection {
     fn cut_off(&self) -> bool {
         let inner = self.unit.inner();
-        inner.generation != self.generation
-            || (inner.faults.contains(&Fault::Unreached) && management_vlan(&inner.running.config).is_some())
+        inner.generation != self.generation || inner.faults.contains(&Fault::Unreached)
     }
 }
 
