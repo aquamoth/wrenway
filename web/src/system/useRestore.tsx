@@ -17,7 +17,9 @@
 // button stays pending ("Restoring…" with a spinner), and the page signs in and loads afresh onto the
 // Home tab, once the router is back when it starts again on the file (system/configuration.ts). Should
 // the router not answer within 15 seconds, one line appears under the fields, and nothing else moves:
-// "If this page doesn't continue, unplug this device's network cable and plug it back in." (#132)
+// "If this page doesn't continue, unplug this device's network cable and plug it back in." (#132), or,
+// to a device on the router's own Wi-Fi (`onWifi`), "If this page doesn't continue, turn this device's
+// Wi-Fi off and on." (#277)
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { write, type Refusal, type WriteOptions } from '../api/write'
 import { cx } from '../ui/cx'
@@ -33,6 +35,9 @@ const REPLUG_AFTER = 15_000
  * link goes down and up.
  */
 const REPLUG = "If this page doesn't continue, unplug this device's network cable and plug it back in."
+
+/** The same, for a device on the router's own Wi-Fi, which has no cable to unplug. */
+const REJOIN = "If this page doesn't continue, turn this device's Wi-Fi off and on."
 
 /**
  * How a restore, or an install that brings a file, reports its refusals (api/write.ts): the form
@@ -50,8 +55,10 @@ export type Restore = {
   pending: boolean
 }
 
-export function useRestore({ path, form, passwordLabel, action, send }: {
+export function useRestore({ path, form, passwordLabel, action, send, onWifi = false }: {
   path: RestorePath
+  /** Whether this device is on the router's own Wi-Fi, as far as the page can tell: it has no cable. */
+  onWifi?: boolean
   /**
    * Sends the file another way than as a restore to `path`, as an install that brings it does,
    * reporting refusals as `RESTORE_REFUSALS` says: it answers the appliance's refusal, if any, and
@@ -178,7 +185,7 @@ export function useRestore({ path, form, passwordLabel, action, send }: {
         />
       )}
       {anotherBox && <p className="font-semibold text-amber-800">{anotherBox}</p>}
-      {replug && <p className="px-1 text-slate-700">{REPLUG}</p>}
+      {replug && <p className="px-1 text-slate-700">{onWifi ? REJOIN : REPLUG}</p>}
     </form>
   )
   return { fields, label: pending ? 'Restoring…' : label, ready, pending }

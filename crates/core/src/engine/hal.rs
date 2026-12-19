@@ -258,7 +258,7 @@ impl Engine {
         }
         if let Some(speed) = observation.port_speed {
             changed.extend(self.change_ports(|known| {
-                known.get_or_insert_with(Ports::default).speeds.insert(speed.port, speed);
+                known.get_or_insert_with(Ports::default).runs_at(speed);
             })?);
         }
         let heard_on_ports = observation.dropped_vlans.is_some() || observation.lldp.is_some();

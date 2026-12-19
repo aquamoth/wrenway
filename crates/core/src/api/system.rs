@@ -123,7 +123,8 @@ async fn get_recovery(
     Extension(caller): Extension<Caller>,
 ) -> Result<Json<Recovery>, Rejection> {
     let open = engine.recovery_open(caller.device.as_ref()).await?;
-    Ok(Json(Recovery { status: RecoveryStatus { open } }))
+    let on_wifi = open && engine.on_own_wifi(caller.device.as_ref())?;
+    Ok(Json(Recovery { status: RecoveryStatus { open, on_wifi } }))
 }
 
 /// The last resort, for an owner who forgot the admin password: a factory reset without it, from the

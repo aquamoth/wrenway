@@ -316,8 +316,8 @@ pub struct PortSpeed {
     // on at the far end), and when the NIC doesn't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_mbps: Option<u32>,
-    // Every speed this port advertises, in Mbit/s, fastest first; empty when the NIC doesn't tell
-    // (a virtual NIC).
+    // Every speed this port advertises, in Mbit/s, fastest first, with a link or without; empty
+    // when the NIC doesn't tell (a virtual NIC).
     #[serde(default)]
     pub advertised_mbps: Vec<u32>,
     // Every speed the far end advertises, in Mbit/s, fastest first, as the NIC heard it while

@@ -63,8 +63,9 @@ impl Engine {
     }
 
     /// Whether the recovery is open to `caller`, the device a request comes from: the box booted
-    /// less than 10 minutes ago, and the HAL has heard that device, and nothing else, on its ports for
-    /// a minute at least ([`recovery::alone`]). The HAL's clock is read afresh, so the ten minutes
+    /// less than 10 minutes ago, and the HAL has heard that device, and nothing else, for a minute at
+    /// least, on its ports or on the setup Wi-Fi a box with one port brought back
+    /// ([`recovery::alone`]). The HAL's clock is read afresh, so the ten minutes
     /// are the box's own, to the moment. `false` from no device the core can tell, while no HAL is
     /// connected, and when its clock can't be read: the recovery opens only on proof.
     pub async fn recovery_open(&self, caller: Option<&DeviceId>) -> Result<bool, Error> {
@@ -82,6 +83,18 @@ impl Engine {
         let ports = self.ports().clone().unwrap_or_default();
         let Some(admitted) = recovery::alone(&state, &ports, Some(since_boot)) else { return Ok(false) };
         Ok(store.seen_device(caller)?.is_some_and(|device| device.hardware_addresses.contains(&admitted)))
+    }
+
+    /// Whether `caller`, the device a request comes from, was last heard on the box's own Wi-Fi, as
+    /// far as the connected HAL told. `false` from no device the core can tell.
+    pub fn on_own_wifi(&self, caller: Option<&DeviceId>) -> Result<bool, Error> {
+        let Some(device) = caller.map(|id| self.store().seen_device(id)).transpose()?.flatten() else {
+            return Ok(false);
+        };
+        let ports = self.ports();
+        let heard = ports.as_ref().and_then(|ports| ports.hearing.as_ref()).map(|h| h.addresses.as_slice());
+        let mine = |address: &String| device.hardware_addresses.contains(address);
+        Ok(heard.unwrap_or_default().iter().any(|a| a.port.is_none() && mine(&a.hardware_address)))
     }
 
     /// Resolves once a factory reset was asked for ([`Engine::factory_reset`]).
