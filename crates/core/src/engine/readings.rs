@@ -56,6 +56,8 @@ impl Engine {
         }
         let Some(engine) = self.me.upgrade() else { return };
         tracing::info!("item {id} may have restarted: it is read until it answers");
+        // It may have been reset meanwhile: a password on its label it refused may be its own now.
+        self.adoptions().forget_refused_labels(&id);
         tokio::spawn(async move {
             for wait in RESTART_READS {
                 tokio::time::sleep(wait).await;
@@ -261,7 +263,8 @@ impl Engine {
             let _burst = self.bursting.lock().await;
             via.driver.read(&reach, &way.creds).await
         };
-        self.log_driver_read(reads, &what, &read.auth);
+        let deferred = read.survey.as_ref().is_some_and(|survey| survey.deferred);
+        self.log_driver_read(reads, &what, &read.auth, deferred);
         match read.auth {
             ReadAuth::OtherPin => (reads.id.clone(), None, Some((ReadAuth::OtherPin, None))),
             auth => (reads.id.clone(), read.reading, Some((auth, read.survey))),
@@ -534,8 +537,9 @@ impl Engine {
     }
 
     /// Logs what a driver read returned when its authentication class changed since the last read:
-    /// never any password or community.
-    fn log_driver_read(&self, reads: &Reads, what: &str, auth: &ReadAuth) {
+    /// never any password or community. A `deferred` survey asked it nothing: whether it is at its
+    /// factory settings is told only as it is adopted, before anything is changed on it.
+    fn log_driver_read(&self, reads: &Reads, what: &str, auth: &ReadAuth, deferred: bool) {
         use crate::snmp::Community;
         if matches!(auth, ReadAuth::OtherPin) {
             tracing::warn!("{what} shows another identity key than the one pinned for it: it isn't signed in to");
@@ -553,6 +557,9 @@ impl Engine {
         }
         match auth {
             ReadAuth::Own => tracing::info!("{what} answered with the router's credentials"),
+            ReadAuth::Factory if deferred => {
+                tracing::info!("{what} can't be read before Adopt, which checks its factory settings first")
+            }
             ReadAuth::Factory => tracing::info!("{what} answered at its factory settings"),
             ReadAuth::Refused(why) => tracing::warn!("{what} couldn't be read: {why}"),
             ReadAuth::NoAnswer(why) => tracing::debug!("{what} couldn't be read: {why}"),

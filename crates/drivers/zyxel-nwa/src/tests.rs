@@ -187,11 +187,19 @@ fn a_dhcp_hostname_names_its_model_or_nothing() {
 }
 
 #[test]
-fn a_wifi_name_or_password_is_one_word_of_a_command_or_refused() {
-    assert_eq!(wifi::word("Copper-Den", "name").unwrap(), "Copper-Den");
-    assert_eq!(wifi::word("Copper Den", "name").unwrap(), "\"Copper Den\"");
-    for bad in ["Den?", "a;b", "a|b", "say \"hi\"", "it's", "back\\slash", " lead", "trail ", "two  spaces", "bang!"] {
-        assert!(wifi::word(bad, "name").is_err(), "{bad}");
+fn a_wifi_name_goes_as_the_rest_of_its_line_and_a_password_as_one_word() {
+    // The rest of the line, as the unit stores it: unquoted, quotes and backslashes its own.
+    let ssid = Config::parse(&answer(transcript!("ssid.txt"), "show running-config [SSID section]"));
+    assert_eq!(ssid.block("wlan-ssid-profile LabSSID").unwrap().value("ssid"), Some("Ww Test A"));
+    for name in ["Copper Den", "say \"hi\"", "it's", "back\\slash", "Den; Loft | Attic!"] {
+        assert_eq!(wifi::name_line(name).unwrap(), name);
+    }
+    for bad in ["", " lead", "trail ", "line\nbreak", "tab\there", "Den?", &"x".repeat(33)] {
+        assert!(wifi::name_line(bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(wifi::key_word("otter-maple-canyon-ember-4172").unwrap(), "otter-maple-canyon-ember-4172");
+    for bad in ["with a space", "short", "why?-not-this-one"] {
+        assert!(wifi::key_word(bad).is_err(), "{bad:?}");
     }
 }
 
@@ -340,6 +348,25 @@ async fn a_wrong_label_password_changes_nothing_and_nothing_is_undone() {
 }
 
 #[tokio::test]
+async fn a_unit_set_up_by_hand_with_its_password_changed_is_refused_at_its_sign_in_before_any_change() {
+    // As the lab's second unit: offered (nothing tells it apart before Adopt), yet set up by hand.
+    let fake = Fake::factory(LABEL, 7);
+    fake.password_changed_by_hand("changed-by-hand");
+    fake.set_up_already();
+    let (fake, driver, reach) = serve(fake).await;
+    assert_eq!(driver.read(&reach, &creds(None)).await.auth, ReadAuth::Factory, "deferred: asked nothing");
+    assert!(fake.log().is_empty());
+    let mut session = driver.session(&reach).await;
+    let (at, failed) = run(session.as_mut(), CONFIGURE, &plan()).await.unwrap_err();
+    assert_eq!(at, "sign_in");
+    assert!(failed.contains("refused the password on its label"), "{failed}");
+    assert!(session.label_refused(), "the core refuses this password again at once");
+    assert!(session.undo(Ipv4Addr::LOCALHOST).await);
+    assert_eq!(session.recovery(true), "Nothing was changed on it.");
+    assert_eq!((fake.log().len(), fake.reboots(), fake.password().as_deref()), (0, 0, Some("changed-by-hand")));
+}
+
+#[tokio::test]
 async fn a_unit_that_doesnt_ask_for_a_new_password_isnt_at_its_factory_settings() {
     let (fake, driver, reach) = adopted().await;
     let mut session = driver.session(&Reach { pin: None, ..reach }).await;
@@ -477,7 +504,8 @@ async fn the_household_wifi_waits_for_activate_then_goes_onto_the_untagged_lan_s
         assert!(slot.has("activate") && slot.value("ssid profile 1") == Some("wrenway"));
     }
     assert_eq!(wifi::nat_free(&config), Ok(()));
-    assert!(fake.log().iter().any(|l| l == "ssid \"Copper Den\""), "the name with a space, in quotes");
+    assert!(fake.log().iter().any(|l| l == "ssid Copper Den"), "the name as the rest of the line, unquoted");
+    assert!(!fake.running_config().contains('"'), "no quote in its name");
 
     let again = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
     assert!(!again.changed, "nothing to do");
@@ -527,6 +555,31 @@ async fn hand_edits_are_put_back_the_wifi_password_too() {
 }
 
 #[tokio::test]
+async fn leaving_a_radio_or_profile_waits_long_for_its_prompt_through_the_units_setup_lines() {
+    let (fake, driver, reach) = adopted().await;
+    // Its prompt comes well after the usual time to answer, between `Setup …` lines, and one more
+    // after it, as the lab's units did while reconfiguring their radios.
+    fake.fail_at(Fault::SlowRadios(1200));
+    let impatient = ZyxelNwa::new(driver.ssh_port, Timing { answer: Duration::from_millis(500), ..timing() });
+    let applied = impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    assert!(applied.changed);
+    let config = Config::parse(&fake.running_config());
+    assert!(config.slots().iter().all(|(_, b)| b.has("activate")));
+    assert!(!impatient.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap().changed, "read as set");
+    assert_eq!(impatient.check(&reach, &creds(Some(PASSWORD))).await, Ok(()));
+}
+
+#[test]
+fn the_units_setup_lines_are_no_answer_before_or_after_a_prompt() {
+    let setup = "Setup 5G 11AX HE160 channel 44";
+    let text = format!("exit\n{setup}\n{setup}\nRouter(config)# \n{setup}\n");
+    let plain = cli::without_notices(&text);
+    assert_eq!(cli::prompt(&plain), Some(Mode::Config("config".into())));
+    assert_eq!(cli::answer_of("exit", &plain), "");
+    assert_eq!(cli::without_notices("show version\nmodel : X\n"), "show version\nmodel : X\n", "nothing else dropped");
+}
+
+#[tokio::test]
 async fn a_profile_that_lost_wpa2_while_show_still_says_wpa2_is_told_open_and_secured_again() {
     let (fake, driver, reach) = adopted().await;
     driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
@@ -563,12 +616,18 @@ async fn an_open_network_the_router_cant_secure_is_taken_off_the_air() {
 }
 
 #[tokio::test]
-async fn a_wifi_name_its_cli_cant_take_is_refused_before_anything_changes() {
+async fn a_wifi_name_is_set_as_it_is_and_one_its_cli_cant_take_is_refused_before_anything_changes() {
     let (fake, driver, reach) = adopted().await;
     let odd = HouseholdWifi { name: "Den?".into(), ..house(true) };
+    let quoted = HouseholdWifi { name: "The \"Den\" \\ Loft".into(), ..house(true) };
+    assert!(driver.configure_wifi(&reach, PASSWORD, &quoted).await.unwrap().unwrap().changed);
+    let config = Config::parse(&fake.running_config());
+    assert_eq!(config.block("wlan-ssid-profile wrenway").unwrap().value("ssid"), Some("The \"Den\" \\ Loft"));
+    assert!(!driver.configure_wifi(&reach, PASSWORD, &quoted).await.unwrap().unwrap().changed, "read back as set");
+    let before = fake.running_config();
     let refused = driver.configure_wifi(&reach, PASSWORD, &odd).await.unwrap_err();
     assert!(refused.0.contains("Wi-Fi name"), "{refused}");
-    assert!(!fake.running_config().contains("wlan-ssid-profile wrenway"));
+    assert_eq!(fake.running_config(), before, "nothing changed");
 }
 
 #[tokio::test]

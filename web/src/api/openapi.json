@@ -6557,6 +6557,7 @@
         "description": "The last attempt to apply the shared Wi-Fi. A stale access point can still\nbe broadcasting the previous password.",
         "required": [
           "current",
+          "updating",
           "restored"
         ],
         "properties": {
@@ -6571,7 +6572,15 @@
             ]
           },
           "current": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "It broadcasts the shared Wi-Fi as it is now."
+          },
+          "failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last attempt to set the shared Wi-Fi on it failed, if it did."
           },
           "fast_handover": {
             "type": [
@@ -6587,6 +6596,10 @@
           },
           "restored": {
             "type": "boolean"
+          },
+          "updating": {
+            "type": "boolean",
+            "description": "The shared Wi-Fi changed, or was never set on it, and setting it is under way: no failure."
           }
         }
       },
@@ -7877,7 +7890,7 @@
               "string",
               "null"
             ],
-            "description": "A new name: 1 to 32 bytes, without leading or trailing spaces.",
+            "description": "A new name: 1 to 32 bytes, without leading or trailing spaces, line breaks or tabs.",
             "example": "Copper Den"
           },
           "password": {

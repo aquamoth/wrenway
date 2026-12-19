@@ -77,7 +77,7 @@ impl WifiSpec {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WifiSpecPatch {
-    /// A new name: 1 to 32 bytes, without leading or trailing spaces.
+    /// A new name: 1 to 32 bytes, without leading or trailing spaces, line breaks or tabs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "Copper Den")]
     pub name: Option<String>,
@@ -95,7 +95,7 @@ impl std::fmt::Debug for WifiSpecPatch {
 
 impl WifiSpecPatch {
     /// `spec` with this change made, or why it can't be: a name of 1 to [`MAX_WIFI_NAME`] bytes
-    /// (422 `invalid_wifi_name`), and a password of [`MIN_WIFI_PASSWORD`] to [`MAX_WIFI_PASSWORD`]
+    /// with no line break, tab or other control character (422 `invalid_wifi_name`), and a password of [`MIN_WIFI_PASSWORD`] to [`MAX_WIFI_PASSWORD`]
     /// printable ASCII characters (422 `invalid_wifi_password`). A name is trimmed; a password is kept
     /// as it is, since a space in it is part of it.
     pub fn apply_to(&self, spec: &WifiSpec) -> Result<WifiSpec, Refusal> {
@@ -107,6 +107,10 @@ impl WifiSpecPatch {
                     "invalid_wifi_name",
                     format!("The Wi-Fi name needs 1 to {MAX_WIFI_NAME} characters, fewer with accents or emoji."),
                 ));
+            }
+            // An access point's CLI takes its name as the rest of a line, which nothing else can end.
+            if name.chars().any(char::is_control) {
+                return Err(Refusal::invalid("invalid_wifi_name", "The Wi-Fi name can't have a line break or a tab."));
             }
             changed.name = name.to_string();
         }
@@ -241,6 +245,11 @@ mod tests {
             let refusal = patch(Some(name), None).apply_to(&wifi()).unwrap_err();
             assert_eq!(refusal.code(), "invalid_wifi_name");
             assert_eq!(refusal.message(), "The Wi-Fi name needs 1 to 32 characters, fewer with accents or emoji.");
+        }
+        for name in ["Attic\nLoft", "Attic\tLoft", "Attic\u{7f}"] {
+            let refusal = patch(Some(name), None).apply_to(&wifi()).unwrap_err();
+            assert_eq!(refusal.code(), "invalid_wifi_name");
+            assert_eq!(refusal.message(), "The Wi-Fi name can't have a line break or a tab.");
         }
     }
 

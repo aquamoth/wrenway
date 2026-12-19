@@ -14,7 +14,7 @@ use super::*;
 use crate::{
     adoption::{
         AdoptionPlan, Adoptions, Catalog, Driver, DriverManifest, FactoryProbe, Failure, ModelSpec, Reach, ReadAuth,
-        Registry, StepPhase, StepSpec, http::Connector,
+        Registry, StepPhase, StepSpec, WifiCapabilities, household_wifi, http::Connector,
     },
     resources::{AdoptionState, JobStep},
 };
@@ -29,6 +29,9 @@ const REACHED_POLL: Duration = Duration::from_millis(500);
 const STEP_WAY_UP: &str = "way_up";
 /// Core-owned step id: wait until the device answers on the Infrastructure network.
 const STEP_REACHED: &str = "reached";
+/// Core-owned step id: an access point's first setting of the household Wi-Fi, its adoption's last
+/// step once the router is activated.
+const STEP_WIFI: &str = "wifi";
 
 /// What an adoption sets a device up as, from the plan as it is when the adoption starts.
 struct Target {
@@ -56,6 +59,8 @@ enum RunStep {
     WayUp,
     Driver(StepSpec),
     Reached,
+    /// The household Wi-Fi set on an access point of a model with these capabilities.
+    Wifi(WifiCapabilities),
 }
 
 impl RunStep {
@@ -64,6 +69,7 @@ impl RunStep {
             RunStep::WayUp => STEP_WAY_UP,
             RunStep::Driver(s) => &s.id,
             RunStep::Reached => STEP_REACHED,
+            RunStep::Wifi(_) => STEP_WIFI,
         }
     }
 
@@ -72,6 +78,7 @@ impl RunStep {
             RunStep::WayUp => "Check connection to router",
             RunStep::Driver(s) => &s.label,
             RunStep::Reached => "Wait for device on management network",
+            RunStep::Wifi(_) => "Start the household Wi-Fi",
         }
     }
 
@@ -80,8 +87,8 @@ impl RunStep {
     }
 }
 
-fn build_steps(driver_steps: &[StepSpec]) -> Vec<RunStep> {
-    let mut steps = Vec::with_capacity(driver_steps.len() + 2);
+fn build_steps(driver_steps: &[StepSpec], wifi: Option<WifiCapabilities>) -> Vec<RunStep> {
+    let mut steps = Vec::with_capacity(driver_steps.len() + 3);
     steps.push(RunStep::WayUp);
     for step in driver_steps.iter().filter(|s| s.phase == StepPhase::Configure) {
         steps.push(RunStep::Driver(step.clone()));
@@ -90,6 +97,7 @@ fn build_steps(driver_steps: &[StepSpec]) -> Vec<RunStep> {
     for step in driver_steps.iter().filter(|s| s.phase == StepPhase::Commit) {
         steps.push(RunStep::Driver(step.clone()));
     }
+    steps.extend(wifi.map(RunStep::Wifi));
     steps
 }
 
@@ -142,8 +150,14 @@ impl Engine {
     }
 
     /// As [`Engine::adopt`], with the password on the device's label for a model whose driver asks
-    /// for it (`DriverManifest::asks_label_password`), refused without one (422 `label_password`).
-    /// Handed to the driver once, never kept nor logged.
+    /// for it (`DriverManifest::asks_label_password`), refused without one (422 `label_password`),
+    /// and refused at once, without asking the device, when the device refused it already (422
+    /// `label_password`, [`Adoptions::refused_labels`]). Handed to the driver once, never kept nor
+    /// logged.
+    ///
+    /// An access point's adoption ends with setting the household Wi-Fi on it once the router is
+    /// activated ("Start the household Wi-Fi"): it is adopted only once that runs. Before Activate,
+    /// the Wi-Fi starts then.
     pub async fn adopt_with(
         self: &Arc<Self>,
         id: &InfrastructureId,
@@ -195,7 +209,25 @@ impl Engine {
                 })?),
                 false => None,
             };
-        let run_steps = build_steps(&model_spec.steps);
+        if let Some(label) = &label_password
+            && self.adoptions().label_refused(id, label)
+        {
+            return Err(Refusal::invalid(
+                "label_password",
+                "That password was already refused. Check the label.".to_string(),
+            )
+            .into());
+        }
+        let wifi = match item.spec.kind {
+            crate::state::InfrastructureKind::AccessPoint => {
+                let state = self.store().state()?;
+                let due = state.activated && state.wifi.is_some();
+                let caps = self.drivers.get().and_then(|r| r.wifi_driver(item.status.model.as_deref()));
+                caps.filter(|_| due).map(|(_, caps, _)| caps.clone())
+            }
+            _ => None,
+        };
+        let run_steps = build_steps(&model_spec.steps, wifi);
         let job_steps: Vec<JobStep> = run_steps.iter().map(RunStep::job_step).collect();
         let conn = self.connection.lock().await;
         conn.hal.as_ref().ok_or_else(|| no_hal("it can't adopt a device"))?;
@@ -378,6 +410,12 @@ impl Engine {
                     }
                     Err(e) => Err(e),
                 },
+                RunStep::Wifi(caps) => {
+                    // Its own sign-in, as every later setting of it has: the adoption's ends here.
+                    session.close().await;
+                    let password = if password_set { plan.admin_password.as_str() } else { "" };
+                    self.start_wifi(&id, &driver, caps, password, session.pinned(), at).await
+                }
             };
             if let Err(why) = done {
                 failed = Some((step.clone(), why));
@@ -411,9 +449,18 @@ impl Engine {
             }
             Some((step, why)) => {
                 tracing::warn!("adopting device {id} failed at \"{}\": {why}", lowered(step.label()));
-                // Nothing to undo before the first mutating step.
-                let undone = !mutated || session.undo(at).await;
-                let back = if mutated { session.recovery(undone) } else { "Nothing was changed on it.".to_string() };
+                let back = match step {
+                    // Everything else was saved on it already: there is nothing to put back.
+                    RunStep::Wifi(_) => {
+                        "Its settings were saved on it: factory reset it to adopt it again.".to_string()
+                    }
+                    // Nothing to undo before the first mutating step.
+                    _ if !mutated => "Nothing was changed on it.".to_string(),
+                    _ => {
+                        let undone = session.undo(at).await;
+                        session.recovery(undone)
+                    }
+                };
                 Some(format!("{} failed: {why}. {back}", step.label()))
             }
         };
@@ -423,7 +470,14 @@ impl Engine {
             let mut adoptions = self.adoptions();
             adoptions.running = None;
             adoptions.ended.insert(id.clone(), (job.clone(), error.clone()));
+            if let Some(label) = plan.label_password.as_deref()
+                && error.is_some()
+                && session.label_refused()
+            {
+                adoptions.refuse_label(&id, label);
+            }
             if error.is_none() {
+                adoptions.forget_refused_labels(&id);
                 adoptions.recovery.remove(&id);
                 // It left its factory address, and its identity key is kept with it now.
                 adoptions.at_factory.remove(&target.hardware_address);
@@ -531,6 +585,37 @@ impl Engine {
         Err(Failure::new("its way up to the router isn't known yet"))
     }
 
+    /// Sets the household Wi-Fi on the access point `id` adopted at `at`, signed in with `password`
+    /// over the identity key `pin`, as every later setting of it does (`sync_wifi`); what its radios
+    /// show then is kept, so it shows running as it is adopted.
+    async fn start_wifi(
+        &self,
+        id: &InfrastructureId,
+        driver: &Arc<dyn Driver>,
+        caps: &WifiCapabilities,
+        password: &str,
+        pin: Option<String>,
+        at: std::net::Ipv4Addr,
+    ) -> Result<(), Failure> {
+        let state =
+            self.store().state().map_err(|e| Failure::new(format!("the router's settings couldn't be read: {e}")))?;
+        let (Some(spec), Some(house)) = (state.wifi.clone(), household_wifi(&state, Vec::new())) else {
+            return Ok(());
+        };
+        let reach = Reach { pin, ..Reach::direct(at) };
+        let applied =
+            match tokio::time::timeout(super::wifi::WIFI_WITHIN, driver.configure_wifi(&reach, password, &house)).await
+            {
+                Err(_) => Err(Failure::new("it took too long")),
+                Ok(Err(why)) => Err(why),
+                Ok(Ok(None)) => Err(Failure::new("it didn't answer")),
+                Ok(Ok(Some(applied))) => Ok(applied),
+            }?;
+        let status = super::wifi::radio_status(caps, None, &spec, Ok(&applied));
+        self.adoptions().radios.insert(id.clone(), (spec, status));
+        Ok(())
+    }
+
     /// Waits until device `id` answers through the router on the Infrastructure VLAN: the router
     /// hears it there, and its driver session confirms it answers there. Returns its new address.
     async fn reached(
@@ -579,6 +664,10 @@ impl Engine {
         let mut adoptions = self.adoptions();
         match auth {
             ReadAuth::Factory => {
+                // At its factory settings again after something else: reset meanwhile, maybe.
+                if adoptions.own.contains(id) || adoptions.silent.contains(id) {
+                    adoptions.forget_refused_labels(id);
+                }
                 if let Some(survey) = survey {
                     adoptions.surveys.insert(id.clone(), survey);
                 } else {

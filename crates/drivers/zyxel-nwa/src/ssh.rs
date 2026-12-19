@@ -23,6 +23,10 @@ use crate::cli::{self, Mode};
 pub const USER: &str = "admin";
 /// What ends a line typed at its CLI.
 const ENTER: &str = "\n";
+/// How long leaving a radio, SSID or security profile may take to come back to a prompt: the unit
+/// reconfigures its radios then, printing `Setup …` lines, and its prompt took 10 to 20 seconds on
+/// the lab's units.
+pub const RECONFIGURE: Duration = Duration::from_secs(60);
 
 /// Why the CLI wasn't reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +158,9 @@ impl Shell {
 
     /// Reads until the shell is at a prompt or at the forced password change.
     async fn start(&mut self) -> Result<Start, Error> {
-        let text = self.read_until(|text| cli::prompt(text).is_some() || waits_for(text, cli::NEW_PASSWORD)).await?;
+        let text = self
+            .read_until(self.answer, |text| cli::prompt(text).is_some() || waits_for(text, cli::NEW_PASSWORD))
+            .await?;
         if text.contains(cli::MUST_CHANGE) || waits_for(&text, cli::NEW_PASSWORD) {
             return Ok(Start::MustChange);
         }
@@ -168,13 +174,13 @@ impl Shell {
     pub async fn change_password(&mut self, password: &str) -> Result<(), Failure> {
         let failed = |e: Error| e.failure("the forced password change failed");
         self.send(password).await.map_err(failed)?;
-        let text = self.read_until(|t| waits_for(t, cli::CONFIRM_PASSWORD)).await.map_err(failed)?;
+        let text = self.read_until(self.answer, |t| waits_for(t, cli::CONFIRM_PASSWORD)).await.map_err(failed)?;
         if !waits_for(&text, cli::CONFIRM_PASSWORD) {
             return Err(Failure::new(format!("it didn't ask to confirm the new password: {}", text.trim())));
         }
         self.send(password).await.map_err(failed)?;
         // Taken: it says so, then shows a prompt or ends the session.
-        let text = match self.read_until(|t| t.contains(cli::CHANGED) && cli::prompt(t).is_some()).await {
+        let text = match self.read_until(self.answer, |t| t.contains(cli::CHANGED) && cli::prompt(t).is_some()).await {
             Ok(text) => text,
             Err(Error::NoAnswer(_)) if self.unread.contains(cli::CHANGED) => std::mem::take(&mut self.unread),
             Err(e) => return Err(failed(e)),
@@ -196,11 +202,17 @@ impl Shell {
         }
     }
 
-    /// Runs `command` and gives what it printed, whatever it was.
+    /// Runs `command` and gives what it printed, whatever it was. Leaving a radio, SSID or
+    /// security profile reconfigures its radios, which may take [`RECONFIGURE`]; any other command
+    /// has the usual time to answer. Notices it prints meanwhile ([`cli::notice`]) are no answer.
     pub async fn ask(&mut self, command: &str) -> Result<String, Failure> {
         let failed = |e: Error| e.failure(&format!("`{}` got no answer", shown(command)));
+        let reconfigures =
+            command.trim() == "exit" && matches!(&self.mode, Some(Mode::Config(m)) if m.starts_with("config-wlan"));
+        let wait = if reconfigures { RECONFIGURE.max(self.answer) } else { self.answer };
         self.send(command).await.map_err(failed)?;
-        let text = self.read_until(|t| cli::prompt(t).is_some()).await.map_err(failed)?;
+        let text = self.read_until(wait, |t| cli::prompt(&cli::without_notices(t)).is_some()).await.map_err(failed)?;
+        let text = cli::without_notices(&text);
         self.mode = cli::prompt(&text);
         Ok(cli::answer_of(command, &text))
     }
@@ -245,8 +257,8 @@ impl Shell {
     }
 
     /// Reads until `done` says what was read is complete, paging on where it stops at a pager.
-    async fn read_until(&mut self, done: impl Fn(&str) -> bool) -> Result<String, Error> {
-        let deadline = tokio::time::Instant::now() + self.answer;
+    async fn read_until(&mut self, wait: Duration, done: impl Fn(&str) -> bool) -> Result<String, Error> {
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             if done(&self.unread) {
                 return Ok(std::mem::take(&mut self.unread));
@@ -261,7 +273,7 @@ impl Shell {
             }
             let message = tokio::time::timeout_at(deadline, self.channel.wait())
                 .await
-                .map_err(|_| Error::NoAnswer(format!("no prompt came back within {} s", self.answer.as_secs())))?;
+                .map_err(|_| Error::NoAnswer(format!("no prompt came back within {} s", wait.as_secs())))?;
             match message {
                 Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                     self.unread.push_str(&cli::plain(&String::from_utf8_lossy(&data)));

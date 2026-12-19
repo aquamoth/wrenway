@@ -263,6 +263,7 @@ impl Driver for ZyxelNwa {
             shell: None,
             pin: reach.pin.clone(),
             password: None,
+            label_refused: false,
         })
     }
 
@@ -302,6 +303,8 @@ struct Adopting {
     /// The router's password, from the moment it was sent: it may have taken it even when no answer
     /// came back.
     password: Option<String>,
+    /// It refused the password on its label.
+    label_refused: bool,
 }
 
 impl Adopting {
@@ -345,6 +348,7 @@ impl Adopting {
         let (shell, start) = match opened {
             Ok(opened) => opened,
             Err(ssh::Error::Password) => {
+                self.label_refused = true;
                 return Err(Failure::new(
                     "it refused the password on its label: check it, or factory reset it if its password was changed",
                 ));
@@ -597,5 +601,9 @@ impl Session for Adopting {
 
     fn pinned(&self) -> Option<String> {
         self.pin.clone()
+    }
+
+    fn label_refused(&self) -> bool {
+        self.label_refused
     }
 }

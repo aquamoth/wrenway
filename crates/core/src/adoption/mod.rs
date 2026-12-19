@@ -133,6 +133,14 @@ pub struct Adoptions {
     pub moved_stations: BTreeMap<InfrastructureId, BTreeMap<String, tokio::time::Instant>>,
     /// An AP answered but could not verify the new credentials.
     pub rejected_wifi: BTreeSet<InfrastructureId>,
+    /// The passwords on its label each device refused, as salted digests ([`Adoptions::label_digest`]):
+    /// one refused again is refused at once, without asking the device, so retyping it never counts
+    /// toward the device's own lockout. A different one is always sent. Forgotten whenever the
+    /// device may have changed: restarted, back after dropping off, at its factory settings again,
+    /// or adopted. Kept in memory only.
+    pub refused_labels: BTreeMap<InfrastructureId, BTreeSet<[u8; 32]>>,
+    /// The salt of those digests, drawn once per run of the core.
+    pub label_salt: Option<[u8; 16]>,
     pub radios: BTreeMap<InfrastructureId, (WifiSpec, RadioStatus)>,
     /// What each device it can adopt told when last surveyed at its factory settings.
     pub surveys: BTreeMap<InfrastructureId, Survey>,
@@ -158,6 +166,34 @@ pub struct Adoptions {
     /// The certificate or host-key fingerprint each device found at a factory address showed when
     /// it was first recognised, by hardware address: pinned until its adoption keeps it (#218).
     pub pins: BTreeMap<String, String>,
+}
+
+impl Adoptions {
+    /// The salted digest a refused label password is kept as.
+    pub fn label_digest(&mut self, password: &str) -> [u8; 32] {
+        let salt = *self.label_salt.get_or_insert_with(crate::random::bytes);
+        let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+        context.update(&salt);
+        context.update(password.as_bytes());
+        context.finish().as_ref().try_into().expect("SHA-256 is 32 bytes")
+    }
+
+    /// Whether the device `id` refused `password` already.
+    pub fn label_refused(&mut self, id: &InfrastructureId, password: &str) -> bool {
+        let digest = self.label_digest(password);
+        self.refused_labels.get(id).is_some_and(|refused| refused.contains(&digest))
+    }
+
+    /// Keeps that the device `id` refused `password`.
+    pub fn refuse_label(&mut self, id: &InfrastructureId, password: &str) {
+        let digest = self.label_digest(password);
+        self.refused_labels.entry(id.clone()).or_default().insert(digest);
+    }
+
+    /// Forgets the label passwords the device `id` refused, as it may have changed.
+    pub fn forget_refused_labels(&mut self, id: &InfrastructureId) {
+        self.refused_labels.remove(id);
+    }
 }
 
 /// Annotates each trusted, cabled switch or access point whose model has a registered driver in
@@ -302,6 +338,8 @@ fn adoption_of(
         let last = adoptions.radios.get(&item.id);
         let mut status = last.map(|(_, s)| s.clone()).unwrap_or(RadioStatus {
             current: false,
+            updating: true,
+            failure: None,
             group_vlans: None,
             fast_handover: None,
             restored: false,
@@ -317,9 +355,12 @@ fn adoption_of(
         if !caps.restores_hand_edits {
             status.restored = false;
         }
+        // A new name or password is set on it next: under way, not failed.
         if last.map(|(spec, _)| spec) != state.wifi.as_ref() {
             status.current = false;
             status.restored = false;
+            status.updating = true;
+            status.failure = None;
         }
         status
     });

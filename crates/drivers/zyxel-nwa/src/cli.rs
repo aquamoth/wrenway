@@ -88,6 +88,26 @@ pub fn plain(raw: &str) -> String {
 }
 
 /// What one command printed, between the echo of the command and the next prompt.
+/// Whether `line` is a notice the unit prints of its own while it reconfigures its radios, such as
+/// `Setup 5G 11AX HE160 channel 44`, before or after a prompt, rather than an answer.
+pub fn notice(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("Setup ") && line.contains(" channel ")
+}
+
+/// `text` without its notices ([`notice`]), and without the empty lines a notice after the prompt
+/// leaves at its end.
+pub fn without_notices(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut kept: Vec<&str> = lines.iter().copied().filter(|l| !notice(l)).collect();
+    if kept.len() < lines.len() {
+        while kept.len() > 1 && kept.last().is_some_and(|l| l.trim().is_empty()) {
+            kept.pop();
+        }
+    }
+    kept.join("\n")
+}
+
 pub fn answer_of(command: &str, text: &str) -> String {
     let mut lines: Vec<&str> = text.split('\n').collect();
     // The prompt it ends with.

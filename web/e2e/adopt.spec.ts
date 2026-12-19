@@ -6,6 +6,8 @@
 // Adopt back. One the box hears only on its port, at no address, by its LLDP or its tagged frames
 // (#207), is on the map, and its Adoption tab warns the same. A fresh OpenWrt switch, at its factory
 // address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
+// A Zyxel NWA at its factory settings (`wrenway-sim zyxel-nwa`, #251) is adopted with the password on
+// its label: one it refused is refused again at once, without asking it.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -233,4 +235,36 @@ test('a GS108T waits for the nearer switch and offers just Adopt before any fail
   await expect(button(page, 'Show admin password')).toBeVisible()
   await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
   await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
+})
+
+const NWA = '02:00:00:00:00:61'
+const LABEL = 'label-pass-61'
+
+test('a factory Zyxel NWA is adopted with the password on its label: one it refused is refused again at once, and its Wi-Fi starts at Activate', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.zyxelNwa(NWA, 2, LABEL)
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /NWA50AX PRO/ }).click()
+  const sheet = page.getByRole('dialog')
+  const label = sheet.getByRole('textbox', { name: 'Password on its label' })
+
+  // A wrong one: the access point says so, and Adopt is back with what to check.
+  await label.fill('not-the-label')
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText(/it refused the password on its label/)).toBeVisible({ timeout: 60_000 })
+  await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+
+  // The same again isn't sent: the access point would count it toward locking sign-in.
+  await label.fill('not-the-label')
+  await button(page, 'Adopt').click()
+  await expect(page.getByText('That password was already refused. Check the label.')).toBeVisible()
+  await expect(button(page, 'Adopt')).toBeVisible()
+
+  await label.fill(LABEL)
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await expect(sheet.getByText('Wi-Fi starts at Activate.')).toBeVisible()
 })

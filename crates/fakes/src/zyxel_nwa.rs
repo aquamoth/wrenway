@@ -39,6 +39,10 @@ pub enum Fault {
     StaysAfterPasswordChange,
     /// Don't answer a sign-in at all once the management VLAN moved (the router never reaches it).
     Unreached,
+    /// Take this long, in milliseconds, to come back to a prompt on leaving a radio, SSID or
+    /// security profile, printing `Setup …` lines meanwhile, and one more after the prompt: as a
+    /// unit reconfiguring its radios does.
+    SlowRadios(u64),
 }
 
 /// One top-level line of the configuration and the lines of its block.
@@ -68,6 +72,8 @@ struct Inner {
     /// Each security profile's mode as `show wlan-security-profile` says it: the last one typed,
     /// whatever its running configuration has since.
     shown_security: BTreeMap<String, String>,
+    /// The passwords tried at its sign-in, right or wrong.
+    sign_ins: u32,
     stations: Vec<(String, i32)>,
     faults: BTreeSet<Fault>,
     log: Vec<String>,
@@ -128,11 +134,6 @@ fn key_of(line: &str) -> String {
     words.iter().take(take).copied().collect::<Vec<_>>().join(" ")
 }
 
-/// A value typed in double quotes, without them.
-fn unquoted(value: &str) -> &str {
-    value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value)
-}
-
 impl Default for ZyxelNwa {
     fn default() -> Self {
         Self::factory("label-password", 1)
@@ -155,6 +156,7 @@ impl ZyxelNwa {
                 registered: false,
                 set_up: false,
                 shown_security: BTreeMap::new(),
+                sign_ins: 0,
                 stations: Vec::new(),
                 faults: BTreeSet::new(),
                 log: Vec::new(),
@@ -203,6 +205,19 @@ impl ZyxelNwa {
     /// What `command` prints in configure mode, as typed by hand.
     pub fn shows(&self, command: &str) -> String {
         self.command(&mut Mode::Config, command).0
+    }
+
+    /// How many passwords were tried at its sign-in, right or wrong.
+    pub fn sign_ins(&self) -> u32 {
+        self.inner().sign_ins
+    }
+
+    /// Its admin password changed by hand to `password`, saved: the one on its label no longer
+    /// signs in, and no new password is asked for.
+    pub fn password_changed_by_hand(&self, password: &str) {
+        let mut inner = self.inner();
+        inner.running.admin = Some(password.into());
+        inner.saved.admin = Some(password.into());
     }
 
     /// Set up already, by hand or by its web wizard.
@@ -490,13 +505,14 @@ fn sub(head: &str, command: &str) -> Option<Line> {
     let rest = |n: usize| command.splitn(n + 1, ' ').nth(n).map(str::trim).unwrap_or_default();
     if head.starts_with("wlan-ssid-profile ") {
         return match words.as_slice() {
-            ["ssid", _, ..] => Some(Line::Set(format!("ssid {}", unquoted(rest(1))))),
+            // The rest of the line, as it is: quotes and backslashes are part of the name.
+            ["ssid", _, ..] => Some(Line::Set(format!("ssid {}", rest(1)))),
             ["security", name] => Some(Line::Set(format!("security {name}"))),
             ["data-forward", how @ ("localbridge" | "nat")] => Some(Line::Set(format!("data-forward {how}"))),
             ["vlan-id", vlan] if vlan.parse::<u16>().is_ok_and(|v| (1..=4094).contains(&v)) => {
                 Some(Line::Set(format!("vlan-id {vlan}")))
             }
-            ["description", _, ..] => Some(Line::Set(format!("description {}", unquoted(rest(1))))),
+            ["description", _, ..] => Some(Line::Set(format!("description {}", rest(1)))),
             ["qos", "wmm"] => Some(Line::Set("qos wmm".into())),
             _ => None,
         };
@@ -605,7 +621,8 @@ impl server::Handler for Connection {
         if self.cut_off() {
             return Ok(Auth::reject());
         }
-        let inner = self.unit.inner();
+        let mut inner = self.unit.inner();
+        inner.sign_ins += 1;
         let expected = inner.running.admin.clone().unwrap_or_else(|| inner.label.clone());
         Ok(if user == "admin" && password == expected { Auth::Accept } else { Auth::reject() })
     }
@@ -698,7 +715,25 @@ impl server::Handler for Connection {
                 }
                 continue;
             }
+            let leaving = typed.trim() == "exit" && matches!(self.mode, Mode::Sub(..));
+            let slow = self.unit.inner().faults.iter().find_map(|f| match f {
+                Fault::SlowRadios(ms) => Some(Duration::from_millis(*ms)),
+                _ => None,
+            });
             let (answer, ends) = self.unit.command(&mut self.mode, &typed);
+            if let (true, Some(slow), false) = (leaving, slow, ends) {
+                // The prompt comes long after, between unprompted lines, as the unit's does.
+                let (handle, prompt) = (session.handle(), self.mode.prompt());
+                let setup = "Setup 5G 11AX HE160 channel 44\n";
+                session.data(channel, crlf(&format!("{typed}\n{setup}{setup}")).into_bytes())?;
+                tokio::spawn(async move {
+                    tokio::time::sleep(slow / 2).await;
+                    let _ = handle.data(channel, crlf(&setup.repeat(3)).into_bytes()).await;
+                    tokio::time::sleep(slow / 2).await;
+                    let _ = handle.data(channel, crlf(&format!("{prompt}\n{setup}")).into_bytes()).await;
+                });
+                continue;
+            }
             let mut out = format!("{typed}\n");
             if !answer.is_empty() {
                 out.push_str(&answer);

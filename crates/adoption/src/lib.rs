@@ -534,6 +534,12 @@ pub trait Session: Send {
     /// Releases an exclusive management session, including after a failed step.
     async fn close(&mut self) {}
 
+    /// Whether the device refused the password on its label ([`AdoptionPlan::label_password`]) in
+    /// this adoption: the core refuses that password again at once, without asking the device.
+    fn label_refused(&self) -> bool {
+        false
+    }
+
     /// The fingerprint of the identity key (TLS certificate or SSH host key) pinned during
     /// adoption, if any.
     fn pinned(&self) -> Option<String> {

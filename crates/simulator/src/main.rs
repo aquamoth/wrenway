@@ -63,6 +63,10 @@ enum Command {
         /// The port a GS1900 or a GS108T serves its web UI on over plain HTTP: the core's `--switch-http-port`.
         #[arg(long, value_name = "PORT", default_value_t = 1080)]
         switch_http_port: u16,
+        /// The port a Zyxel NWA (`zyxel-nwa`) serves its CLI on over SSH: the core's
+        /// `--access-point-ssh-port`. Not 22, which needs privileges to bind.
+        #[arg(long, value_name = "PORT", default_value_t = 1022)]
+        access_point_ssh_port: u16,
         /// How long ago the box booted as the simulator starts: 0s, 90s, 2m, PT2M. An hour unless
         /// given, so the recovery, which only the first ten minutes after boot may open, stays out of
         /// the way of what isn't about it.
@@ -231,6 +235,24 @@ enum Command {
     Openwrt {
         /// Its hardware address, such as 02:00:00:00:00:31.
         hardware_address: String,
+        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        #[arg(long)]
+        port: Option<u32>,
+        /// The switch it is plugged into instead, by its hardware address: --port is then that
+        /// switch's port.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+    },
+    /// A Zyxel NWA50AX PRO at its factory settings is plugged in: it asks for a lease with its
+    /// hostname, NWA50AX-PRO, at an address of the computer's loopback of its own, where it serves its
+    /// CLI over SSH on --access-point-ssh-port, and the core offers to adopt it with the password on
+    /// its label. It prints where it is as JSON.
+    ZyxelNwa {
+        /// Its hardware address, such as 02:00:00:00:00:61.
+        hardware_address: String,
+        /// The password on its label.
+        #[arg(long, default_value = "label-password")]
+        label: String,
         /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
@@ -432,6 +454,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         snmp_port: wrenway_snmp::DEVELOPMENT_PORT,
         switch_https_port: 1443,
         switch_http_port: 1080,
+        access_point_ssh_port: 1022,
         since_boot: "1h".into(),
         box_id: DEFAULT_BOX.into(),
         live: false,
@@ -443,6 +466,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             snmp_port,
             switch_https_port,
             switch_http_port,
+            access_point_ssh_port,
             since_boot,
             box_id,
             live,
@@ -453,7 +477,12 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .filter(|d| !d.is_negative())
                 .ok_or_else(|| format!("--since-boot: not a duration: {since_boot}"))?;
             let says = Says { contract_version, box_id, live };
-            let ports = Ports { snmp: snmp_port, switch_https: switch_https_port, switch_http: switch_http_port };
+            let ports = Ports {
+                snmp: snmp_port,
+                switch_https: switch_https_port,
+                switch_http: switch_http_port,
+                access_point_ssh: access_point_ssh_port,
+            };
             serve(cli.socket, cli.control, says, core_https, ports, since_boot).await
         }
         Command::Snmp { kind, ip_address, hardware_address, name, model, port, on, signal, ports, uplink, no_lldp } => {
@@ -521,6 +550,22 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut conn = control::connect(&cli.control).await?;
             let plugged = conn
                 .openwrt(&hardware_address, port.filter(|_| on.is_none()), on.as_deref(), port.filter(|_| on.is_some()))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&plugged).expect("JSON"));
+            Ok(())
+        }
+        Command::ZyxelNwa { hardware_address, label, port, on } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let plugged = conn
+                .zyxel_nwa(
+                    &hardware_address,
+                    &label,
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                )
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
@@ -719,6 +764,7 @@ struct Ports {
     snmp: u16,
     switch_https: u16,
     switch_http: u16,
+    access_point_ssh: u16,
 }
 
 /// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM, or until the core turns
@@ -731,7 +777,9 @@ async fn serve(
     ports: Ports,
     since_boot: jiff::SignedDuration,
 ) -> Result<(), String> {
-    let world = world::World::new(core_https, ports.snmp).with_switch_web(ports.switch_https, ports.switch_http);
+    let world = world::World::new(core_https, ports.snmp)
+        .with_switch_web(ports.switch_https, ports.switch_http)
+        .with_access_point_ssh(ports.access_point_ssh);
     let world = Arc::new(world);
     world.set_since_boot(since_boot);
     let Says { contract_version, box_id, live } = says;

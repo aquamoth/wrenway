@@ -42,24 +42,40 @@ pub struct Wanted {
     pub active: bool,
 }
 
-/// `text` as one word of a CLI command: as it is when it has no space, in double quotes when it
-/// has; refused when it has a character the CLI may take for something else (`?` asks for help, `;`
-/// and `|` end a command, `!` starts a comment) or one it can't be told in quotes.
-pub fn word(text: &str, what: &str) -> Result<String, Failure> {
-    if let Some(c) =
-        text.chars().find(|c| c.is_control() || matches!(c, '"' | '\'' | '\\' | '?' | ';' | '|' | '!' | '#'))
-    {
-        return Err(Failure::new(format!("its CLI can't take a {what} with {c:?} in it")));
+/// The Wi-Fi name as the rest of `ssid`'s line. The unit takes the rest of the line as it is:
+/// quotes and backslashes are part of the name (a name sent in quotes was broadcast with them), and
+/// `show running-config` gives it back as the rest of its line. Refused: what no line can carry as it
+/// is (a space at either end, a line break or another control character), and `?`, which the CLI
+/// answers with its help.
+pub fn name_line(name: &str) -> Result<&str, Failure> {
+    if name.is_empty() || name.len() > 32 {
+        return Err(Failure::new("its Wi-Fi name must be 1 to 32 bytes"));
     }
-    if text.starts_with(' ') || text.ends_with(' ') || text.contains("  ") {
-        return Err(Failure::new(format!("its CLI can't take a {what} that starts or ends with a space, or has two")));
+    if name.starts_with(char::is_whitespace) || name.ends_with(char::is_whitespace) {
+        return Err(Failure::new("the access point can't take a Wi-Fi name that starts or ends with a space"));
     }
-    Ok(if text.contains(' ') { format!("\"{text}\"") } else { text.to_string() })
+    if name.chars().any(char::is_control) {
+        return Err(Failure::new("the access point can't take a Wi-Fi name with a line break or a tab"));
+    }
+    if name.contains('?') {
+        return Err(Failure::new("the access point can't take a Wi-Fi name with a question mark"));
+    }
+    Ok(name)
 }
 
-/// A value as the running configuration shows it, its quotes, if any, left out.
-fn unquoted(value: &str) -> &str {
-    value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value)
+/// The Wi-Fi password as the one word after `wpa-psk`. A password with a space is refused: no
+/// capture shows how `wpa-psk` takes one, and quotes would be part of it, as they are of a name.
+pub fn key_word(password: &str) -> Result<&str, Failure> {
+    if !(8..=63).contains(&password.len()) {
+        return Err(Failure::new("its Wi-Fi password must be 8 to 63 characters"));
+    }
+    if password.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(Failure::new("the access point can't take a Wi-Fi password with a space"));
+    }
+    if password.contains('?') {
+        return Err(Failure::new("the access point can't take a Wi-Fi password with a question mark"));
+    }
+    Ok(password)
 }
 
 /// The first twelve hex digits of SHA-256 of `text`.
@@ -141,7 +157,7 @@ pub fn differs(config: &Config, wanted: &Wanted) -> Differs {
         differs.security = !key || !security.is_some_and(secured);
         differs.ssid = !key
             || ssid.is_none_or(|block| {
-                block.value("ssid").map(unquoted) != Some(wanted.name.as_str())
+                block.value("ssid") != Some(wanted.name.as_str())
                     || block.value("security") != Some(PROFILE)
                     || block.value("data-forward") != Some("localbridge")
                     || block.value("vlan-id") != Some(&LAN.to_string())
@@ -256,14 +272,8 @@ pub async fn reconcile(shell: &mut Shell, house: &HouseholdWifi) -> Result<WifiA
         shell.run(crate::NO_LOGIN_ADDRESS).await?;
     }
     if wanted.active {
-        let name = word(&wanted.name, "Wi-Fi name")?;
-        let key = word(&wanted.password, "Wi-Fi password")?;
-        if wanted.name.is_empty() || wanted.name.len() > 32 {
-            return Err(Failure::new("its Wi-Fi name must be 1 to 32 bytes"));
-        }
-        if !(8..=63).contains(&wanted.password.len()) {
-            return Err(Failure::new("its Wi-Fi password must be 8 to 63 characters"));
-        }
+        let name = name_line(&wanted.name)?;
+        let key = key_word(&wanted.password)?;
         let mut config = config;
         if todo.security {
             let set = async {
