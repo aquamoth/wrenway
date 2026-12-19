@@ -13,7 +13,10 @@ export function internetState(wan: Wan): InternetState {
   const { port } = wan.spec
   if (wan.status.checking) return { text: 'Checking…', color: GREY }
   if (port == null) {
-    return { text: 'No internet cable', color: AMBER, hint: 'Plug the internet cable into a free port' }
+    // A box with one port has no free port to choose from: the cable goes into that one (#278).
+    const [only, ...more] = wan.status.ports
+    const into = only !== undefined && more.length === 0 ? `port ${only}` : 'a free port'
+    return { text: 'No internet cable', color: AMBER, hint: `Plug the internet cable into ${into}` }
   }
   // Only a WAN set by hand is on a port with no lease: the cable goes there.
   if (!wan.status.lease) {

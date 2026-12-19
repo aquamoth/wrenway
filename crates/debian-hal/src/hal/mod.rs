@@ -118,6 +118,8 @@ pub struct DebianHal {
     /// Whether the box runs live, from the install stick ([`crate::live`]): fixed for the run, since
     /// the box decides it once, at boot.
     live: bool,
+    /// Why the card the box runs from couldn't take its layout at this boot ([`crate::live`]).
+    card: Option<wrenway_hal::CardProblem>,
     /// The HAL's own Unix socket, beside which its relays' sockets go; none when it listens on TCP.
     socket: Option<PathBuf>,
     /// Test-only timer overrides from the HAL's environment (never set in the shipped image).
@@ -150,6 +152,7 @@ impl DebianHal {
             ssh: false,
             internet_off_handed: Notify::new(),
             live: false,
+            card: None,
             socket: None,
             reachable_for_ms: None,
             dhcp_t1_t2: None,
@@ -177,6 +180,12 @@ impl DebianHal {
     /// The same HAL, saying in its handshake whether the box runs live ([`crate::live::of`]).
     pub fn running_live(self, live: bool) -> Self {
         DebianHal { live, ..self }
+    }
+
+    /// The same HAL, saying in its handshake why the card the box runs from couldn't take its
+    /// layout ([`crate::live::of`]).
+    pub fn with_card(self, card: Option<wrenway_hal::CardProblem>) -> Self {
+        DebianHal { card, ..self }
     }
 
     /// The same HAL, with the LAN neighbour reachable time set to `ms` milliseconds instead of
@@ -290,6 +299,7 @@ impl Hal for DebianHal {
             box_id: self.box_id.clone(),
             model: self.model.clone(),
             live: self.live,
+            card: self.card,
         })
     }
 
@@ -309,8 +319,15 @@ impl Hal for DebianHal {
 
     /// Brings the box's own Wi-Fi to the network asked, then converges the firewall again: the black
     /// hole hooks each interface the radio has now.
-    async fn apply_wifi(&self, name: Option<String>, password: Option<String>) -> Result<(), HalError> {
-        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref()).await.map_err(HalError::Failed)?;
+    async fn apply_wifi(
+        &self,
+        name: Option<String>,
+        password: Option<String>,
+        country: Option<String>,
+    ) -> Result<(), HalError> {
+        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref(), country.as_deref())
+            .await
+            .map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         self.converge(&mut areas, &[Part::Firewall]).await
     }

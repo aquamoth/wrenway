@@ -93,7 +93,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 40;
+pub const CONTRACT_VERSION: u32 = 42;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -137,9 +137,27 @@ pub struct Handshake {
     #[serde(default)]
     pub model: String,
     // Whether the box runs live: from install media (the install stick), its state in memory, so
-    // nothing it keeps outlives a power off. False on a box installed on its disk.
+    // nothing it keeps outlives a power off. False on a box installed on its disk, and on a box
+    // that lays out the disk it booted from itself (a Raspberry Pi's card): it never runs live.
     #[serde(default)]
     pub live: bool,
+    // On a box that lays out the disk it booted from itself, at its first boot (a Raspberry Pi's
+    // card, which is its drive): why it couldn't make its `/var` and its second slot there at this
+    // boot, so nothing it keeps outlives a power off. None when it could, and on every other box.
+    #[serde(default)]
+    pub card: Option<CardProblem>,
+}
+
+/// Why the card a box runs from couldn't take its `/var` and its second slot at this boot. Nothing
+/// was half made: the card holds what it was flashed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+#[serde(rename_all = "snake_case")]
+#[zlink(rename_all = "snake_case")]
+pub enum CardProblem {
+    // The card is too small for them.
+    TooSmall,
+    // Making them failed otherwise, or the card couldn't be found.
+    Failed,
 }
 
 /// The HAL, as the core sees it and as every HAL implements it.
@@ -177,9 +195,18 @@ pub trait Hal: Send + Sync {
     /// A local radio serves setup until activation (no household credentials yet): the Enhanced Open
     /// pair on a radio that serves two networks at once, one open network on one that serves one.
     /// From then on the household's, with what the radio can do: a fixed channel without a channel
-    /// survey, plain WPA2 without fast handover. Refused when the household's Wi-Fi doesn't come up,
-    /// with what the radio refused, in its own words where it said any.
-    async fn apply_wifi(&self, _name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
+    /// survey, plain WPA2 without fast handover. The household's comes with the country the box is in,
+    /// as two capital letters (ISO 3166-1), once the owner answered it: the radio follows that
+    /// country's rules, and serves on 5 GHz where it has 5 GHz and the country allows its channels
+    /// 36 to 48 without radar detection; without a country it stays on 2.4 GHz, on a channel every
+    /// country allows. The setup Wi-Fi comes with none. Refused when the household's Wi-Fi doesn't come
+    /// up, with what the radio refused, in its own words where it said any.
+    async fn apply_wifi(
+        &self,
+        _name: Option<String>,
+        _password: Option<String>,
+        _country: Option<String>,
+    ) -> Result<(), HalError> {
         Ok(())
     }
 

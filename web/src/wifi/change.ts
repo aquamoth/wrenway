@@ -4,7 +4,8 @@
 // what it refused in the owner's words.
 import { MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, type Schemas } from '../api/client'
 
-export type WifiField = keyof Schemas['WifiSpecPatch']
+/** A field the owner types: the name or the password. */
+export type WifiField = Exclude<keyof Schemas['WifiSpecPatch'], 'country'>
 
 /**
  * What a change from `saved` to what the fields hold sends: each field that differs, the name trimmed,

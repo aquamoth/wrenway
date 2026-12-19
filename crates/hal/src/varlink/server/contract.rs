@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use crate::{Hal, HalError, Handshake};
+use crate::{CardProblem, Hal, HalError, Handshake};
 
 pub(super) struct ContractInterface(pub(super) Arc<dyn Hal>);
 
-#[zlink::interface("org.wrenway.hal.Contract")]
+#[zlink::interface("org.wrenway.hal.Contract", types = [CardProblem])]
 impl ContractInterface {
     /// The first call when the core connects: the contract version and what the HAL is.
     async fn handshake(&self) -> Result<Handshake, ContractError> {

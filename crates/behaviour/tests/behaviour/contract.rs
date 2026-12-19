@@ -16,7 +16,7 @@ async fn the_handshake_names_this_contract_the_ports_1_to_3_and_the_box() {
     assert_eq!(
         handshake.box_id.len(),
         32,
-        "an id of 128 bits, from the firmware UUID, a built-in NIC or the container's machine ID"
+        "an id of 128 bits, from the firmware UUID, the board's serial number, port 1 or the container's machine ID"
     );
 }
 

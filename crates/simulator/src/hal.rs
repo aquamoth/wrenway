@@ -20,6 +20,8 @@ pub struct SimHal {
     pub contract_version: u32,
     /// Which box it is, as its handshake names it.
     pub box_id: String,
+    /// Why its card couldn't take its layout, as its handshake says (`run --card`).
+    pub card: Option<wrenway_hal::CardProblem>,
 }
 
 #[async_trait]
@@ -38,6 +40,7 @@ impl Hal for SimHal {
             box_id: self.box_id.clone(),
             model: MODEL.into(),
             live: self.world.live(),
+            card: self.card,
         })
     }
 
@@ -57,16 +60,21 @@ impl Hal for SimHal {
         Ok(self.world.heard())
     }
 
-    /// The box's own radio is handed its Wi-Fi: recorded, and never the password printed. A radio that
-    /// serves one network at a time serves the setup Wi-Fi as one open network, as the Debian HAL's
-    /// does.
-    async fn apply_wifi(&self, name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
+    /// The box's own radio is handed its Wi-Fi: recorded with its country, and never the password
+    /// printed. A radio that serves one network at a time serves the setup Wi-Fi as one open network,
+    /// as the Debian HAL's does.
+    async fn apply_wifi(
+        &self,
+        name: Option<String>,
+        _password: Option<String>,
+        country: Option<String>,
+    ) -> Result<(), HalError> {
         match (&name, self.world.radio()) {
-            (Some(name), _) => println!("core handed Wi-Fi: the household's, {name:?}"),
+            (Some(name), _) => println!("core handed Wi-Fi: the household's, {name:?}, country {country:?}"),
             (None, Radio::Pair) => println!("core handed Wi-Fi: the setup Wi-Fi, the Enhanced Open pair"),
             (None, _) => println!("core handed Wi-Fi: the setup Wi-Fi, one open network"),
         }
-        self.world.handed_wifi(name);
+        self.world.handed_wifi(name, country);
         Ok(())
     }
 
@@ -202,7 +210,12 @@ mod tests {
     /// A simulated box as `run` makes it, before the options that shape it.
     fn hal() -> SimHal {
         let world = World::new(([127, 0, 0, 1], 8443).into(), 0);
-        SimHal { world: Arc::new(world), contract_version: wrenway_hal::CONTRACT_VERSION, box_id: "a box".into() }
+        SimHal {
+            world: Arc::new(world),
+            contract_version: wrenway_hal::CONTRACT_VERSION,
+            box_id: "a box".into(),
+            card: None,
+        }
     }
 
     #[tokio::test]
@@ -242,11 +255,15 @@ mod tests {
         hal.world.set_radio(Radio::OneNetwork);
         assert_eq!(hal.world.areas().wifi, None);
 
-        hal.apply_wifi(None, None).await.unwrap();
-        assert_eq!(hal.world.areas().wifi, Some(crate::world::HandedWifi { name: None }), "the setup Wi-Fi");
+        hal.apply_wifi(None, None, None).await.unwrap();
+        let setup = crate::world::HandedWifi { name: None, country: None };
+        assert_eq!(hal.world.areas().wifi, Some(setup), "the setup Wi-Fi");
 
-        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into())).await.unwrap();
+        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), None).await.unwrap();
         assert_eq!(hal.world.areas().wifi.unwrap().name.as_deref(), Some("Attic Loft"));
+
+        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), Some("CA".into())).await.unwrap();
+        assert_eq!(hal.world.areas().wifi.unwrap().country.as_deref(), Some("CA"), "the country it follows");
 
         hal.world.booted();
         assert_eq!(hal.world.areas().wifi, None, "a fresh HAL has been handed nothing");

@@ -271,6 +271,9 @@ pub struct Engine {
     /// Whether the box runs live, from the install stick, its state in memory: as the HAL said at its
     /// last handshake. False until a HAL has connected. The box decides it once, at boot.
     runs_live: std::sync::atomic::AtomicBool,
+    /// Why the card the box runs from couldn't take its layout at this boot, as the HAL said at its
+    /// last handshake. None until a HAL has connected, and on a box that runs from no card.
+    card: Mutex<Option<crate::resources::CardProblem>>,
     /// The box's own radio, as the HAL told at its last handshake: what it can do. None until a HAL
     /// has connected, and on a box without one. It serves the setup Wi-Fi until Activate, so Activate
     /// opens the confirm window on a box with one.
@@ -401,6 +404,7 @@ impl Engine {
             decoding: tokio::sync::Semaphore::new(1),
             on_box: Mutex::new(None),
             runs_live: std::sync::atomic::AtomicBool::new(false),
+            card: Mutex::new(None),
             built_in: Mutex::new(None),
             wifi_refused: Mutex::new(None),
             installing: std::sync::atomic::AtomicBool::new(false),
@@ -473,6 +477,17 @@ impl Engine {
     /// What the HAL said at its handshake: whether the box runs live.
     pub fn handshake_says_live(&self, live: bool) {
         self.runs_live.store(live, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What the HAL said at its handshake: why the card the box runs from couldn't take its layout.
+    pub fn handshake_says_card(&self, card: Option<wrenway_hal::CardProblem>) {
+        *self.card.lock().expect("never poisoned") = card.map(Into::into);
+    }
+
+    /// Why the card the box runs from couldn't take its layout, as the HAL said at its last
+    /// handshake.
+    pub fn card_problem(&self) -> Option<crate::resources::CardProblem> {
+        *self.card.lock().expect("never poisoned")
     }
 
     /// Names the core's files that a factory reset erases. Only the first naming counts.
@@ -832,8 +847,12 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
         hal.apply_dhcp(dhcp.clone()).await?;
     }
     if *onboard && was.is_none_or(|old| !old.onboard || old.wifi != *wifi) {
-        let applied =
-            hal.apply_wifi(wifi.as_ref().map(|w| w.name.clone()), wifi.as_ref().map(|w| w.password.clone())).await;
+        // The household's Wi-Fi with the country the owner said the box is in; the setup Wi-Fi with none.
+        let (name, password, country) = match wifi {
+            Some(w) => (Some(w.name.clone()), Some(w.password.clone()), w.country.clone()),
+            None => (None, None, None),
+        };
+        let applied = hal.apply_wifi(name, password, country).await;
         engine.wifi_applied(applied.as_ref().map(|_| ()));
         applied?;
     }

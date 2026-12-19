@@ -77,7 +77,7 @@ mod linux {
         screen("installing").await;
         let request = std::fs::read_to_string(install::REQUEST).map_err(|e| format!("{}: {e}", install::REQUEST))?;
         let request: Request = serde_json::from_str(&request).map_err(|e| format!("{}: {e}", install::REQUEST))?;
-        if !live::of(Path::new(live::VAR)) {
+        if !live::of(Path::new(live::VAR), Path::new("/")).live {
             return Err("the box doesn't run live from the install stick".into());
         }
         let disks = tools::disks().await?;

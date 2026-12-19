@@ -176,6 +176,10 @@ _Avoid_: level, port (too narrow), location
 How strongly an attachment point keeps an access group's devices apart from other groups' devices. It is strong when traffic between groups has to pass the appliance, and weak when devices can reach each other directly on the same wire or Wi-Fi. A device has the separation of the attachment point it is on now: one that roams from an access point that puts it on its group VLAN to one that bridges its Wi-Fi onto the LAN untagged goes from strong to weak, and back, with its address and its group's rules unchanged. On several at once, it has the weakest of theirs, since another group's device can reach it through that one. The box's own Wi-Fi is weak: one network, on the LAN untagged, for every access group, with one password. The box lets none of its devices reach another directly, and what one sends another passes its firewall, so their groups' rules hold between them; but they share the Wi-Fi itself, which a group VLAN each would not.
 _Avoid_: level, security level, isolation level
 
+**Country**:
+The country the box is in, which the owner says on the wizard's Wi-Fi step of a box with a radio of its own, with the one the time zone suggests preselected, and changes in Settings. The box's own radio follows its rules: with it, a radio that has 5 GHz serves the household's Wi-Fi there, on channels that need no radar detection; without it, on 2.4 GHz, on a channel every country allows. Adopted access points keep what they have.
+_Avoid_: region, regulatory domain (the kernel's rules for a country)
+
 ## System
 
 **Captive portal**:
@@ -199,7 +203,7 @@ The image written to a USB stick of 1 GB or more: the EFI system partition and o
 _Avoid_: installer, live USB, boot media
 
 **Live**:
-Running from the install stick, with the state in memory: a RAM drive for `/var` and the journal, so nothing is kept after power off. The box decides it once, at boot: it is live when the disk its slot came from has no `/var` partition.
+Running from the install stick, with the state in memory: a RAM drive for `/var` and the journal, so nothing is kept after power off. The box decides it once, at boot: it is live when the disk its slot came from has no `/var` partition. A box that runs from the card it was flashed to (a Raspberry Pi) is never live: the card is its drive, and it makes its own `/var` there at its first boot.
 _Avoid_: demo mode, trial
 
 **Core**:
@@ -219,7 +223,7 @@ A difference the HAL finds when it reads an area of the box back and it no longe
 _Avoid_: tampering, config drift
 
 **Port table**:
-Which interface is which port, by the numbers printed on the box. One general rule numbers a box's Ethernet ports: built-in PCI NICs first in PCI order, then USB NICs by USB path. A hardware model has a table of its own only where the numbers on its case disagree, and a table may name interfaces by name, as the behaviour suite's does. A port stays a port while its NIC is unplugged.
+Which interface is which port, by the numbers printed on the box. One general rule numbers a box's Ethernet ports: built-in NICs first (PCI NICs in PCI order, then the others, such as a Raspberry Pi 5's, in the order of their place on the board), then USB NICs by USB path. A hardware model has a table of its own only where the numbers on its case disagree, and a table may name interfaces by name, as the behaviour suite's does. A port stays a port while its NIC is unplugged.
 _Avoid_: port map, interface list, port order
 
 **Store**:

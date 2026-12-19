@@ -4,6 +4,8 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../.."
+# Podman keeps its state in the user's own runtime directory, not the Wi-Fi lab's.
+outer=$XDG_RUNTIME_DIR
 # A relative Wayland socket is resolved against the original runtime directory.
 if [[ -n ${WAYLAND_DISPLAY:-} && $WAYLAND_DISPLAY != /* ]]; then
     export WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
@@ -11,21 +13,31 @@ fi
 export XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR/wifi-lab"
 mkdir -p "$XDG_RUNTIME_DIR"
 assets=$PWD/target/lab/wifi
+# The guests' assets, built again when the station's recipe is newer than its image.
+prepared() {
+    [[ -s $assets/station.img && -s $assets/vwifi-client && $assets/station.img -nt $here/station ]] || XDG_RUNTIME_DIR=$outer "$here/prepare"
+}
 case "${1:-}" in
     up)
-        [[ -s $assets/station.img ]] || "$here/prepare"
+        prepared
         cargo xtask lab up
         cargo xtask lab chain
         (cd "$assets" && "$here/run" up)
         cargo xtask lab wifi cable up;;
+    box)
+        prepared
+        cargo xtask lab up
+        (cd "$assets" && "$here/run" box)
+        cargo xtask lab wifi radio;;
+    radio) exec cargo xtask lab wifi radio;;
     down)
-        cargo xtask lab wifi cable down
+        if [[ -S $XDG_RUNTIME_DIR/wrenway-lab/switch.qmp ]]; then cargo xtask lab wifi cable down; fi
         (cd "$assets"; "$here/run" down)
         cargo xtask lab down;;
     ap1|ap2)
         [[ $2 == up || $2 == down ]] || exit 1
         nsenter --preserve-credentials -t "$(cat "$XDG_RUNTIME_DIR/wrenway-lab/switch.pid")" -U -n ip link set "$1" "$2";;
-    join) shift; exec cargo xtask lab wifi join "$@";;
-    desktop|password|deploy) exec cargo xtask lab "$@";;
-    *) echo "usage: $0 up|down|desktop|password|deploy|join|ap1 up|ap1 down|ap2 up|ap2 down" >&2; exit 1;;
+    join|activate) exec cargo xtask lab wifi "$@";;
+    desktop|password|deploy|reset|cable) exec cargo xtask lab "$@";;
+    *) echo "usage: $0 up|box|radio|down|desktop|password|deploy|reset|cable|join|activate|ap1 up|ap1 down|ap2 up|ap2 down" >&2; exit 1;;
 esac

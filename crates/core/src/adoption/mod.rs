@@ -291,6 +291,8 @@ pub fn holds(up: &Infrastructure, way: &[Option<u32>; 2]) -> bool {
 /// only on the settings of ports off its way, as where one was unplugged, holds it not: that failure
 /// shows on the switch alone. An adopted switch whose ports the router sets itself (#259) holds it
 /// only while one of its ports on the way isn't set yet ([`holds`]), never on its check.
+///
+/// Offline, one offered shows no adoption, waiting or not: it is offered once it is back (#288).
 pub fn annotate(
     items: &mut [Infrastructure],
     state: &State,
@@ -320,6 +322,13 @@ pub fn annotate(
         if let (Some(adoption), Some((state, why))) = (item.status.adoption.as_mut(), waits) {
             adoption.state = state;
             adoption.why = Some(why);
+        }
+        // Offline, one offered shows no adoption at all: it is offered once it is back (#288).
+        let offered = |a: &Adoption| {
+            matches!(a.state, AdoptionState::Offered | AdoptionState::Placing | AdoptionState::AfterAnother)
+        };
+        if !item.status.online && item.status.adoption.as_deref().is_some_and(offered) {
+            item.status.adoption = None;
         }
         item.status.adoptable = item.status.adoption.as_ref().is_some_and(|a| a.state == AdoptionState::Offered);
     }
@@ -520,7 +529,7 @@ fn adoption_of(
             status.restored = false;
         }
         // A new name or password is set on it next: under way, not failed.
-        if last.map(|(spec, _)| spec) != state.wifi.as_ref() {
+        if last.map(|(spec, _)| spec.clone()) != state.wifi.as_ref().map(WifiSpec::for_access_points) {
             status.current = false;
             status.restored = false;
             status.updating = true;

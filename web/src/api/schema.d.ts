@@ -1082,13 +1082,31 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change the household's Wi-Fi: its name, its password, or both. Live subscribers hear the saved settings.
+         * Change the household's Wi-Fi: its name, its password, the country the box is in, or more than one.
+         *     Live subscribers hear the saved settings. The box's own radio follows the country's rules.
          *     Managed radios start broadcasting them at activation. Later changes apply to reachable radios
          *     immediately and open or join the 90-second confirm window. Offline radios catch up on return.
          *     A signed-in client must confirm it from management or it reverts. Update manually managed
          *     access points separately.
          */
         patch: operations["update_wifi"];
+        trace?: never;
+    };
+    "/api/v1/wifi/countries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The countries the box can be in, by name, for a client that asks which (`country` in `PATCH /wifi`). */
+        get: operations["countries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/wifi/suggestion": {
@@ -1390,6 +1408,11 @@ export interface components {
              */
             one_network: boolean;
         };
+        /**
+         * @description Why the card the box runs from couldn't take its `/var` and its second slot at this boot.
+         * @enum {string}
+         */
+        CardProblem: "too_small" | "failed";
         /**
          * @description A changeset: several operations, made in order, all or none, and saved as one revision. A
          *     single write is a changeset with one operation.
@@ -1790,6 +1813,19 @@ export interface components {
             reverts_to: components["schemas"]["RevisionId"];
             /** @description The revisions pending in it, oldest first: applied, and reverted together unless confirmed. */
             revisions: components["schemas"]["Revision"][];
+        };
+        /** @description A country the owner can say the box is in. */
+        Country: {
+            /**
+             * @description Its ISO 3166-1 code: two capital letters.
+             * @example NZ
+             */
+            code: string;
+            /**
+             * @description Its name, in English.
+             * @example New Zealand
+             */
+            name: string;
         };
         /**
          * @description A day of the week.
@@ -3226,7 +3262,8 @@ export interface components {
             /**
              * @description The steps the wizard has, in its order. The Wi-Fi step (`wifi`) is among them once there is
              *     Wi-Fi to configure (the first access point trusted, out of the Black hole, brings it), and from
-             *     then on for good; a step not listed can't be moved to.
+             *     then on for good. Your network (`scan`) is not among them on a box with one port, whose LAN side
+             *     is its own radio (#278). A step not listed can't be moved to.
              */
             steps: components["schemas"]["Step"][];
         };
@@ -3265,6 +3302,7 @@ export interface components {
         };
         /** @description What the appliance knows about itself. Only the appliance writes it. */
         SystemStatus: {
+            card?: components["schemas"]["CardProblem"] | null;
             /**
              * @description The disks "Install on this box" may erase and install onto, while the box runs live: each
              *     named as people tell them apart. Never the install stick, a USB disk, or one too small. Empty
@@ -3461,6 +3499,13 @@ export interface components {
          */
         WifiSpec: {
             /**
+             * @description The country the box is in, by its ISO 3166-1 code, such as `NZ`: the box's own radio follows
+             *     its rules, and serves on 5 GHz where it can. Null until the owner says which; the radio stays on
+             *     2.4 GHz until then. Access points the router adopted keep what they have.
+             * @example NZ
+             */
+            country?: string | null;
+            /**
              * @description The name every device sees in its list of Wi-Fi networks: 1 to 32 bytes, so 32 plain
              *     characters, fewer with accents or emoji.
              * @example Copper Den
@@ -3475,6 +3520,12 @@ export interface components {
         };
         /** @description A change to the Wi-Fi, as a client writes it. A field left out stays as it is. */
         WifiSpecPatch: {
+            /**
+             * @description The country the box is in: an ISO 3166-1 code, such as `NZ`. Once set, it is changed, not
+             *     cleared.
+             * @example NZ
+             */
+            country?: string | null;
             /**
              * @description A new name: 1 to 32 bytes, without leading or trailing spaces, line breaks or tabs.
              * @example Copper Den
@@ -3491,6 +3542,12 @@ export interface components {
              */
             access_points: components["schemas"]["InfrastructureId"][];
             built_in: components["schemas"]["BuiltInRadio"] | null;
+            /**
+             * @description The country the appliance's time zone suggests the box is in (ISO 3166-1), for the owner to
+             *     answer with; null where the time zone is of no country, or none is saved.
+             * @example NZ
+             */
+            suggested_country: string | null;
         };
         /** @description A change to the Wi-Fi: the fields of its `spec` to change. Fields left out stay as they are. */
         WifiUpdate: {
@@ -5678,13 +5735,32 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`) */
+            /** @description The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`), or a country the appliance doesn't know (`unknown_country`) */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    countries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Country"][];
                 };
             };
         };

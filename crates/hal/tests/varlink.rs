@@ -1019,10 +1019,18 @@ async fn a_relay_is_refused_before_any_probe_and_nothing_at_an_address_is_no_ans
 }
 
 #[tokio::test]
-async fn the_hal_gets_setup_and_household_wifi_without_logging_a_password() {
+async fn the_hal_gets_setup_and_household_wifi_with_its_country_without_logging_a_password() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
-    served.client().apply_wifi(None, None).await.unwrap();
-    served.client().apply_wifi(Some("Loft".into()), Some("example pass".into())).await.unwrap();
-    assert_eq!(mock.calls(), vec![Call::ApplyWifi(None), Call::ApplyWifi(Some("Loft".into()))]);
+    served.client().apply_wifi(None, None, None).await.unwrap();
+    served.client().apply_wifi(Some("Loft".into()), Some("example pass".into()), None).await.unwrap();
+    served.client().apply_wifi(Some("Loft".into()), Some("example pass".into()), Some("NZ".into())).await.unwrap();
+    assert_eq!(
+        mock.calls(),
+        vec![
+            Call::ApplyWifi(None, None),
+            Call::ApplyWifi(Some("Loft".into()), None),
+            Call::ApplyWifi(Some("Loft".into()), Some("NZ".into()))
+        ]
+    );
 }

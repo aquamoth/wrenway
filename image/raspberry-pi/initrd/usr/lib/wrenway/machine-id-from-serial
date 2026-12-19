@@ -1,0 +1,17 @@
+#!/bin/bash
+# The machine ID from the board's serial number, in the initrd (wrenway-machine-id.service): the
+# first 128 bits of the SHA-256 of the serial number the board's device tree has, which the
+# Raspberry Pi's firmware sets, without its NULs and white space. Written to /run/machine-id, which
+# systemd takes after the initrd, since the image's /etc/machine-id holds none; so the machine ID,
+# and with it the identity the box shows the ISP's DHCP server, is the same at every boot. With no
+# serial number, or one of zeros, nothing is written and systemd makes one up
+# (systemd.machine_id=firmware). The HAL works out the same from the same serial number
+# (crates/debian-hal/src/box_id.rs, machine_id_from_serial_number).
+set -eu
+serial=$(tr -d '\0[:space:]' < /sys/firmware/devicetree/base/serial-number)
+case $serial in
+    *[!0]*) ;;
+    *) exit 0 ;;
+esac
+id=$(printf '%s' "$serial" | sha256sum | cut -c1-32)
+printf '%s\n' "$id" > /run/machine-id

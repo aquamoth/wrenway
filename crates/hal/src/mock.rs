@@ -7,7 +7,7 @@
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream (the latest
 //! `heard` reported is what [`Hal::heard_now`] answers),
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
-//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_disks`] gives it disks to list then,
+//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
 //! [`MockHal::end_observations`] ends every observation stream open now, as a HAL does when an
@@ -29,8 +29,8 @@ use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::broadcast;
 
 use crate::{
-    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, CONTRACT_VERSION, CardProblem, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard,
+    InstallPhase, InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -47,7 +47,9 @@ pub enum Call {
     Observe,
     HeardNow,
     ApplyNetworks(Networks),
-    ApplyWifi(Option<String>),
+    /// The Wi-Fi handed to the box's own radio: the household's name (none for the setup Wi-Fi), and
+    /// the country it was handed with.
+    ApplyWifi(Option<String>, Option<String>),
     ApplyReachability(Reachability),
     ApplyRateLimits(RateLimits),
     ApplyDhcp(Dhcp),
@@ -55,15 +57,25 @@ pub enum Call {
     DropFromWifi(String),
     ApplyInternetOff(InternetOff),
     ApplyRadius(Radius),
-    RadiusDisconnect { client: String, hardware_address: String },
+    RadiusDisconnect {
+        client: String,
+        hardware_address: String,
+    },
     ProbeFactory(String),
-    Relay { hardware_address: String, address: String, port: u16 },
+    Relay {
+        hardware_address: String,
+        address: String,
+        port: u16,
+    },
     ApplyAlarm(Alarm),
     FactoryReset,
     PowerOff,
     Reboot,
     Disks,
-    Install { disk: String, carry: String },
+    Install {
+        disk: String,
+        carry: String,
+    },
 }
 
 #[derive(Debug)]
@@ -92,6 +104,8 @@ struct Inner {
     model: String,
     /// Whether the handshake says the box runs live.
     live: bool,
+    /// Why the card the box runs from couldn't take its layout, as the handshake says.
+    card: Option<CardProblem>,
     disks: Vec<Disk>,
     now: jiff::Timestamp,
     /// How long ago the box booted, as its clock readings say.
@@ -125,6 +139,7 @@ impl MockHal {
                 box_id: MOCK_BOX.into(),
                 model: MOCK_MODEL.into(),
                 live: false,
+                card: None,
                 disks: Vec::new(),
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 since_boot: jiff::SignedDuration::from_hours(1),
@@ -179,6 +194,12 @@ impl MockHal {
     /// in memory.
     pub fn set_live(&self, live: bool) {
         self.lock().live = live;
+    }
+
+    /// Why the card the box runs from couldn't take its `/var` and its second slot, as the
+    /// handshake says from now on.
+    pub fn set_card(&self, card: Option<CardProblem>) {
+        self.lock().card = card;
     }
 
     /// The disks it lists while it runs live.
@@ -297,7 +318,16 @@ impl MockHal {
     /// none for the setup Wi-Fi.
     pub fn wifi(&self) -> Option<Option<String>> {
         self.lock().calls.iter().rev().find_map(|c| match c {
-            Call::ApplyWifi(name) => Some(name.clone()),
+            Call::ApplyWifi(name, _) => Some(name.clone()),
+            _ => None,
+        })
+    }
+
+    /// The country the core last handed the box's own radio with its Wi-Fi, if it handed any Wi-Fi:
+    /// none for the setup Wi-Fi, and for the household's before the owner answered it.
+    pub fn wifi_country(&self) -> Option<Option<String>> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyWifi(_, country) => Some(country.clone()),
             _ => None,
         })
     }
@@ -385,6 +415,7 @@ impl Hal for MockHal {
             box_id: inner.box_id.clone(),
             model: inner.model.clone(),
             live: inner.live,
+            card: inner.card,
         })
     }
 
@@ -413,9 +444,14 @@ impl Hal for MockHal {
         Ok(inner.reported.iter().rev().find_map(|o| o.heard.clone()).unwrap_or_default())
     }
 
-    async fn apply_wifi(&self, name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
+    async fn apply_wifi(
+        &self,
+        name: Option<String>,
+        _password: Option<String>,
+        country: Option<String>,
+    ) -> Result<(), HalError> {
         let refused = name.as_ref().and_then(|_| self.lock().refusing_wifi.clone());
-        self.applied(Call::ApplyWifi(name))?;
+        self.applied(Call::ApplyWifi(name, country))?;
         refused.map_or(Ok(()), |refused| Err(HalError::Failed(refused)))
     }
 

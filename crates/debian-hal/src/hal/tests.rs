@@ -22,6 +22,7 @@ async fn the_handshake_names_this_contract_and_every_port_plugged_in_or_not() {
             box_id: String::new(),
             model: String::new(),
             live: false,
+            card: None,
         }
     );
 }
@@ -31,6 +32,14 @@ async fn the_handshake_says_the_box_runs_live_when_it_does() {
     let handshake = hal().running_live(true).handshake().await.unwrap();
 
     assert!(handshake.live);
+}
+
+#[tokio::test]
+async fn the_handshake_says_why_the_card_couldnt_take_its_layout() {
+    let handshake = hal().with_card(Some(wrenway_hal::CardProblem::TooSmall)).handshake().await.unwrap();
+
+    assert!(!handshake.live);
+    assert_eq!(handshake.card, Some(wrenway_hal::CardProblem::TooSmall));
 }
 
 #[tokio::test]

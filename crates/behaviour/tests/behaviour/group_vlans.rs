@@ -5,12 +5,13 @@
 //! on the box's address on its VLAN; and the black hole, the pause and the rate limits hold on its
 //! tagged traffic as on the LAN. A port without a reported switch carries no group VLAN: a tagged
 //! frame there reaches nothing, and the HAL reports it dropped (#192). A restart of the HAL takes no
-//! VLAN off a trunk (#204).
+//! VLAN off a trunk (#204). Group VLANs that go and come back, as across an unconfirmed Activate and
+//! the next, serve their devices again (#298).
 
 use std::time::Duration;
 
 use wrenway_behaviour::{Client, Core, Direction, INTERNET, Probe, Testbed};
-use wrenway_hal::{DroppedVlan, DroppedVlans, GroupRateLimit, Hal, HeardAddress, Networks, RateLimits};
+use wrenway_hal::{DroppedVlan, DroppedVlans, GroupNetwork, GroupRateLimit, Hal, HeardAddress, Networks, RateLimits};
 
 use crate::{
     group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability, router_local_as_a_desktop},
@@ -136,6 +137,25 @@ async fn a_port_without_a_reported_switch_carries_no_group_vlan_and_a_tagged_fra
     core.apply_networks(trunked(&[])).await.expect("and no longer is one");
     assert_eq!(reaches_the_box().await, [false, false], "the VLAN went with it");
     assert_eq!(bed.ask_for_address(&laptop).await, None);
+}
+
+#[tokio::test]
+async fn group_vlans_that_go_and_come_back_serve_their_devices_again() {
+    // As an unconfirmed Activate's revert, then the next Activate (#298).
+    let (bed, core) = the_box(&[2], &[LAPTOP]).await;
+    let switch = bed.plug_vlan_switch(2, &[HOME_VLAN]).await;
+    let laptop = bed.plug_dhcp_client_on_vlan(&switch, "laptop", LAPTOP, HOME_VLAN).await;
+    let without_vlans = Networks {
+        groups: networks().groups.into_iter().map(|g| GroupNetwork { vlan: None, ..g }).collect(),
+        ..trunked(&[2])
+    };
+
+    core.apply_networks(without_vlans).await.expect("the group VLANs go");
+    assert_eq!(bed.ask_for_address(&laptop).await, None, "Home's VLAN went");
+    core.apply_networks(trunked(&[2])).await.expect("the group VLANs come back");
+
+    let laptops = address_of(&bed, &laptop).await;
+    assert!(in_subnet_of(&laptops, HOME), "{laptops}");
 }
 
 /// The first report of the tagged frames the box drops among the observations after the first

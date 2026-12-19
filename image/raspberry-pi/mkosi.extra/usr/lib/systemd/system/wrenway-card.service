@@ -1,0 +1,25 @@
+# Makes the box's /var and its second slot on the card it booted from, at its first boot, and then
+# restarts the box (wrenway-card, /usr/libexec/wrenway/). wrenway-var-generator starts it, on a box
+# whose image carries the card's layout (/usr/lib/wrenway/repart.d/), only when that card has no
+# /var, and names the card in a drop-in (CARD=). Meanwhile /var is in memory, as the generator
+# mounts it, and the restart comes before the core or the HAL ever start: nothing is kept in it.
+#
+# When it fails, the box goes on starting with /var in memory, and the HAL and the screen say why,
+# from what wrenway-card left in its runtime directory, which stays.
+[Unit]
+Description=Wrenway: /var and the second slot on the card
+DefaultDependencies=no
+Wants=modprobe@loop.service modprobe@dm_mod.service
+After=local-fs.target modprobe@loop.service modprobe@dm_mod.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+SuccessAction=reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/wrenway/wrenway-card ${CARD}
+RuntimeDirectory=wrenway-card
+RuntimeDirectoryPreserve=yes
+PrivateNetwork=yes
+ProtectHome=yes
+NoNewPrivileges=yes

@@ -49,9 +49,10 @@ mod linux {
     #[command(name = "wrenway-debian-hal", version)]
     struct Cli {
         /// The model's port table, when it has one: one port per line, port 1 first, each
-        /// `pci ADDRESS`, `usb PATH` or `name INTERFACE`. Without the file the ports are numbered
-        /// by the general rule: PCI NICs in PCI order, then USB NICs in USB path order, as found at the
-        /// first start since boot (kept in the runtime directory).
+        /// `pci ADDRESS`, `board PATH`, `usb PATH` or `name INTERFACE`. Without the file the ports
+        /// are numbered by the general rule: built-in NICs first, PCI NICs in PCI order then the
+        /// others by their path on the board, then USB NICs in USB path order, as found at the first
+        /// start since boot (kept in the runtime directory).
         #[arg(long, value_name = "FILE", default_value = "/usr/lib/wrenway/ports.conf")]
         ports: PathBuf,
 
@@ -115,10 +116,14 @@ mod linux {
             Endpoint::Unix(path) => hal.on_socket(path.clone()),
             Endpoint::Tcp(_) => hal,
         };
-        // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick.
-        let live = live::of(Path::new(live::VAR));
-        if live {
+        // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick,
+        // and on one whose card couldn't take its layout.
+        let found = live::of(Path::new(live::VAR), Path::new("/"));
+        if found.live {
             tracing::info!("the box runs live, from the install stick: /var is in memory");
+        }
+        if let Some(problem) = found.card {
+            tracing::warn!("the card couldn't take /var and the second slot ({problem:?}): /var is in memory");
         }
         // The behaviour suite overrides these timers via drop-ins; the image never sets them.
         let env = |name: &str| std::env::var(name).ok();
@@ -131,7 +136,12 @@ mod linux {
             env(render::dnsmasq::T1_VARIABLE).as_deref(),
             env(render::dnsmasq::T2_VARIABLE).as_deref(),
         );
-        let hal = Arc::new(hal.running_live(live).with_reachable_for_ms(reachable_ms).with_dhcp_t1_t2(dhcp_t1_t2));
+        let hal = Arc::new(
+            hal.running_live(found.live)
+                .with_card(found.card)
+                .with_reachable_for_ms(reachable_ms)
+                .with_dhcp_t1_t2(dhcp_t1_t2),
+        );
         let kept = runtime.map(|dir| dir.join("upstream.json"));
         let server = HalServer::listen(hal.clone(), listener);
         if let Err(e) = systemd::ready() {
@@ -188,29 +198,30 @@ mod linux {
         }
     }
 
-    /// Which box this is ([`box_id`]): its id, from the firmware's UUID, else the hardware address of
-    /// its first built-in NIC, else its machine ID (empty when none tells), and its model, as the
-    /// firmware names it.
+    /// Which box this is ([`box_id`]): its id, from the firmware's UUID, else the board's serial
+    /// number, else the hardware address of port 1's NIC, else its machine ID (empty when none
+    /// tells), and its model, as the firmware or else the board names it.
     fn this_box(ports: &[Port]) -> (String, String) {
         let sysfs = Path::new(interfaces::SYSFS);
         let read = |path: &Path| std::fs::read_to_string(path).ok();
-        let nics: Vec<String> = ports
+        let port_1 = ports
             .iter()
-            .filter(|p| matches!(p.nic, Nic::Pci(_)))
-            .filter_map(|p| read(&sysfs.join("class/net").join(p.interface.as_deref()?).join("address")))
-            .collect();
+            .find(|p| p.number == 1 && !matches!(p.nic, Nic::Name(_)))
+            .and_then(|p| read(&sysfs.join("class/net").join(p.interface.as_deref()?).join("address")));
         let id = box_id::choose(
             read(&sysfs.join(box_id::PRODUCT_UUID)).as_deref(),
-            &nics,
+            read(&sysfs.join(box_id::SERIAL_NUMBER)).as_deref(),
+            port_1.as_deref(),
             read(Path::new("/etc/machine-id")).as_deref(),
         )
         .unwrap_or_else(|| {
-            tracing::warn!("neither the firmware, a built-in NIC nor a machine ID tells which box this is");
+            tracing::warn!("neither the firmware, the board, port 1 nor a machine ID tells which box this is");
             String::new()
         });
         let model = box_id::model(
             read(&sysfs.join(box_id::SYS_VENDOR)).as_deref(),
             read(&sysfs.join(box_id::PRODUCT_NAME)).as_deref(),
+            read(&sysfs.join(box_id::BOARD_MODEL)).as_deref(),
         );
         (id, model)
     }

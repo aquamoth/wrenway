@@ -78,7 +78,7 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.seen_infrastructure()?)
         };
-        let Some(wifi) = state.wifi.as_ref() else { return Ok(false) };
+        let Some(wifi) = state.wifi.as_ref().map(WifiSpec::for_access_points) else { return Ok(false) };
         let catalog = self.catalog();
         let trusted = derive::wifi_access_points(&state, &seen);
         let online = self.online().clone();
@@ -90,7 +90,8 @@ impl Engine {
                 && online.contains(&ap.hardware_address)
                 && crate::adoption::kept(&state, &live, &ap.hardware_address.to_ascii_lowercase())
                     .is_some_and(|a| !manifest.requires_pin || a.pin.is_some())
-                && (live.rejected_wifi.contains(&ap.id) || live.radios.get(&ap.id).is_none_or(|(spec, _)| spec != wifi))
+                && (live.rejected_wifi.contains(&ap.id)
+                    || live.radios.get(&ap.id).is_none_or(|(spec, _)| *spec != wifi))
         }))
     }
 
@@ -150,7 +151,7 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.seen_infrastructure()?)
         };
-        let Some(wifi_spec) = state.wifi.clone() else { return Ok(()) };
+        let Some(wifi_spec) = state.wifi.as_ref().map(WifiSpec::for_access_points) else { return Ok(()) };
         let Some(base_house) = household_wifi(&state, Vec::new()) else { return Ok(()) };
         let trusted = derive::wifi_access_points(&state, &seen);
         let now = tokio::time::Instant::now();
