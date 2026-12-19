@@ -1,6 +1,10 @@
 // The last step: what was set, then Activate, the one-time button that ends first boot. Grown from
 // the Ready page on prototype/first-boot-journey. Each line shows only what this build sets.
 //
+// On a box with one port (#278), whose LAN side is its own radio, everyone is on the setup Wi-Fi:
+// the page says only what to do once Activate has put the household's Wi-Fi in its place, in one
+// line. The page confirms by itself once it reaches the router again (confirm/confirm.ts).
+//
 // Activate needs only the admin password: internet is not required, since a router may run in a
 // lab without it, and neither is a WAN. It is the one primary button filled green. Once the
 // appliance says it is activated, the wizard asks where setup is again, and the app leaves it for
@@ -10,12 +14,14 @@ import { api, isUnreachable } from '../../api/client'
 import { useLive } from '../../api/live'
 import { IN_PLACE, write } from '../../api/write'
 import { ROUTER } from '../../pages/network/tree'
+import { useOnePort } from '../onePort'
 import { StepActions, type StepProps } from '../step'
 
 export function ReadyStep({ setup, refresh }: StepProps) {
   const online = useLive('wans')?.[0]?.status.internet ?? false
   // The Wi-Fi, once there is one to configure: the wizard then has its step too.
   const wifi = useLive('wifi')?.[0]
+  const onePort = useOnePort()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   // Activate needs only the admin password.
@@ -44,8 +50,9 @@ export function ReadyStep({ setup, refresh }: StepProps) {
         <Line done={canActivate}>Admin password</Line>
         {wifi && <Line done>{`Wi-Fi ${wifi.spec.name}`}</Line>}
       </ul>
-      {wifi && <p className="my-3 text-sm text-slate-600">After activation, you can change your Wi-Fi in <strong>Home → Wi-Fi</strong>.</p>}
-      {wifi?.status.access_points.includes(ROUTER) && <p className="my-3 text-sm text-slate-600">If you joined the router’s setup Wi-Fi, switch to {wifi.spec.name} after Activate and reopen Wrenway. Unless a signed-in device reaches Wrenway within 90 seconds, setup Wi-Fi returns. A wired device can stay connected.</p>}
+      {wifi && onePort && <p className="my-3 text-sm text-slate-600">After Activate, join the Wi-Fi {wifi.spec.name}, then come back to this page.</p>}
+      {wifi && !onePort && <p className="my-3 text-sm text-slate-600">After activation, you can change your Wi-Fi in <strong>Home → Wi-Fi</strong>.</p>}
+      {wifi?.status.access_points.includes(ROUTER) && !onePort && <p className="my-3 text-sm text-slate-600">If you joined the router’s setup Wi-Fi, switch to {wifi.spec.name} after Activate and reopen Wrenway. Unless a signed-in device reaches Wrenway within 90 seconds, setup Wi-Fi returns. A wired device can stay connected.</p>}
       <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate, pending: busy, onClick: activate }]} />
     </>
   )

@@ -23,13 +23,16 @@
 //   three choices, read as the lines above them name them.
 //
 // A restore the router accepts makes it start again on the file, the banner covers the gap, and the
-// page signs in with that password and reloads onto the restored router (system/useRestore.tsx).
+// page signs in with that password and reloads onto the restored router (system/useRestore.tsx). To a
+// device on the router's own Wi-Fi, as on a box with one port (#278), a wait that lasts says to turn
+// its Wi-Fi off and on, not to replug a cable.
 import { useState, type FormEvent } from 'react'
 import { write } from '../../api/write'
 import { AccountName, PasswordField } from '../../ui/PasswordField'
 import { DiskChoice } from '../../system/DiskChoice'
 import { install, setInstalling, useSystem, type InstallDisk } from '../../system/install'
 import { RESTORE_REFUSALS, useRestore } from '../../system/useRestore'
+import { useOnRouterWifi } from '../onePort'
 import { StepActions, type StepProps } from '../step'
 
 export function WelcomeStep(props: StepProps) {
@@ -45,8 +48,9 @@ function passwordLabel({ setup }: StepProps) {
 }
 
 function InstalledWelcome(props: StepProps) {
+  const onWifi = useOnRouterWifi()
   const [restoring, setRestoring] = useState(false)
-  const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: passwordLabel(props), action: 'Restore' })
+  const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: passwordLabel(props), action: 'Restore', onWifi })
 
   return (
     <div className="py-3">
@@ -79,8 +83,9 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
   const [busy, setBusy] = useState(false)
   // One disk needs no choice.
   const disk = disks.length === 1 ? disks[0] : disks.find((d) => d.id === chosen)
+  const onWifi = useOnRouterWifi()
 
-  const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: passwordLabel(props), action: 'Restore' })
+  const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: passwordLabel(props), action: 'Restore', onWifi })
   const brought = useRestore({
     path: '/api/v1/system/restore',
     form: 'install-brought',
