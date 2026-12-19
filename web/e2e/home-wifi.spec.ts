@@ -184,7 +184,7 @@ test('a Wi-Fi password the appliance refuses outlines its field red, and Change 
   await expect.poll(async () => ((await testbed.get('/api/v1/wifi')).body as Wifi).spec.password).toBe('long enough now')
 })
 
-test('an access point adopted after Activate is adopted once the Wi-Fi runs on it, and a change of the Wi-Fi is a task under way, not a warning', async ({ testbed }) => {
+test('an access point adopted after Activate is adopted once the Wi-Fi runs on it, a change of the Wi-Fi is a task under way, not a warning, and unplugged it says nothing of its Wi-Fi', async ({ testbed }) => {
   await testbed.start()
   await testbed.zyxelNwa('02:00:00:00:00:61', 2, 'label-pass-61')
   await testbed.activate()
