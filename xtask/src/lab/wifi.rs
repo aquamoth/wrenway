@@ -134,7 +134,7 @@ pub fn activate(lab: &Lab, confirm: bool) -> Result<(), String> {
     let back = format!(
         "killall wpa_cli wpa_supplicant udhcpc 2>/dev/null || true\nip addr flush dev wlan0\n\
          for n in $(seq 1 150); do\n\
-         if iw dev wlan0 scan 2>/dev/null | grep -q 'SSID: {}$'; then echo BACK; exit 0; fi\n\
+         if iw dev wlan0 scan flush 2>/dev/null | grep -q 'SSID: {}$'; then echo BACK; exit 0; fi\n\
          sleep 1\ndone\nexit 1",
         radio::setup_name()
     );
