@@ -1,6 +1,9 @@
 //! A GS108T v1 for the simulator and API tests. It starts with no SNMP, takes just one
 //! web session, and keeps each Apply immediately. The small pages follow the fields and
-//! JavaScript tables in the 3.0.4.7 web interface. No vendor pages or firmware are shipped.
+//! JavaScript tables of the real 3.0.4.7 pages (`crates/drivers/gs108t/pages/`). As a real one, it
+//! is heard on the LAN untagged and on every VLAN of its uplink, whatever its management VLAN
+//! ([`Gs108t::heard_on`], #257), and it asks for a lease as it restarts and when its management
+//! changes ([`Gs108t::on_lease`]).
 
 use std::{
     collections::BTreeMap,
@@ -32,16 +35,15 @@ struct Switch {
     ports: Vec<Port>,
     signed_in: bool,
     sign_ins: usize,
-    moved: Option<Arc<dyn Fn(u16) + Send + Sync>>,
+    leased: Option<Arc<dyn Fn() + Send + Sync>>,
     ignore_membership: bool,
     ignore_station: bool,
     /// Station writes still to ignore, as a busy switch might, before it takes one.
     ignore_stations: usize,
-    ignore_management: bool,
     /// Its VLANs are refused once it is in 802.1Q mode.
     ignore_vlans: bool,
-    /// Its management moving is heard only once [`Gs108t::release_moves`] is called: slow to come up.
-    hold_moves: bool,
+    /// Its lease is heard only once [`Gs108t::release_lease`] is called: slow to come up.
+    hold_lease: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -71,13 +73,12 @@ impl Gs108t {
             ports: vec![],
             signed_in: false,
             sign_ins: 0,
-            moved: None,
+            leased: None,
             ignore_membership: false,
             ignore_station: false,
             ignore_stations: 0,
-            ignore_management: false,
             ignore_vlans: false,
-            hold_moves: false,
+            hold_lease: false,
         };
         Self { mac, uplink, agent, inner: Arc::new(Mutex::new(inner)) }
     }
@@ -89,8 +90,23 @@ impl Gs108t {
         self.inner.lock().unwrap().ports = ports.to_vec();
         self.agent.replace(&Agent::wired(Kind::Switch, self.mac, "", "GS108T v1", ports));
     }
-    pub fn on_management(&self, f: impl Fn(u16) + Send + Sync + 'static) {
-        self.inner.lock().unwrap().moved = Some(Arc::new(f));
+    /// From now on, `f` is told whenever it takes a lease: as it restarts, and when its management
+    /// changes. Where it is heard then is [`Gs108t::heard_on`].
+    pub fn on_lease(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.inner.lock().unwrap().leased = Some(Arc::new(f));
+    }
+    /// Where it is heard, as a real one is whatever its management VLAN (#257): on the LAN
+    /// untagged, and on every VLAN its uplink is a member of.
+    pub fn heard_on(&self) -> Vec<Option<u16>> {
+        let s = self.inner.lock().unwrap();
+        let up = self.uplink - 1;
+        let tagged = s
+            .settings
+            .vlans
+            .iter()
+            .filter(|(id, (_, members))| **id != 1 && s.settings.dot1q && members.as_bytes().get(up) != Some(&b'0'))
+            .map(|(id, _)| Some(*id));
+        std::iter::once(None).chain(tagged).collect()
     }
     pub fn settings(&self) -> Settings {
         self.inner.lock().unwrap().settings.clone()
@@ -113,9 +129,6 @@ impl Gs108t {
     pub fn ignore_station(&self) {
         self.inner.lock().unwrap().ignore_station = true;
     }
-    pub fn ignore_management(&self) {
-        self.inner.lock().unwrap().ignore_management = true;
-    }
     /// Its first SNMP station write is ignored, as a busy switch might; the next is taken (#258).
     pub fn ignore_station_once(&self) {
         self.inner.lock().unwrap().ignore_stations = 1;
@@ -124,20 +137,20 @@ impl Gs108t {
     pub fn ignore_vlans(&self) {
         self.inner.lock().unwrap().ignore_vlans = true;
     }
-    /// Its management moving takes effect, but isn't heard until [`Gs108t::release_moves`]: a switch
-    /// slow to come up on its management VLAN.
-    pub fn hold_moves(&self) {
-        self.inner.lock().unwrap().hold_moves = true;
+    /// It restarts and takes its lease, but it isn't heard until [`Gs108t::release_lease`]: a switch
+    /// slow to come up.
+    pub fn hold_lease(&self) {
+        self.inner.lock().unwrap().hold_lease = true;
     }
-    /// It is heard where its management moved, at last.
-    pub fn release_moves(&self) {
-        let (moved, vlan) = {
+    /// It is heard at its lease, at last.
+    pub fn release_lease(&self) {
+        let leased = {
             let mut s = self.inner.lock().unwrap();
-            s.hold_moves = false;
-            (s.moved.clone(), s.settings.management)
+            s.hold_lease = false;
+            s.leased.clone()
         };
-        if let Some(moved) = moved.filter(|_| vlan != 0) {
-            moved(vlan);
+        if let Some(leased) = leased {
+            leased();
         }
     }
     pub fn power_cycle(&self) {
@@ -289,17 +302,29 @@ impl Gs108t {
                 if s.settings.vlans.get(&vlan)?.1.as_bytes().get(up) != Some(&b'2') {
                     return done;
                 }
-                // Management VLAN 0 can answer on the tagged link too. The web
-                // session survives the DHCP renewal on the original firmware.
-                if !s.ignore_management {
-                    s.settings.management = vlan;
-                }
-                let moved = s.moved.clone().filter(|_| !s.hold_moves);
+                // It asks for a lease again, wherever its management is. The web session survives
+                // the renewal on the original firmware.
+                s.settings.management = vlan;
+                let leased = s.leased.clone().filter(|_| !s.hold_lease);
                 drop(s);
-                if let Some(moved) = moved {
-                    moved(vlan);
+                if let Some(leased) = leased {
+                    leased();
                 }
                 None
+            }
+            ("GET", "/deviceReboot.html") => Some(
+                "<form name=\"reset\" action=\"restart.cgi\" method=\"post\"><input name=\"confirm\" type=\"hidden\"></form>"
+                    .into(),
+            ),
+            // It restarts on what it keeps, which is every change, and asks for a lease as it starts.
+            ("POST", "/restart.cgi") if field("confirm") == "yes" => {
+                s.signed_in = false;
+                let leased = s.leased.clone().filter(|_| !s.hold_lease);
+                drop(s);
+                if let Some(leased) = leased {
+                    leased();
+                }
+                Some("<form id=\"deviceReboot\"></form>".into())
             }
             _ => Some("unsupported page".into()),
         }

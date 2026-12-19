@@ -1,0 +1,545 @@
+<head>
+<script  src="rollover.js" type="text/javascript"></script>
+<script language=JavaScript>
+    mT();
+	var VlanType = "0";//0:1Q Vlan; NonZero:Port base	
+
+function update_mode(val)
+{
+	if(navigator.appName.indexOf("Internet Explorer") != -1) showRow='block';
+	else showRow='table-cell';
+
+	if(val) {
+		StaticIPAddress.style.display='none';
+		GetDynamicIP.style.display=showRow;
+	} else {
+		StaticIPAddress.style.display=showRow;
+		GetDynamicIP.style.display='none';
+	}
+}
+
+function init()
+{
+	var static_ip = "";
+	
+	if (static_ip == "checked") {
+  	update_mode(false);
+	} else {
+  	update_mode(true);
+	}
+}
+
+</script>
+</head>
+
+<body onload="init()">
+
+<form id="managementIp" method="get" name="frm">	
+
+  <div class="mainBody mainContainer">
+    <table class="detailsContainer">
+      <tr>
+        <td class="font15Bold">IP Configuration </td>
+      </tr>
+      <tr>
+        <td class="spacerHeight9"></td>
+      </tr>
+      <tr>
+        <td><table class="tableStyle">
+            <tr>
+              <td colspan="3"><script>tbhdrTest('IP Configuration','ipConfiguration')</script></td>
+            </tr>
+            <tr>
+              <td class="subSectionBodyDot">&nbsp;</td>
+              <td class="spacer100Percent paddingsubSectionBodyRadio"><table class="tableStyle">
+                  <tr>
+                    <td class="paddingsubSectionBodyRadioIP">
+                    <table class="tableStyle font10Bold">
+                        <tr>                        	
+                          <td class="spacer5Percent"><input name="subSection1" type="radio" checked value=1 onClick="update_mode(true);enableImage()"/></td>			              
+                          <td class="spacer95Percent">Get Dynamic IP from DHCP Server</td>
+                        </tr>
+                        <tr>                        	
+                          <td class="padding4Top"><input name="subSection1" type="radio"  value=1 onClick="update_mode(true);enableImage()"/></td>			              
+                          <td class="padding4Top">Get Dynamic IP from BootP Server</td>
+                        </tr>
+                        <tr>                     	                            
+                          <td class="padding4Top"><input name="subSection1" type="radio"  onClick="update_mode(false);enableImage()"/></td>   
+                          <td class="padding4Top">Static IP Address</td>
+                        </tr>
+                        <tr>
+                          <td colspan="2" class="spacerHeight5"></td>
+                        </tr>
+                    </table></td>
+                  </tr>
+                  <tr>
+                    <td id="StaticIPAddress" class="padding1Top"><table class="tableStyle">
+                        <tr>
+                          <td class="font10Bold padding4Top spacer40Percent">IP address</td>
+                          <td class="padding4Top spacer58Percent"><input name="serverIP" type="text" class="input"  value="192.0.2.106" onKeyUp="enableImage()" needCheck=true/></td>
+                        </tr>
+                        <tr>
+                          <td class="font10Bold padding4Top">Subnet mask</td>
+                          <td class="padding4Top"><input name="serverIP" type="text" class="input"  value="255.255.255.0" onKeyUp="enableImage()" needCheck=true/></td>
+                        </tr>
+                        <tr>
+                          <td class="font10Bold padding4Top">Gateway</td>
+                          <td class="padding4Top"><input name="serverIP" type="text" class="input"  value="192.0.2.1" onKeyUp="enableImage()" needCheck=true/></td>
+                        </tr>
+                    </table></td>
+                  </tr>
+                  <tr>
+                    <td id="GetDynamicIP" style="display: none;"><table class="tableStyle">
+                        <tr>
+                          <td class="font10Bold padding4Top spacer40Percent">IP address</td>
+                          <td class="padding4Top spacer58Percent"><input name="inputBox_IPAddress1" type="text" class="inputDisabled" value="192.0.2.106" disabled="disabled"/></td>
+                        </tr>
+                        <tr>
+                          <td class="font10Bold padding4Top">Subnet mask</td>
+                          <td class="padding4Top"><input name="inputBox_Subnetmask1" type="text" class="inputDisabled" value="255.255.255.0" disabled="disabled" onKeyUp="enableImage()"/></td>
+                        </tr>
+                        <tr>
+                          <td class="font10Bold padding4Top">Gateway</td>
+                          <td class="padding4Top"><input name="inputBox_Gateway1" type="text" class="inputDisabled" value="192.0.2.1"  disabled="disabled" onKeyUp="enableImage()"/></td>
+                        </tr>
+                    </table></td>
+                  </tr>
+              </table></td>
+              <td class="subSectionBodyDotRight">&nbsp;</td>
+            </tr>
+            <tr>
+              <td colspan="3" class="subSectionBottom">&nbsp;</td>
+            </tr>
+        </table></td>
+      </tr>
+      <tr class="detailsContainer">
+        <td class="spacerHeight21"></td>
+      </tr>
+      <tr class="detailsContainer">
+        <td><table class="tableStyle">
+            <tr>
+              <td colspan="3"><script>tbhdrTest('Management VLAN','mgmtVlan')</script></td>
+            </tr>
+            <tr>
+              <td class="subSectionBodyDot">&nbsp;</td>
+              <td class="spacer100Percent paddingsubSectionBody"><table class="tableStyle">
+                  <tr>
+                    <td class="font10Bold spacer40Percent">Management VLAN ID</td>
+                    <td class="spacer58Percent"><table class="tableStyle">
+                        <tr>
+                          <td class="spacer12Percent">
+                          	<script language=JavaScript>
+                          	document.write("<input name=\"login\" type=\"text\" class=\"input\" value=\""+ "99" +"\" onKeyUp=\"enableImage();checkNumKey(event)\"/></td>");
+                          	</script>
+                          <td class="spacer2Percent">&nbsp;</td>
+                          <td class="font10 spacer90Percent grey10">(1 - 4094 or 0) (0 means all VLANs)</td>
+                        </tr>
+                    </table></td>
+                  </tr>
+              </table></td>
+              <td class="subSectionBodyDotRight">&nbsp;</td>
+            </tr>
+            <tr>
+              <td colspan="3" class="subSectionBottom">&nbsp;</td>
+            </tr>
+        </table></td>
+      </tr>           
+    </table></div><script>
+
+/*****************************************/
+/* 		 get cookies value function		 */
+/*****************************************/
+function management_get_cookie()
+{
+	var dhcp_en = "checked";
+	var bootp_en = "";
+
+	if (dhcp_en == "checked") {
+		 document.frm.subSection1[0].checked = true;
+		 update_mode(true);		 		
+	} else if (bootp_en == "checked") {
+		 document.frm.subSection1[1].checked = true;		 		
+		 update_mode(true);		 		
+	} else {
+		 document.frm.subSection1[2].checked = true;											  
+		 update_mode(false);		 		
+	}
+}
+	
+management_get_cookie();
+
+/*****************************************/
+/* 			 			get CP  function					 */
+/*****************************************/
+function getCP_management()
+{	
+	return document.getElementById("maincontent");
+}
+
+/*****************************************/
+/* 			 verify IP address function			 */
+/*****************************************/
+function verifyIP_management(opt){	
+	frmObj=document.forms[0]
+	if(frmObj==undefined)
+		frmObj=document.frames("maincontent").document.forms[0]
+	
+	chkbxcnt = 0
+	for(i=0;i<frmObj.elements.length;i++){
+		if(frmObj.elements[i].type=='checkbox'){
+			chkbxcnt=chkbxcnt+1	
+		}	
+	}
+	actNum=actvCheckbox()
+	
+	if(actNum!=0 || chkbxcnt==0)
+	{	
+/*		alert("document.frames(\"maincontent\")"+document.getElementById("maincontent"));*/
+	var fm=document.frm;		/*dennis++*/
+	var wrongField=0; 
+	errorString = "";
+	
+	if(fm.serverIP.length==undefined)
+	ln=1
+	else
+	ln=fm.serverIP.length
+
+	for(i=0; i<ln; i++)
+	{  
+		if(ln!=1)
+			IPvalue=fm.serverIP[i].value
+		else
+			IPvalue=fm.serverIP.value
+		
+		if(i==0)
+	  	inValidIP='is not a valid IP address.\n'
+		else if(i==1)
+	    inValidIP='is not a valid subnetMask.\n'
+		else
+	    inValidIP='is not a valid Gateway.\n'
+		theName = "IPaddress";
+
+		var ipPattern = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+		var ipArray = IPvalue.match(ipPattern);
+
+    if (IPvalue == "0.0.0.0"){
+	   	errorString = errorString + theName + ': '+IPvalue+' is a special IP address and cannot be used here.\n';
+			wrongField=i
+	  }else if (IPvalue == "255.255.255.255"){	
+		 	errorString = errorString + theName + ': '+IPvalue+' is a special IP address and cannot be used here.\n';
+	  	wrongField=i
+		}
+				
+		if (ipArray == null)
+		{
+			errorString = errorString + theName + ': '+IPvalue+" "+inValidIP;
+		  wrongField=i
+	  }else {
+   		if(i==0 &&  ipArray[1]==127) {
+	 			errorString = errorString + theName + ': '+IPvalue+" is a Lookback address.\n";
+	 		}
+	 		if(i==0 &&  ipArray[1]==0) {
+	 			errorString = errorString + theName + ': '+IPvalue+" is a invalid address.\n";
+	 		}
+	 		if(i==0 &&  ipArray[1]>=224 && ipArray[1]<=239) {
+   			errorString = errorString + theName + ': '+IPvalue+" is a Class D address.\n";
+   		}
+   		if(i==0 && ipArray[1]>=240 && ipArray[1]<=255) {
+   			if(!(ipArray[1]==255 && ipArray[2]==255 && ipArray[3]==255 && ipArray[4]==255)){
+	 				errorString = errorString + theName + ': '+IPvalue+" is a Class E address.\n";
+	 			}
+			}	
+			
+			for (j = 0; j <ipArray.length; j++)
+			{						
+				thisSegment = ipArray[j];
+
+				if ((thisSegment > 255) ||(thisSegment < 0) || (thisSegment == ''))
+				{														
+		  		errorString = errorString + theName + ': '+IPvalue+" "+inValidIP;
+		  		j = ipArray.length;	
+		  		wrongField=i;
+				}					
+		  }
+
+	    if(errorString == "")		/*if the IP value is correct*/
+	    {		      
+			  if ((ipArray[1] <= 127) && (ipArray[1] >= 0))							//class A
+  			{  							
+					if ((ipArray[2] == 255) && (ipArray[3] == 255) && (ipArray[4] == 255)) 
+  				{  						
+  					errorString = errorString + theName + ': '+IPvalue+" "+inValidIP;			
+  					wrongField=i;		
+  				}
+  			}
+			  else if ((ipArray[1] <= 191) && (ipArray[1] >= 128))			//class B
+  			{
+	   			if ((ipArray[3] == 255) && (ipArray[4] == 255)) 
+	   			{
+	   				errorString = errorString + theName + ': '+IPvalue+" "+inValidIP;	
+	   				wrongField=i;			
+	   			}	
+			  }
+  			else if ((ipArray[1] <= 223) && (ipArray[1] >= 192))			//class C
+  			{
+					if (ipArray[4] == 255) 
+					{
+						errorString = errorString + theName + ': '+IPvalue+" "+inValidIP;
+					  wrongField=i;
+					}
+				}
+				else  
+				{
+					errorString = "";  			
+				}
+		  }
+		}	
+  }
+	
+	extensionLength = 3;
+	if(errorString == "" && ln!=1)
+	{
+  	IPaddr = fm.serverIP[0].value.split('.');
+    subnetMask=fm.serverIP[1].value.split('.');
+    Gateway=fm.serverIP[2].value.split('.');
+    for(i=0;i<IPaddr.length;i++)
+    {
+    	if ((IPaddr[i] & subnetMask[i]) != (Gateway[i] & subnetMask[i]))
+    	{
+      	errorString = "IP subnet must equal to Gateway subnet.";
+        wrongField=2;
+      }
+    }
+  }
+
+	if (errorString == "")
+	{	
+		if(opt==1)
+		{
+			updateTxt('tbl1')
+		}
+		else if(opt==3)
+		{
+			sbmit_management()
+		}
+		else if(opt==2)
+		{
+			dnload()
+		}
+		else
+		{ 
+			AddRow('tbl1',1);
+		}			 			
+	}
+	else
+	{	
+		if(document.frm.subSection1[2].checked == true)			/*set static IP*/
+		{
+			alert (errorString);
+	   	fm.serverIP[wrongField].focus();
+		  return 0;		
+		}				  			
+	} 
+	return 1;		/*dennis++ end*/
+	}
+}	
+
+
+var str =CreateEditblBtns('Cancel','parent.maincontent.cancel_management()','btn_Cancel');
+    str+=CreateEditblBtns('Apply','parent.maincontent.apply_management()','btn_Apply');
+PaintButtons(str);
+
+ /*****************************************/
+/* 			 			set apply function				 */
+/*****************************************/   
+ function isOn_management(btnId){
+		elment=parent.document.getElementById(btnId)
+	ln=elment.src.length-6
+	temp=elment.src.substring(ln,elment.src.length)
+	if(temp=="on.gif")
+	return true
+	else
+	return false
+		
+}
+/*****************************************/
+/* 			 			set apply function				 */
+/*****************************************/    
+function cancel_management()
+{       		
+	 if(isOn_management('btn_Cancel')==true)
+	 {
+
+	 		//document.location.reload(true)
+	 		document.location.href="managementIp.html";
+//			management_get_cookie();
+//			onCancelManagement()
+			disableImage();
+			disableButton('btn_Apply','btn_Cancel');
+	 }		
+} 
+
+function closewin() {
+    //document.logout.submit();
+
+    top.window.opener=null;
+    top.window.close(); 
+}
+
+    
+/*****************************************/
+/* 			 			set apply function				 */
+/*****************************************/    
+function apply_management()
+{       
+  var oldipstr = "192.0.2.106";  
+	var changeIp = 0;
+	var old_mode = 0; /* 1: DHCP, 2: BOOTP, 3: STATIC */
+  var old_dhcp = "checked";
+  var old_bootp = "";
+  var old_mng_vid = "99";
+  var change_vid = 0;
+  var test_vid = 0;
+
+	if (old_dhcp == "checked") {
+		old_mode = 1;
+	} else if (old_bootp == "checked") {
+		old_mode = 2;
+	} else {
+		old_mode = 3;
+	}
+	
+	if(isOn_management('btn_Apply')==true)
+	{
+	  if(verifyIP_management(3) == 1)
+    {
+      if(document.frm.login.disabled == false) {
+      	if ((document.frm.login.value < 0) || (document.frm.login.value > 4094)) {
+      		alert('The Vid '+ document.frm.login.value +" is not exist in VLAN Groups.");
+        	document.frm.login.focus();
+          return;      		
+      	}
+      } 
+
+
+		  if((document.frm.subSection1[0].checked == true) && (old_mode != 1) )
+		  {
+	    	changeIp = 1;
+	    }       
+		  if((document.frm.subSection1[1].checked == true) && (old_mode != 2) )
+		  {
+	    	changeIp = 1;
+	    }       
+		  if((document.frm.subSection1[2].checked == true) && (old_mode != 3) )
+		  {
+	    	changeIp = 1;
+	    }       
+
+		  if((document.frm.subSection1[2].checked == true) && (oldipstr != document.frm.serverIP[0].value) )
+		  {
+	    	changeIp = 1;
+	    }       
+
+      	if(document.frm.login.disabled == false){
+        	test_vid = document.frm.login.value;
+        }else{
+        	test_vid = 9999;
+        }
+        if (test_vid != old_mng_vid) {
+        	change_vid = 1;
+        }
+
+      
+      if (changeIp == 1){
+    	  if (!window.confirm('Applying new IP setting may terminate your current session.\nDo You wish to proceed?'))
+      	{
+	    		document.location.href="managementIp.html";
+			    disableImage();
+			    disableButton('btn_Apply','btn_Cancel');
+          return;
+        }
+      } else {
+          if (change_vid == 0) {
+	    		document.location.href="managementIp.html";
+			    disableImage();
+			    disableButton('btn_Apply','btn_Cancel');
+            return;
+      	  }
+      }
+
+      if(document.frm.subSection1[0].checked == true) {
+      	if(document.frm.login.disabled == false){
+        	document.dhcp.management_vlan.value = document.frm.login.value;
+        }else{
+        	document.dhcp.management_vlan.value = 9999;
+        }
+
+        document.dhcp.submit();
+      } else if (document.frm.subSection1[1].checked == true){
+	      if(document.frm.login.disabled == false){
+  	      document.dhcp.management_vlan.value = document.frm.login.value;
+        }else{
+          document.dhcp.management_vlan.value = 9999;
+    	  }
+
+        document.bootp.submit();
+      } else {
+        document.setip.ip.value = document.frm.serverIP[0].value;
+        document.setip.netmask.value = document.frm.serverIP[1].value;
+        document.setip.gateway.value = document.frm.serverIP[2].value;
+        if(document.frm.login.disabled == false){
+	        document.setip.management_vlan.value = document.frm.login.value;
+        }else{
+  	      document.setip.management_vlan.value = 9999;
+        }
+
+        document.setip.submit();
+      }
+      if (changeIp == 1) {
+          closewin(); 
+      }
+
+    }	
+
+    disableImage();
+    disableButton('btn_Apply','btn_Cancel'); 
+	}
+}
+
+/*****************************************/
+/* 			     set submit function			 	 */
+/*****************************************/
+function sbmit_management() {
+	elment=parent.document.getElementById('btn_Apply')
+	
+	ln=elment.src.length-6
+	temp=elment.src.substring(ln,elment.src.length)
+	if(temp=="on.gif"){
+	disableButton('btn_Apply','btn_Cancel')
+	}
+}
+/*dennis++ end*/
+
+/* marc ++ for management vlan */
+if(VlanType == 0)
+	document.frm.login.disabled = false;
+else
+	document.frm.login.disabled = true;
+
+</script></form>
+<form name="dhcp" action="dhcp.cgi" method="post">
+<input name="ifname" value="eth1" type="hidden">
+<input type="hidden" name=management_vlan>
+</form>
+<form name="bootp" action="bootp.cgi" method="post">
+<input name="ifname" value="eth1" type="hidden">
+<input type="hidden" name=management_vlan>
+</form>
+<form name="setip" action="setip.cgi" method="post">
+<input type="hidden" name=ip>
+<input type="hidden" name=netmask>
+<input type="hidden" name=gateway>
+<input name="ifname" value="eth1" type="hidden">
+<input type="hidden" name=management_vlan>
+</form>
+</body></html>

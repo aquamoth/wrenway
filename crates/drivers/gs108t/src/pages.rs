@@ -102,17 +102,17 @@ pub(super) fn vlans(page: &str, mode: Mode) -> Result<Vlans, Failure> {
     Ok(table)
 }
 
-pub(super) fn management_on(page: &str, vlan: u16) -> bool {
+fn management_on(page: &str, vlan: u16) -> bool {
     values(page, "old_mng_vid").next().and_then(|v| v.parse::<u16>().ok()) == Some(vlan)
         && values(page, "old_dhcp").next() == Some("checked")
 }
 
-pub(super) fn management(page: &str) -> Result<Form, Failure> {
-    let f = form(page, "dhcp.cgi", &["ifname", "management_vlan"])?;
-    if !management_on(page, 0) || f.value("ifname").is_none_or(|v| v.is_empty()) {
+/// Its management as it comes, and as adoption leaves it (#257): VLAN 0, its address by DHCP.
+pub(super) fn management(page: &str) -> Result<(), Failure> {
+    if !management_on(page, 0) {
         return Err(Failure::new("the management VLAN or DHCP was changed. Factory reset it first"));
     }
-    Ok(f)
+    Ok(())
 }
 
 pub(super) fn stations(page: &str) -> Result<Vec<[String; 6]>, Failure> {
@@ -152,4 +152,81 @@ pub(super) fn wiring(page: &str, own: &str) -> Result<ItemReading, Failure> {
     let learned = by_address.into_iter().map(|(hardware_address, port)| Learned { hardware_address, port }).collect();
     let ports = (1..=8).map(|port| ReadPort { port, speed_mbps: None, both_can_mbps: None, wifi: false }).collect();
     Ok(ItemReading { ports, learned, ..Default::default() })
+}
+
+/// The driver against the switch's own pages, captured from a real unit (`pages/`, #257).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    macro_rules! page {
+        ($state:literal, $file:literal) => {
+            include_str!(concat!("../pages/3.0.4.7/", $state, "/", $file))
+        };
+    }
+
+    const SELF: &str = "02:00:00:00:00:48";
+
+    #[test]
+    fn its_login_page_is_recognised_and_a_wrong_password_is_told() {
+        assert!(login(page!("factory", "login.html")));
+        assert!(!login(page!("factory", "login-reply.html")));
+        assert!(page!("factory", "login-wrong.html").contains("id=\"loginwrong\""));
+    }
+
+    #[test]
+    fn its_system_page_tells_its_hardware_address_and_firmware() {
+        assert_eq!(identity(page!("factory", "sysInfo.html")).unwrap(), (SELF.to_string(), "3.0.4.7".to_string()));
+    }
+
+    #[test]
+    fn its_vlans_read_as_they_come_and_as_adoption_sets_them() {
+        let factory = vlans(page!("factory", "vlanConfiguration.html"), Mode::Factory).unwrap();
+        assert_eq!(factory, Vlans::from([(1, ("Default".into(), "22222222".into()))]));
+        assert!(vlans(page!("factory", "vlanConfiguration.html"), Mode::Dot1q).is_err());
+        let set_up = vlans(page!("set-up", "vlanConfiguration.html"), Mode::Dot1q).unwrap();
+        assert_eq!(set_up[&1], (String::new(), "11111111".into()), "the LAN untagged on every port");
+        for id in [10, 20, 30, 40, 99] {
+            assert_eq!(set_up[&id], (format!("ww{id}"), "02000000".into()), "port 2 tagged");
+        }
+        assert_eq!(vlans(page!("set-up", "membership.html"), Mode::Dot1q).unwrap(), set_up);
+    }
+
+    #[test]
+    fn every_form_the_driver_sends_is_on_its_page_with_the_fields_it_sets() {
+        let vlans = page!("factory", "vlanConfiguration.html");
+        assert!(form(vlans, "switchpage.cgi", &["vlanmode"]).is_ok());
+        assert!(form(vlans, "vlanconfig.cgi", &["action", "config"]).is_ok());
+        assert!(form(page!("factory", "membership.html"), "membership.cgi", &["config"]).is_ok());
+        let password = &["inputBox_oldPassword", "inputBox_newPassword", "inputBox_retypeNewPassword"];
+        assert!(form(page!("factory", "changePassword.html"), "password.cgi", password).is_ok());
+        assert!(
+            form(page!("factory", "communityConfigurationBasic.html"), "snmpset.cgi", &["input1", "input2"]).is_ok()
+        );
+        assert!(form(page!("factory", "deviceReboot.html"), "restart.cgi", &["confirm"]).is_ok());
+        assert!(form(page!("factory", "deviceReboot.html"), "restart.cgi", &["confirm", "other"]).is_err());
+    }
+
+    #[test]
+    fn its_management_as_it_comes_is_vlan_0_by_dhcp_and_a_moved_one_is_told() {
+        assert!(management(page!("factory", "managementIp.html")).is_ok());
+        let moved = page!("set-up", "managementIp.html");
+        assert!(management_on(moved, 99));
+        assert!(management(moved).is_err());
+    }
+
+    #[test]
+    fn its_snmp_stations_read_none_as_it_comes_and_the_router_alone_once_set() {
+        assert_eq!(stations(page!("factory", "communityConfigurationBasic.html")).unwrap(), Vec::<[String; 6]>::new());
+        let row = ["192.0.2.1", "routercommunity1", "0", "1", "1", "0"].map(String::from);
+        assert_eq!(stations(page!("set-up", "communityConfigurationBasic.html")).unwrap(), [row]);
+    }
+
+    #[test]
+    fn its_forwarding_table_tells_each_port_and_leaves_itself_out() {
+        let reading = wiring(page!("factory", "dynamic_addr.html"), SELF).unwrap();
+        assert_eq!(reading.ports.len(), 8);
+        assert!(!reading.learned.is_empty());
+        assert!(reading.learned.iter().all(|l| l.hardware_address != SELF && (1..=8).contains(&l.port)));
+    }
 }
