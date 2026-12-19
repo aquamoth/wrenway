@@ -7,7 +7,8 @@
 // (#207), is on the map, and its Adoption tab warns the same. A fresh OpenWrt switch, at its factory
 // address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
 // A Zyxel NWA at its factory settings (`wrenway-sim zyxel-nwa`, #251) is adopted with the password on
-// its label: one it refused is refused again at once, without asking it.
+// its label: one it refused is refused again at once, without asking it. A GS108T whose adoption
+// failed halfway (#258) offers Try again, which goes on from where it failed and adopts it.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -233,6 +234,25 @@ test('a GS108T waits for the nearer switch and offers just Adopt before any fail
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
   await expect(sheet.getByLabel('User', { exact: true })).toHaveCount(0)
   await expect(button(page, 'Show admin password')).toBeVisible()
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
+  await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
+})
+
+test('a GS108T whose adoption failed is tried again from its sheet, from where it failed', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('gs108t', '127.0.3.49', '02:00:00:00:00:49', '--port', '2', '--ignore-station-once')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /GS108T v1 00:49/ }).click()
+  const sheet = page.getByRole('dialog')
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText(/Enable monitoring failed/)).toBeVisible({ timeout: 60_000 })
+  await expect(button(page, 'Adopt')).toHaveCount(0)
+  await button(page, 'Try again').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await expect(button(page, 'Try again')).toHaveCount(0)
   await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
   await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
 })

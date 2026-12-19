@@ -282,6 +282,7 @@ impl SnmpInterface {
         box_port: Option<u32>,
         on: Option<String>,
         on_port: Option<u32>,
+        ignore_station_once: Option<bool>,
     ) -> Result<Answered, SnmpError> {
         let (address, hardware_address, on) =
             factory_switch(ip_address, hardware_address, box_port, on, on_port, &self.0)?;
@@ -298,7 +299,7 @@ impl SnmpInterface {
         };
         let answering = self
             .0
-            .answer_gs108t(address, answering, box_port)
+            .answer_gs108t(address, answering, box_port, ignore_station_once.unwrap_or(false))
             .await
             .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
         println!("answering as a factory GS108T: {}", serde_json::to_string(&answering).unwrap_or_default());
@@ -513,6 +514,7 @@ pub trait SnmpProxy {
         box_port: Option<u32>,
         on: Option<&str>,
         on_port: Option<u32>,
+        ignore_station_once: Option<bool>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
     async fn openwrt(
         &mut self,

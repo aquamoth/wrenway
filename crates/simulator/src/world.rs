@@ -579,10 +579,14 @@ impl World {
         address: Ipv4Addr,
         answering: Answering,
         box_port: Option<u32>,
+        ignore_station_once: bool,
     ) -> std::io::Result<Answering> {
         let mac =
             bytes(&answering.hardware_address).ok_or_else(|| std::io::Error::other("invalid hardware address"))?;
         let switch = wrenway_fakes::gs108t::Gs108t::factory(mac, 8);
+        if ignore_station_once {
+            switch.ignore_station_once();
+        }
         let listener = tokio::net::TcpListener::bind((address, self.switch_web.1)).await?;
         let task = tokio::spawn(switch.clone().serve_http(listener));
         let (world, item) = (Arc::downgrade(self), answering.hardware_address.clone());

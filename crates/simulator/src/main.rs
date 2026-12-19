@@ -225,6 +225,10 @@ enum Command {
         /// switch's port.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
+        /// Its first SNMP management station is taken but never added: its adoption fails at
+        /// "Enable monitoring", and Try again adopts it.
+        #[arg(long)]
+        ignore_station_once: bool,
     },
     /// An OpenWrt switch at its first boot is plugged in: at its factory address, 192.168.1.1, it asks
     /// for no address and answers no SNMP, but the core finds it there through the simulator's HAL
@@ -530,7 +534,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
-        Command::Gs108t { ip_address, hardware_address, port, on } => {
+        Command::Gs108t { ip_address, hardware_address, port, on, ignore_station_once } => {
             let mut conn = control::connect(&cli.control).await?;
             let answered = conn
                 .gs108t(
@@ -539,6 +543,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     port.filter(|_| on.is_none()),
                     on.as_deref(),
                     port.filter(|_| on.is_some()),
+                    Some(ignore_station_once),
                 )
                 .await
                 .map_err(|e| e.to_string())?
