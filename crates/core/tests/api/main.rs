@@ -31,3 +31,4 @@ mod system;
 mod uploaded_icons;
 mod wans;
 mod wifi;
+mod zyxel_nwa;

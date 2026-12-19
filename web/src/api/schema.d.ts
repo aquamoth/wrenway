@@ -1160,6 +1160,11 @@ export interface components {
         AdoptRequest: {
             /** @description Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set). */
             confirm_untested?: boolean;
+            /**
+             * @description The password on the device's label, for a model whose adoption asks for it
+             *     (`status.adoption.asks_label_password`). Used once, to sign in; never kept.
+             */
+            label_password?: string | null;
         };
         /**
          * @description Adoption of a switch or access point the appliance can adopt (#205): it sets the device up
@@ -1167,6 +1172,8 @@ export interface components {
          *     the router reaches it on the Infrastructure network.
          */
         Adoption: {
+            /** @description Adopt asks for the password on its label (`label_password`): each unit has its own. */
+            asks_label_password?: boolean;
             /**
              * @description Its firmware, as it tells it, where it does.
              * @example V2.90(AAZI.3)
@@ -4493,7 +4500,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Optional confirmation for an untested model or firmware */
+        /** @description Optional confirmation for an untested model or firmware, and the password on its label where it asks for one */
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["AdoptRequest"] | null;
@@ -4526,7 +4533,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
+            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

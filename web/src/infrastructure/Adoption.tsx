@@ -3,8 +3,10 @@
 // Only for a trusted device reached by cable, of a model the router adopts. The core supplies the
 // state, steps and any warning.
 //
-// - **Offered** shows Adopt (or Adopt anyway after a warning for an untested model or firmware).
-//   A failed attempt can add its recovery password.
+// - **Offered** shows Adopt (or Adopt anyway after a warning for an untested model or firmware),
+//   after a field for the password on its label when the model asks for it
+//   (`adoption.asks_label_password`): used once, to sign in. A failed attempt can add its recovery
+//   password.
 // - **Adopting**: a ring of how far it is, as its job goes (`useLive('jobs')`); the current step
 //   label comes from the job (`status.step_label` / `status.steps`) and shows on hover or tap.
 // - **Adopted**: "Adopted ✓", the user its own settings page takes (`adoption.user`), Wi-Fi status
@@ -20,7 +22,7 @@ import { useLive } from '../api/live'
 import { write } from '../api/write'
 import { cx } from '../ui/cx'
 import { CopyButton } from '../ui/CopyButton'
-import { Eye } from '../ui/PasswordField'
+import { Eye, PasswordField } from '../ui/PasswordField'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
 
@@ -29,6 +31,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
   const adoption = item.status.adoption
   const jobs = useLive('jobs')
   const { hint, pending, send } = useSend()
+  const [label, setLabel] = useState('')
   if (!adoption) return null
   const job = jobs?.find((j) => j.id === adoption.job)
   const untested = adoption.untested
@@ -36,7 +39,10 @@ export function Adoption({ item }: { item: Infrastructure }) {
     write(
       api.POST('/api/v1/infrastructure/{id}/adopt', {
         params: { path: { id: item.id } },
-        ...(untested ? { body: { confirm_untested: true } } : {}),
+        body: {
+          ...(untested ? { confirm_untested: true } : {}),
+          ...(adoption.asks_label_password ? { label_password: label } : {}),
+        },
       }),
     )
   const recovery = adoption.recovery_password_available && (
@@ -53,6 +59,11 @@ export function Adoption({ item }: { item: Infrastructure }) {
           {untested && <p className="mb-3 font-medium text-amber-800">⚠ {untested.warning}</p>}
           {adoption.why && <p className="mb-3 text-sm text-amber-900">{adoption.why}</p>}
           {recovery}
+          {adoption.asks_label_password && (
+            <div className="mb-3">
+              <PasswordField label="Password on its label" placeholder="Password on its label" value={label} onChange={setLabel} autoComplete="off" />
+            </div>
+          )}
           <button
             type="button"
             {...blocked(hint)}

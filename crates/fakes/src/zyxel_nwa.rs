@@ -328,9 +328,9 @@ impl ZyxelNwa {
                 (format!("active: {}", if inner.running.netconf { "yes" } else { "no" }), false)
             }
             (Mode::Config, ["show", "wizard", "status"]) => {
-                // `status` leaves `default` at its first change; `wizard` only with the wizard.
-                let status =
-                    if inner.wizard_finished || inner.running.admin.is_some() { "notDefault" } else { "default" };
+                // `status` read `default` after a password change and a restart, and `notDefault`
+                // after other changes; what it tells is unknown, and the driver reads `wizard` alone.
+                let status = if inner.wizard_finished { "notDefault" } else { "default" };
                 let wizard = if inner.wizard_finished { "set" } else { "default" };
                 (format!("status: {status}\nwizard: {wizard}"), false)
             }

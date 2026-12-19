@@ -16,8 +16,8 @@ export function PasswordField({ label, value, onChange, autoComplete, shown: sho
   label: string
   value: string
   onChange: (value: string) => void
-  /** `new-password` for a password being chosen, `current-password` for signing in. */
-  autoComplete: 'new-password' | 'current-password'
+  /** `new-password` for a password being chosen, `current-password` for signing in, `off` for another device's. */
+  autoComplete: 'new-password' | 'current-password' | 'off'
   /** Whether the value shows, when the page decides; with `onShownChange`, which the icon button calls. */
   shown?: boolean
   onShownChange?: (shown: boolean) => void
