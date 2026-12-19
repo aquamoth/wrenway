@@ -4,6 +4,8 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../.."
+# Podman keeps its state in the user's own runtime directory, not the Wi-Fi lab's.
+outer=$XDG_RUNTIME_DIR
 # A relative Wayland socket is resolved against the original runtime directory.
 if [[ -n ${WAYLAND_DISPLAY:-} && $WAYLAND_DISPLAY != /* ]]; then
     export WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
@@ -13,7 +15,7 @@ mkdir -p "$XDG_RUNTIME_DIR"
 assets=$PWD/target/lab/wifi
 # The guests' assets, built again when the station's recipe is newer than its image.
 prepared() {
-    [[ -s $assets/station.img && -s $assets/vwifi-client && $assets/station.img -nt $here/station ]] || "$here/prepare"
+    [[ -s $assets/station.img && -s $assets/vwifi-client && $assets/station.img -nt $here/station ]] || XDG_RUNTIME_DIR=$outer "$here/prepare"
 }
 case "${1:-}" in
     up)

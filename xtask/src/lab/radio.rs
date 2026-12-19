@@ -156,6 +156,10 @@ fn hwsim(lab: &Lab, assets: &Path, kernel: &str, upstream: &str) -> Result<PathB
     let err = out.try_clone().map_err(|e| format!("{}: {e}", log.display()))?;
     let mut build = Command::new("timeout");
     build.args(["900", "bash"]).arg(lab.root.join("lab/wifi/hwsim")).args([kernel, upstream]).stdout(out).stderr(err);
+    // Podman keeps its state in the user's own runtime directory, not the Wi-Fi lab's.
+    if let Some(runtime) = super::user_runtime() {
+        build.env("XDG_RUNTIME_DIR", runtime);
+    }
     if !build.status().is_ok_and(|s| s.success()) || !module.exists() {
         return Err(format!("the build of mac80211_hwsim failed, or took over 15 minutes:\n{}", super::tail(&log, 10)));
     }

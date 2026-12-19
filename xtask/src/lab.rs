@@ -685,14 +685,22 @@ fn detach(command: &mut Command, log: &Path) -> Result<u32, String> {
     Ok(child.id())
 }
 
+/// The user's own runtime directory, where its systemd user manager listens: `$XDG_RUNTIME_DIR`, or the
+/// one above it, since the Wi-Fi lab (`lab/wifi/demo`) keeps its lab one directory deeper. None
+/// with no user manager.
+fn user_runtime() -> Option<PathBuf> {
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    [runtime.as_path(), runtime.parent()?]
+        .into_iter()
+        .find(|dir| dir.join("systemd/private").exists())
+        .map(Path::to_path_buf)
+}
+
 /// `command` run in a transient systemd user scope of its own, or `None` with no user manager to
 /// ask (no `systemd-run`, or no manager listening in `$XDG_RUNTIME_DIR`). Its environment and
 /// directory go with it.
 fn in_own_scope(command: &Command) -> Option<Command> {
-    // The Wi-Fi lab (`lab/wifi/demo`) keeps its lab one directory deeper than the user manager's.
-    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-    let manager =
-        [runtime.as_path(), runtime.parent()?].into_iter().find(|dir| dir.join("systemd/private").exists())?;
+    let manager = user_runtime()?;
     let systemd_run = ["/usr/bin/systemd-run", "/bin/systemd-run"].into_iter().map(Path::new).find(|p| p.exists())?;
     let mut scoped = Command::new(systemd_run);
     scoped.env("XDG_RUNTIME_DIR", manager);
