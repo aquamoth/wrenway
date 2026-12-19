@@ -5,7 +5,10 @@ The appliance's image: Debian 13 (trixie) with the HAL, the core and the built w
 ```sh
 cargo xtask image           # the shipped profile: target/image/wrenway-shipped.raw
 cargo xtask image --debug   # the debug profile:   target/image/wrenway-debug.raw
+cargo xtask image --pi [--debug]   # the Raspberry Pi's: target/image/wrenway-pi-<profile>.raw
 ```
+
+The Raspberry Pi 5's image, the second platform's, is under "The Raspberry Pi image" below.
 
 - **It needs** rootless podman and `uidmap`, as the behaviour suite does (see "Once, on a new computer"), and `git`, `curl`, `tar`, Python 3 (mkosi is written in it; nothing of ours is), `pnpm` and the internet.
 - **What it does:**
@@ -74,3 +77,27 @@ cargo xtask image --debug   # the debug profile:   target/image/wrenway-debug.ra
 
   Put the stick and the USB NIC in separate USB ports, the NIC in a rear USB 3 port, with no hub.
 
+## The Raspberry Pi image
+
+The image for the Raspberry Pi 5, the second platform ([ADR 0013](../adr/0013-the-raspberry-pi-5-is-the-second-platform.md)): the first platform's, as above, built for arm64, on Raspberry Pi's own kernel, booted by the board's firmware from its card. Its mkosi configuration is `image/raspberry-pi/`, which takes the rest from `image/`: the shipped packages, `mkosi.extra/`, `image.extra/`, `mkosi.finalize`, slot A's partitions (copied: mkosi follows no links there, and a test keeps them the same) and the debug profile, whose files and packages it includes.
+
+- **It needs** what the first platform's image needs, and `qemu-user-static` (Debian and Ubuntu's package), which runs the arm64 packages' scripts while mkosi installs them, and the cross-compiled programs' container: rootless podman finds the emulator by itself.
+- **What it does,** beside the steps above:
+  1. The Rust programs are built for arm64, in a container of the first platform's (`rust:1.98.1-slim-trixie`) with Debian 13's cross compiler and its arm64 C library, which is the image's glibc, and Rust's arm64 target, into `target/trixie-arm64/`. podman builds that container once, as `localhost/wrenway-rust-arm64:<hash>`, named by a hash of its Containerfile (`CROSS_CONTAINERFILE` in `xtask/src/image.rs`).
+  2. mkosi builds the image from `image/raspberry-pi/`. Raspberry Pi's archive is added and pinned in its sandbox (`mkosi.sandbox/`: the archive, its key, from `raspberrypi-archive-keyring` 2025.1+rpt1, and the pin), so that only the kernel, `linux-image-6.18.65+rpt-rpi-v8` (named by its version, which the hands-on lab's virtio modules are built for), and the radio's firmware, `firmware-brcm80211`, come from it; the rest is Debian 13's. mkosi writes the kernel, the initrd and the root hash beside the image too (`.vmlinuz`, `.initrd`, `.roothash`).
+  3. The boot partition gets what is known only now, with mtools from mkosi's tools tree, without root: the initrd, as `initramfs8`, and `cmdline.txt`, the kernel's command line from `KernelCommandLine=` in `mkosi.conf` (with the debug profile's, as mkosi's summary gives it) after `usrhash=<the root hash>`, on one line.
+  4. The layout check, as below.
+- **The profiles** are the first platform's, with these differences. The serial console is the board's own, `serial0` on the command line, which the firmware resolves to the Pi 5's debug connector (`ttyAMA10`); on the debug image root is logged in by itself on it, and on any serial console the kernel has (a drop-in for every `serial-getty@`), the hands-on lab's `ttyAMA0` too. The debug image keeps sshd as the first platform's has it, and the kernel's modules all stay in `/usr`, `netconsole` among them. There is no `firmware-realtek`, no systemd-boot and no install of the stick onto a disk: the card is the drive.
+- **The radio's firmware** is the variant that holds 19 devices: the package points the driver's file (`cypress/cyfmac43455-sdio.bin`, an alternative) at its standard variant, and `mkosi.postinst.chroot` points it at the minimal one. Its board files and `regulatory.db` (`wireless-regdb`, from Debian) are kept by name (`FirmwareFiles=`), since mkosi keeps only the firmware files a module names. The package's `/usr/lib/modprobe.d/rpi-brcmfmac.conf` stays.
+- **The layout,** on a GPT card with 512-byte sectors:
+
+  | Partition | Size | What it is |
+  | --- | --- | --- |
+  | boot | 256 MiB | FAT, of the EFI system partition's type, which the Pi 5's firmware reads: `config.txt` (`image/raspberry-pi/mkosi.extra/boot/firmware/`), `cmdline.txt`, `kernel8.img` (the kernel package's `vmlinuz`, a gzip archive, which the firmware takes as it is), `initramfs8`, the Pi 5's device trees (`bcm2712-rpi-5-b.dtb`, and `bcm2712d0-rpi-5-b.dtb` for its later chip revision; the firmware refuses a partition without one for the board), and `overlays/` with the one overlay `config.txt` names (`vc4-kms-v3d`, the display) and `overlay_map.dtb`. The kernel and the initrd are 60 MB, so it holds a second pair. |
+  | slot A: `/usr` and its verity hashes | only what they hold | the first platform's slot A, for arm64 |
+
+  `config.txt` names the kernel and the initrd (`kernel=kernel8.img`, `initramfs initramfs8 followkernel`). The Pi 5 has its own firmware in its EEPROM, so the card holds none. On a GPT card systemd would mount the boot partition at `/boot`, read-write, by itself; `systemd.gpt_auto=0` on the command line stops it, and nothing mounts it yet.
+
+  The layout check is the first platform's, for arm64's partition types (the boot partition is of the EFI system partition's type), and then it reads the boot partition: every file the Pi 5's firmware loads is there, and `cmdline.txt` is one line whose `usrhash=` is slot A's (its halves are the two partitions' UUIDs, as the initrd finds them).
+- **Under emulation:** the hands-on lab boots it, `cargo xtask lab up --pi` (see [`lab.md`](lab.md)).
+- **Writing it to a card:** `sudo dd if=target/image/wrenway-pi-debug.raw of=/dev/CARD bs=4M conv=fsync status=progress`, with the card's name from `lsblk`, or Raspberry Pi Imager's "Use custom". Everything on the card is lost. The Pi 5 boots from the card when its EEPROM's boot order has the SD card first, as it comes.

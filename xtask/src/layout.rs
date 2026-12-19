@@ -1,10 +1,21 @@
 //! A disk image's partition table, read from its GPT; the check that the image is laid out as the
 //! install stick: the EFI system partition and slot A's `/usr` and its verity hashes, minimized,
-//! on a 1 GB stick; and whether a disk holds an install (the hands-on lab's box).
+//! on a 1 GB stick; the Raspberry Pi image's boot partition, which the board's firmware reads in
+//! place of the EFI system partition; and whether a disk holds an install (the hands-on lab's box).
 
 use std::fmt;
 
-/// What a partition is, by its GPT type (the Discoverable Partitions Specification's, x86-64).
+/// The architecture an image is for: its `/usr` partitions have a GPT type of their own on each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arch {
+    /// The first platform's.
+    X86_64,
+    /// The Raspberry Pi's.
+    Arm64,
+}
+
+/// What a partition is, by its GPT type (the Discoverable Partitions Specification's, for the
+/// image's architecture).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Esp,
@@ -15,15 +26,26 @@ pub enum Kind {
 }
 
 impl Kind {
-    const TYPES: [(&'static str, Kind); 4] = [
+    /// Each architecture's: the EFI system partition's and `/var`'s are the same on both.
+    const X86_64: [(&'static str, Kind); 4] = [
         ("c12a7328-f81f-11d2-ba4b-00a0c93ec93b", Kind::Esp),
         ("8484680c-9521-48c6-9c11-b0720656f69e", Kind::Usr),
         ("77ff5f63-e7b6-4633-acf4-1565b864c0e6", Kind::UsrVerity),
         ("4d21b016-b534-45c2-a9fb-5c16e091fd2d", Kind::Var),
     ];
+    const ARM64: [(&'static str, Kind); 4] = [
+        ("c12a7328-f81f-11d2-ba4b-00a0c93ec93b", Kind::Esp),
+        ("b0e01050-ee5f-4390-949a-9101b17104e9", Kind::Usr),
+        ("6e11a4e7-fbca-4ded-b9e9-e1a512bb664e", Kind::UsrVerity),
+        ("4d21b016-b534-45c2-a9fb-5c16e091fd2d", Kind::Var),
+    ];
 
-    fn of(type_uuid: &str) -> Kind {
-        Self::TYPES.iter().find(|(uuid, _)| *uuid == type_uuid).map_or(Kind::Other, |(_, kind)| *kind)
+    fn of(arch: Arch, type_uuid: &str) -> Kind {
+        let types = match arch {
+            Arch::X86_64 => &Self::X86_64,
+            Arch::Arm64 => &Self::ARM64,
+        };
+        types.iter().find(|(uuid, _)| *uuid == type_uuid).map_or(Kind::Other, |(_, kind)| *kind)
     }
 }
 
@@ -45,14 +67,16 @@ pub struct Partition {
     pub kind: Kind,
     pub label: String,
     pub uuid: String,
+    /// Where it starts on the disk, in bytes.
+    pub start: u64,
     pub size: u64,
 }
 
 const SECTOR: usize = 512;
 
-/// The partitions of a disk image, in the order of the table, from its first bytes: the protective
-/// MBR, the GPT header and the partition entries (the first 34 sectors cover them all).
-pub fn read(disk: &[u8]) -> Result<Vec<Partition>, String> {
+/// The partitions of a disk image for `arch`, in the order of the table, from its first bytes: the
+/// protective MBR, the GPT header and the partition entries (the first 34 sectors cover them all).
+pub fn read(disk: &[u8], arch: Arch) -> Result<Vec<Partition>, String> {
     let header = disk.get(SECTOR..2 * SECTOR).ok_or("the image is too short for a GPT header")?;
     if &header[..8] != b"EFI PART" {
         return Err("the image has no GPT".into());
@@ -72,9 +96,10 @@ pub fn read(disk: &[u8]) -> Result<Vec<Partition>, String> {
         let name: Vec<u16> = entry[56..128].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let label = String::from_utf16_lossy(&name).trim_end_matches('\0').to_string();
         partitions.push(Partition {
-            kind: Kind::of(&guid(&entry[..16])),
+            kind: Kind::of(arch, &guid(&entry[..16])),
             label,
             uuid: guid(&entry[16..32]),
+            start: first * SECTOR as u64,
             size: (last + 1 - first) * SECTOR as u64,
         });
     }
@@ -111,10 +136,43 @@ pub fn check(partitions: &[Partition], size: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the Raspberry Pi image's boot partition holds what the Pi 5's firmware loads, with what is
+/// missing or wrong if it doesn't: `files`, every file on it (`overlays/vc4-kms-v3d.dtbo`), and
+/// `cmdline`, its `cmdline.txt`. The command line is one line, and carries the verity root hash of
+/// slot A (`usrhash=`), from which the initrd finds `/usr` and its hashes by their partition UUIDs:
+/// the hash's first half is the data's, its second the hashes'.
+pub fn check_boot(partitions: &[Partition], files: &[String], cmdline: &str) -> Result<(), String> {
+    let missing: Vec<&str> = BOOT_FILES.iter().copied().filter(|f| !files.iter().any(|have| have == f)).collect();
+    if !missing.is_empty() {
+        return Err(format!("the boot partition has no {}", missing.join(", ")));
+    }
+    let line = cmdline.strip_suffix('\n').unwrap_or(cmdline);
+    if line.contains('\n') {
+        return Err("cmdline.txt is more than one line: the firmware reads only the first".into());
+    }
+    let mut hashes = line.split(' ').filter_map(|word| word.strip_prefix("usrhash="));
+    let (Some(hash), None) = (hashes.next(), hashes.next()) else {
+        return Err("cmdline.txt doesn't carry one verity root hash (usrhash=)".into());
+    };
+    let uuid = |kind: Kind| partitions.iter().find(|p| p.kind == kind).map(|p| p.uuid.replace('-', ""));
+    let hex = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex || uuid(Kind::Usr).as_deref() != Some(&hash[..32]) || uuid(Kind::UsrVerity).as_deref() != Some(&hash[32..])
+    {
+        return Err(format!("cmdline.txt's root hash {hash} isn't slot A's"));
+    }
+    Ok(())
+}
+
+/// What the Pi 5's firmware loads from the boot partition: its configuration, the command line, the
+/// kernel and the initrd by the names `config.txt` gives them, and the board's device trees, for
+/// both its chip revisions. It refuses a partition with no device tree for the board.
+const BOOT_FILES: [&str; 6] =
+    ["config.txt", "cmdline.txt", "kernel8.img", "initramfs8", "bcm2712-rpi-5-b.dtb", "bcm2712d0-rpi-5-b.dtb"];
+
 /// Whether a disk holds an install, from its first bytes (as [`read`] takes them): it has a `/var`
 /// partition, as the box's disk has once Wrenway is installed on it, and the stick never has.
 pub fn holds_install(disk: &[u8]) -> bool {
-    read(disk).is_ok_and(|partitions| partitions.iter().any(|p| p.kind == Kind::Var))
+    read(disk, Arch::X86_64).is_ok_and(|partitions| partitions.iter().any(|p| p.kind == Kind::Var))
 }
 
 /// The label of a slot that holds nothing (systemd-sysupdate's).
@@ -189,6 +247,8 @@ mod tests {
     const USR: &str = "8484680c-9521-48c6-9c11-b0720656f69e";
     const USR_VERITY: &str = "77ff5f63-e7b6-4633-acf4-1565b864c0e6";
     const VAR: &str = "4d21b016-b534-45c2-a9fb-5c16e091fd2d";
+    const USR_ARM64: &str = "b0e01050-ee5f-4390-949a-9101b17104e9";
+    const USR_VERITY_ARM64: &str = "6e11a4e7-fbca-4ded-b9e9-e1a512bb664e";
 
     /// The install stick as built: the EFI system partition and slot A, minimized.
     fn stick() -> Vec<(&'static str, &'static str, u64)> {
@@ -214,7 +274,7 @@ mod tests {
 
     #[test]
     fn the_table_reads_each_partitions_kind_label_uuid_and_size_in_order() {
-        let partitions = read(&disk(&installed())).unwrap();
+        let partitions = read(&disk(&installed()), Arch::X86_64).unwrap();
 
         assert_eq!(partitions.len(), 6);
         assert_eq!(partitions[0].kind, Kind::Esp);
@@ -224,6 +284,7 @@ mod tests {
                 kind: Kind::Usr,
                 label: "wrenway_0.1.0".into(),
                 uuid: "00000000-0000-4000-8000-000000000001".into(),
+                start: 2048 * 512 + 512 * MIB,
                 size: 2048 * MIB,
             }
         );
@@ -233,12 +294,12 @@ mod tests {
 
     #[test]
     fn a_disk_without_a_gpt_is_refused() {
-        assert_eq!(read(&vec![0u8; 34 * SECTOR]).unwrap_err(), "the image has no GPT");
+        assert_eq!(read(&vec![0u8; 34 * SECTOR], Arch::X86_64).unwrap_err(), "the image has no GPT");
     }
 
     #[test]
     fn the_stick_as_built_passes() {
-        assert_eq!(check(&read(&disk(&stick())).unwrap(), image_size(&stick())), Ok(()));
+        assert_eq!(check(&read(&disk(&stick()), Arch::X86_64).unwrap(), image_size(&stick())), Ok(()));
     }
 
     #[test]
@@ -246,8 +307,8 @@ mod tests {
         let mut with_var = stick();
         with_var.push((VAR, "wrenway-var", 512 * MIB));
 
-        let error = check(&read(&disk(&with_var)).unwrap(), image_size(&with_var)).unwrap_err();
-        let full = check(&read(&disk(&installed())).unwrap(), image_size(&installed())).unwrap_err();
+        let error = check(&read(&disk(&with_var), Arch::X86_64).unwrap(), image_size(&with_var)).unwrap_err();
+        let full = check(&read(&disk(&installed()), Arch::X86_64).unwrap(), image_size(&installed())).unwrap_err();
 
         assert_eq!(error, "the partitions are esp, usr, usr-verity, var, not esp, usr, usr-verity");
         assert!(full.starts_with("the partitions are esp, usr, usr-verity, usr, usr-verity, var, not"), "{full}");
@@ -258,7 +319,7 @@ mod tests {
         let mut grown = stick();
         grown[1].2 = 900 * MIB;
 
-        let error = check(&read(&disk(&grown)).unwrap(), image_size(&grown)).unwrap_err();
+        let error = check(&read(&disk(&grown), Arch::X86_64).unwrap(), image_size(&grown)).unwrap_err();
 
         assert_eq!(error, "the image is 1004 MiB, more than a 1 GB stick holds (953 MiB)");
     }
@@ -268,7 +329,7 @@ mod tests {
         let mut grown = stick();
         grown[1].2 = 849 * MIB;
 
-        assert_eq!(check(&read(&disk(&grown)).unwrap(), image_size(&grown)), Ok(()));
+        assert_eq!(check(&read(&disk(&grown), Arch::X86_64).unwrap(), image_size(&grown)), Ok(()));
     }
 
     #[test]
@@ -276,7 +337,7 @@ mod tests {
         let mut stick = stick();
         stick[2].1 = "wrenway_0.0.9";
 
-        let error = check(&read(&disk(&stick)).unwrap(), image_size(&stick)).unwrap_err();
+        let error = check(&read(&disk(&stick), Arch::X86_64).unwrap(), image_size(&stick)).unwrap_err();
 
         assert!(error.starts_with("slot A is labelled"), "{error}");
     }
@@ -286,7 +347,7 @@ mod tests {
         let mut stick = stick();
         stick[2].2 = 65 * MIB;
 
-        let error = check(&read(&disk(&stick)).unwrap(), image_size(&stick)).unwrap_err();
+        let error = check(&read(&disk(&stick), Arch::X86_64).unwrap(), image_size(&stick)).unwrap_err();
 
         assert!(error.starts_with("slot A ("), "{error}");
     }
@@ -296,5 +357,88 @@ mod tests {
         assert!(holds_install(&disk(&installed())));
         assert!(!holds_install(&disk(&stick())));
         assert!(!holds_install(&vec![0u8; 34 * SECTOR]), "an empty disk");
+    }
+    /// The Raspberry Pi image as built: its boot partition and slot A, for arm64.
+    fn card() -> Vec<(&'static str, &'static str, u64)> {
+        vec![
+            (ESP, "ESP", 256 * MIB),
+            (USR_ARM64, "wrenway_0.1.0", 240 * MIB),
+            (USR_VERITY_ARM64, "wrenway_0.1.0", 2 * MIB),
+        ]
+    }
+
+    /// Slot A's partition UUIDs on [`card`], as the test's table gives them, and the root hash they
+    /// are the halves of.
+    const CARD_HASH: &str = "0000000000004000800000000000000100000000000040008000000000000002";
+
+    fn boot_files() -> Vec<String> {
+        ["config.txt", "cmdline.txt", "kernel8.img", "initramfs8", "bcm2712-rpi-5-b.dtb", "bcm2712d0-rpi-5-b.dtb"]
+            .into_iter()
+            .chain(["overlays/overlay_map.dtb", "overlays/vc4-kms-v3d.dtbo"])
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn the_raspberry_pi_image_reads_as_its_boot_partition_and_slot_a_and_passes() {
+        let partitions = read(&disk(&card()), Arch::Arm64).unwrap();
+
+        let kinds: Vec<Kind> = partitions.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [Kind::Esp, Kind::Usr, Kind::UsrVerity]);
+        assert_eq!(check(&partitions, image_size(&card())), Ok(()));
+    }
+
+    #[test]
+    fn slot_a_of_the_other_architecture_is_no_slot_a() {
+        let x86_64 = check(&read(&disk(&card()), Arch::X86_64).unwrap(), image_size(&card())).unwrap_err();
+        let arm64 = check(&read(&disk(&stick()), Arch::Arm64).unwrap(), image_size(&stick())).unwrap_err();
+
+        assert_eq!(x86_64, "the partitions are esp, other, other, not esp, usr, usr-verity");
+        assert_eq!(arm64, "the partitions are esp, other, other, not esp, usr, usr-verity");
+    }
+
+    #[test]
+    fn a_boot_partition_with_the_files_and_slot_as_root_hash_passes() {
+        let partitions = read(&disk(&card()), Arch::Arm64).unwrap();
+        let cmdline = format!("usrhash={} root=tmpfs console=serial0,115200 quiet\n", CARD_HASH);
+
+        assert_eq!(check_boot(&partitions, &boot_files(), &cmdline), Ok(()));
+    }
+
+    #[test]
+    fn a_boot_partition_without_a_device_tree_for_the_board_fails() {
+        let partitions = read(&disk(&card()), Arch::Arm64).unwrap();
+        let files: Vec<String> = boot_files().into_iter().filter(|f| f != "bcm2712d0-rpi-5-b.dtb").collect();
+        let cmdline = format!("usrhash={}\n", CARD_HASH);
+
+        assert_eq!(
+            check_boot(&partitions, &files, &cmdline),
+            Err("the boot partition has no bcm2712d0-rpi-5-b.dtb".into())
+        );
+    }
+
+    #[test]
+    fn a_command_line_without_slot_as_root_hash_fails() {
+        let partitions = read(&disk(&card()), Arch::Arm64).unwrap();
+        let other = format!("usrhash={}\n", "ab".repeat(32));
+
+        let none = check_boot(&partitions, &boot_files(), "root=tmpfs quiet\n").unwrap_err();
+        let wrong = check_boot(&partitions, &boot_files(), &other).unwrap_err();
+        let two = check_boot(&partitions, &boot_files(), &format!("usrhash={0} usrhash={0}", CARD_HASH)).unwrap_err();
+
+        assert_eq!(none, "cmdline.txt doesn't carry one verity root hash (usrhash=)");
+        assert!(wrong.ends_with("isn't slot A's"), "{wrong}");
+        assert_eq!(two, "cmdline.txt doesn't carry one verity root hash (usrhash=)");
+    }
+
+    #[test]
+    fn a_command_line_of_two_lines_fails() {
+        let partitions = read(&disk(&card()), Arch::Arm64).unwrap();
+        let cmdline = format!("usrhash={}\nquiet\n", CARD_HASH);
+
+        assert_eq!(
+            check_boot(&partitions, &boot_files(), &cmdline),
+            Err("cmdline.txt is more than one line: the firmware reads only the first".into())
+        );
     }
 }

@@ -198,7 +198,7 @@ Open on this map:
 
 ### 6. Further platforms
 
-- Raspberry Pi 5: Debian 13's stock kernel can't run it, and the 7.2 kernel in trixie-backports has the drivers but an untested boot.
+- Raspberry Pi 5: the second platform, a tested one for advanced testing rather than the main target ([#261](https://github.com/aquamoth/wrenway/issues/261), [ADR 0013](adr/0013-the-raspberry-pi-5-is-the-second-platform.md)). Debian 13's userland and the same Debian HAL, on Raspberry Pi's own 4K-page kernel (Debian's can't run it), booted by the board's own firmware from the card; the hands-on lab boots it under emulation.
 - One-port boxes, which probably start offline with a first basic configuration.
 - On-board Wi-Fi, with lab topologies using `mac80211_hwsim` and `vwifi`.
 - FreeBSD as a possible base for a wired-only platform ([Research: what router systems run on, and FreeBSD as a base](https://github.com/aquamoth/wrenway/issues/24)).
