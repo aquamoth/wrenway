@@ -13,3 +13,6 @@ ring.workspace = true
 base64 = "0.22"
 # Signals for the hands-on lab's processes.
 rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(unix)'.dependencies]
+rpassword = "7"
