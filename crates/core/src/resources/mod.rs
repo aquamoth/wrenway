@@ -21,10 +21,10 @@ mod wifi;
 pub use accounts::{Account, AccountSpec, AccountStatus};
 pub use anomalies::{Anomaly, AnomalyKind, AnomalySpec, AnomalySpecPatch, AnomalyStatus};
 pub use changesets::{
-    AppliedChangeset, AppliedStatus, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference, Preview,
-    PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
+    AppliedChangeset, AppliedStatus, CONFIRM_WITHIN, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference,
+    Preview, PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
-pub use devices::{Device, DeviceStatus, Moving};
+pub use devices::{Device, DeviceStatus, Lockout, Moving};
 pub use groups::{Access, Group, GroupStatus};
 pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{

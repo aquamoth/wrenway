@@ -3,7 +3,7 @@
 // a group is the decision, and moves the device at once, as every edit in a sheet does; out of
 // Untrusted, that is promoting it. The chosen group is the one the appliance has, outlined blue as the
 // chosen port is on the WAN sheet (filled blue is only for a primary button). A group the lockout
-// rules rule out for the device this page is on (./lockout.ts) is grayed out and does nothing, with
+// rules rule out for the device this page is on is grayed out and does nothing, with
 // the reason as its tooltip and accessible description, so it is never offered and then refused. A
 // choice the appliance refused all the same is outlined red, and its message shows over the screen;
 // a tap on any choice, the chosen one too, clears the red. A group whose access something stops,
@@ -20,7 +20,6 @@ import { GroupIcon } from '../groups/GroupIcon'
 import { cx } from '../ui/cx'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
-import { moveRuledOut } from './lockout'
 
 export function GroupChooser({ device }: { device: Device }) {
   const groups = useGroups()
@@ -34,7 +33,7 @@ export function GroupChooser({ device }: { device: Device }) {
     <div role="radiogroup" aria-label="Access group" className="mt-4 grid grid-cols-2 gap-2">
       {groups?.map((g) => {
         const chosen = g.id === device.spec.group
-        const ruledOut = moveRuledOut(device, g)
+        const ruledOut = device.status.lockout?.move_to[g.id]
         const why = ruledOut ?? hint
         return (
           <button

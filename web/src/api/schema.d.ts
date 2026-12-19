@@ -1721,6 +1721,11 @@ export interface components {
         };
         ConfirmWindowStatus: {
             /**
+             * Format: int64
+             * @description Time allowed for confirmation after the latest change, in seconds.
+             */
+            confirm_seconds: number;
+            /**
              * @description When every change in it reverts unless it is confirmed, by the appliance's clock: 90 seconds
              *     after the latest of them was made.
              */
@@ -1833,6 +1838,7 @@ export interface components {
              *     appliance's ports, the speed that port runs at.
              */
             link_speed_mbps?: number | null;
+            lockout?: components["schemas"]["Lockout"] | null;
             moving?: components["schemas"]["Moving"] | null;
             /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
@@ -1840,6 +1846,8 @@ export interface components {
              */
             online: boolean;
             separation?: components["schemas"]["Separation"] | null;
+            /** @description Include in lists and maps. A hidden device remains available by id. */
+            shown: boolean;
             /**
              * Format: int32
              * @description Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the
@@ -2299,6 +2307,9 @@ export interface components {
              *     inferred switch's can't be told.
              */
             ports: components["schemas"]["Port"][];
+            /** @description Whether to include this item in lists and maps. Hidden items still have a resource. */
+            shown: boolean;
+            waits_for?: components["schemas"]["InfrastructureId"] | null;
         };
         /**
          * @description A change to a switch or an access point: the fields of its `spec` to change. Fields left out stay
@@ -2484,6 +2495,22 @@ export interface components {
              *     reported switch's port, over SNMP (the nearer end's, or else the farther's).
              */
             speed_mbps?: number | null;
+        };
+        /**
+         * @description Reasons for disabling individual actions. Each is the refusal a write would receive.
+         *     Missing reasons and missing group ids mean the lockout rules allow that action.
+         */
+        Lockout: {
+            forget?: string | null;
+            /** @description Refused moves by destination group id. */
+            move_to: {
+                [key: string]: string;
+            };
+            pause?: string | null;
+            /** @description Refused group pauses by group id. */
+            pause_group: {
+                [key: string]: string;
+            };
         };
         /**
          * @description Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
@@ -2823,6 +2850,11 @@ export interface components {
             status: components["schemas"]["RevertNoticeStatus"];
         };
         RevertNoticeStatus: {
+            /**
+             * Format: int64
+             * @description Time allowed for confirmation when the window reverted. Older notices omit it.
+             */
+            confirm_seconds: number;
             /**
              * Format: date-time
              * @description When it reverted, by the appliance's clock.

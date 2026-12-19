@@ -419,6 +419,7 @@ pub(super) async fn an_access_point_behind_a_switch_nobody_trusted_is_placed_beh
 #[tokio::test]
 pub(super) async fn an_item_behind_a_switch_nobody_trusted_cant_be_trusted_until_the_switch_is() {
     let (engine, mock, switch, access_point) = an_access_point_behind_a_switch().await;
+    assert_eq!(engine.infrastructure_item(&access_point.id).unwrap().status.waits_for, Some(switch.id.clone()));
     let trust = infrastructure_patch(None, None, Some(true));
     mock.clear_calls();
 
@@ -434,6 +435,7 @@ pub(super) async fn an_item_behind_a_switch_nobody_trusted_cant_be_trusted_until
     assert_eq!(mock.calls(), vec![], "nothing changed");
 
     engine.update_infrastructure(&switch.id, &trust, None).await.unwrap();
+    assert_eq!(engine.infrastructure_item(&access_point.id).unwrap().status.waits_for, None);
     let trusted = engine.update_infrastructure(&access_point.id, &trust, None).await.unwrap();
     assert_eq!(trusted.spec.trusted, Some(true));
 }
