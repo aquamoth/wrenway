@@ -180,3 +180,21 @@ describe('labels', () => {
   })
 })
 
+
+describe('a device on the network in several places at once (#256)', () => {
+  it('is drawn once, with a line from each place: a cable to the port, and Wi-Fi from the access point with its signal', () => {
+    const ap = hub('item:ap', 'access_point', 'Attic AP', [], 1)
+    const desktop = device('desktop', 'desktop')
+    const root = hub('item:appliance', 'appliance', 'Router', [on(1, desktop, { speed: 1000 }), on(4, ap)], 5, 2)
+    desktop.elsewhere = [{ parent: ap, attach: { wifi: true, signal: -60, item: desktop } }]
+    const s = drawn(root)
+
+    expect(s.devices.filter((d) => d.placed.node.key === 'device:desktop')).toHaveLength(1)
+    const lines = s.lines.filter((l) => l.attach.item === desktop)
+    expect(lines.map((l) => l.key)).toEqual(['device:desktop', 'device:desktop@item:ap'])
+    const [cable, wifi] = lines
+    expect(cable.stroke).not.toBe(wifi.stroke)
+    expect(wifi.to).toEqual(s.devices.find((d) => d.placed.node.key === 'device:desktop')!.at)
+    expect(s.badges.get('device:desktop@item:ap')?.signal).toBe(-60)
+  })
+})

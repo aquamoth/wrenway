@@ -652,7 +652,7 @@ mod tests {
     }
 
     fn attached(point: ItemPort, separation: Separation) -> Attachment {
-        Attachment { point, separation, link_speed_mbps: None, signal_dbm: None }
+        Attachment { point, separation, link_speed_mbps: None, signal_dbm: None, hardware_addresses: vec![] }
     }
 
     /// The household: the hall switch (8 ports) on the box's port 3 by its port 8; the desk switch on
@@ -691,6 +691,7 @@ mod tests {
                 (device("6"), attached(at(&inferred_box, None), Separation::Weak)),
                 (device("7"), attached(at(&inferred_box, None), Separation::Weak)),
             ]),
+            elsewhere: BTreeMap::new(),
             trunks: vec![3],
             cut_off: crate::wiring::CutOff::default(),
             dropped: Vec::new(),

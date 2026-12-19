@@ -22,7 +22,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { DeviceArt, GREYED, HubArt, HubLabel, InternetArt, SignalBadge, SpeedBadge, TrustedTick, type Reach } from './art'
 import { layout, type Placed, type Pt } from './layout'
-import { labelDrop, scene, type BadgeDrawn, type Mark } from './scene'
+import { elsewhereKey, labelDrop, scene, type BadgeDrawn, type Mark } from './scene'
 import { isHub } from './shapes'
 import type { Node } from './tree'
 
@@ -235,6 +235,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
                   </g>
                 </Control>
                 <Badge badge={s.badges.get(p.node.key)} />
+                {p.node.elsewhere?.map((e) => <Badge key={e.parent.key} badge={s.badges.get(elsewhereKey(p.node, e.parent))} />)}
               </g>
             ))}
             {s.hubs.map(({ placed: p, at: h, shape, ifaces, selected: isSelected, labels }) => (

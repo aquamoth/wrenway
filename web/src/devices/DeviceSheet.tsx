@@ -14,7 +14,7 @@
 // prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
 // and places it in a group, with Done to dismiss it.
 import { useState, type ReactNode } from 'react'
-import { api, MAX_NAME, type Device, type Infrastructure } from '../api/client'
+import { api, MAX_NAME, type Device, type Infrastructure, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
 import type { SheetProps } from '../ui/sheets'
@@ -98,10 +98,10 @@ function DeviceNotice({ group }: { group: string }) {
   return <p className={cx('mt-4 rounded-2xl p-4 text-sm', forDevice.note)}>{forDevice.text}</p>
 }
 
-/** What the appliance knows about the device: where it joins the network (its attachment point, "Connected to", whose item follows the cable there on the Network tab), its Wi-Fi signal there where its access point tells, and how strongly it is kept apart there (its separation). */
+/** What the appliance knows about the device: where it joins the network (its attachment point, "Connected to", whose item follows the cable there on the Network tab; each place, with its separation, when it is in several at once, #256), its Wi-Fi signal where its access point tells, and how strongly it is kept apart (its separation: the weakest of its places). */
 function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) {
   const infrastructure = useLive('infrastructure')
-  const signal = device.status.signal_dbm
+  const signal = device.status.attachment_points.find((p) => p.signal_dbm != null)?.signal_dbm ?? device.status.signal_dbm
   const { moving, ip_address } = device.status
   const groups = useGroups()
   const group = groups?.find((g) => g.id === device.spec.group)?.spec.name ?? device.spec.group
@@ -109,7 +109,7 @@ function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) 
   const old = from ? `(old · ${from})` : '(old)'
   const rows: [string, ReactNode][] = [
     ['Right now', moving ? movingLine(moving, group) : device.status.online ? 'Online' : 'Offline'],
-    ['Connected to', attachment(device, infrastructure ?? [], follow)],
+    ['Connected to', connectedTo(device, infrastructure ?? [], follow)],
     ...(signal != null ? [['Signal', dbmText(signal)] as [string, ReactNode]] : []),
     ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
     ['Address', ip_address ? <Address address={ip_address}>{moving ? <span className="whitespace-normal wrap-anywhere">{ip_address} {old}</span> : ip_address}</Address> : '—'],
@@ -144,9 +144,19 @@ function DeviceOverdue({ device }: { device: Device }) {
 
 const SEPARATION = { strong: 'Strong', weak: 'Weak', unknown: '—' }
 
-/** Where the device joins the network, in words: an item's port, an access point's Wi-Fi, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
-function attachment(device: Device, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
-  const point = device.status.attachment_point
+/** Where the device joins the network: its attachment point; in several places at once (#256), each on a line of its own with its separation there. */
+function connectedTo(device: Device, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
+  const places = device.status.attachment_points
+  if (places.length < 2) return attachment(device.status.attachment_point, infrastructure, follow)
+  return places.map(({ at, separation }) => (
+    <span key={`${at.item}:${at.port ?? ''}`} className="block truncate">
+      {attachment(at, infrastructure, follow)} · {SEPARATION[separation]}
+    </span>
+  ))
+}
+
+/** One place the device joins the network, in words: an item's port, an access point's Wi-Fi, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
+function attachment(point: Schemas['ItemPort'] | null | undefined, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
   if (!point) return '—'
   const item = infrastructure.find((i) => i.id === point.item)
   const name = (

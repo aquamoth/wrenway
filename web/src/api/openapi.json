@@ -3085,6 +3085,42 @@
           }
         }
       },
+      "AttachmentPoint": {
+        "type": "object",
+        "description": "One place a device is on the network now (#256), and how it is there.",
+        "required": [
+          "at",
+          "separation"
+        ],
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/ItemPort",
+            "description": "Where: one of the appliance's ports, or a switch, an access point or an inferred switch, with\nthe port where the appliance can tell."
+          },
+          "link_speed_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The speed of the cable it is on there, in Mbit/s, where the appliance can tell.",
+            "minimum": 0
+          },
+          "separation": {
+            "$ref": "#/components/schemas/Separation",
+            "description": "How strongly it is kept apart from other access groups' devices there."
+          },
+          "signal_dbm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Its Wi-Fi signal there, in dBm, while it is online, where the access point tells.",
+            "example": -62
+          }
+        }
+      },
       "Author": {
         "type": "object",
         "description": "Who made a change: the account, and the kind of client it came through.",
@@ -4469,19 +4505,27 @@
           "hardware_addresses",
           "first_seen",
           "last_seen",
-          "this_device"
+          "this_device",
+          "attachment_points"
         ],
         "properties": {
           "attachment_point": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ItemPort",
-                "description": "Where it joins the network: one of the appliance's ports (`{\"item\": \"appliance\", \"port\": 3}`),\nor a switch, an access point or an inferred switch (by its id, with the port where the\nappliance can tell), as the appliance last heard it. Null until the appliance has heard it on\none of its ports (the WAN's aside), and while no HAL is connected."
+                "description": "Where it joins the network: one of the appliance's ports (`{\"item\": \"appliance\", \"port\": 3}`),\nor a switch, an access point or an inferred switch (by its id, with the port where the\nappliance can tell), as the appliance last heard it. On the network in several places at once\n(`attachment_points`), the place of its newest hardware address. Null until the appliance has\nheard it on one of its ports (the WAN's aside), and while no HAL is connected."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "attachment_points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttachmentPoint"
+            },
+            "description": "Every place it is on the network now, `attachment_point`'s first (#256): a laptop with its\ncable and its Wi-Fi both up is on a port and on an access point's Wi-Fi. One for each of its\nhardware addresses online, by where that was last heard (two at one place are one); with none\nonline, where its newest was last heard. Empty with no attachment point."
           },
           "first_seen": {
             "type": "string",
@@ -4535,7 +4579,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the\nappliance's ports, the speed that port runs at.",
+            "description": "The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the\nappliance's ports, the speed that port runs at. In several places, at `attachment_point`.",
             "minimum": 0
           },
           "lockout": {
@@ -4568,7 +4612,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Separation",
-                "description": "How strongly its attachment point keeps it apart from other access groups' devices: strong\nalone on one of the appliance's ports, weak behind a switch or an inferred switch. Null with\nno attachment point."
+                "description": "How strongly it is kept apart from other access groups' devices: strong alone on one of the\nappliance's ports, weak behind a switch or an inferred switch. In several places, the weakest\nof them, since another group's device can reach it there. Null with no attachment point."
               },
               {
                 "type": "null"
@@ -4585,7 +4629,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the\naccess point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every\nfew minutes; null on a cable, offline, or where the access point doesn't tell.",
+            "description": "Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the\naccess point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every\nfew minutes; null on a cable, offline, or where the access point doesn't tell. In several\nplaces, at `attachment_point`.",
             "example": -62
           },
           "this_device": {

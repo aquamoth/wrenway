@@ -169,11 +169,11 @@ Something that joins several devices behind one port without saying what it is: 
 _Avoid_: unknown switch, hub
 
 **Attachment point**:
-Where a device joins the network: a port on the appliance or on a switch, or an access point's Wi-Fi. A device that moves keeps its access group; only its attachment point changes.
+Where a device joins the network: a port on the appliance or on a switch, or an access point's Wi-Fi. A device that moves keeps its access group; only its attachment point changes. A device can have several at once, one for each place where one of its hardware addresses is on the network now, as a laptop with its cable and its Wi-Fi both up: it is still one device, with a line to each. Two of its addresses at one place are one attachment point, never an inferred switch.
 _Avoid_: level, port (too narrow), location
 
 **Separation**:
-How strongly an attachment point keeps an access group's devices apart from other groups' devices. It is strong when traffic between groups has to pass the appliance, and weak when devices can reach each other directly on the same wire or Wi-Fi. A device has the separation of the attachment point it is on now: one that roams from an access point that puts it on its group VLAN to one that bridges its Wi-Fi onto the LAN untagged goes from strong to weak, and back, with its address and its group's rules unchanged.
+How strongly an attachment point keeps an access group's devices apart from other groups' devices. It is strong when traffic between groups has to pass the appliance, and weak when devices can reach each other directly on the same wire or Wi-Fi. A device has the separation of the attachment point it is on now: one that roams from an access point that puts it on its group VLAN to one that bridges its Wi-Fi onto the LAN untagged goes from strong to weak, and back, with its address and its group's rules unchanged. On several at once, it has the weakest of theirs, since another group's device can reach it through that one.
 _Avoid_: level, security level, isolation level
 
 ## System

@@ -74,7 +74,8 @@ pub struct Serving<'a> {
 }
 
 /// The bounces for the devices moved from one group subnet to another, from `before` to `after`, by
-/// where `wiring` has each of `devices`: each box port once, then each Disconnect once, in order.
+/// where `wiring` has each of `devices`, in each place it is on (#256): each box port once, then each
+/// Disconnect once, in order.
 /// A device attached to a switch or an access point in `radius` gets a Disconnect for each of its
 /// hardware addresses that moved, wherever on it the wiring has it: one the switch holds no session
 /// for is refused by the switch, and changes nothing.
@@ -94,22 +95,23 @@ pub fn bounces(
             .filter(|address| matches!((was.of(address), is.of(address)), (Some(from), Some(to)) if from != to))
             .collect()
     };
-    let alone: BTreeMap<_, u32> =
-        wiring.ports.iter().filter_map(|port| port.device.as_ref().map(|device| (device, port.port))).collect();
     let mut bounces = BTreeSet::new();
     for device in devices {
         let addresses = moved(device);
         if addresses.is_empty() {
             continue;
         }
-        if let Some(port) = alone.get(&device.id) {
-            bounces.insert(Bounce::Port(*port));
-        } else if let Some(client) = wiring.attachments.get(&device.id).and_then(|a| radius.get(&a.point.item)) {
-            bounces.extend(
-                addresses
-                    .into_iter()
-                    .map(|hardware_address| Bounce::Radius { client: client.clone(), hardware_address }),
-            );
+        // In each place it is on (#256): a box port it is alone on, and each switch or access point
+        // that does RADIUS.
+        for place in wiring.attachment_points(&device.id) {
+            if place.point.item == crate::wiring::appliance() {
+                bounces.extend(place.point.port.map(Bounce::Port));
+            } else if let Some(client) = radius.get(&place.point.item) {
+                bounces.extend(addresses.iter().map(|hardware_address| Bounce::Radius {
+                    client: client.clone(),
+                    hardware_address: hardware_address.clone(),
+                }));
+            }
         }
     }
     bounces.into_iter().collect()
@@ -235,10 +237,13 @@ mod tests {
         let heard: Vec<HeardAddress> =
             heard.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
         let known = [(hall(), HALL_SWITCH.to_string())];
+        // Everyone heard is on the network now.
+        let online = heard.iter().map(|h| h.hardware_address.clone()).collect();
         wire(Facts {
             ports: &[1, 2, 3, 4],
             wan: Some(1),
             heard: &heard,
+            online: &online,
             speeds: &BTreeMap::new(),
             devices,
             known: &known,
@@ -558,5 +563,23 @@ mod tests {
         );
 
         assert_eq!(bounces, [disconnect(LAPTOP), disconnect(PRINTER)], "each by its lowercase address");
+    }
+
+    #[test]
+    fn a_device_on_a_box_port_and_on_a_switch_that_does_radius_at_once_is_bounced_in_both_places() {
+        // Its cable alone on the box's port 2, its Wi-Fi adapter behind the hall switch's port 5 (#256).
+        let laptop = SeenDevice { hardware_addresses: vec![PRINTER.into(), LAPTOP.into()], ..device("2", LAPTOP) };
+        let devices = vec![laptop];
+        let wiring = read(&[(PRINTER, 2), (HALL_SWITCH, 4), (LAPTOP, 4)], &devices, Some(&[(LAPTOP, 5)]));
+
+        let bounces = moved_with(
+            &serving(&[LAPTOP, PRINTER], &[]),
+            &serving(&[], &[LAPTOP, PRINTER]),
+            &devices,
+            &wiring,
+            &doing_radius(),
+        );
+
+        assert_eq!(bounces, [Bounce::Port(2), disconnect(LAPTOP), disconnect(PRINTER)]);
     }
 }
