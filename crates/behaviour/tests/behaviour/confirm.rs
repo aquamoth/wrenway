@@ -1,0 +1,53 @@
+//! Run the real engine against the testbed's recorded HAL connection.
+use std::sync::Arc;
+use wrenway_behaviour::Testbed;
+use wrenway_core::{
+    engine::{Engine, Error},
+    resources::{Author, Via},
+    state::{AccountId, GroupId, GroupSpecPatch},
+    store::SqliteStore,
+};
+
+fn owner() -> Option<Author> {
+    Some(Author { account: AccountId::root(), via: Via::Web })
+}
+
+async fn activated(bed: &Testbed) -> Arc<Engine> {
+    let hal = Arc::new(bed.core());
+    let ports = hal.connect().await.unwrap().ports;
+    let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+    engine.connected(hal, ports).await.unwrap();
+    engine.save_password(&wrenway_core::credentials::new_session().0, None, None).await.unwrap();
+    engine.activate(owner()).await.unwrap();
+    engine
+}
+
+async fn management(engine: &Engine, on: bool) {
+    let patch = GroupSpecPatch { management: Some(on), ..Default::default() };
+    engine.update_group(&GroupId::home(), &patch, owner(), None).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_hal_can_tell_time_but_cannot_apply_the_new_management_rule() {
+    let bed = Testbed::start().await;
+    let engine = activated(&bed).await;
+    bed.firewall_tool_available(false).await;
+    management(&engine, false).await;
+    bed.firewall_tool_available(true).await;
+    let window = engine.confirm_window().unwrap().unwrap();
+    let result = engine.confirm(window.id, owner()).await;
+    assert!(matches!(result,Err(Error::Refused(ref r)) if r.code()=="applying"), "{result:?}");
+    assert_eq!(engine.confirm_window().unwrap(), Some(window));
+}
+
+#[tokio::test]
+async fn a_join_needs_a_fresh_probe_even_when_both_changes_reached_the_hal() {
+    let bed = Testbed::start().await;
+    let engine = activated(&bed).await;
+    management(&engine, false).await;
+    let window = engine.confirm_window().unwrap().unwrap();
+    management(&engine, true).await;
+    let result = engine.confirm(window.id, owner()).await;
+    assert!(matches!(result,Err(Error::Refused(ref r)) if r.code()=="stale_revision"), "{result:?}");
+    assert_eq!(engine.confirm_window().unwrap().unwrap().status.revisions.len(), 2);
+}
