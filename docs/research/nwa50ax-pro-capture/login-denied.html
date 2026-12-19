@@ -1,0 +1,247 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"
+"http://example.com/TR/html4/loose.dtd">
+<html>
+<head>
+<title>NWA50AX PRO</title>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+<link rel="shortcut icon" href="/ext-js/web-pages/login/images/favicon.ico?v=260112040451" type="image/x-icon" />
+<link rel="stylesheet" type="text/css" href="/ext-js/web-pages/login/images/login.css?v=260112040451" />
+<link rel="stylesheet" type="text/css" href="/logo/custmiz_page.css?v=260112040451" />
+<script language="JavaScript">
+	var show_err_str = 'Login denied';
+	var add_site_str = 'none';
+	var add_pw_tip_str = 'true';
+	var add_managed_mode_pw_tip_str = '$a';
+    var show_err = 'none';
+    if (show_err_str =='Login denied'){
+        show_err = 'inline';
+    }
+	var ns, ie;
+	var current_lang = 'English';
+	var nowTime = new Date().getTime();
+	var cookielang = getCookie('currentlang');
+	if (cookielang==undefined){
+		cookielang='';
+	}
+	if(cookielang==''){
+		setScriptTag2Head("language_panel","/lang/language_panel.js?"+nowTime);
+	}else{
+		setScriptTag2Head('language_panel', '/ext-js/common/multi-lang/language_panel_'+ cookielang +'.js');
+	}
+	/* Opera is for Opera 12.16 or older, for newer Opera, its appName is also Netscape */
+	if (navigator.appName == "Netscape" || navigator.appName == "Opera") {
+		ns = true; ie = false;
+	} else if (navigator.appName == "Microsoft Internet Explorer") {
+		ie = true; ns = false;
+	} else {
+		 ns = false; ie = false;
+	}
+	if (top.location != self.location) {
+		top.location.href = "/";
+		top.location.pathname = "/";
+	}
+	function hasOTP(){
+		if(false)
+			document.getElementById("otp").style.display = "";
+	}
+	function speedTestUrl(){
+		window.open("http://" + window.location.hostname + ":80/speedtest.html", '_new')
+	}
+	function loginDomain(){
+		var buttonDiv = document.getElementById("buttonDiv");
+		var divStr = '<input type="button" value="' + mplang['_Login'] + '" name="Login" onclick=\'setData(false)\' class="login_button_content"/>';
+		buttonDiv.innerHTML = divStr;
+		document.getElementById('_login_model_info').innerHTML = mplang['_Enter_User'];
+		document.getElementById('folder_note').innerHTML = '';
+		document.getElementById('folder_note_content').innerHTML = '';
+		var apui_lang = document.getElementById('apui_lang');
+		apui_lang.options[0] = new Option('English' ,'English');
+		apui_lang.options[1] = new Option('Deutsch *', 'German');
+		apui_lang.options[2] = new Option('日本語 *', 'Japanese');
+		apui_lang.options[3] = new Option('简体中文 *', 'Simplified_Chinese');
+		apui_lang.options[4] = new Option('繁體中文 *', 'Traditional_Chinese');
+		apui_lang.options[5] = new Option('Français *', 'French');
+		apui_lang.options[6] = new Option('Español *', 'Spain');
+		apui_lang.options[7] = new Option('Italiano *', 'Italy');
+		var wizard_only = '(' + mplang['_Wizard_Only'] + ')';
+		if(cookielang==''){
+			switch (current_lang) {
+				case 'English':
+					apui_lang.options[0].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = '';
+					break;
+				case 'German':
+					apui_lang.options[1].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Japanese':
+					apui_lang.options[2].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Simplified_Chinese':
+					apui_lang.options[3].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Traditional_Chinese':
+					apui_lang.options[4].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'French':
+					apui_lang.options[5].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Spain':
+					apui_lang.options[6].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Italy':
+					apui_lang.options[7].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+			}
+		}else{
+			switch (cookielang) {
+				case 'English':
+					apui_lang.options[0].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = '';
+					break;
+				case 'German':
+					apui_lang.options[1].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Japanese':
+					apui_lang.options[2].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Simplified_Chinese':
+					apui_lang.options[3].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Traditional_Chinese':
+					apui_lang.options[4].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'French':
+					apui_lang.options[5].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Spain':
+					apui_lang.options[6].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+				case 'Italy':
+					apui_lang.options[7].selected = true;
+					document.getElementById('ap_wizard_only').innerHTML = wizard_only;
+					break;
+			}
+		}
+	}
+	function setData(isSSL){
+		document.f.loginTosslvpn.checked = isSSL;
+		document.f.password.value = document.f.pwd.value;
+		document.f.submit();
+	}
+	function checkKey(evt){
+		if(ns){
+			if(evt.which == 13) /* Enter */
+				setData(false);
+		}
+		if(ie){
+			if(evt.keyCode == 13) /* Enter */
+				setData(false);
+		}
+	}
+	function multi_lingual(wording, filename){
+		document.write(mplang[wording]);
+	}
+	function setuilang(s){
+		document.cookie = 'currentlang=' + encodeURIComponent(s);
+		window.location.reload();
+	}
+	function getCookie(objName){
+		var decodecookie = decodeURIComponent(document.cookie);
+		var arrStr = decodecookie.split("; ");
+		for(var i = 0;i < arrStr.length;i ++){
+			var temp = arrStr[i].split("=");
+			if(temp[0] == objName) return unescape(temp[1]);
+		}
+	}
+	function passwordeye() {
+		var pwdtxt = document.getElementById("userpwd");
+		var eyeicon = document.getElementById("pwdeyeicon");
+		if (pwdtxt.type === "password") {
+			pwdtxt.type = "text";
+			eyeicon.className = "login_password_show_icon";
+		} else {
+			pwdtxt.type = "password";
+			eyeicon.className = "login_password_hide_icon";
+		}
+	}
+	function setScriptTag2Head(id, filename){
+		/* remove old script tag first */
+		var head= document.getElementsByTagName("head").item(0);
+		var o = document.getElementById(id);
+		if (o) head.removeChild(o);
+
+		/* create new script tag */
+		var n = document.createElement("script");
+		n.type = 'text/javascript';
+		n.id = id;
+		n.src = filename;
+		head.appendChild(n);
+		head = o = n = null;
+	}
+</script>
+<style type="text/css">
+	input::-ms-reveal,
+      input::-ms-clear {
+        display: none;
+      }
+</style>
+</head>
+<body onload="loginDomain();hasOTP();">
+	<div class="login_logo"></div>
+	<div class="login_content_bg">
+		<div class="login_language"></div>
+<div class="language_setting">
+<select name="apui_lang" id="apui_lang" onchange="setuilang(this.options[this.options.selectedIndex].value)">
+</select>
+</div>
+<div id="ap_wizard_only" class="ap_wizard_only"></div>
+		<div class="login_model" id="model" name="model">NWA50AX PRO</div>
+		<div class="login_model_info" id="_login_model_info"></div>
+		<form name="f" action="/" enctype="application/x-www-form-urlencoded" method="post" autocomplete="off">
+		<div style="height:0px; overflow:hidden;">
+		  Username <input type="text" name="fake_safari_username" >
+		  Password <input type="password" name="fake_safari_password">
+		</div>
+			<div class="login_account_icon"></div><div class="login_account_area"><input name="username" type="text" maxlength="31" class="login_account_content"  autocomplete="off" /></div>
+			<div class="login_password_icon"></div><div class="login_password_area"><input name="pwd" id="userpwd" type="password" maxlength="63" class="login_password_content" onkeyPress="checkKey(event);"  autocomplete="new-password"/></div><div id="pwdeyeicon"onclick="passwordeye()" class="login_password_hide_icon"></div>
+			<div class="login_note" id="_max_alphanumeric"></div>
+			<div id='alert_div' class="login_showerror"></div>
+			<div><input type="hidden" name="password" /><input name="loginTosslvpn" type="checkbox" style="display:none;"/><input type="hidden" name="CSRFToken" value=REDACTED></div>
+			<div id='div_login_ncc_info' class="login_password_info" style="display:none;">Note:<br>This device is managed by <a href="https://example.com/" target="_nebula">Nebula</a>, please use Nebula assigned password <br>in the Site-wide > Configure > Site settings.<br><span id='login_detail' style="color:#ff2837; display:none;">Still unable to login? Please check <a href="https://example.com/prod/generic/dev-login-issue" target="_nebula2">here</a>.</span></div>
+			<div id='div_login_default_pw_tip' class="login_password_info" style="display:none;text-align:center;">See the Device label for the default password.<br></div>
+			<div id='div_managed_mode_login_pw_tip' class="login_password_info" style="display:none;text-align:center;">This device is managed by AP controller, please use AP controller assigned password.<br></div>
+			<div class="login_button" id="buttonDiv" name="buttonDiv"></div>
+		</form>
+		<div id="folder_note"></div>
+		<div id="folder_note_content"></div>
+	</div>
+	<SCRIPT language="JavaScript">
+		document.getElementById("alert_div").textContent = show_err_str;
+		if (add_site_str=='black'){
+			document.getElementById("div_login_ncc_info").style.display = 'inline';
+			document.getElementById("login_detail").style.display = show_err;
+		}
+		if (add_pw_tip_str=='true'){
+			document.getElementById("div_login_default_pw_tip").style.display = 'inline';
+		}
+		if (add_managed_mode_pw_tip_str == 'true'){
+			document.getElementById("div_managed_mode_login_pw_tip").style.display = 'inline';
+		}
+		document.forms[0].username.select();
+		document.forms[0].username.focus();
+	</SCRIPT>
+</body>
+</html>
