@@ -1,0 +1,29 @@
+#!/bin/bash
+# Builds the lab box's radio: mac80211_hwsim for the box's kernel, with hwsim.patch, so the radio
+# serves one network at a time, as a Raspberry Pi's does. Run by `cargo xtask lab wifi radio`.
+#   lab/wifi/hwsim KERNEL VERSION   the box's `uname -r`, and the kernel's upstream version
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=${1:-}
+upstream=${2:-}
+if [[ ! $kernel =~ ^[0-9][0-9a-z.+~-]*$ || ! $upstream =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "usage: $0 KERNEL VERSION" >&2
+    exit 2
+fi
+assets=$here/../../target/lab/wifi
+mkdir -p -m700 "$assets"
+work=$(mktemp -d "$assets/hwsim.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+source=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/net/wireless/virtual
+for file in mac80211_hwsim.c mac80211_hwsim.h; do
+    curl -sSfL --max-time 120 -o "$work/$file" "$source/$file?h=v$upstream"
+done
+cp "$here/hwsim.patch" "$work/"
+podman run --rm -v "$work:/w" docker.io/library/debian:trixie bash -c "set -e
+apt-get update -q
+apt-get install -y -q --no-install-recommends linux-headers-$kernel make patch
+cd /w
+patch -p1 <hwsim.patch
+echo 'obj-m := mac80211_hwsim.o' >Kbuild
+make -C /usr/src/linux-headers-$kernel M=/w modules"
+cp "$work/mac80211_hwsim.ko" "$assets/hwsim-$kernel.ko"

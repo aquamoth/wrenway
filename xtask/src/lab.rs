@@ -61,6 +61,7 @@ mod deploy;
 mod namespace;
 mod password;
 mod qmp;
+mod radio;
 mod wifi;
 // The core's own sealing, so the lab opens what the box seals with the same code (ADR 0008).
 #[path = "../../crates/core/src/sealed.rs"]
@@ -89,7 +90,10 @@ const USAGE: &str =
        cargo xtask lab client 2 in|out     boot a second desktop behind the switches, or shut it down
        cargo xtask lab chain               both switches in, the client on switch 1 and client 2 on switch 2
        cargo xtask lab wifi join [NAME]    join the simulated station to the household Wi-Fi
+       cargo xtask lab wifi join --setup   join the simulated station to the box's own setup Wi-Fi, and reach the wizard
        cargo xtask lab wifi cable up|down  plug or pull both access points on the switches
+       cargo xtask lab wifi radio          give the box its own radio, on the Wi-Fi lab's medium
+       cargo xtask lab wifi activate [--unconfirmed]  set the box up from the station, Activate, join the household Wi-Fi and confirm
        cargo xtask lab reset [--shipped]   empty the box's disk and plug its stick in: it boots live, as a new box
        cargo xtask lab deploy              build the core, the HAL and the web UI, and run them on the debug box
        cargo xtask lab password [--reset]  print the router's admin password (debug image only), or set a new one and print it";
@@ -204,10 +208,14 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         ["client", "2", state @ ("in" | "out")] => Lab::here().and_then(|lab| chain::client2(&lab, *state == "in")),
         ["chain"] => Lab::here().and_then(|lab| chain::chain(&lab)),
+        ["wifi", "join", "--setup"] => Lab::here().and_then(|lab| wifi::join_setup(&lab)),
         ["wifi", "join", name @ ..] if name.len() <= 1 => {
             Lab::here().and_then(|lab| wifi::join(&lab, name.first().copied()))
         }
         ["wifi", "cable", state @ ("up" | "down")] => Lab::here().and_then(|lab| wifi::cable(&lab, *state == "up")),
+        ["wifi", "radio"] => Lab::here().and_then(|lab| radio::radio(&lab)),
+        ["wifi", "activate"] => Lab::here().and_then(|lab| wifi::activate(&lab, true)),
+        ["wifi", "activate", "--unconfirmed"] => Lab::here().and_then(|lab| wifi::activate(&lab, false)),
         ["reset"] => reset(None),
         ["reset", "--shipped"] => reset(Some(SHIPPED)),
         ["deploy"] => Lab::here().and_then(|lab| deploy::deploy(&lab)),
@@ -681,12 +689,13 @@ fn detach(command: &mut Command, log: &Path) -> Result<u32, String> {
 /// ask (no `systemd-run`, or no manager listening in `$XDG_RUNTIME_DIR`). Its environment and
 /// directory go with it.
 fn in_own_scope(command: &Command) -> Option<Command> {
+    // The Wi-Fi lab (`lab/wifi/demo`) keeps its lab one directory deeper than the user manager's.
     let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-    if !runtime.join("systemd/private").exists() {
-        return None;
-    }
+    let manager =
+        [runtime.as_path(), runtime.parent()?].into_iter().find(|dir| dir.join("systemd/private").exists())?;
     let systemd_run = ["/usr/bin/systemd-run", "/bin/systemd-run"].into_iter().map(Path::new).find(|p| p.exists())?;
     let mut scoped = Command::new(systemd_run);
+    scoped.env("XDG_RUNTIME_DIR", manager);
     scoped.args(scope_args(command.get_program())).arg(command.get_program()).args(command.get_args());
     for (key, value) in command.get_envs() {
         match value {
@@ -920,6 +929,12 @@ fn box_qemu(lab: &Lab, the_box: &BoxDisks, stick_in: bool) -> Vec<String> {
             format!("virtio-net-pci,id=nic{port},netdev=net{port},bus=root{port},mac={mac}"),
         ]);
     }
+    // A spare root port, empty, for the cable to the Wi-Fi lab's medium, which `lab wifi radio` plugs in
+    // once the HAL has numbered the ports (`lab/radio.rs`).
+    argv.extend([
+        "-device".into(),
+        format!("pcie-root-port,id={},chassis=3,bus=pcie.0,addr=0x12", radio::AIR_ROOT_PORT),
+    ]);
     argv.extend([
         "-chardev".into(),
         format!(
