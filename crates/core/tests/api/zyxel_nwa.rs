@@ -403,3 +403,50 @@ async fn an_adopted_nwa_factory_reset_is_tried_no_more_with_the_kept_password_an
     assert_eq!(Some(kept["admin_password"].clone()), unit.password().map(Value::from), "the router's, kept anew");
     assert_ne!(kept["admin_password"], before["admin_password"]);
 }
+
+/// What the sheet of `id` shows of its Wi-Fi now.
+async fn radio(core: &TestCore, id: &str) -> Value {
+    core.get(&format!("/api/v1/infrastructure/{id}")).await.1["status"]["adoption"]["radio"].clone()
+}
+
+/// A unit that misses one answer while a new Wi-Fi is set on it, as a lab unit busy with its radios
+/// did (#297), shows its Wi-Fi under way, never a failure, until the next try sets it. One that
+/// misses two in a row shows the failure.
+#[tokio::test]
+async fn an_nwa_that_misses_one_answer_shows_its_wifi_under_way_until_the_next_try_sets_it() {
+    use wrenway_fakes::zyxel_nwa::Fault;
+    let (core, unit, id) = an_nwa_once_activated().await;
+    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+    let path = format!("/api/v1/infrastructure/{id}");
+    until(&core, &path, |i| i["status"]["adoption"]["radio"]["current"] == true).await;
+
+    unit.fail_at(Fault::Misses("show running-config".into(), 1));
+    let (status, renamed) = core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await;
+    assert_eq!(status, 200, "{renamed}");
+    let started = std::time::Instant::now();
+    loop {
+        let radio = radio(&core, &id).await;
+        assert_eq!(radio.get("failure"), None, "{radio}");
+        if radio["current"] == true && unit.saved_config().contains("ssid Attic Loft") {
+            break;
+        }
+        assert_eq!(radio["updating"], true, "under way: {radio}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "never set: {radio}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(unit.missed(), 1, "it missed one");
+
+    // Two in a row: the second shows.
+    unit.fail_at(Fault::Misses("show running-config".into(), 2));
+    core.patch("/api/v1/wifi", json!({ "spec": { "name": "Cellar Nook" } })).await;
+    let item = until(&core, &path, |i| i["status"]["adoption"]["radio"]["failure"].is_string()).await;
+    assert_eq!(unit.missed(), 3);
+    let radio = &item["status"]["adoption"]["radio"];
+    assert_eq!((&radio["current"], &radio["updating"]), (&json!(false), &json!(false)), "{radio}");
+    assert!(radio["failure"].as_str().unwrap().contains("`show running-config` got no answer"), "{radio}");
+
+    // Answered again: set, and the failure gone.
+    let item = until(&core, &path, |i| i["status"]["adoption"]["radio"]["current"] == true).await;
+    assert_eq!(item["status"]["adoption"]["radio"].get("failure"), None, "{item}");
+    assert!(unit.saved_config().contains("ssid Cellar Nook"), "{}", unit.saved_config());
+}

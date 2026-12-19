@@ -100,6 +100,7 @@ pub use accounts::HANDOFF_LASTS;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
+pub use wifi::WIFI_EVERY;
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
 use {accounts::*, jobs::*, window::*, write::*};

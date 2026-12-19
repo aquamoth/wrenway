@@ -37,6 +37,10 @@ const ENTER: &str = "\n";
 /// prompt: the unit reconfigures its radios on leaving, printing `Setup …` lines, and its prompt
 /// took 10 to 20 seconds on the lab's units; entering took over 5 seconds right after it came back.
 pub const RECONFIGURE: Duration = Duration::from_secs(60);
+/// How many times the usual time to answer a command whose answer is long may take: 15 s on a real
+/// unit. A lab unit busy with a radio change missed the usual 5 s for `show running-config` once
+/// (#297). A unit that is gone takes no longer to tell: it fails to connect in the usual time.
+pub const LONG_ANSWER: u32 = 3;
 
 /// What a unit that locked sign-in comes to, in one line.
 pub const LOCKED: &str = "it is refusing sign-ins for now after too many wrong passwords: wait a while, then try again";
@@ -272,11 +276,18 @@ impl Shell {
     }
 
     /// Runs `command` and gives what it printed, whatever it was. Entering or leaving a radio,
-    /// SSID or security profile may take [`RECONFIGURE`]; any other command has the usual time to
-    /// answer. Notices it prints meanwhile ([`cli::notice`]) are no answer.
+    /// SSID or security profile may take [`RECONFIGURE`]; one whose answer is long [`LONG_ANSWER`]
+    /// times the usual time to answer; any other command the usual time. Notices it prints meanwhile
+    /// ([`cli::notice`]) are no answer.
     pub async fn ask(&mut self, command: &str) -> Result<String, Failure> {
         let failed = |e: Error| e.failure(&format!("`{}` got no answer", shown(command)));
-        let wait = if reconfigures(command, self.mode.as_ref()) { RECONFIGURE.max(self.answer) } else { self.answer };
+        let wait = if reconfigures(command, self.mode.as_ref()) {
+            RECONFIGURE.max(self.answer)
+        } else if answers_long(command) {
+            self.answer * LONG_ANSWER
+        } else {
+            self.answer
+        };
         self.send(command).await.map_err(failed)?;
         let text = self.read_until(wait, |t| cli::prompt(&cli::without_notices(t)).is_some()).await.map_err(failed)?;
         let text = cli::without_notices(&text);
@@ -364,6 +375,12 @@ pub(crate) fn reconfigures(command: &str, mode: Option<&Mode>) -> bool {
         (Some("wlan-ssid-profile" | "wlan-security-profile"), Some(_)) => true,
         _ => false,
     }
+}
+
+/// Whether `command` reads something whose answer is long: its running configuration, or what its
+/// radios hold, such as its Wi-Fi clients.
+pub(crate) fn answers_long(command: &str) -> bool {
+    ["show running-config", "show wireless-hal"].iter().any(|long| command.trim().starts_with(long))
 }
 
 /// Whether `text` ends at `prompt`, as a password prompt does, with nothing after it.
