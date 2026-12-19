@@ -52,7 +52,7 @@ impl ObservationsInterface {
 #[derive(Debug, Serialize, zlink::introspect::Type)]
 pub(super) struct HeardReply {
     // Each hardware address heard, in the order the HAL first heard them, with the port a frame
-    // from it last came in on.
+    // from it last came in on, none on the box's own Wi-Fi.
     addresses: Vec<HeardAddress>,
 }
 

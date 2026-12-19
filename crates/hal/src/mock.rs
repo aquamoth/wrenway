@@ -52,6 +52,7 @@ pub enum Call {
     ApplyRateLimits(RateLimits),
     ApplyDhcp(Dhcp),
     BouncePort(u32),
+    DropFromWifi(String),
     ApplyInternetOff(InternetOff),
     ApplyRadius(Radius),
     RadiusDisconnect { client: String, hardware_address: String },
@@ -281,6 +282,15 @@ impl MockHal {
         })
     }
 
+    /// The Wi-Fi the core last handed the box's own radio, if any, by its name: the household's, or
+    /// none for the setup Wi-Fi.
+    pub fn wifi(&self) -> Option<Option<String>> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyWifi(name) => Some(name.clone()),
+            _ => None,
+        })
+    }
+
     /// The last reachability area the core handed over, if any.
     pub fn reachability(&self) -> Option<Reachability> {
         self.lock().calls.iter().rev().find_map(|c| match c {
@@ -412,6 +422,10 @@ impl Hal for MockHal {
 
     async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
         self.applied(Call::BouncePort(port))
+    }
+
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        self.applied(Call::DropFromWifi(hardware_address))
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

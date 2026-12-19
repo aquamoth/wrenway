@@ -265,8 +265,10 @@ pub struct DhcpClient {
 /// The HAL listens on every port from its start, whatever the port's role (the WAN, a served port,
 /// one with another router on it), and hears a frame before anything else on the box sees it, so a
 /// black-holed device is heard too, and so is a switch that only talks to other switches (LLDP,
-/// spanning tree). It sends the first report, with nobody in it, as soon as it listens, and another
-/// each time it hears a new address, or one it heard already on another port (a device that moved).
+/// spanning tree). It listens on the box's own radio the same way, while that serves a Wi-Fi: a
+/// device on the box's own Wi-Fi is heard on no port (#275). It sends the first report, with nobody
+/// in it, as soon as it listens, and another each time it hears a new address, or one it heard
+/// already somewhere else (a device that moved to another port, or between a port and the Wi-Fi).
 /// A HAL that hasn't sent one isn't listening. Nothing is ever taken out: whoever left is still
 /// heard, on the port it was last heard on, until the HAL starts again.
 ///
@@ -284,8 +286,22 @@ pub struct Heard {
 pub struct HeardAddress {
     // The hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
     pub hardware_address: String,
-    // The port a frame from it last came in on, by the number printed on the box.
-    pub port: u32,
+    // The port a frame from it last came in on, by the number printed on the box; none when it last
+    // came in on the box's own radio: it is on the box's own Wi-Fi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u32>,
+}
+
+impl HeardAddress {
+    /// `hardware_address`, last heard on `port` of the box.
+    pub fn on_port(hardware_address: impl Into<String>, port: u32) -> Self {
+        HeardAddress { hardware_address: hardware_address.into(), port: Some(port) }
+    }
+
+    /// `hardware_address`, last heard on the box's own Wi-Fi.
+    pub fn on_wifi(hardware_address: impl Into<String>) -> Self {
+        HeardAddress { hardware_address: hardware_address.into(), port: None }
+    }
 }
 
 /// What one port of the box runs at now, and what it and the far end of its cable advertise, as
@@ -300,8 +316,8 @@ pub struct PortSpeed {
     // on at the far end), and when the NIC doesn't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_mbps: Option<u32>,
-    // Every speed this port advertises, in Mbit/s, fastest first; empty when the NIC doesn't tell
-    // (a virtual NIC).
+    // Every speed this port advertises, in Mbit/s, fastest first, with a link or without; empty
+    // when the NIC doesn't tell (a virtual NIC).
     #[serde(default)]
     pub advertised_mbps: Vec<u32>,
     // Every speed the far end advertises, in Mbit/s, fastest first, as the NIC heard it while

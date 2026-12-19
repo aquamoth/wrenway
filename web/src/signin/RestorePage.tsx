@@ -5,12 +5,13 @@
 // so, then asks for the file and its password, with "Restore" and Back. Once the router accepts
 // it (as a new entry in History, or, before Activate, by starting again on the whole file), the page
 // signs in with the file's password and reloads, and the reloaded page confirms it
-// (system/useRestore.tsx). A refusal (the recovery closed meanwhile) says why over the screen.
+// (system/useRestore.tsx). A refusal (the recovery closed meanwhile) says why over the screen. `onWifi`
+// says this device is on the router's own Wi-Fi, as on a router with one port.
 import { useRestore } from '../system/useRestore'
 import { ActionBar } from '../ui/ActionBar'
 
-export function RestorePage({ onBack }: { onBack: () => void }) {
-  const restore = useRestore({ path: '/api/v1/system/recovery/restore', form: 'restore', passwordLabel: "The file's password", action: 'Restore' })
+export function RestorePage({ onWifi, onBack }: { onWifi: boolean; onBack: () => void }) {
+  const restore = useRestore({ path: '/api/v1/system/recovery/restore', form: 'restore', passwordLabel: "The file's password", action: 'Restore', onWifi })
   return (
     <div className="pt-safe">
       <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pt-6">

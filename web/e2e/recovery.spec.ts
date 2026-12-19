@@ -6,6 +6,11 @@
 //
 // The simulated box hears every device that asks for an address; `wrenway-sim clock --since-boot`
 // makes the minute of listening pass, or the ten minutes since boot.
+//
+// A box with one port, whose port is the internet and whose LAN is its own Wi-Fi (#277), has no port
+// to put a computer in: started with nothing in its port, it brings its setup Wi-Fi back, and the
+// phone alone on it regains access the same way. `wrenway-sim speed 1 --can 1000` is the port telling
+// it has no link, and `wrenway-sim join` the phone on the box's own Wi-Fi.
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
@@ -130,4 +135,130 @@ test('the factory reset without the password explains the danger, erases everyth
   expect(setup.status.activated, 'first boot').toBe(false)
   expect(((await testbed.get('/api/v1/accounts')).body as { items: unknown[] }).items, 'no admin password').toEqual([])
   expect(testbed.certificate(), 'a new certificate').not.toEqual(certificate)
+})
+
+// ---- a box with one port ----
+
+const PHONE = '02:00:00:00:00:05'
+/** A bare board: one port, and a radio that serves one network at a time. */
+const ONE_PORT = ['--ports', '1', '--radio', 'one-network']
+
+/** The Wi-Fi the core last handed the simulated box's own radio: the household's by its name, or null for the setup Wi-Fi. */
+async function wifiOnTheRadio(testbed: Testbed): Promise<string | null | undefined> {
+  return (JSON.parse(await testbed.sim('show')).wifi as { name: string | null } | null)?.name
+}
+
+/**
+ * A box with one port in daily use, the modem in its port and the household on its Wi-Fi, which the
+ * owner then started again with the internet cable pulled: it serves its setup Wi-Fi, and the phone,
+ * a device it never saw, has been alone on it for two minutes. Gives the household Wi-Fi's name and
+ * the phone's id.
+ */
+async function phoneAloneOnTheSetupWifi(testbed: Testbed): Promise<{ household: string; id: string }> {
+  await testbed.startSimulator(ONE_PORT)
+  await testbed.startCore()
+  await testbed.sim('speed', '1', '1000', '--can', '1000')
+  await testbed.sim('upstream', '1', '--internet')
+  await expect.poll(async () => ((await testbed.get('/api/v1/wans/1')).body as { spec: { port: number | null } }).spec.port).toBe(1)
+  const household = ((await testbed.get('/api/v1/wifi')).body as { spec: { name: string } }).spec.name
+  await testbed.activate()
+  await expect.poll(() => wifiOnTheRadio(testbed)).toBe(household)
+
+  // The internet cable is pulled, and the box turned off and on.
+  await testbed.restartSimulator([...ONE_PORT, '--since-boot', '0s'])
+  await testbed.sim('speed', '1', '--can', '1000')
+  await expect.poll(() => wifiOnTheRadio(testbed), 'the setup Wi-Fi is back').toBeNull()
+  await testbed.sim('join', PHONE)
+  const id = await testbed.device(PHONE, 'phone')
+  await testbed.sim('clock', '--since-boot', '2m')
+  await expect.poll(async () => (await groups(testbed)).find((g) => g.id === 'recovery')?.devices).toEqual([PHONE])
+  return { household, id }
+}
+
+test('a box with one port started with nothing in it brings its setup Wi-Fi back, and the phone alone on it regains access', async ({ testbed }) => {
+  const { household, id } = await phoneAloneOnTheSetupWifi(testbed)
+  const page = await testbed.phone({ device: PHONE })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Sign in', level: 1 })).toBeVisible()
+
+  await expect(page.getByRole('button', { name: 'Restore a configuration' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Factory reset' })).toBeVisible()
+  await page.getByLabel('Admin password').fill(PASSWORD)
+  await screenshot(page, 'sign-in-alone-on-the-setup-wifi')
+  await page.getByRole('button', { name: /^Sign in and trust this device/ }).click()
+
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
+  const device = (await testbed.get(`/api/v1/devices/${id}`)).body as { spec: { group: string } }
+  expect(device.spec.group).toBe('home')
+  const revisions = ((await testbed.get('/api/v1/revisions')).body as { items: { status: { summary: string } }[] }).items
+  expect(revisions[0].status.summary).toBe('Moved device "phone" to Home, signing in on it alone with the router')
+  expect(await wifiOnTheRadio(testbed), 'still the setup Wi-Fi').toBeNull()
+
+  // The internet cable goes back in: the household's Wi-Fi is back, and the recovery is closed for good.
+  await testbed.sim('speed', '1', '1000', '--can', '1000')
+  await expect.poll(() => wifiOnTheRadio(testbed)).toBe(household)
+  await testbed.sim('speed', '1', '--can', '1000')
+  const elsewhere = await testbed.phone({ device: PHONE })
+  await elsewhere.goto('/')
+  await expect(elsewhere.getByRole('heading', { name: 'Sign in', level: 1 })).toBeVisible()
+  await elsewhere.waitForTimeout(4_000)
+  await expect(elsewhere.getByRole('button', { name: 'Factory reset' }), 'pulled again, it stays closed').toHaveCount(0)
+  expect(await wifiOnTheRadio(testbed)).toBe(household)
+})
+
+test('with the modem in its port, a box with one port keeps the household Wi-Fi and opens no recovery to a phone alone on it', async ({ testbed }) => {
+  await testbed.startSimulator([...ONE_PORT, '--since-boot', '0s'])
+  await testbed.startCore()
+  await testbed.sim('speed', '1', '1000', '--can', '1000')
+  await testbed.sim('upstream', '1', '--internet')
+  await expect.poll(async () => ((await testbed.get('/api/v1/wans/1')).body as { spec: { port: number | null } }).spec.port).toBe(1)
+  const household = ((await testbed.get('/api/v1/wifi')).body as { spec: { name: string } }).spec.name
+  await testbed.activate()
+  // The modem is slow to answer after a power cut, but its cable is in.
+  await testbed.sim('unplug', '1')
+  await testbed.sim('join', PHONE)
+  await testbed.device(PHONE, 'phone')
+  await testbed.sim('clock', '--since-boot', '2m')
+
+  const page = await testbed.phone({ device: PHONE })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Sign in', level: 1 })).toBeVisible()
+  await page.waitForTimeout(4_000)
+  await expect(page.getByRole('button', { name: 'Factory reset' })).toHaveCount(0)
+  expect((await groups(testbed)).find((g) => g.id === 'recovery')).toBeUndefined()
+  expect(await wifiOnTheRadio(testbed)).toBe(household)
+})
+
+test('the restore on a phone on the setup Wi-Fi names no cable while it waits for the router', async ({ testbed }) => {
+  await phoneAloneOnTheSetupWifi(testbed)
+  const file = test.info().outputPath('configuration.age')
+  fs.writeFileSync(file, await testbed.download())
+  const page = await testbed.phone({ device: PHONE })
+  // The page doesn't reach the router again after the restore: its sign-in doesn't get through.
+  const link = { through: true, tried: 0 }
+  await page.route('**/api/v1/accounts/root/sessions', (route) => {
+    if (link.through) return route.continue()
+    link.tried += 1
+    return route.abort()
+  })
+  await page.clock.install()
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Restore a configuration' }).click()
+  await page.getByLabel('Configuration file').setInputFiles(file)
+  await page.getByLabel("The file's password").fill(PASSWORD)
+  link.through = false
+  await page.getByRole('button', { name: 'Restore', exact: true }).click()
+
+  await expect(page.getByRole('button', { name: /^Restor/ })).toHaveText('Restoring…')
+  // The router accepted it, and the page has been waiting for it for a second.
+  await expect.poll(() => link.tried).toBeGreaterThan(1)
+  const rejoin = page.getByText("If this page doesn't continue, turn this device's Wi-Fi off and on.")
+  await expect(rejoin, 'not yet').toHaveCount(0)
+  await page.clock.fastForward(15_000)
+  await expect(rejoin, "once the router hasn't answered for 15 seconds").toBeVisible()
+  await expect(page.getByText(/network cable/)).toHaveCount(0)
+  await screenshot(page, 'restore-wait-on-the-setup-wifi')
+  link.through = true
+
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible({ timeout: 20_000 })
 })

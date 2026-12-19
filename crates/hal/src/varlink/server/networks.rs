@@ -21,6 +21,12 @@ impl NetworksInterface {
     async fn bounce_port(&self, port: u32) -> Result<(), NetworksError> {
         self.0.bounce_port(port).await.map_err(Into::into)
     }
+
+    /// Take `hardware_address` off the box's own Wi-Fi, so that the device joins again and asks for an
+    /// address again. It answers once the radio was told.
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), NetworksError> {
+        self.0.drop_from_wifi(hardware_address).await.map_err(Into::into)
+    }
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

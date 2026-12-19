@@ -48,7 +48,12 @@
 //!   never online.
 //! - **Every port is listened on, from the HAL's start** ([`Heard`]): every hardware address a
 //!   frame comes in from is reported, with the port it last came in on, before anything else on the
-//!   box can drop it.
+//!   box can drop it. So is the box's own radio, while it serves a Wi-Fi: a device on the box's own
+//!   Wi-Fi is reported there, on no port.
+//! - **The box's own Wi-Fi is part of the LAN, untagged**: its devices are known by their hardware
+//!   addresses, as behind an unmanaged switch. Traffic between two of them passes the box, so the
+//!   reachability area holds between them, and a black-holed address is dropped there both ways
+//!   and taken off the Wi-Fi.
 //! - **Each port says what it runs at** ([`PortSpeed`]): its speed, and the speeds it and the far
 //!   end advertise where the NIC tells.
 //! - **The clock tells how long ago the box booted** ([`ClockReading`]), by a clock no jump moves.
@@ -88,7 +93,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 37;
+pub const CONTRACT_VERSION: u32 = 39;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -182,6 +187,12 @@ pub trait Hal: Send + Sync {
     /// once the link is down, and brings it up again by itself. Refused for a port the DHCP server
     /// doesn't serve, such as the WAN.
     async fn bounce_port(&self, port: u32) -> Result<(), HalError>;
+
+    /// Takes `hardware_address` off the box's own Wi-Fi, so that the device joins again and asks for
+    /// an address again at once: the core asks it when a device there moved to another access group.
+    /// It answers once the radio was told. Refused for a hardware address that isn't one, on a box
+    /// with no radio of its own, and for a device that isn't on its Wi-Fi now.
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError>;
 
     /// Area: internet off. Converge to this whole desired state.
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError>;
