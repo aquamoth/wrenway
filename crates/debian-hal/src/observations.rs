@@ -291,6 +291,11 @@ impl Observations {
         }
     }
 
+    /// Each hardware address the HAL told is on the LAN now, as it told it.
+    pub fn told_online(&self) -> Vec<Presence> {
+        self.lock().online.values().cloned().collect()
+    }
+
     /// What the HAL has heard on the ports now: sent to every observing core when it changed.
     pub fn heard(&self, heard: Heard) {
         let mut known = self.lock();

@@ -43,6 +43,8 @@ const AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// waiting `grace` after a device's last entry fails before reporting it offline.
 pub async fn follow(observations: &Observations, grace: Duration) {
     let mut neighbours = Neighbours::with_grace(grace);
+    // Started again after a panic, it takes over who the HAL told is online (#284).
+    neighbours.told(observations.told_online(), Instant::now());
     let mut routes = HostRoutes::default();
     loop {
         if let Err(e) = follow_once(&mut neighbours, &mut routes, observations).await {
