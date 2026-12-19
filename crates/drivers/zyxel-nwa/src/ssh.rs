@@ -1,21 +1,31 @@
 //! The unit's CLI over SSH (`russh`): its host key pinned, signed in as `admin` with a password,
 //! in a shell on a terminal, one command at a time, each answer read up to the next prompt.
 //!
-//! One sign-in attempt per connection: the unit locks the account out for 30 minutes after five
-//! refused passwords (`users retry-count 5`), so a refused password is never tried again here.
+//! One password per connection, by one method: the unit locks sign-in after five refused passwords
+//! (`users retry-count 5`, 30 minutes), and counts each method tried, so a refused password is
+//! never tried again here. Locked, it says so two ways (`transcripts/v7.10-acge.4/lockout.txt`): a
+//! new connection gets `Not allowed at this time` instead of its SSH banner, or sign-in by public
+//! key alone is offered. That is [`Error::Locked`], never a refusal of the password.
 
 use std::{
     net::Ipv4Addr,
+    pin::Pin,
     sync::{Arc, Mutex},
+    task::{Context, Poll},
     time::Duration,
 };
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use russh::{
     ChannelMsg, MethodKind,
     client::{self, AuthResult, KeyboardInteractiveAuthResponse},
     keys::{HashAlg, PublicKeyOrCertificate},
 };
-use wrenway_adoption::{Failure, http::Connector};
+use wrenway_adoption::{
+    Failure,
+    http::{Connector, Stream},
+};
 
 use crate::cli::{self, Mode};
 
@@ -28,13 +38,69 @@ const ENTER: &str = "\n";
 /// the lab's units.
 pub const RECONFIGURE: Duration = Duration::from_secs(60);
 
+/// What a unit that locked sign-in comes to, in one line.
+pub const LOCKED: &str = "it is refusing sign-ins for now after too many wrong passwords: wait a while, then try again";
+
+/// The line a locked unit sends a new connection instead of its SSH banner.
+pub const NOT_ALLOWED: &str = "Not allowed at this time";
+
+/// A connection's stream, keeping the first bytes the unit sent, to tell what it said when the
+/// handshake fails.
+struct Recording {
+    stream: Box<dyn Stream>,
+    heard: Arc<Mutex<Vec<u8>>>,
+}
+
+impl AsyncRead for Recording {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.stream).poll_read(cx, buf);
+        let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+        let room = 512usize.saturating_sub(heard.len());
+        let read = &buf.filled()[before..];
+        heard.extend_from_slice(&read[..read.len().min(room)]);
+        polled
+    }
+}
+
+impl AsyncWrite for Recording {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// Why a handshake failed, from what the unit sent before it (`heard`): its lockout, or the
+/// first line it sent where its SSH banner should be.
+fn handshake_failed(heard: &[u8], e: impl std::fmt::Display) -> Error {
+    let heard = String::from_utf8_lossy(heard);
+    let first = heard.lines().map(str::trim).find(|l| !l.is_empty());
+    match first {
+        Some(line) if line.starts_with(NOT_ALLOWED) => Error::Locked,
+        Some(line) if !line.starts_with("SSH-") => {
+            Error::NoAnswer(format!("it answered \"{line}\" instead of an SSH banner"))
+        }
+        _ => Error::NoAnswer(format!("its SSH handshake failed: {e}")),
+    }
+}
+
 /// Why the CLI wasn't reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// It showed another host key than the one pinned for it: nothing was sent.
     OtherPin,
-    /// It refused the password.
+    /// It refused the password, while it still offered sign-in by password.
     Password,
+    /// It locked sign-in after too many wrong passwords: it said nothing of the password, and gave
+    /// no time it lifts.
+    Locked,
     /// It didn't answer, or not as its CLI does: why.
     NoAnswer(String),
 }
@@ -44,6 +110,7 @@ impl Error {
         match self {
             Error::OtherPin => Failure::new(format!("{doing}: it showed another host key than the one pinned for it")),
             Error::Password => Failure::new(format!("{doing}: it refused the password")),
+            Error::Locked => Failure::new(LOCKED),
             Error::NoAnswer(why) => Failure::new(format!("{doing}: {why}")),
         }
     }
@@ -126,6 +193,8 @@ impl Shell {
             .map_err(|e| Error::NoAnswer(format!("nothing answers SSH at {at}: {e}")))?;
         let seen = Arc::new(Mutex::new(None));
         let pinning = Pinning { expected: pin.map(str::to_string), seen: seen.clone() };
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let stream = Recording { stream, heard: heard.clone() };
         let handshake = client::connect_stream(Arc::new(config()), stream, pinning);
         let handle = tokio::time::timeout(answer, handshake)
             .await
@@ -134,7 +203,7 @@ impl Shell {
         let mut handle = match handle {
             Ok(handle) => handle,
             Err(_) if pin.is_some() && shown.is_some() && shown.as_deref() != pin => return Err(Error::OtherPin),
-            Err(e) => return Err(Error::NoAnswer(format!("its SSH handshake failed: {e}"))),
+            Err(e) => return Err(handshake_failed(&heard.lock().unwrap_or_else(|p| p.into_inner()), e)),
         };
         let pin = shown.ok_or_else(|| Error::NoAnswer("it showed no host key".into()))?;
         tokio::time::timeout(answer * 2, sign_in(&mut handle, password))
@@ -300,29 +369,43 @@ fn shown(command: &str) -> String {
     }
 }
 
+/// Whether `methods` still offer sign-in by password, by either method.
+fn by_password(methods: &russh::MethodSet) -> bool {
+    methods.contains(&MethodKind::Password) || methods.contains(&MethodKind::KeyboardInteractive)
+}
+
+/// What a refusal of the password comes to: a refusal while sign-in by password is still offered,
+/// the unit's lockout once it isn't (the refusal that locked it says nothing of the password).
+fn refused(remaining: &russh::MethodSet) -> Error {
+    if by_password(remaining) { Error::Password } else { Error::Locked }
+}
+
 /// Signs in as `admin` with `password`: by password, or where only that is offered, by keyboard
-/// interactive with the password as the answer. One attempt.
+/// interactive with the password as the answer. One password, by one method, never both. No
+/// sign-in by password offered is the unit's lockout.
 async fn sign_in(handle: &mut client::Handle<Pinning>, password: &str) -> Result<(), Error> {
     let broke = |e: russh::Error| Error::NoAnswer(format!("its sign-in broke off: {e}"));
     let methods = match handle.authenticate_none(USER).await.map_err(broke)? {
         AuthResult::Success => return Ok(()),
         AuthResult::Failure { remaining_methods, .. } => remaining_methods,
     };
+    if !by_password(&methods) {
+        return Err(Error::Locked);
+    }
     if methods.contains(&MethodKind::Password) {
         return match handle.authenticate_password(USER, password).await.map_err(broke)? {
             AuthResult::Success => Ok(()),
-            AuthResult::Failure { .. } => Err(Error::Password),
+            AuthResult::Failure { remaining_methods, .. } => Err(refused(&remaining_methods)),
         };
-    }
-    if !methods.contains(&MethodKind::KeyboardInteractive) {
-        return Err(Error::NoAnswer("it offers no sign-in by password".into()));
     }
     let mut reply = handle.authenticate_keyboard_interactive_start(USER, None).await.map_err(broke)?;
     // A server may ask several rounds, some with no prompt at all; the password answers each prompt.
     for _ in 0..4 {
         match reply {
             KeyboardInteractiveAuthResponse::Success => return Ok(()),
-            KeyboardInteractiveAuthResponse::Failure { .. } => return Err(Error::Password),
+            KeyboardInteractiveAuthResponse::Failure { remaining_methods, .. } => {
+                return Err(refused(&remaining_methods));
+            }
             KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
                 let answers = prompts.iter().map(|_| password.to_string()).collect();
                 reply = handle.authenticate_keyboard_interactive_respond(answers).await.map_err(broke)?;

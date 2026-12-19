@@ -7,12 +7,12 @@ use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckReason, HouseholdWifi, ModelSupport, Reach, ReadAuth,
     Session, Timestamp, Timing,
 };
-use wrenway_fakes::zyxel_nwa::{Fault, ZyxelNwa as Fake};
+use wrenway_fakes::zyxel_nwa::{Fault, Lockout, ZyxelNwa as Fake};
 
 use crate::{
     MODEL, NO_LOGIN_ADDRESS, ZyxelNwa,
     cli::{self, Config, Mode},
-    wifi,
+    ssh, wifi,
 };
 
 macro_rules! transcript {
@@ -340,11 +340,66 @@ async fn a_wrong_label_password_changes_nothing_and_nothing_is_undone() {
     let wrong = AdoptionPlan { label_password: Some("not-the-label".into()), ..plan() };
     let failed = session.run_step("sign_in", &wrong, Ipv4Addr::LOCALHOST).await.unwrap_err();
     assert!(failed.0.contains("refused the password on its label"), "{failed}");
+    assert!(session.label_refused());
+    // One password, by one method: the unit offers two, and counts each toward its lockout.
+    assert_eq!(fake.sign_ins(), 1);
     assert!(session.undo(Ipv4Addr::LOCALHOST).await);
     assert_eq!(session.recovery(true), "Nothing was changed on it.");
     assert_eq!((fake.password(), fake.reboots()), (None, 0));
     let missing = AdoptionPlan { label_password: None, ..plan() };
     assert!(session.run_step("sign_in", &missing, Ipv4Addr::LOCALHOST).await.is_err());
+}
+
+#[test]
+fn the_units_lockout_is_told_by_what_the_lab_saw() {
+    let lockout = transcript!("lockout.txt");
+    assert!(lockout.lines().any(|l| l == ssh::NOT_ALLOWED));
+    assert_eq!(ssh::NOT_ALLOWED, wrenway_fakes::zyxel_nwa::NOT_ALLOWED);
+    assert!(lockout.contains("Authentications that can continue: publickey\n"), "password sign-in withdrawn");
+}
+
+/// Signs in to `fake` with the password on its label `label`: how it failed, and whether the
+/// session counts the label as refused.
+async fn sign_in_with(driver: &ZyxelNwa, reach: &Reach, label: &str) -> Result<(), (String, bool)> {
+    let mut session = driver.session(reach).await;
+    let plan = AdoptionPlan { label_password: Some(label.into()), ..plan() };
+    let signed_in = session.run_step("sign_in", &plan, Ipv4Addr::LOCALHOST).await;
+    let refused = session.label_refused();
+    session.close().await;
+    signed_in.map(|_| ()).map_err(|f| (f.0, refused))
+}
+
+#[tokio::test]
+async fn a_unit_that_locked_sign_in_says_so_either_way_and_no_password_counts_as_refused() {
+    for how in [Lockout::Banner, Lockout::PublicKeyOnly] {
+        let (fake, driver, reach) = unit().await;
+        fake.lock_out(Some(how));
+        let (why, refused) = sign_in_with(&driver, &reach, LABEL).await.unwrap_err();
+        assert_eq!(why, ssh::LOCKED, "{how:?}");
+        assert!(!refused, "{how:?}: the label wasn't refused, the unit was locked");
+        assert_eq!((fake.password(), fake.reboots(), fake.log().len()), (None, 0, 0));
+        // Its lockout over, the same password signs in.
+        fake.lock_out(None);
+        assert!(sign_in_with(&driver, &reach, LABEL).await.is_ok(), "{how:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_wrong_password_that_locks_the_unit_counts_as_its_lockout_not_as_refused() {
+    let (fake, driver, reach) = unit().await;
+    fake.locks_after(2, Lockout::Banner);
+    // Refused while sign-in by password is still offered: refused.
+    assert!(sign_in_with(&driver, &reach, "first-guess").await.unwrap_err().1);
+    // The refusal that locks it leaves sign-in by public key alone: its lockout.
+    let (why, refused) = sign_in_with(&driver, &reach, "second-guess").await.unwrap_err();
+    assert_eq!((why.as_str(), refused), (ssh::LOCKED, false));
+    // A new connection meanwhile gets its line instead of a banner, and tries no password.
+    let (why, refused) = sign_in_with(&driver, &reach, LABEL).await.unwrap_err();
+    assert_eq!((why.as_str(), refused), (ssh::LOCKED, false));
+    assert_eq!(fake.sign_ins(), 2);
+    // Read with the router's password meanwhile, it answers nothing, and says why: never refused.
+    let read = driver.read(&Reach { pin: Some(fake.pin()), ..reach.clone() }, &creds(Some(PASSWORD))).await;
+    assert_eq!(read.auth, ReadAuth::NoAnswer(ssh::LOCKED.into()));
 }
 
 #[tokio::test]

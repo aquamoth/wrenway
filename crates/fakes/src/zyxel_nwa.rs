@@ -74,6 +74,11 @@ struct Inner {
     shown_security: BTreeMap<String, String>,
     /// The passwords tried at its sign-in, right or wrong.
     sign_ins: u32,
+    /// How it shows it locked sign-in, while it does.
+    lockout: Option<Lockout>,
+    /// The wrong passwords that lock it, and how it shows it then; and how many it was given.
+    locks_after: Option<(u32, Lockout)>,
+    wrong: u32,
     stations: Vec<(String, i32)>,
     faults: BTreeSet<Fault>,
     log: Vec<String>,
@@ -82,6 +87,20 @@ struct Inner {
     generation: u64,
     on_management: Option<Arc<dyn Fn(Option<u16>) + Send + Sync>>,
 }
+
+/// How a unit shows it locked sign-in after too many wrong passwords (`users retry-count`), as a
+/// lab unit on `V7.10(ACGE.4)` did (`transcripts/v7.10-acge.4/lockout.txt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lockout {
+    /// A new connection gets the line `Not allowed at this time` instead of its SSH banner, and is
+    /// closed.
+    Banner,
+    /// A new connection is offered sign-in by public key alone.
+    PublicKeyOnly,
+}
+
+/// The line a locked unit sends a new connection instead of its SSH banner.
+pub const NOT_ALLOWED: &str = "Not allowed at this time";
 
 /// The fake unit. Clones share it.
 #[derive(Clone)]
@@ -157,6 +176,9 @@ impl ZyxelNwa {
                 set_up: false,
                 shown_security: BTreeMap::new(),
                 sign_ins: 0,
+                lockout: None,
+                locks_after: None,
+                wrong: 0,
                 stations: Vec::new(),
                 faults: BTreeSet::new(),
                 log: Vec::new(),
@@ -210,6 +232,21 @@ impl ZyxelNwa {
     /// How many passwords were tried at its sign-in, right or wrong.
     pub fn sign_ins(&self) -> u32 {
         self.inner().sign_ins
+    }
+
+    /// It locks sign-in now, shown `how`; `None`: the lockout lifts.
+    pub fn lock_out(&self, how: Option<Lockout>) {
+        let mut inner = self.inner();
+        inner.lockout = how;
+        inner.wrong = 0;
+    }
+
+    /// It locks sign-in at the `wrong`th wrong password from now: that refusal leaves sign-in by
+    /// public key alone on its connection, and from then on it shows its lockout `then`.
+    pub fn locks_after(&self, wrong: u32, then: Lockout) {
+        let mut inner = self.inner();
+        inner.locks_after = Some((wrong, then));
+        inner.wrong = 0;
     }
 
     /// Its admin password changed by hand to `password`, saved: the one on its label no longer
@@ -286,11 +323,18 @@ impl ZyxelNwa {
             keys: vec![(*self.key).clone()],
             auth_rejection_time: Duration::from_millis(5),
             auth_rejection_time_initial: Some(Duration::ZERO),
-            methods: russh::MethodSet::from(&[russh::MethodKind::Password][..]),
+            // As the unit: both, so a client such as OpenSSH may spend two tries on one connection.
+            methods: russh::MethodSet::from(&[russh::MethodKind::Password, russh::MethodKind::KeyboardInteractive][..]),
             ..server::Config::default()
         });
         loop {
-            let Ok((stream, _)) = listener.accept().await else { return };
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            if self.inner().lockout == Some(Lockout::Banner) {
+                use tokio::io::AsyncWriteExt;
+                let _ = stream.write_all(format!("{NOT_ALLOWED}\r\n").as_bytes()).await;
+                let _ = stream.shutdown().await;
+                continue;
+            }
             let unit = self.clone();
             let config = config.clone();
             tokio::spawn(async move {
@@ -614,17 +658,67 @@ fn crlf(text: &str) -> String {
     text.replace('\n', "\r\n")
 }
 
-impl server::Handler for Connection {
-    type Error = russh::Error;
-
-    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+impl Connection {
+    /// A password tried at its sign-in, by either method: each counts toward its lockout.
+    fn try_password(&mut self, user: &str, password: &str) -> Auth {
         if self.cut_off() {
-            return Ok(Auth::reject());
+            return Auth::reject();
         }
         let mut inner = self.unit.inner();
         inner.sign_ins += 1;
+        if inner.lockout.is_some() {
+            return public_key_only();
+        }
         let expected = inner.running.admin.clone().unwrap_or_else(|| inner.label.clone());
-        Ok(if user == "admin" && password == expected { Auth::Accept } else { Auth::reject() })
+        if user == "admin" && password == expected {
+            inner.wrong = 0;
+            return Auth::Accept;
+        }
+        inner.wrong += 1;
+        match inner.locks_after {
+            Some((wrong, then)) if inner.wrong >= wrong => {
+                inner.lockout = Some(then);
+                public_key_only()
+            }
+            _ => Auth::reject(),
+        }
+    }
+}
+
+/// A refusal that leaves sign-in by public key alone, as a locked unit answers.
+fn public_key_only() -> Auth {
+    Auth::Reject {
+        proceed_with_methods: Some(russh::MethodSet::from(&[russh::MethodKind::PublicKey][..])),
+        partial_success: false,
+    }
+}
+
+impl server::Handler for Connection {
+    type Error = russh::Error;
+
+    async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        Ok(if self.unit.inner().lockout.is_some() { public_key_only() } else { Auth::reject() })
+    }
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        Ok(self.try_password(user, password))
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        user: &str,
+        _submethods: &str,
+        response: Option<server::Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        let Some(mut response) = response else {
+            return Ok(Auth::Partial {
+                name: "".into(),
+                instructions: "".into(),
+                prompts: vec![("Password: ".into(), false)].into(),
+            });
+        };
+        let password = response.next().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        Ok(self.try_password(user, &password))
     }
 
     async fn channel_open_session(

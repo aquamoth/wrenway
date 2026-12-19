@@ -26,6 +26,7 @@ hardware trial (#249, #250).
 | `factory-network.txt` | The `show` commands the driver reads at its factory settings: version, management VLAN, Nebula and cloud status, wizard status. |
 | `login-ip.txt` | Its login address removed, in configure mode. Written from the lab's notes, not as the unit printed it: the command was taken, its line was gone from `show running-config` at once, Wi-Fi clients were free with no restart, and after `write` it stayed gone across a restart. `no manager ap login-ip` is a parse error. |
 | `ssid.txt` | An SSID profile's name set and read back. Written from the lab's notes: `ssid` takes the rest of its line as the name, quotes and backslashes included (`ssid "Crimson Grove"` was broadcast with its quotes), and `show running-config` shows it the same way. |
+| `lockout.txt` | Its sign-in locked after too many wrong passwords (`users retry-count 5`, the lockout period shortened to 1 minute for the run, then set back to 30). Written from the lab's notes, not as the unit printed it, in three parts. First, one OpenSSH connection given wrong passwords: refused while `password` and `keyboard-interactive` are still offered, until the refusal that reaches the limit, after which that connection is offered `publickey` alone. Second, a new connection while it is locked: the line `Not allowed at this time` where its `SSH-2.0-…` banner should be, then closed. Third, a later connection while it is locked: offered `publickey` alone. |
 | `command-help.txt` | `?` in configure mode: the commands it takes. |
 | `profile-help.txt` | `?` in a security profile and an SSID profile: their settings. |
 | `psk-and-radius.txt` | A trial's own profiles, a WPA2 network bridged onto a static VLAN (`data-forward localbridge`), and RADIUS VLANs, which didn't work. |
@@ -49,6 +50,14 @@ wlan-security-profile` still said `Security: wpa2`. Its `show running-config` ha
 a restart didn't bring the security back; `mode wpa2` and `wpa-psk` again, then `write`, did at
 once. So a network counts as secured by its profile's lines in `show running-config` alone, and
 `mode wpa2` and `wpa-psk` go last of any change to a security profile.
+
+**Its lockout says nothing of when it lifts.** OpenSSH tries both `password` and
+`keyboard-interactive` on one connection, so one connection can use 2 of the 5 tries; the driver
+tries one password by one method per connection. Trying again while it is locked seemed to start
+the lockout again: tries every 20 seconds kept it locked for over 80 seconds on a 1-minute
+setting, and after 2 minutes with no tries the right password was taken at once. The driver tells
+its lockout (`Not allowed at this time`, or no sign-in by password offered) from a refused
+password, and never counts it as one.
 
 **Leaving a radio's or a profile's settings is slow.** After `exit` from `config-wlan-slot…`,
 `config-wlan-ssid …` or `config-wlan-security …`, the unit sets its radios up again: it prints

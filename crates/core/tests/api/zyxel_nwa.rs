@@ -209,3 +209,37 @@ async fn before_activate_an_access_points_adoption_leaves_its_wifi_for_then() {
         until(&core, &format!("/api/v1/infrastructure/{id}"), |i| i["status"]["adoption"]["state"] == "adopted").await;
     assert!(item["status"]["adoption"].get("radio").is_none_or(Value::is_null), "Wi-Fi starts at Activate");
 }
+
+#[tokio::test]
+async fn a_unit_that_locked_sign_in_is_said_to_and_its_lockout_neither_records_a_refusal_nor_holds_the_next_try() {
+    use wrenway_fakes::zyxel_nwa::Lockout;
+    let (core, unit, id) = an_nwa().await;
+    let adopt_path = format!("/api/v1/infrastructure/{id}/adopt");
+    let locked = "it is refusing sign-ins for now after too many wrong passwords: wait a while, then try again";
+
+    // The wrong password that locks it: its lockout, not a refusal of that password.
+    unit.locks_after(1, Lockout::PublicKeyOnly);
+    let job = adopt_with(&core, &id, "not-the-label").await;
+    assert_eq!(job["status"]["state"], "failed", "{job}");
+    assert!(job["status"]["error"].as_str().unwrap().contains(locked), "{job}");
+    let item = offered(&core, &id).await;
+    assert!(item["status"]["adoption"]["why"].as_str().unwrap().contains(locked), "{item}");
+
+    // Locked, it shows a line in place of its SSH banner: the label is no more refused than before.
+    unit.lock_out(Some(Lockout::Banner));
+    let job = adopt(&core, &id).await;
+    assert!(job["status"]["error"].as_str().unwrap().contains(locked), "{job}");
+    offered(&core, &id).await;
+    assert_eq!(unit.sign_ins(), 1, "no password tried at a banner it never showed");
+
+    // Its lockout over, the same wrong password is sent again: refused now, and only then held.
+    unit.lock_out(None);
+    unit.locks_after(5, Lockout::Banner);
+    let job = adopt_with(&core, &id, "not-the-label").await;
+    assert!(job["status"]["error"].as_str().unwrap().contains("refused the password on its label"), "{job}");
+    assert_eq!(unit.sign_ins(), 2);
+    offered(&core, &id).await;
+    let (status, _) = core.post(&adopt_path, json!({ "label_password": "not-the-label" })).await;
+    assert_eq!(status, 422);
+    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+}

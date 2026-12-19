@@ -207,6 +207,7 @@ impl Driver for ZyxelNwa {
                 let why = "It refuses the password the router gave it.".to_string();
                 return DriverRead { reading: None, survey: None, auth: ReadAuth::Refused(why) };
             }
+            Err(ssh::Error::Locked) => return DriverRead::no_answer(ssh::LOCKED),
             Err(ssh::Error::NoAnswer(why)) => return DriverRead::no_answer(why),
         };
         let stations = shell.run("show wireless-hal station info").await;
@@ -246,6 +247,10 @@ impl Driver for ZyxelNwa {
             Err(ssh::Error::Password) => fail(
                 DriverCheckReason::Password,
                 "It refuses the password the router gave it: factory reset it, and adopt it again.",
+            ),
+            Err(ssh::Error::Locked) => fail(
+                DriverCheckReason::NoAnswer,
+                "It is refusing sign-ins for now after too many wrong passwords. Wait a while, then check again.",
             ),
             Err(ssh::Error::NoAnswer(_)) => Err(DriverCheckFailure {
                 reason: DriverCheckReason::NoAnswer,
