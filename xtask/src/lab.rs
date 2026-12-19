@@ -495,7 +495,13 @@ fn down() -> Result<(), String> {
         }
     }
     let client2 = client::running(&lab);
-    say(if client2 { "shutting the box and both clients down" } else { "shutting the box and the client down" });
+    say(if client2 {
+        "shutting the box and both clients down"
+    } else if lab.socket("client.qmp").exists() {
+        "shutting the box and the client down"
+    } else {
+        "shutting the box down"
+    });
     for machine in ["client", "box"] {
         let _ = qmp::execute(&lab.socket(&format!("{machine}.qmp")), "system_powerdown");
     }

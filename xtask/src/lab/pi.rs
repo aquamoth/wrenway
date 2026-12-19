@@ -134,12 +134,10 @@ fn boot_files(config: &str) -> (String, String) {
     for line in config.lines().map(str::trim) {
         if let Some(name) = line.strip_prefix("kernel=") {
             kernel = name.trim().to_string();
-        } else if let Some(rest) = line.strip_prefix("initramfs ") {
-            if let Some(name) = rest.split_whitespace().next() {
-                initramfs = name.to_string();
-            }
-        } else if let Some(name) = line.strip_prefix("auto_initramfs=") {
-            let _ = name;
+        } else if let Some(rest) = line.strip_prefix("initramfs ")
+            && let Some(name) = rest.split_whitespace().next()
+        {
+            initramfs = name.to_string();
         }
     }
     (kernel, initramfs)
@@ -179,10 +177,19 @@ fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
     Ok(card)
 }
 
-/// The virtio modules for [`PI_KERNEL`], built the first time in a Debian 13 arm64 container (a few
-/// minutes) and kept in the cache: gives their directory.
+/// The virtio modules for [`PI_KERNEL`], and `gpio-pl061` for the power button, built the first time
+/// in a Debian 13 arm64 container (a few minutes) and kept in the cache, named by a hash of what
+/// they are built with (`lab/pi/virtio-modules/`), so a change builds them again: gives their
+/// directory.
 fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
-    let dir = cache.join(format!("lab-pi-virtio-{PI_KERNEL}"));
+    let here = lab.root.join("lab/pi/virtio-modules");
+    let mut inputs = Vec::new();
+    for file in ["Kbuild", "build", "virtio_anchor_mod.c"] {
+        inputs.extend(fs::read(here.join(file)).map_err(|e| format!("{}: {e}", here.join(file).display()))?);
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, &inputs);
+    let hash: String = digest.as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect();
+    let dir = cache.join(format!("lab-pi-virtio-{PI_KERNEL}-{hash}"));
     if dir.join("virtio_net.ko.xz").exists() {
         return Ok(dir);
     }
@@ -209,7 +216,7 @@ fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
             return Err(format!("{POOL}/{file} has SHA-256 {hash}, not {sha256}"));
         }
     }
-    let partial = cache.join(format!("lab-pi-virtio-{PI_KERNEL}.partial"));
+    let partial = cache.join(format!("lab-pi-virtio-{PI_KERNEL}-{hash}.partial"));
     image::remove(&partial)?;
     fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
     execute(
@@ -218,7 +225,7 @@ fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
             .arg("--volume")
             .arg(format!("{}:/src:ro", sources.display()))
             .arg("--volume")
-            .arg(format!("{}:/here:ro", lab.root.join("lab/pi/virtio-modules").display()))
+            .arg(format!("{}:/here:ro", here.display()))
             .arg("--volume")
             .arg(format!("{}:/out", partial.display()))
             .args([DEBIAN_IMAGE, "/here/build", PI_KERNEL]),
