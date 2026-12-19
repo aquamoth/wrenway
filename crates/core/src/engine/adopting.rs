@@ -890,19 +890,18 @@ impl Engine {
     /// Stops signing in to the adopted device `id`, at `hardware_address`, with the admin password
     /// the router kept for it, which it refused, or locked the router out for (#296): until it is
     /// adopted again, it is offered as if never adopted. It is read again at once, without that
-    /// password, for what it tells then. Whether it was signed in to with it until now.
-    pub(super) fn shut_out(&self, id: &InfrastructureId, hardware_address: &str) -> bool {
+    /// password, for what it tells then. Nothing more once it is so already.
+    pub(super) fn shut_out(&self, id: &InfrastructureId, hardware_address: &str) {
         let hardware_address = hardware_address.to_ascii_lowercase();
         {
             let mut adoptions = self.adoptions();
             if !adoptions.shut_out.insert(hardware_address) {
-                return false;
+                return;
             }
             adoptions.own.remove(id);
         }
         tracing::warn!("device {id} refuses the admin password the router gave it: it is offered for adoption again");
         self.read_soon();
-        true
     }
 
     /// Records the authentication outcome and optional adoption survey from reading `id`.

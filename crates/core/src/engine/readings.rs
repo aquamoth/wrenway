@@ -273,10 +273,8 @@ impl Engine {
         self.log_driver_read(reads, &what, &read.auth, deferred);
         // It refused the password the router kept for it (#296): read again without it, for what it
         // tells then.
-        if matches!(read.auth, ReadAuth::Refused(_))
-            && way.creds.admin_password.is_some()
-            && self.shut_out(&reads.id, &reads.hardware_address)
-        {
+        if matches!(read.auth, ReadAuth::Refused(_)) && way.creds.admin_password.is_some() {
+            self.shut_out(&reads.id, &reads.hardware_address);
             return nothing;
         }
         match read.auth {
