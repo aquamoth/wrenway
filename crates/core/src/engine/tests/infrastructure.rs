@@ -534,6 +534,59 @@ pub(super) async fn a_changeset_may_trust_a_switch_and_then_what_is_behind_it() 
     assert!(found_items(&engine).iter().all(|i| i.spec.trusted == Some(true)));
 }
 
+#[tokio::test]
+pub(super) async fn an_adopted_access_point_unplugged_keeps_its_link_and_its_port_its_role_until_it_is_forgotten() {
+    use crate::resources::PortRole;
+    let (engine, _mock, switch, access_point) = an_access_point_behind_a_switch().await;
+    let trust = infrastructure_patch(None, None, Some(true));
+    engine.update_infrastructure(&switch.id, &trust, None).await.unwrap();
+    engine.update_infrastructure(&access_point.id, &trust, None).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+    {
+        let mut store = engine.store();
+        let mut state = store.state().unwrap();
+        crate::adoption::adopt(&mut state, "02:00:00:00:00:16", "kept-password", None);
+        store.save_state(&state).unwrap();
+    }
+    let heard_again = || super::wiring::heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:16", 3)]);
+    engine.observed(heard_again()).await.unwrap();
+    let role = |engine: &Engine| engine.infrastructure_item(&switch.id).unwrap().status.ports[1].role;
+    let up = |engine: &Engine| {
+        let links = engine.links().unwrap();
+        let link = links.into_iter().find(|l| l.status.ends[1].item == access_point.id)?;
+        Some((link.status.ends[0].item.clone(), link.status.ends[0].port))
+    };
+    assert_eq!(up(&engine), Some((switch.id.clone(), Some(2))));
+    assert_eq!(role(&engine), Some(PortRole::Trunk));
+
+    // Unplugged, not removed: offline, and the switch forgets what it learned on its port 2.
+    engine.observed(Observation::presence(Presence::offline("02:00:00:00:00:16"))).await.unwrap();
+    engine.readings().items.get_mut(&switch.id).unwrap().learned.retain(|l| l.port != 2);
+    engine.observed(heard_again()).await.unwrap();
+    assert_eq!(up(&engine), Some((switch.id.clone(), Some(2))), "where it was");
+    assert_eq!(role(&engine), Some(PortRole::Trunk), "its port keeps its role");
+    assert!(
+        engine.anomalies().unwrap().iter().all(|a| a.status.on.item != switch.id || a.status.on.port != Some(2)),
+        "nothing to fix on its port: {:?}",
+        engine.anomalies().unwrap()
+    );
+
+    // Removed: its port is as the wiring has it.
+    {
+        let mut store = engine.store();
+        let generation =
+            store.seen_infrastructure().unwrap().iter().find(|s| s.id == access_point.id).unwrap().generation;
+        let mut state = store.state().unwrap();
+        state.forgotten_infrastructure.insert(access_point.id.clone(), generation);
+        store.save_state(&state).unwrap();
+    }
+    engine.observed(heard_again()).await.unwrap();
+    assert_eq!(up(&engine), None);
+    assert_eq!(role(&engine), Some(PortRole::Mab), "as an empty port");
+    assert!(engine.readings().held.is_empty(), "nothing held for it");
+}
+
 // ---- the Black hole cuts off a switch or an access point and everything through it (#180) ----
 
 /// The access point behind the trusted switch, the appliance activated, with a phone on the access

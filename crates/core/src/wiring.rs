@@ -736,8 +736,9 @@ impl Tree {
                     .any(|e| e.source == LinkSource::Lldp && e.ends.iter().any(|end| end.0 == *id && end.1 == port))
         };
         // One in the Black hole that nothing above tells the way up of, as when the port to it was
-        // disabled, hangs where the wiring last had it (#180).
-        for (id, _) in members.iter().filter(|m| facts.black_holed.contains(m)) {
+        // disabled, hangs where the wiring last had it (#180); and so does an adopted one while it is
+        // offline (#260), as when it is unplugged: whichever has a link held ([`Readings::held`]).
+        for (id, _) in members.iter().filter(|(id, _)| facts.readings.held.contains_key(id)) {
             if learned_by_another.contains(id) || lldp_end(&edges, id, uplinks.get(id).copied()) {
                 continue;
             }

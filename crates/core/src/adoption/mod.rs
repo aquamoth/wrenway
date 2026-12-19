@@ -207,7 +207,9 @@ impl Adoptions {
 /// Waiting must be able to settle it (#260): another placed nowhere makes none wait while it is
 /// offline, since one between the router and this one would cut it off too, nor once it passed its
 /// check, as it would make none wait where it placed. And one the readings place no further than a
-/// port where a switch the router can't read is comes after that switch.
+/// port where a switch the router can't read is comes after that switch. A switch whose check failed
+/// only on the settings of ports off its way, as where one was unplugged, holds it not: that failure
+/// shows on the switch alone.
 pub fn annotate(
     items: &mut [Infrastructure],
     state: &State,
@@ -282,8 +284,9 @@ fn in_order(
             ));
         }
     }
-    // Its way up, nearest it first, and the box port at its end.
-    let mut way = Vec::new();
+    // Its way up, nearest it first, each with its ports on that way (towards it, and up), and the box
+    // port at its end.
+    let mut way: Vec<(InfrastructureId, [Option<u32>; 2])> = Vec::new();
     let mut at = item.id.clone();
     let port = loop {
         let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == at) else {
@@ -292,24 +295,39 @@ fn in_order(
                 _ => placing("it".into()),
             };
         };
+        if let Some((_, [_, up])) = way.last_mut() {
+            *up = link.ends[1].port;
+        }
         let up = &link.ends[0];
         if up.item == crate::wiring::appliance() {
             break up.port;
         }
-        if way.contains(&up.item) || way.len() > items.len() {
+        if way.iter().any(|(id, _)| *id == up.item) || way.len() > items.len() {
             return placing("it".into());
         }
-        way.push(up.item.clone());
+        way.push((up.item.clone(), [up.port, None]));
         at = up.item.clone();
     };
     if let Some((other, _)) = wiring.unplaced.iter().find(|(other, on)| Some(*on) == port && in_the_way(other)) {
         return placing(named(other));
     }
-    let first = way.iter().rev().find_map(|id| {
+    let first = way.iter().rev().find_map(|(id, ports)| {
         let up = items.iter().find(|i| i.id == *id)?;
-        (up.status.check != Some(Check::Passed)).then_some(up)
+        (up.status.check != Some(Check::Passed) && !failed_off_the_way(up, ports)).then_some(up)
     })?;
     Some((AdoptionState::AfterAnother, first_do(first)))
+}
+
+/// Whether `up`'s check failed only on ports other than `ports`, its two on the way (#260): its
+/// port settings, on ports that are neither. One that failed for another reason, or where a port on
+/// the way isn't known, holds what is behind it.
+fn failed_off_the_way(up: &Infrastructure, ports: &[Option<u32>; 2]) -> bool {
+    use crate::resources::{Check, CheckReason};
+    let Some(failure) = up.status.check_failure.as_ref().filter(|_| up.status.check == Some(Check::Failed)) else {
+        return false;
+    };
+    failure.reason == CheckReason::Ports
+        && ports.iter().all(|port| port.is_some_and(|port| !failure.ports.contains(&port)))
 }
 
 /// The switch the router can't read on the port furthest from the router that `wiring` places `item`

@@ -444,3 +444,44 @@ fn one_placed_no_further_than_a_port_where_a_switch_the_router_cant_read_is_come
         (AdoptionState::Placing, Some("Wait while the router finds where it is cabled.".into()))
     );
 }
+
+/// The attic switch, offered, behind the hall switch's port 2, the hall switch adopted on the box's
+/// port 2 by its port 4, its check failed with `failure`. Gives the attic switch's state and why, and
+/// whether the hall switch still shows its failure.
+fn behind_a_switch_that_failed(failure: crate::resources::CheckFailure) -> (AdoptionState, Option<String>, bool) {
+    let mut state = State::default();
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
+    let mut adoptions = surveyed(Ok(()), Some(FIRMWARE));
+    adoptions.surveys = BTreeMap::from([(
+        InfrastructureId("3".into()),
+        Survey { firmware: Some(FIRMWARE.into()), deferred: false, fresh: Ok(()) },
+    )]);
+    adoptions.own.insert(InfrastructureId("1".into()));
+    let mut hall = named("1", "Hall switch");
+    hall.status.hardware_address = Some("02:00:00:00:00:21".into());
+    hall.status.check = Some(crate::resources::Check::Failed);
+    hall.status.check_failure = Some(failure);
+    let mut items = [hall, named("3", "Attic switch")];
+    annotate(&mut items, &state, &adoptions, &BTreeSet::new(), &wired(&["1", "3"], &[]), &catalog());
+    let attic = items[1].status.adoption.as_ref().unwrap();
+    (attic.state, attic.why.clone(), items[0].status.check_failure.is_some())
+}
+
+#[test]
+fn a_switch_whose_check_failed_holds_back_only_what_is_behind_a_port_on_the_way_that_failed() {
+    use crate::resources::{CheckFailure, CheckReason};
+    let on = |ports: &[u32]| CheckFailure {
+        reason: CheckReason::Ports,
+        why: "Port isn't set up as the steps say.".into(),
+        ports: ports.to_vec(),
+        vlan: None,
+    };
+    let held = (AdoptionState::AfterAnother, Some("Check Hall switch first.".into()), true);
+    // Where an unplugged access point was: off the attic switch's way.
+    assert_eq!(behind_a_switch_that_failed(on(&[5])), (AdoptionState::Offered, None, true));
+    // Its port to the attic switch, or its uplink.
+    assert_eq!(behind_a_switch_that_failed(on(&[2, 5])), held);
+    assert_eq!(behind_a_switch_that_failed(on(&[4])), held);
+    // Another reason.
+    assert_eq!(behind_a_switch_that_failed(CheckFailure::new(CheckReason::Public, "Turn public off.".into())), held);
+}

@@ -209,12 +209,14 @@ pub type Checks = BTreeMap<InfrastructureId, Result<(), crate::resources::CheckF
 /// long as it is known, as the box keeps what it heard; one forgotten has none. One in the Black hole
 /// isn't read: it keeps the reading it had when it went in, and the link the wiring last had to it,
 /// so that it and what is behind it stay where they were (#180) when the switch it hangs off stops
-/// telling of it, as when the owner disables the port to it. A core that starts again has neither.
+/// telling of it, as when the owner disables the port to it. An adopted one keeps the link the wiring
+/// last had to it too, which places it while it is offline (#260), so its port keeps its role while
+/// it is unplugged. A core that starts again has neither.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Readings {
     /// The latest reading of each, by its id.
     pub items: BTreeMap<InfrastructureId, crate::readings::ItemReading>,
-    /// The link that last reached each one in the Black hole, by its id.
+    /// The link that last reached each one in the Black hole, and each adopted one, by its id.
     pub held: BTreeMap<InfrastructureId, crate::wiring::Link>,
 }
 
