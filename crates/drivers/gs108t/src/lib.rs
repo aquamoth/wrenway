@@ -1,12 +1,18 @@
 //! Netgear GS108T v1. The login page is public, everything else (including the software
 //! version and forwarding table) waits for Adopt. There is no separate save or rollback.
-//! Management moves last, after every VLAN membership and the read-only station read back.
+//!
+//! **Managed on the LAN** (#257): its management stays untagged, as it comes. Firmware 3.0.4.7
+//! sends and answers on the LAN untagged and on every VLAN of its ports, whatever its management
+//! VLAN (0, 1 or the Infrastructure VLAN, before a restart and after), so moving it there changes
+//! nothing on the wire. Its admin sign-in is kept by the password the router sets. One found at
+//! its fallback address has no lease and asks for none again by itself: its own Device Reboot form
+//! restarts it, every change kept, and it asks for one as it starts.
 //!
 //! **Try again** (#258) signs in with the password the failed adoption set, or the factory one where
 //! it was never set, and starts over only on a switch back at its factory settings. Every change reads
 //! back from the same pages it was made on: its VLANs, their members, its password (it signs in with
-//! it), its SNMP station and its management VLAN. Its VLANs half made stop the retry: changing the
-//! VLAN mode again would replace them, and so cut it off its management VLAN.
+//! it), its SNMP station and its address (off its fallback). Its VLANs half made stop the retry:
+//! changing the VLAN mode again would replace them, VLAN 1 with them.
 
 mod pages;
 
@@ -14,8 +20,8 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use wrenway_adoption::{
     AdoptionPlan, BURST, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, FactoryProbe,
-    Failure, MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsSupport, Reach, ReadAuth,
-    Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing, WebPorts, firmware_token,
+    Failure, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsSupport,
+    Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing, WebPorts, firmware_token,
     http::{self, Web},
     snmp,
 };
@@ -32,6 +38,7 @@ pub const FALLBACK_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 239);
 const DEFAULT: &str = "password";
 const VLANS: &str = "/vlanConfiguration.html";
 const STATIONS: &str = "/communityConfigurationBasic.html";
+const REBOOT: &str = "/deviceReboot.html";
 const PASSWORD_FIELDS: &[&str] = &["inputBox_oldPassword", "inputBox_newPassword", "inputBox_retypeNewPassword"];
 const SNMP_WAIT: Duration = Duration::from_secs(1);
 
@@ -55,7 +62,7 @@ fn steps() -> Vec<StepSpec> {
         StepSpec::configure("ports", "Configure ports").reads_back().repeats(),
         StepSpec::configure("password", "Set admin password").reads_back(),
         StepSpec::configure("snmp", "Enable monitoring").reads_back().repeats(),
-        StepSpec::configure("management", "Move to management network").reads_back(),
+        StepSpec::configure("address", "Get an address").reads_back().repeats(),
         StepSpec::commit("save", "Verify settings").repeats(),
     ]
 }
@@ -67,6 +74,8 @@ impl Driver for Gs108t {
         model.mac_authentication = MacAuthSupport::Unsupported;
         model.steps = steps();
         model.ports = PortsSupport::Follows;
+        // It answers on every VLAN whatever its management VLAN: moving that changes nothing (#257).
+        model.managed_on = ManagedOn::Lan;
         DriverManifest {
             // The v1 web password form takes at most 15 printable characters (manual §5).
             password_max_length: Some(15),
@@ -159,7 +168,6 @@ impl Gs108t {
             signed_in: false,
             mac: String::new(),
             table: BTreeMap::new(),
-            pending_vlan: None,
             changed: false,
             millis: 0,
             community: String::new(),
@@ -176,7 +184,6 @@ struct Setup {
     signed_in: bool,
     mac: String,
     table: pages::Vlans,
-    pending_vlan: Option<u16>,
     changed: bool,
     millis: i64,
     community: String,
@@ -273,7 +280,7 @@ impl Setup {
                 pages::form(&self.get("/membership.html").await?, "membership.cgi", &["config"])?;
                 pages::form(&self.get("/changePassword.html").await?, "password.cgi", PASSWORD_FIELDS)?;
                 pages::form(&self.get(STATIONS).await?, "snmpset.cgi", &["input1", "input2"])?;
-                pages::form(&self.get("/managementIp.html").await?, "dhcp.cgi", &["ifname", "management_vlan"])?;
+                pages::form(&self.get(REBOOT).await?, "restart.cgi", &["confirm"])?;
                 Ok(true)
             }
             "vlans" => {
@@ -307,14 +314,8 @@ impl Setup {
                 }
                 Ok(done)
             }
-            "management" => {
-                let page = self.get("/managementIp.html").await?;
-                match pages::management_on(&page, plan.infrastructure_vlan) {
-                    true => Ok(true),
-                    false if pages::management_on(&page, 0) => Ok(false),
-                    false => Err(Failure::new("its management is on another VLAN")),
-                }
-            }
+            // Reached at a lease, not at its fallback address.
+            "address" => Ok(self.at != FALLBACK_ADDRESS),
             other => Err(Failure::new(format!("its step {other} can't be read back"))),
         }
     }
@@ -360,6 +361,7 @@ impl Setup {
             return Err(Failure::new("it has an SNMP management station. Factory reset it first"));
         }
         pages::management(&self.get("/managementIp.html").await?)?;
+        pages::form(&self.get(REBOOT).await?, "restart.cgi", &["confirm"])?;
         if !self.mac.eq_ignore_ascii_case(&plan.hardware_address) {
             return Err(Failure::new("another device holds its address"));
         }
@@ -404,7 +406,7 @@ impl Setup {
             self.verify(*id, &name, Some(&mask)).await?;
         }
         // Each read returns the whole table. A later write must not have displaced an
-        // earlier membership, especially the path to the management VLAN.
+        // earlier membership.
         if self.table.len() != plan.vlans.len() + 1
             || plan.vlans.iter().any(|(id, _)| self.table.get(id).is_none_or(|(_, members)| *members != mask))
         {
@@ -485,28 +487,22 @@ impl Setup {
         Ok(StepOutcome::default())
     }
 
-    async fn management(&mut self, vlan: u16) -> Result<StepOutcome, Failure> {
-        let f = pages::management(&self.get("/managementIp.html").await?)?;
-        let interface = f.value("ifname").unwrap_or_default();
-        let body = http::form(&[("ifname", &interface), ("management_vlan", &vlan.to_string())]);
-        // The switch can renew its lease before returning the settings page.
-        // In that case keep the cookie and read the page at the new address.
-        let reply = self.web.request(self.at, "POST", "/dhcp.cgi", Some(&body)).await?;
-        if !reply.as_deref().is_some_and(|page| pages::management_on(page, vlan)) {
-            self.pending_vlan = Some(vlan);
+    /// At a lease, nothing. At its fallback address, its Device Reboot form: it keeps every change and
+    /// asks for a lease as it starts, which the router then waits for on the LAN.
+    async fn address(&mut self) -> Result<StepOutcome, Failure> {
+        if self.at != FALLBACK_ADDRESS {
+            return Ok(StepOutcome::default());
         }
+        pages::form(&self.get(REBOOT).await?, "restart.cgi", &["confirm"])?;
+        // It may restart before it answers: no answer is no failure. The router's wait tells.
+        let _ = self.web.request(self.at, "POST", "/restart.cgi", Some(&http::form(&[("confirm", "yes")]))).await;
+        self.signed_in = false;
         Ok(StepOutcome::default())
     }
 
     async fn save(&mut self, at: Ipv4Addr) -> Result<StepOutcome, Failure> {
-        // VLAN 0 (all) can also answer tagged requests. Check the actual setting.
         self.at = at;
-        if let Some(vlan) = self.pending_vlan
-            && !pages::management_on(&self.get("/managementIp.html").await?, vlan)
-        {
-            return Err(Failure::new(format!("it didn't confirm DHCP and management VLAN {vlan}")));
-        }
-        // Apply is persistent. Require the SNMP access check at the new address before success.
+        // Apply is persistent. Require the SNMP access check at its address before success.
         if snmp::writes(at, self.snmp_port, SNMP_WAIT, &self.community).await != Some(false)
             || snmp::answers(at, self.snmp_port, SNMP_WAIT, PUBLIC).await
         {
@@ -542,7 +538,7 @@ impl Session for Setup {
             "ports" => self.ports(plan).await,
             "password" => self.admin_password(&plan.admin_password).await,
             "snmp" => self.community(plan).await,
-            "management" => self.management(plan.infrastructure_vlan).await,
+            "address" => self.address().await,
             "save" => self.save(at).await,
             other => Err(Failure::new(format!("unknown adoption step {other:?}"))),
         }
@@ -602,5 +598,8 @@ mod tests {
         assert!(manifest.probes_lan);
         assert_eq!(manifest.factory_probes, vec![FactoryProbe { address: FALLBACK_ADDRESS, port: 80 }]);
         assert_eq!(spec.steps.len(), 7);
+        // Managed on the LAN, where it answers whatever its management VLAN (#257): nothing moves it.
+        assert_eq!(spec.managed_on, ManagedOn::Lan);
+        assert!(spec.steps.iter().all(|s| s.id != "management"));
     }
 }

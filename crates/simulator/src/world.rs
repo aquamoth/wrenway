@@ -615,7 +615,8 @@ impl World {
     }
 
     /// A GS108T starts at its fallback address. Its HTTP listener is reached through the
-    /// factory relay until the management move gives it a lease and SNMP starts answering.
+    /// factory relay until the restart adoption gives it takes a lease on the LAN, where it is
+    /// managed (#257), and SNMP starts answering.
     pub async fn answer_gs108t(
         self: &Arc<Self>,
         address: Ipv4Addr,
@@ -632,10 +633,10 @@ impl World {
         let listener = tokio::net::TcpListener::bind((address, self.switch_web.1)).await?;
         let task = tokio::spawn(switch.clone().serve_http(listener));
         let (world, item) = (Arc::downgrade(self), answering.hardware_address.clone());
-        switch.on_management(move |vlan| {
+        switch.on_lease(move || {
             if let Some(world) = world.upgrade() {
                 let mut inner = world.lock();
-                world.management_lease(&mut inner, &item, address, Some(vlan), GS108T_FALLBACK_ADDRESS, None);
+                world.management_lease(&mut inner, &item, address, None, GS108T_FALLBACK_ADDRESS, None);
             }
         });
         self.answer_as(
