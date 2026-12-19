@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="64" viewBox="0 0 1920 64">
+  <!-- The boot screen's line on a box that runs from its card (a Raspberry Pi) when making its
+       /var and its second slot there failed: nothing it keeps outlives a power off. Drawn as
+       boot-live.svg is, in its place under the LAN address; the pill is as wide as the text at
+       this size (about 817 pixels in Inter Medium) and as much more as boot-live.svg's. Inter
+       (fonts-inter); render-boot-screen renders it. -->
+  <rect x="511" y="4" width="898" height="56" rx="28" fill="#000000" fill-opacity="0.25"/>
+  <text x="960" y="42.4" text-anchor="middle" font-family="Inter" font-size="28.8" font-weight="500" fill="#fde68a">This card couldn't be set up: nothing is kept after power off</text>
+</svg>

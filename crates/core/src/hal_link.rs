@@ -64,6 +64,12 @@ async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static
         }));
     }
     engine.handshake_says_live(handshake.live);
+    engine.handshake_says_card(handshake.card);
+    if let Some(problem) = handshake.card {
+        tracing::warn!(
+            "the card the box runs from couldn't take its /var and its second slot ({problem:?}): nothing is kept after power off"
+        );
+    }
     let built_in = handshake
         .radio
         .then_some(BuiltInRadio { one_network: !handshake.setup_radio, fast_handover: handshake.fast_handover });

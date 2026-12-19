@@ -80,6 +80,10 @@ enum Command {
         /// so.
         #[arg(long)]
         live: bool,
+        /// Run as a box whose card couldn't take its `/var` and its second slot (a Raspberry Pi's):
+        /// too small for them, or it failed. It never runs live. The handshake says why.
+        #[arg(long, value_enum, value_name = "PROBLEM")]
+        card: Option<CardKind>,
         /// How many Ethernet ports the box has, numbered from 1, as its handshake names them: 1 is a
         /// box with a single port.
         #[arg(long, value_name = "COUNT", default_value_t = world::DEFAULT_PORTS, value_parser = clap::value_parser!(u32).range(1..))]
@@ -441,6 +445,22 @@ impl From<RadioKind> for world::Radio {
     }
 }
 
+/// Why the box's card couldn't take its layout (`run --card`).
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum CardKind {
+    TooSmall,
+    Failed,
+}
+
+impl From<CardKind> for wrenway_hal::CardProblem {
+    fn from(kind: CardKind) -> Self {
+        match kind {
+            CardKind::TooSmall => wrenway_hal::CardProblem::TooSmall,
+            CardKind::Failed => wrenway_hal::CardProblem::Failed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum SnmpKind {
     Switch,
@@ -496,6 +516,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         since_boot: "1h".into(),
         box_id: DEFAULT_BOX.into(),
         live: false,
+        card: None,
         ports: world::DEFAULT_PORTS,
         radio: RadioKind::None,
     };
@@ -510,6 +531,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             since_boot,
             box_id,
             live,
+            card,
             ports: box_ports,
             radio,
         } => {
@@ -518,7 +540,14 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .ok()
                 .filter(|d| !d.is_negative())
                 .ok_or_else(|| format!("--since-boot: not a duration: {since_boot}"))?;
-            let says = Says { contract_version, box_id, live, ports: box_ports, radio: radio.into() };
+            let says = Says {
+                contract_version,
+                box_id,
+                live,
+                card: card.map(Into::into),
+                ports: box_ports,
+                radio: radio.into(),
+            };
             let ports = Ports {
                 snmp: snmp_port,
                 switch_https: switch_https_port,
@@ -806,6 +835,8 @@ struct Says {
     contract_version: u32,
     box_id: String,
     live: bool,
+    /// Why its card couldn't take its layout.
+    card: Option<wrenway_hal::CardProblem>,
     /// How many Ethernet ports it has.
     ports: u32,
     radio: world::Radio,
@@ -834,11 +865,11 @@ async fn serve(
         .with_access_point_ssh(ports.access_point_ssh);
     let world = Arc::new(world);
     world.set_since_boot(since_boot);
-    let Says { contract_version, box_id, live, ports: box_ports, radio } = says;
+    let Says { contract_version, box_id, live, card, ports: box_ports, radio } = says;
     world.set_live(live);
     world.set_ports(box_ports);
     world.set_radio(radio);
-    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id });
+    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, card });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
     // Where it listens, with the port it took for a TCP port 0: a restarted box listens there again.
     let socket = hal_server.endpoint().clone();

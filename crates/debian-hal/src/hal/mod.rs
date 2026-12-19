@@ -118,6 +118,8 @@ pub struct DebianHal {
     /// Whether the box runs live, from the install stick ([`crate::live`]): fixed for the run, since
     /// the box decides it once, at boot.
     live: bool,
+    /// Why the card the box runs from couldn't take its layout at this boot ([`crate::live`]).
+    card: Option<wrenway_hal::CardProblem>,
     /// The HAL's own Unix socket, beside which its relays' sockets go; none when it listens on TCP.
     socket: Option<PathBuf>,
     /// Test-only timer overrides from the HAL's environment (never set in the shipped image).
@@ -150,6 +152,7 @@ impl DebianHal {
             ssh: false,
             internet_off_handed: Notify::new(),
             live: false,
+            card: None,
             socket: None,
             reachable_for_ms: None,
             dhcp_t1_t2: None,
@@ -177,6 +180,12 @@ impl DebianHal {
     /// The same HAL, saying in its handshake whether the box runs live ([`crate::live::of`]).
     pub fn running_live(self, live: bool) -> Self {
         DebianHal { live, ..self }
+    }
+
+    /// The same HAL, saying in its handshake why the card the box runs from couldn't take its
+    /// layout ([`crate::live::of`]).
+    pub fn with_card(self, card: Option<wrenway_hal::CardProblem>) -> Self {
+        DebianHal { card, ..self }
     }
 
     /// The same HAL, with the LAN neighbour reachable time set to `ms` milliseconds instead of
@@ -290,6 +299,7 @@ impl Hal for DebianHal {
             box_id: self.box_id.clone(),
             model: self.model.clone(),
             live: self.live,
+            card: self.card,
         })
     }
 

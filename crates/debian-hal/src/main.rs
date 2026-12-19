@@ -116,10 +116,14 @@ mod linux {
             Endpoint::Unix(path) => hal.on_socket(path.clone()),
             Endpoint::Tcp(_) => hal,
         };
-        // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick.
-        let live = live::of(Path::new(live::VAR));
-        if live {
+        // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick,
+        // and on one whose card couldn't take its layout.
+        let found = live::of(Path::new(live::VAR), Path::new("/"));
+        if found.live {
             tracing::info!("the box runs live, from the install stick: /var is in memory");
+        }
+        if let Some(problem) = found.card {
+            tracing::warn!("the card couldn't take /var and the second slot ({problem:?}): /var is in memory");
         }
         // The behaviour suite overrides these timers via drop-ins; the image never sets them.
         let env = |name: &str| std::env::var(name).ok();
@@ -132,7 +136,12 @@ mod linux {
             env(render::dnsmasq::T1_VARIABLE).as_deref(),
             env(render::dnsmasq::T2_VARIABLE).as_deref(),
         );
-        let hal = Arc::new(hal.running_live(live).with_reachable_for_ms(reachable_ms).with_dhcp_t1_t2(dhcp_t1_t2));
+        let hal = Arc::new(
+            hal.running_live(found.live)
+                .with_card(found.card)
+                .with_reachable_for_ms(reachable_ms)
+                .with_dhcp_t1_t2(dhcp_t1_t2),
+        );
         let kept = runtime.map(|dir| dir.join("upstream.json"));
         let server = HalServer::listen(hal.clone(), listener);
         if let Err(e) = systemd::ready() {
