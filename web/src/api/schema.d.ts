@@ -193,8 +193,8 @@ export interface paths {
         /**
          * Confirm the confirm window: every change in it stays, and it no longer reverts. The client that
          *     made a risky change confirms once it reaches the appliance again under the new state: the web UI
-         *     when its live socket reconnects. Name the window by its id, so that a confirm never keeps another
-         *     window's changes than the one the client saw. Every live subscriber hears the window close.
+         *     opens a new connection after reading the window with `for_probe=true`. Name the window and
+         *     the latest revision seen before probing. Every live subscriber hears the window close.
          */
         post: operations["confirm"];
         delete?: never;
@@ -1699,6 +1699,7 @@ export interface components {
         /** @description A confirm: the window it confirms, by its id. */
         Confirm: {
             id: components["schemas"]["RevisionId"];
+            revision?: components["schemas"]["RevisionId"] | null;
         };
         /**
          * @description The confirm window: a risky change was applied at once, and it reverts unless the client that
@@ -1717,6 +1718,11 @@ export interface components {
             status: components["schemas"]["ConfirmWindowStatus"];
         };
         ConfirmWindowStatus: {
+            /**
+             * Format: int64
+             * @description Time allowed for confirmation after the latest change, in seconds.
+             */
+            confirm_seconds: number;
             /**
              * @description When every change in it reverts unless it is confirmed, by the appliance's clock: 90 seconds
              *     after the latest of them was made.
@@ -1830,6 +1836,7 @@ export interface components {
              *     appliance's ports, the speed that port runs at.
              */
             link_speed_mbps?: number | null;
+            lockout?: components["schemas"]["Lockout"] | null;
             moving?: components["schemas"]["Moving"] | null;
             /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
@@ -1837,6 +1844,8 @@ export interface components {
              */
             online: boolean;
             separation?: components["schemas"]["Separation"] | null;
+            /** @description Include in lists and maps. A hidden device remains available by id. */
+            shown: boolean;
             /**
              * Format: int32
              * @description Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the
@@ -2296,6 +2305,9 @@ export interface components {
              *     inferred switch's can't be told.
              */
             ports: components["schemas"]["Port"][];
+            /** @description Whether to include this item in lists and maps. Hidden items still have a resource. */
+            shown: boolean;
+            waits_for?: components["schemas"]["InfrastructureId"] | null;
         };
         /**
          * @description A change to a switch or an access point: the fields of its `spec` to change. Fields left out stay
@@ -2496,6 +2508,22 @@ export interface components {
              *     reported switch's port, over SNMP (the nearer end's, or else the farther's).
              */
             speed_mbps?: number | null;
+        };
+        /**
+         * @description Reasons for disabling individual actions. Each is the refusal a write would receive.
+         *     Missing reasons and missing group ids mean the lockout rules allow that action.
+         */
+        Lockout: {
+            forget?: string | null;
+            /** @description Refused moves by destination group id. */
+            move_to: {
+                [key: string]: string;
+            };
+            pause?: string | null;
+            /** @description Refused group pauses by group id. */
+            pause_group: {
+                [key: string]: string;
+            };
         };
         /**
          * @description Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
@@ -2837,6 +2865,11 @@ export interface components {
             status: components["schemas"]["RevertNoticeStatus"];
         };
         RevertNoticeStatus: {
+            /**
+             * Format: int64
+             * @description Time allowed for confirmation when the window reverted. Older notices omit it.
+             */
+            confirm_seconds: number;
             /**
              * Format: date-time
              * @description When it reverted, by the appliance's clock.
@@ -3718,7 +3751,10 @@ export interface operations {
     };
     get_pending: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Require the HAL to have taken the changes before opening a fresh connection. */
+                for_probe?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3735,6 +3771,15 @@ export interface operations {
             };
             /** @description No change is pending */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Still applying the changes. Try again before probing. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3766,6 +3811,15 @@ export interface operations {
             };
             /** @description That window isn't open: it was confirmed or reverted already */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Still applying or a later revision joined. Probe again. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

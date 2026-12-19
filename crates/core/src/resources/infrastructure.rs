@@ -54,6 +54,10 @@ impl From<state::InfrastructureSpec> for Spec {
 /// What the appliance observes about an item of infrastructure. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct InfrastructureStatus {
+    /// Whether to include this item in lists and maps. Hidden items still have a resource.
+    pub shown: bool,
+    /// The untrusted switch or access point nearest the router that must be trusted first.
+    pub waits_for: Option<InfrastructureId>,
     /// Its make and model, as it describes itself.
     #[schema(example = "Example GS-8 8-port switch")]
     pub model: Option<String>,

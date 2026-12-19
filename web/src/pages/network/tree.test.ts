@@ -11,16 +11,17 @@ import { EVERY_DEVICE, filtersOn, itemNode, ONLINE_ONLY, tree, type Attach, type
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
   id,
   spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null, ...extra },
-  status: { adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
+  status: { shown: true, adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
 })
 const link = (near: [string, number | null], far: [string, number | null], speed?: number): Link => ({
   id: `${near[0]}:${near[1]}`,
   status: { ends: [{ item: near[0], port: near[1] }, { item: far[0], port: far[1] }], source: 'lldp', speed_mbps: speed ?? null },
 })
-const device = (id: string, name: string, group: string, online: boolean, at?: [string, number | null]): Device => ({
+const device = (id: string, name: string, group: string, online: boolean, at?: [string, number | null], shown = true): Device => ({
   id,
   spec: { name, group, paused: false },
   status: {
+    shown,
     online,
     first_seen: '2030-01-07T21:00:00Z',
     last_seen: '2030-01-07T21:00:00Z',
@@ -235,8 +236,8 @@ describe('the map’s tree', () => {
 
   it('leaves out a device in Untrusted while it is offline, and a switch or an access point nobody trusted, even with every device drawn', () => {
     const found = [...infrastructure, infra('7', 'switch', 'Unplugged switch', { trusted: false, black_hole: false }), infra('8', 'switch', 'Old switch', { trusted: false, black_hole: true })]
-    const offline = (i: Infrastructure) => (['7', '8', '3'].includes(i.id) ? { ...i, status: { ...i.status, online: false } } : i)
-    const heard = [...devices, device('6', 'stranger', 'untrusted', false, ['1', 4]), device('7', 'old phone', 'black_hole', false)]
+    const offline = (i: Infrastructure) => (['7', '8', '3'].includes(i.id) ? { ...i, status: { ...i.status, online: false, shown: i.id !== '7' } } : i)
+    const heard = [...devices, device('6', 'stranger', 'untrusted', false, ['1', 4], false), device('7', 'old phone', 'black_hole', false)]
     const all = index(tree(found.map(offline), links, heard, EVERY_DEVICE)!)
     expect(all.get('device:6')).toBeUndefined()
     expect(all.get('item:7')).toBeUndefined()
@@ -244,7 +245,7 @@ describe('the map’s tree', () => {
     expect(all.get('item:8'), 'in the Black hole').toBeDefined()
     expect(all.get('item:3'), 'trusted').toBeDefined()
     // Online again, each shows as it was.
-    const back = index(tree(found, links, heard.map((d) => (d.id === '6' ? { ...d, status: { ...d.status, online: true } } : d)), EVERY_DEVICE)!)
+    const back = index(tree(found, links, heard.map((d) => (d.id === '6' ? { ...d, status: { ...d.status, online: true, shown: true } } : d)), EVERY_DEVICE)!)
     expect(back.get('device:6')?.up?.parent.name).toBe('Hall switch')
     expect(back.get('item:7')?.node.apart).toBe('untrusted')
   })

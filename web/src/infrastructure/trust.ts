@@ -3,12 +3,11 @@
 // One reached over Wi-Fi, an extender or one behind it, waits for the owner's Trust, and so does one
 // the owner untrusted (#208): the bar offers Trust in its place (`offersTrust`). Trust goes outward
 // from the router, one hop at a time (#170, #175): one behind a switch or an access point nobody
-// trusted yet waits for it, and its Trust button says so ("Trust Office switch first"). Its way up is
-// the links the router worked out, each from the end nearer the router.
+// trusted yet waits for it, and its Trust button says so ("Trust Office switch first"). The router supplies
+// that item’s id in status.waits_for.
 //
 // And a word or two for why a check failed, on Check settings itself (`checkFailed`, #194, #199).
-import type { Infrastructure, Schemas } from '../api/client'
-import { isSetUpByHand } from './InfrastructureRow'
+import type { Infrastructure } from '../api/client'
 
 /** Whether the bar offers Trust for `item`: reached over Wi-Fi (#203), or untrusted by the owner (#208). Otherwise it is trusted by cable. */
 export function offersTrust(item: Infrastructure): boolean {
@@ -21,19 +20,6 @@ export function settingsPage(item: Infrastructure): string | undefined {
   return address ? `http://${address}` : undefined
 }
 
-/** The switch or access point nobody trusted yet nearest the router on `item`'s way up, if any. */
-export function waitsFor(item: Infrastructure, infrastructure: Infrastructure[], links: Schemas['Link'][]): Infrastructure | undefined {
-  let blocker: Infrastructure | undefined
-  const passed = new Set([item.id])
-  for (let id = item.id; ; ) {
-    const up = links.find((l) => l.status.ends[1]?.item === id)?.status.ends[0]?.item
-    if (!up || passed.has(up)) return blocker
-    passed.add(up)
-    const above = infrastructure.find((i) => i.id === up)
-    if (above && isSetUpByHand(above) && !above.spec.trusted) blocker = above
-    id = up
-  }
-}
 /**
  * A word or two on the failed check's button for why it failed (#194): the ports that differ from the
  * steps, or the VLAN the management is to be on (#199). The full why goes to the notification bar.

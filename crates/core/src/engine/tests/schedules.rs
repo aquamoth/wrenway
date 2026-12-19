@@ -339,7 +339,7 @@ pub(super) async fn a_restore_that_brings_another_time_zone_tells_the_time_in_it
 
     let restored = engine.restore(file, PASSWORD, None, true, root_on_the_web(), None).await.unwrap();
     let Restored::InHistory(window) = restored else { panic!("restored as a revision") };
-    engine.confirm(window.id, root_on_the_web()).await.unwrap();
+    engine.confirm(window.id, window.id, root_on_the_web()).await.unwrap();
 
     // With no new reading of the HAL's clock: 21:00 in New York is 02:00 UTC in winter.
     let next = engine.schedule(&one()).unwrap().status.next.unwrap();

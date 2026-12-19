@@ -8,7 +8,7 @@
 // shows them; a control for the device goes in under the head. In its action bar, Forget this device,
 // which asks in a confirmation dialog before it forgets the device (#163, #178, ./ForgetDialog.tsx):
 // the sheet goes, and so does the device, from every list; History's Roll back brings it back. On the
-// device this page is on, the lockout rules rule it out (./lockout.ts).
+// device this page is on, the lockout rules rule it out.
 //
 // On first boot's Devices step (`firstBoot`, grown from the device sheet on
 // prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
@@ -31,7 +31,6 @@ import { DeviceIcon } from './DeviceIcon'
 import { IconButton } from '../icons/IconButton'
 import { GroupChooser } from './GroupChooser'
 import { ForgetDialog } from './ForgetDialog'
-import { forgetRuledOut } from './lockout'
 import { dbmText } from './signal'
 import { movingLine, overdueWarning } from './moving'
 import { useGroup } from '../groups/live'
@@ -42,7 +41,6 @@ import { Address } from '../ui/CopyButton'
 
 export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: SheetProps & { id: string; firstBoot?: boolean; follow?: Follow }) {
   const device = useLive('devices')?.find((d) => d.id === id)
-  const untrusted = useGroups()?.find((g) => g.id === 'untrusted')
   const [forgetting, setForgetting] = useState(false)
   if (!device) return null
   if (firstBoot) {
@@ -56,7 +54,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
   // A device in the Black hole reaches nothing, for good: a pause would change nothing, so it shows
   // no pause button.
   const offNetwork = device.spec.group === 'black_hole'
-  const actions: Action[] = [{ label: 'Forget this device', local: true, ruledOut: forgetRuledOut(device, untrusted), onClick: () => setForgetting(true) }]
+  const actions: Action[] = [{ label: 'Forget this device', local: true, ruledOut: device.status.lockout?.forget ?? undefined, onClick: () => setForgetting(true) }]
   return (
     <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={actions}>
       <DeviceHead device={device} />

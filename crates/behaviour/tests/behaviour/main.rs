@@ -8,6 +8,7 @@ mod black_hole;
 mod captive;
 mod chain;
 mod clock;
+mod confirm;
 mod contract;
 mod dhcp;
 mod drift;

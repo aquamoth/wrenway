@@ -17,6 +17,10 @@ pub struct Device {
 /// What the appliance observes about a device. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct DeviceStatus {
+    /// Include in lists and maps. A hidden device remains available by id.
+    pub shown: bool,
+    /// Changes that would cut off the caller, only on the device making the request.
+    pub lockout: Option<Lockout>,
     /// Whether it is on the network now, as the appliance sees it. False while the appliance can't
     /// reach its hardware, since then it sees nothing.
     pub online: bool,
@@ -99,6 +103,21 @@ impl Device {
     /// The device as `caller`, the device a request comes from (if the appliance can tell), sees it.
     pub fn seen_by(mut self, caller: Option<&DeviceId>) -> Self {
         self.status.this_device = caller == Some(&self.id);
+        if !self.status.this_device {
+            self.status.lockout = None;
+        }
         self
     }
+}
+
+/// Reasons for disabling individual actions. Each is the refusal a write would receive.
+/// Missing reasons and missing group ids mean the lockout rules allow that action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Lockout {
+    pub pause: Option<String>,
+    pub forget: Option<String>,
+    /// Refused moves by destination group id.
+    pub move_to: std::collections::BTreeMap<GroupId, String>,
+    /// Refused group pauses by group id.
+    pub pause_group: std::collections::BTreeMap<GroupId, String>,
 }

@@ -451,6 +451,17 @@
         ],
         "summary": "Read the confirm window, while one is open: a risky change was applied, and reverts at its\n`deadline` unless the client that made it confirms. Every change made while it is open joins it\nand moves the deadline, and they revert together. The live topic `confirm_window` follows it.",
         "operationId": "get_pending",
+        "parameters": [
+          {
+            "name": "for_probe",
+            "in": "query",
+            "description": "Require the HAL to have taken the changes before opening a fresh connection.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -470,6 +481,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Still applying the changes. Try again before probing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -479,7 +500,7 @@
         "tags": [
           "changesets"
         ],
-        "summary": "Confirm the confirm window: every change in it stays, and it no longer reverts. The client that\nmade a risky change confirms once it reaches the appliance again under the new state: the web UI\nwhen its live socket reconnects. Name the window by its id, so that a confirm never keeps another\nwindow's changes than the one the client saw. Every live subscriber hears the window close.",
+        "summary": "Confirm the confirm window: every change in it stays, and it no longer reverts. The client that\nmade a risky change confirms once it reaches the appliance again under the new state: the web UI\nopens a new connection after reading the window with `for_probe=true`. Name the window and\nthe latest revision seen before probing. Every live subscriber hears the window close.",
         "operationId": "confirm",
         "requestBody": {
           "content": {
@@ -497,6 +518,16 @@
           },
           "404": {
             "description": "That window isn't open: it was confirmed or reverted already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Still applying or a later revision joined. Probe again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4208,6 +4239,17 @@
         "properties": {
           "id": {
             "$ref": "#/components/schemas/RevisionId"
+          },
+          "revision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RevisionId",
+                "description": "Last revision proved by the new connection. Omission proves only the opening revision."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -4232,11 +4274,17 @@
       "ConfirmWindowStatus": {
         "type": "object",
         "required": [
+          "confirm_seconds",
           "revisions",
           "reverts_to",
           "deadline"
         ],
         "properties": {
+          "confirm_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Time allowed for confirmation after the latest change, in seconds."
+          },
           "deadline": {
             "$ref": "#/components/schemas/Moment",
             "description": "When every change in it reverts unless it is confirmed, by the appliance's clock: 90 seconds\nafter the latest of them was made."
@@ -4382,6 +4430,7 @@
         "type": "object",
         "description": "What the appliance observes about a device. Only the appliance writes it.",
         "required": [
+          "shown",
           "online",
           "hardware_addresses",
           "first_seen",
@@ -4455,6 +4504,17 @@
             "description": "The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the\nappliance's ports, the speed that port runs at.",
             "minimum": 0
           },
+          "lockout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Lockout",
+                "description": "Changes that would cut off the caller, only on the device making the request."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "moving": {
             "oneOf": [
               {
@@ -4480,6 +4540,10 @@
                 "type": "null"
               }
             ]
+          },
+          "shown": {
+            "type": "boolean",
+            "description": "Include in lists and maps. A hidden device remains available by id."
           },
           "signal_dbm": {
             "type": [
@@ -5306,6 +5370,7 @@
         "type": "object",
         "description": "What the appliance observes about an item of infrastructure. Only the appliance writes it.",
         "required": [
+          "shown",
           "online",
           "over_wifi",
           "adoptable",
@@ -5414,6 +5479,21 @@
               "$ref": "#/components/schemas/Port"
             },
             "description": "Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL\nnames (none while no HAL is connected); a switch's or an access point's, reported or not\ntrusted yet, as it last told over SNMP (its bridge ports; none until it has answered). An\ninferred switch's can't be told."
+          },
+          "shown": {
+            "type": "boolean",
+            "description": "Whether to include this item in lists and maps. Hidden items still have a resource."
+          },
+          "waits_for": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InfrastructureId",
+                "description": "The untrusted switch or access point nearest the router that must be trusted first."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -5792,6 +5872,52 @@
             "format": "int32",
             "description": "The speed it runs at now, in Mbit/s, where an end tells: the appliance's own port does, and a\nreported switch's port, over SNMP (the nearer end's, or else the farther's).",
             "minimum": 0
+          }
+        }
+      },
+      "Lockout": {
+        "type": "object",
+        "description": "Reasons for disabling individual actions. Each is the refusal a write would receive.\nMissing reasons and missing group ids mean the lockout rules allow that action.",
+        "required": [
+          "move_to",
+          "pause_group"
+        ],
+        "properties": {
+          "forget": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "move_to": {
+            "type": "object",
+            "description": "Refused moves by destination group id.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string",
+              "description": "An access group's id: a short, stable string of the appliance's own. The built-in groups are\n`home`, `visitors`, `untrusted` and `black_hole`; a group the owner created is a number, `1`,\n`2`, … in the order they were made, never used again once its group is deleted.",
+              "example": "untrusted"
+            }
+          },
+          "pause": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pause_group": {
+            "type": "object",
+            "description": "Refused group pauses by group id.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string",
+              "description": "An access group's id: a short, stable string of the appliance's own. The built-in groups are\n`home`, `visitors`, `untrusted` and `black_hole`; a group the owner created is a number, `1`,\n`2`, … in the order they were made, never used again once its group is deleted.",
+              "example": "untrusted"
+            }
           }
         }
       },
@@ -6554,10 +6680,16 @@
       "RevertNoticeStatus": {
         "type": "object",
         "required": [
+          "confirm_seconds",
           "summary",
           "reverted_at"
         ],
         "properties": {
+          "confirm_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Time allowed for confirmation when the window reverted. Older notices omit it."
+          },
           "reverted_at": {
             "type": "string",
             "format": "date-time",

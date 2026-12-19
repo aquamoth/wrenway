@@ -59,6 +59,8 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_as_they_an
                 "hardware_address": "02:00:00:00:00:21",
                 "ip_address": "127.0.5.2",
                 "online": true,
+                "shown": true,
+                "waits_for": null,
                 "over_wifi": false,
                 "adoptable": false,
                 "adoption": null,
