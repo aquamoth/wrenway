@@ -56,7 +56,7 @@ pub(super) async fn a_confirmed_rollback_stays_past_its_deadline_and_rolling_bac
     let (engine, mock, tablet) = with_three_revisions().await;
     let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
 
-    engine.confirm(window.id, root_on_the_web()).await.unwrap();
+    engine.confirm(window.id, window.id, root_on_the_web()).await.unwrap();
 
     assert_eq!(engine.confirm_window().unwrap(), None);
     assert_eq!(mock.alarm(), Some(Alarm::default()), "nothing to wake the core for");
@@ -66,7 +66,7 @@ pub(super) async fn a_confirmed_rollback_stays_past_its_deadline_and_rolling_bac
 
     // Undo the rollback: roll back to the revision before it.
     let undo = engine.roll_back(RevisionId(3), root_on_the_web(), None).await.unwrap();
-    engine.confirm(undo.id, root_on_the_web()).await.unwrap();
+    engine.confirm(undo.id, undo.id, root_on_the_web()).await.unwrap();
 
     assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
     assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Family");
@@ -294,7 +294,7 @@ pub(super) async fn while_no_hal_is_connected_a_confirm_is_refused_and_a_window_
     let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
     engine.disconnected().await;
 
-    let Err(Error::Refused(refused)) = engine.confirm(window.id, root_on_the_web()).await else {
+    let Err(Error::Refused(refused)) = engine.confirm(window.id, window.id, root_on_the_web()).await else {
         panic!("confirmed with no HAL")
     };
 
@@ -313,12 +313,14 @@ pub(super) async fn a_confirm_names_the_window_it_confirms_and_one_that_is_not_o
     let (engine, _mock, _tablet) = with_three_revisions().await;
     let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
 
-    let Err(Error::Refused(other)) = engine.confirm(RevisionId(3), root_on_the_web()).await else {
+    let Err(Error::Refused(other)) = engine.confirm(RevisionId(3), RevisionId(3), root_on_the_web()).await else {
         panic!("confirmed a window that isn't open")
     };
-    let Err(Error::Refused(nobody)) = engine.confirm(window.id, None).await else { panic!("confirmed by nobody") };
-    engine.confirm(window.id, root_on_the_web()).await.unwrap();
-    let Err(Error::Refused(again)) = engine.confirm(window.id, root_on_the_web()).await else {
+    let Err(Error::Refused(nobody)) = engine.confirm(window.id, window.id, None).await else {
+        panic!("confirmed by nobody")
+    };
+    engine.confirm(window.id, window.id, root_on_the_web()).await.unwrap();
+    let Err(Error::Refused(again)) = engine.confirm(window.id, window.id, root_on_the_web()).await else {
         panic!("confirmed twice")
     };
 
@@ -434,7 +436,7 @@ pub(super) async fn a_rollback_made_while_a_change_is_pending_answers_the_window
     assert_eq!((window.id, window.status.reverts_to), (RevisionId(4), RevisionId(3)));
     assert_eq!(window.status.deadline.0.timestamp(), utc("2030-01-07T12:02:00Z"));
 
-    engine.confirm(window.id, root_on_the_web()).await.unwrap();
+    engine.confirm(window.id, RevisionId(5), root_on_the_web()).await.unwrap();
 
     assert_eq!(engine.confirm_window().unwrap(), None);
     assert_eq!(mock.alarm(), Some(Alarm::default()), "nothing to wake the core for");
@@ -553,7 +555,7 @@ pub(super) async fn a_confirm_that_comes_after_the_deadline_by_the_hals_clock_is
     // The deadline passes, and the HAL's reading of it hasn't reached the core yet.
     mock.set_time(utc("2030-01-07T12:01:31Z"));
 
-    let Err(Error::Refused(late)) = engine.confirm(window.id, root_on_the_web()).await else {
+    let Err(Error::Refused(late)) = engine.confirm(window.id, window.id, root_on_the_web()).await else {
         panic!("confirmed after the deadline")
     };
 
@@ -569,7 +571,7 @@ pub(super) async fn rolling_back_across_the_wan_and_a_schedule_hands_the_hal_eve
     let (engine, mock, _tablet) = with_three_revisions().await;
     let before = (mock.networks(), mock.dhcp(), mock.internet_off(), mock.reachability(), mock.rate_limits());
     engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
-    engine.confirm(RevisionId(4), root_on_the_web()).await.unwrap();
+    engine.confirm(RevisionId(4), RevisionId(4), root_on_the_web()).await.unwrap();
     engine.create_schedule(&every_day("Lunch", &[GroupId::home()], "11:00", "13:00"), root_on_the_web()).await.unwrap();
     engine
         .update_device(&engine.devices().unwrap()[0].id, &move_to(GroupId::visitors()), root_on_the_web(), None)
@@ -581,7 +583,7 @@ pub(super) async fn rolling_back_across_the_wan_and_a_schedule_hands_the_hal_eve
     );
 
     let window = engine.roll_back(RevisionId(3), root_on_the_web(), None).await.unwrap();
-    engine.confirm(window.id, root_on_the_web()).await.unwrap();
+    engine.confirm(window.id, window.id, root_on_the_web()).await.unwrap();
 
     assert_eq!((mock.networks(), mock.dhcp(), mock.internet_off(), mock.reachability(), mock.rate_limits()), before);
     assert_eq!(engine.schedules().unwrap(), vec![]);

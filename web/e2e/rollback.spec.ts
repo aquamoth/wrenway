@@ -513,3 +513,28 @@ test('a page that can\'t reach the router at the deadline says, orange, that it 
   await expect(notice(page), 'nothing reverted').toHaveCount(0)
   expect(await newest(testbed)).toBe('Rolled back to revision 1')
 })
+
+test('a change joining between the probe and confirm requires a new connection', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const tablet = await testbed.device(TABLET, 'tablet', 'home')
+  const { page, link } = await phoneThatCanBeCutOff(testbed)
+  const proofs: string[] = []
+  const confirm = '**/api/v1/changesets/pending/confirm'
+  await page.route(confirm, async (route) => {
+    proofs.push(route.request().postDataJSON().revision)
+    if (proofs.length === 1) {
+      link.through = false
+      await testbed.request('PATCH', `/api/v1/devices/${tablet}`, { spec: { name: 'Desk' } })
+    }
+    await route.continue()
+  })
+  const stale = page.waitForResponse(confirm)
+  await rollBackByScript(testbed, '1')
+  expect((await stale).status()).toBe(409)
+  await expect.poll(() => link.refused).toBeGreaterThan(0)
+  expect((await testbed.get('/api/v1/changesets/pending')).status).toBe(200)
+  link.through = true
+  await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
+  expect(proofs).toEqual(['3', '4'])
+})

@@ -246,7 +246,7 @@ pub(super) async fn deleting_a_group_with_management_access_is_risky() {
     let spec = GroupSpecPatch { management: Some(true), ..named("Office") };
     let office = engine.create_group(&spec, root_on_the_web()).await.unwrap();
     let window = engine.confirm_window().unwrap().expect("created with management access: risky");
-    engine.confirm(window.id, root_on_the_web()).await.unwrap();
+    engine.confirm(window.id, window.id, root_on_the_web()).await.unwrap();
 
     engine.delete_group(&office.id, &GroupId::untrusted(), root_on_the_web(), None).await.unwrap();
 
@@ -260,7 +260,7 @@ pub(super) async fn the_device_you_use_is_never_moved_where_it_is_cut_off_by_del
     let office = engine.create_group(&spec, root_on_the_web()).await.unwrap();
     engine.update_device(&tablet, &move_to(office.id.clone()), root_on_the_web(), None).await.unwrap();
     let window = engine.confirm_window().unwrap().unwrap();
-    engine.confirm(window.id, root_on_the_web()).await.unwrap();
+    engine.confirm(window.id, window.status.revisions.last().unwrap().id, root_on_the_web()).await.unwrap();
 
     let refusal =
         refused(engine.delete_group(&office.id, &GroupId::untrusted(), root_on_the_web(), Some(&tablet)).await);

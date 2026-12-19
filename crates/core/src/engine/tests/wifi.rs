@@ -156,7 +156,7 @@ async fn unconfirmed_activation_on_the_router_radio_restores_setup_and_can_be_re
     assert!(engine.revisions().unwrap().is_empty());
     let retry = engine.activate(root()).await.unwrap();
     assert_ne!(retry.id, first.id);
-    engine.confirm(retry.id, root()).await.unwrap();
+    engine.confirm(retry.id, retry.id, root()).await.unwrap();
     assert!(engine.activated().unwrap());
     assert!(engine.confirm_window().unwrap().is_none());
 }

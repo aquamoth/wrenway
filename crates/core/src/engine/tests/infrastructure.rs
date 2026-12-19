@@ -111,7 +111,7 @@ pub(super) async fn a_switch_reached_by_cable_is_untrusted_on_request_as_a_risky
     assert_eq!(mock.rate_limits(), Some(throttled(&["02:00:00:00:00:15"])), "Untrusted's rules for its own traffic");
     assert_eq!(summaries(&engine).last().unwrap(), "Untrusted switch \"hall-switch\"");
     let window = engine.confirm_window().unwrap().expect("a risky change: it may cut off what is behind it");
-    engine.confirm(window.id, root()).await.unwrap();
+    engine.confirm(window.id, window.id, root()).await.unwrap();
 
     // Heard again, by its presence, its ports and over SNMP, it stays untrusted.
     hear(&engine, 21).await;
@@ -666,7 +666,7 @@ pub(super) async fn confirmed_a_switch_stays_in_the_black_hole_and_taking_it_out
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, Some(true), None), root()).await.unwrap();
     let window = engine.confirm_window().unwrap().unwrap();
 
-    engine.confirm(window.id, root()).await.unwrap();
+    engine.confirm(window.id, window.id, root()).await.unwrap();
     clock_at(&engine, &mock, "2030-01-07T12:05:00Z").await;
     assert_eq!(black_hole(&mock).1, [3], "it stays");
 

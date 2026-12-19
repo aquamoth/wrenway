@@ -252,7 +252,7 @@ async fn a_change_another_client_makes_while_one_is_pending_joins_the_window_and
     assert_eq!(other.get("/api/v1/changesets/pending").await, (200, joined_window()));
 
     // The client that made the rollback confirms the window it was answered, and every change in it stays.
-    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3" })).await.0, 204);
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3", "revision": "4" })).await.0, 204);
 
     for live in &mut live {
         assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] }));
@@ -682,4 +682,43 @@ async fn only_the_callers_device_lists_the_exact_lockout_refusals_and_follows_gr
     core.patch("/api/v1/groups/home", pause).await;
     let changed = live.next().await;
     assert_eq!(changed["item"]["status"]["lockout"]["pause_group"], json!({}), "resuming is allowed");
+}
+
+#[tokio::test]
+async fn a_confirm_cannot_keep_a_revision_the_hal_has_not_taken() {
+    let core = TestCore::activated().await;
+    with_the_tablet_at_home(&core).await;
+    core.mock.set_failing(true);
+    let (status, window) = core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    assert_eq!(status, 201);
+    assert_eq!(routed(&core), in_group("home"));
+    let (status, refusal) = core.post("/api/v1/changesets/pending/confirm", json!({"id":window["id"]})).await;
+    assert_eq!(status, 409);
+    assert_eq!(refusal["code"], "applying");
+    assert_eq!(core.get("/api/v1/changesets/pending").await.1, window);
+}
+
+#[tokio::test]
+async fn a_probe_before_a_join_cannot_confirm_it_even_with_an_unchanged_deadline() {
+    let core = TestCore::activated().await;
+    let tablet = with_the_tablet_at_home(&core).await;
+    let (_, window) = core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    assert_eq!(core.patch(&tablet, json!({"spec":{"name":"desk"}})).await.0, 200);
+    let (_, joined) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(window["id"], joined["id"]);
+    assert_eq!(window["status"]["deadline"], joined["status"]["deadline"]);
+    assert_eq!(joined["status"]["revisions"][1]["id"], "4");
+    let (status, refusal) = core.post("/api/v1/changesets/pending/confirm", json!({"id":window["id"]})).await;
+    assert_eq!(status, 409);
+    assert_eq!(refusal["code"], "stale_revision");
+    assert_eq!(core.get("/api/v1/changesets/pending").await.1, joined);
+}
+
+#[tokio::test]
+async fn the_browser_can_wait_for_handover_before_opening_its_probe() {
+    let core = TestCore::activated().await;
+    with_the_tablet_at_home(&core).await;
+    core.mock.set_failing(true);
+    core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    assert_eq!(core.get("/api/v1/changesets/pending?for_probe=true").await.0, 409);
 }

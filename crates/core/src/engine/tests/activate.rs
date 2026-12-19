@@ -217,7 +217,7 @@ pub(super) async fn after_activate_a_move_the_wan_and_a_new_password_are_revisio
     engine.update_device(&tablet, &both, root_on_the_web(), None).await.unwrap();
     engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
     // The WAN is a risky change: it is confirmed before the next change is made.
-    engine.confirm(RevisionId(4), root_on_the_web()).await.unwrap();
+    engine.confirm(RevisionId(4), RevisionId(4), root_on_the_web()).await.unwrap();
     engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", root_on_the_web()).await.unwrap();
 
     assert_eq!(

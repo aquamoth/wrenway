@@ -12,7 +12,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
     caller::Caller,
-    error::{ApiError, Json, Rejection},
+    error::{ApiError, Json, Query, Rejection},
 };
 use crate::{
     engine::Engine,
@@ -105,6 +105,15 @@ async fn apply(
 #[serde(deny_unknown_fields)]
 pub struct Confirm {
     pub id: RevisionId,
+    /// Last revision proved by the new connection. Omission proves only the opening revision.
+    pub revision: Option<RevisionId>,
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct PendingQuery {
+    /// Require the HAL to have taken the changes before opening a fresh connection.
+    pub for_probe: Option<bool>,
 }
 
 /// Read the confirm window, while one is open: a risky change was applied, and reverts at its
@@ -114,20 +123,26 @@ pub struct Confirm {
     get,
     path = "/changesets/pending",
     tag = "changesets",
+    params(PendingQuery),
     responses(
         (status = 200, body = ConfirmWindow),
+        (status = 409, description = "Still applying the changes. Try again before probing.", body = ApiError),
         (status = 404, description = "No change is pending", body = ApiError)
     )
 )]
-async fn get_pending(State(engine): State<Arc<Engine>>) -> Result<Json<ConfirmWindow>, Rejection> {
-    let window = engine.confirm_window()?;
+async fn get_pending(
+    State(engine): State<Arc<Engine>>,
+    Query(query): Query<PendingQuery>,
+) -> Result<Json<ConfirmWindow>, Rejection> {
+    let window =
+        if query.for_probe.unwrap_or_default() { engine.window_for_probe().await? } else { engine.confirm_window()? };
     Ok(Json(window.ok_or_else(|| Rejection::from(crate::engine::not_pending(None)))?))
 }
 
 /// Confirm the confirm window: every change in it stays, and it no longer reverts. The client that
 /// made a risky change confirms once it reaches the appliance again under the new state: the web UI
-/// when its live socket reconnects. Name the window by its id, so that a confirm never keeps another
-/// window's changes than the one the client saw. Every live subscriber hears the window close.
+/// opens a new connection after reading the window with `for_probe=true`. Name the window and
+/// the latest revision seen before probing. Every live subscriber hears the window close.
 #[utoipa::path(
     post,
     path = "/changesets/pending/confirm",
@@ -135,6 +150,7 @@ async fn get_pending(State(engine): State<Arc<Engine>>) -> Result<Json<ConfirmWi
     request_body = Confirm,
     responses(
         (status = 204, description = "Confirmed"),
+        (status = 409, description = "Still applying or a later revision joined. Probe again.", body = ApiError),
         (status = 404, description = "That window isn't open: it was confirmed or reverted already", body = ApiError),
         (status = 422, description = "The appliance can't reach its hardware right now, so nobody can tell whether the change is in effect: the window keeps running", body = ApiError)
     )
@@ -144,7 +160,7 @@ async fn confirm(
     by: Option<Extension<Author>>,
     Json(confirm): Json<Confirm>,
 ) -> Result<StatusCode, Rejection> {
-    engine.confirm(confirm.id, by.map(|Extension(author)| author)).await?;
+    engine.confirm(confirm.id, confirm.revision.unwrap_or(confirm.id), by.map(|Extension(author)| author)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

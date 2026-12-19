@@ -394,6 +394,9 @@ async fn the_recovery_restores_before_sign_in_with_the_files_password_only_on_th
     assert_eq!(window["status"]["revisions"][0]["status"]["summary"], "Restored a configuration");
     assert!(!under_way(dir.path()));
     assert_eq!(tablet.sign_in(other).await.0, 204, "the device signs in with the file's password");
-    let confirmed = tablet.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await;
+    let (_, ready) = tablet.get("/api/v1/changesets/pending?for_probe=true").await;
+    let revision = &ready["status"]["revisions"].as_array().unwrap().last().unwrap()["id"];
+    let confirmed =
+        tablet.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"], "revision": revision })).await;
     assert_eq!(confirmed.0, 204);
 }

@@ -49,6 +49,38 @@ impl Engine {
         self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))
     }
 
+    /// A window is announced as soon as it is saved. Wait for the handover before a client
+    /// opens a new connection, otherwise even a successful handover can overtake its probe.
+    pub async fn window_for_probe(&self) -> Result<Option<ConfirmWindow>, Error> {
+        let conn = self.connection.lock().await;
+        let window = self.confirm_window()?;
+        if let Some(window) = &window {
+            self.ready_for_probe(&conn, window.status.reverts_to)?;
+        }
+        Ok(window)
+    }
+
+    fn ready_for_probe(&self, conn: &HalConnection, reverts_to: RevisionId) -> Result<(), Error> {
+        // hand_over takes the previous state before applying any area and only sets it
+        // again after every area succeeded. The connection lock serialises that with writes.
+        if conn.handed.is_none() {
+            return Err(Refusal::conflict("applying", "Wait for the router to apply the changes.").into());
+        }
+        // A probe that slipped through the old Wi-Fi while a change was
+        // being dispatched proves nothing. Wait for each managed AP's first
+        // attempt, including a failed attempt for one that is unreachable.
+        let wifi_changed = {
+            let store = self.store();
+            let current = store.state()?;
+            reverts_to == RevisionId(0)
+                || store.revision_state(reverts_to)?.is_some_and(|prior| prior.wifi != current.wifi)
+        };
+        if wifi_changed && self.wifi_still_applying()? {
+            return Err(Refusal::conflict("wifi_applying", "Wi-Fi is changing. Reconnect and try again.").into());
+        }
+        Ok(())
+    }
+
     /// Confirms the confirm window `id`: every change in it stays, and it no longer reverts. The
     /// client that made a risky change confirms it once it reaches the appliance under the new
     /// state, which proves the change didn't cut it off.
@@ -58,12 +90,12 @@ impl Engine {
     /// change is in effect at all, so the window keeps running, and the client confirms once the HAL
     /// is back. A confirm that comes after the deadline by the HAL's clock is too late, even when the
     /// HAL's reading of the deadline hasn't arrived yet: the change reverts then and there.
-    pub async fn confirm(&self, id: RevisionId, by: Option<Author>) -> Result<(), Error> {
+    pub async fn confirm(&self, id: RevisionId, revision: RevisionId, by: Option<Author>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
         by.ok_or_else(Refusal::not_signed_in)?;
-        if self.confirm_window()?.is_none_or(|window| window.id != id) {
+        let Some(window) = self.confirm_window()?.filter(|window| window.id == id) else {
             return Err(not_pending(Some(id)).into());
-        }
+        };
         let Some(hal) = conn.hal.clone() else {
             return Err(no_hal("it can't be confirmed").into());
         };
@@ -73,19 +105,10 @@ impl Engine {
         if self.revert_if_run_out(&mut conn, now).await? {
             return Err(not_pending(Some(id)).into());
         }
-        // A probe that slipped through the old Wi-Fi while a change was
-        // being dispatched proves nothing. Wait for each managed AP's first
-        // attempt, including a failed attempt for one that is unreachable.
-        let wifi_changed = {
-            let store = self.store();
-            let pending = store.window()?.ok_or_else(|| not_pending(Some(id)))?;
-            let current = store.state()?;
-            pending.reverts_to == RevisionId(0)
-                || store.revision_state(pending.reverts_to)?.is_some_and(|prior| prior.wifi != current.wifi)
-        };
-        if wifi_changed && (self.wifi_still_applying()? || (self.onboard() && conn.handed.is_none())) {
-            return Err(Refusal::conflict("wifi_applying", "Wi-Fi is changing. Reconnect and try again.").into());
+        if window.status.revisions.last().map(|r| r.id) != Some(revision) {
+            return Err(Refusal::conflict("stale_revision", "Check the connection again.").into());
         }
+        self.ready_for_probe(&conn, window.status.reverts_to)?;
         self.store().close_window()?;
         self.announce(Changed::ConfirmWindow(None));
         // The alarm no longer needs to wake the core for the deadline.
