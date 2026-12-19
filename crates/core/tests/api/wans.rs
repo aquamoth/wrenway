@@ -1,6 +1,8 @@
 use serde_json::json;
 
-use crate::support::TestCore;
+use wrenway_hal::{Observation, Upstream};
+
+use crate::support::{TestCore, eventually};
 
 #[tokio::test]
 async fn with_no_lease_on_any_port_the_one_wan_is_on_no_port() {
@@ -161,4 +163,36 @@ async fn once_activated_the_signed_in_owner_still_sets_the_wan_by_hand() {
     let (status, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await;
 
     assert_eq!((status, &wan["spec"]), (200, &json!({ "port": 3 })));
+}
+
+/// A box with one port (#271), such as a bare Raspberry Pi: with the modem on it, it is the WAN, and
+/// nothing is served by cable. The LAN stands all the same, for the box's own Wi-Fi.
+#[tokio::test]
+async fn on_a_one_port_box_the_port_with_the_modem_is_the_wan_and_no_port_is_served() {
+    let core = TestCore::on_box(|hal| hal.set_ports(vec![1])).await;
+
+    core.report_upstream(1, true);
+
+    let wans = core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["internet"] == true).await;
+    assert_eq!(wans["items"][0]["spec"], json!({ "port": 1 }));
+    assert_eq!(wans["items"][0]["status"]["ports"], json!([1]));
+    eventually("the core to hand the WAN", || core.mock.networks().is_some_and(|n| n.wan == Some(1))).await;
+    let (networks, dhcp) = (core.mock.networks().unwrap(), core.mock.dhcp().unwrap());
+    assert_eq!(dhcp.ports, [] as [u32; 0], "the only port is the WAN: nobody is served by cable");
+    assert_eq!(networks.trunks, [] as [u32; 0]);
+    assert!(!networks.lan_address.is_empty(), "the LAN has its subnet, with no port on it");
+}
+
+/// With nothing handing out addresses on it, the only port is served once the HAL has listened
+/// there, as any port is: a computer plugged into it reaches the wizard.
+#[tokio::test]
+async fn on_a_one_port_box_with_no_modem_the_only_port_is_served() {
+    let core = TestCore::on_box(|hal| hal.set_ports(vec![1])).await;
+    assert_eq!(core.mock.dhcp().unwrap().ports, [] as [u32; 0], "not before the HAL has listened there");
+
+    core.mock.report(Observation::upstream(Upstream { port: 1, lease: None, listened: true }));
+
+    eventually("the core to serve the only port", || core.mock.dhcp().is_some_and(|d| d.ports == [1])).await;
+    assert_eq!(core.mock.networks().unwrap().wan, None);
+    assert_eq!(core.get("/api/v1/wans/1").await.1["spec"]["port"], json!(null));
 }

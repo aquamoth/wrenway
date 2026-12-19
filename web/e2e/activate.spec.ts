@@ -173,6 +173,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01'] }),
     internet_off: { groups: [] },
     radius: radiusArea({ untrusted: ['02:00:00:00:00:01'] }),
+    wifi: null,
     alarm: { wake_at: null },
   }
   await expect.poll(() => areas(testbed)).toEqual(activated)
@@ -198,6 +199,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
     internet_off: { groups: [] },
     radius: radiusArea({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
+    wifi: null,
     alarm: { wake_at: null },
   })
 })
