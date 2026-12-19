@@ -111,7 +111,7 @@ async fn the_store_keeps_only_a_hash_of_the_password_and_of_each_session() {
     let session = core.client.session.clone().unwrap();
     drop(core);
 
-    let file = String::from_utf8_lossy(&std::fs::read(&db).unwrap()).into_owned();
+    let file = crate::support::store_on_disk(&db);
 
     assert!(!file.contains(PASSWORD), "the password is in the store");
     assert!(!file.contains(&session), "a session's token is in the store");

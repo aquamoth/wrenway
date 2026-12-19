@@ -222,7 +222,11 @@ async fn before_activate_a_restore_brings_back_the_whole_store_and_history_keepi
     let mut left: Vec<String> =
         std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
     left.sort();
-    assert_eq!(left, ["certificate.pem", "private-key.pem", "store.sqlite"], "nothing of what it had is kept");
+    assert_eq!(
+        left,
+        ["certificate.pem", "private-key.pem", "store.sqlite", "store.sqlite-shm", "store.sqlite-wal"],
+        "nothing of what it had is kept: the restored store, and the log it keeps as it runs"
+    );
 }
 
 #[tokio::test]

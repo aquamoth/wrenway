@@ -538,7 +538,7 @@ async fn what_try_again_needs_outlives_a_restart_of_the_core() {
     let password = switch.settings().password;
     drop(core);
 
-    let stored = String::from_utf8_lossy(&std::fs::read(&db).unwrap()).into_owned();
+    let stored = crate::support::store_on_disk(&db);
     assert!(stored.contains(&password), "kept in the store, as an adopted one's admin password is");
 
     // The core starts again on its store: the failure, and Try again, are still there.
