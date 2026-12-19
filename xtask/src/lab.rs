@@ -883,7 +883,8 @@ fn needs(pi: bool) -> Result<(), String> {
     let programs: Vec<(&str, &str)> =
         lab.into_iter().chain(x86).chain(if pi { arm.to_vec() } else { vec![] }).collect();
     for (program, package) in programs {
-        if Command::new(program).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+        let mut command = if program == "podman" { crate::image::podman() } else { Command::new(program) };
+        if command.arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
             return Err(format!(
                 "{program} is missing (on Debian and Ubuntu, package {package}); see docs/development/lab.md"
             ));
