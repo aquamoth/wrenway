@@ -2,24 +2,32 @@
 
 Findings for [#262](https://github.com/aquamoth/wrenway/issues/262), part of the map [#261](https://github.com/aquamoth/wrenway/issues/261). Written 2026-12-19.
 
-**The script has not run on a board yet.** This page holds the method, a script that runs the whole check in one go ([`pi-onboard-radio/radio-check`](pi-onboard-radio/radio-check)), what the firmware package, the driver's source and hostapd's source say to expect, and how the HAL can tell each thing. A few facts were read by hand from a Pi 5 in another thread the same day; they are marked **[P5]**, and the board went down during that. The ticket stays open until both boards have filled the tables at the end.
+**Measured so far: the Pi 5, both firmware variants, everything that needs no Wi-Fi device** (`radio-check measure`, 2026-12-19, [results](pi-onboard-radio/results/pi5-2026-12-19/summary.txt)). Still to do: the steps with two devices on the Pi 5, and all of it on the 3B+. The ticket stays open until then.
 
-Marks: **[I]** an inference from a source that was read, not something that was run. **[N]** not run or not established. **[P5]** read by hand on a Pi 5 with the standard firmware, kernel 6.18.65, in another thread; not by this script.
+This page holds the method, a script that runs the whole check in one go ([`pi-onboard-radio/radio-check`](pi-onboard-radio/radio-check)), what the firmware package, the driver's source and hostapd's source say to expect, how the HAL can tell each thing, and the results.
 
-## Answer in short, all of it still to confirm on the boards
+Marks: **[P5]** measured on the Pi 5, by the script unless it says by hand. **[I]** an inference from a source that was read, not something that was run. **[N]** not run or not established.
 
-- **Both boards carry the same radio and load the same firmware file**, through one switch: the alternative `cyfmac43455-sdio.bin`, which is `standard` (7.45.265) or `minimal` (7.45.241). Read from the package.
-- **The minimal firmware, which the map chose for its 19 devices, has no channel survey**: its build lacks `obss-obssdump`, and Raspberry Pi's note says so. Automatic channel selection can't work on it **[I]**.
-- **The standard firmware has the survey, and the stock module options switch it off** (`feature_disable=0x282000` in a file that comes with the firmware package, so the image gets it too). As shipped, neither variant gives hostapd a survey **[I]**.
-- **Fast handover (`FT-PSK`) is not refused by the driver.** It logs `Invalid key mgmt info` and starts the network as plain WPA2 **[I]**. Whether a device can then join is the open question: hostapd's own handshake still announces both, and the radio's beacon may not. It needs a device.
-- **Enhanced Open is refused**: the driver returns "invalid argument" for a network that requires protected management frames with a key management it doesn't know **[I]**. hostapd then gives up at once, with exit code 1.
-- **One network at a time on the standard firmware**: the Pi 5 reports `#{ AP } <= 1` **[P5]**. So no Enhanced Open pair, and by the map's decision the setup Wi-Fi there is a single open network. Minimal is not read yet **[N]**.
-- **The HAL picks the wrong band on this radio.** `iw` prints `2412.0 MHz`, and `radios()` looks for `2412 MHz`: it concludes `a`, and would write `hw_mode=a` **[P5]**.
-- **Nothing keeps the radio off 5 GHz without a country.** With none set, the Pi 5 lists channels 36 to 48 and 149 to 165 as usable, and 12 to 14 as disabled **[P5]**: the firmware's own default, not the world domain's. "Without an answer the radio stays on 2.4 GHz" has to be the HAL's own rule.
-- **A Pi 5 went down at its first access point**, started by hand with no country set. The cause is not known. The script is built around that: see "If the board goes down".
-- **hostapd ends with exit code 0 when it gives up late** (channel selection, or waiting for the country to take). Only an immediate refusal is exit code 1. The unit's `Restart=on-failure` and its exit code can't be the HAL's signal; the interface's type and channel can.
-- **Client isolation, taking a device off, and the survey are all calls the driver has** (`change_bss`, `del_station`, `dump_survey`). Whether the firmware then sends isolated traffic up to the bridge, or drops it, needs two devices.
-- **Stock Raspberry Pi OS soft blocks the radio until a country is set**, with one module option from its own package. Plain Debian has neither the option nor the tool that lifts it: nothing blocks, and nothing sets a country **[I]**.
+## Answer in short
+
+Measured on the Pi 5 **[P5]**. The two firmware variants gave the same answer at every step; they differ only in what is listed last.
+
+- **One network at a time, on both variants.** Both report `#{ AP } <= 1`. No Enhanced Open pair: by the map's decision the setup Wi-Fi is a single open network.
+- **Open and WPA2 networks on a fixed channel work**, on 2.4 GHz and on 5 GHz, up in about a quarter of a second. With `ieee80211ac=1` the 5 GHz network is 80 MHz wide and takes 4.3 seconds to come up; without it, 20 MHz.
+- **Automatic channel selection fails as shipped, on both variants**: no channel survey. hostapd says `ACS: Unable to collect survey data` and ends with **exit code 0**.
+- **The HAL's readiness test passes on that failure.** While hostapd tries, the interface is `type AP` with a channel for a moment (met after 261 ms), and then hostapd is gone and the interface is `type managed` again, still showing a channel. `apply()` would say the Wi-Fi is up. A serving network has an `ssid` line in `iw dev … info`; a failed one has none.
+- **The standard firmware can survey, with the driver's option changed** (`feature_disable` without `0x200000`): 32 channels with busy time, and channel selection then completes in 5.1 seconds. The kernel log gets `set chanspec … fail, reason -52` lines, as Raspberry Pi's comment warns, and every channel's noise reads 0 dBm. The minimal firmware was not tried this way; its build has no survey **[I]**.
+- **Fast handover (`FT-PSK`) starts, on both variants**, and the driver logs `brcmf_configure_wpaie: Invalid key mgmt info`. hostapd and `iw` both say the network is up. Whether a device can join it needs a device.
+- **Enhanced Open is refused**: `brcmf_parse_configure_security error`, hostapd ends at once with exit code 1 and `Failed to set beacon parameters`.
+- **A second network is refused by hostapd before the radio is asked**: `Invalid BSSID mask` for this board's hardware address, exit code 1. The HAL's setup pair ends the same way.
+- **The HAL picks the wrong band on this radio.** `iw` prints `2412.0 MHz`, and `radios()` looks for `2412 MHz`: it concludes `a` and would write `hw_mode=a`.
+- **The HAL's household configuration as written does not come up**: channel selection fails. With the survey switched on and `hw_mode=g` it comes up, on a channel of its choosing.
+- **Nothing keeps the radio off 5 GHz without a country.** With none set, WPA2 on channel 36 comes up. "Without an answer the radio stays on 2.4 GHz" has to be the HAL's own rule. `country_code=` in hostapd's file alone sets the kernel's domain.
+- **Stock Raspberry Pi OS soft blocks the radio until a country is set.** hostapd then ends at once with exit code 1 and `rfkill: WLAN soft blocked`; `ip link set wlan0 up` fails with "Operation not possible due to RF-kill". Plain Debian has neither the block nor the tool that lifts it **[I]**.
+- **Client isolation is accepted, taking a device off is a call that answers, and `netdev` chains load on the radio's interface.** Hairpin on the bridge port is lost when hostapd restarts. Whether isolated traffic goes up to the bridge needs two devices.
+- **The variants can be told apart**: the driver's feature list has `SAE_EXT` on standard and `FWAUTH` on minimal, and the kernel log names the firmware version (7.45.265 against 7.45.241). Switching the variant took effect at the next reboot.
+- **A Pi 5 fed from a computer's USB port goes down at its first access point.** That is what took the board down in the first try by hand. On a proper supply every start in this run held, the no-country ones too, with no under-voltage flag.
+- **hostapd's exit code can't be the HAL's signal**: 0 when it gives up late, 1 only for an immediate refusal.
 
 ## How to run it
 
@@ -122,14 +130,16 @@ For the image: the alternative's link lives in `/etc/alternatives`, and the pack
 
 ## What to expect, and how the HAL can tell
 
+This section was written before the script ran, from the sources. The Pi 5 bore out every row it could test without a device; "Results" below says what was measured, and where the wording differs, that section is the one to go by.
+
 The driver is read from Raspberry Pi's kernel, branch `rpi-6.18.y` at [`0ee8ea68`](https://github.com/raspberrypi/linux/tree/0ee8ea6879f3fb11df93ec906ccc37a7ef93fc1f/drivers/net/wireless/broadcom/brcm80211/brcmfmac) (6.18.68; the archive ships 6.18.65, whose driver files were not compared **[N]**). hostapd is Debian trixie's, `2:2.10-24` ([source](https://sources.debian.org/src/wpa/2:2.10-24/)). Line numbers are in those two.
 
 | Capability | Expect | Why | How the HAL can tell |
 |---|---|---|---|
 | Access-point mode at all | yes | `brcmf_setup_ifmodes` always sets it (`cfg80211.c:7870`) | `* AP` in `iw phy … info`, as `radios()` reads today |
-| Two networks at once | standard: no, `#{ AP } <= 1` **[P5]**. Minimal **[N]** | With `mbss` in the firmware's capability string the driver adds a combination `#{ AP } <= 4` (`cfg80211.c:7940`, `feature.c:36`); without it the most is `#{ AP } <= 1` | `simultaneous_aps()` already reads this. `hal-reads` in the summary is what it concludes on the board |
+| Two networks at once | no on either variant: `#{ AP } <= 1` **[P5]** | With `mbss` in the firmware's capability string the driver adds a combination `#{ AP } <= 4` (`cfg80211.c:7940`, `feature.c:36`); without it the most is `#{ AP } <= 1` | `simultaneous_aps()` already reads this. `hal-reads` in the summary is what it concludes on the board |
 | Channel survey | minimal: no. Standard: only with the module option changed **[I]** | The driver offers `dump_survey` only when the feature `DUMP_OBSS` is on (`cfg80211.c:8793`); it probes the firmware for it (`feature.c:339`) and then drops what `feature_disable` names (`feature.c:355`) | `iw dev … survey dump` after a scan: an error, or entries without `noise:`, mean none. Nothing in `iw phy` says it: `survey` is not among its listed commands either way **[I]** |
-| Automatic channel selection | fails on both as shipped **[I]** | No survey. hostapd then logs `ACS: Failed to get survey data` and ends (`acs.c:1016`) | hostapd is gone, with exit code 0; the interface never shows `type AP`. Cheaper: don't ask for it on a radio whose survey dump is empty |
+| Automatic channel selection | fails on both as shipped **[I]** | No survey. hostapd then ends (`acs.c:1016`); on the Pi 5 it said `ACS: Unable to collect survey data` **[P5]** | hostapd is gone, with exit code 0; the interface never shows `type AP`. Cheaper: don't ask for it on a radio whose survey dump is empty |
 | WPA2, fixed channel, 2.4 GHz | works | The usual use of this radio | `type AP` and `channel` in `iw dev … info` |
 | 5 GHz | may start without a country: the HAL has to hold it back itself | With none set, `iw phy` lists 36 to 48 and 149 to 165 without `no IR` **[P5]**. The driver registers regulatory rules of its own (`cfg80211.c:8778`) and applies the firmware's channel list over the kernel's each time the domain changes (`cfg80211.c:8676`) | `iw reg get` says whether a country is set; `iw phy` does not say the radio may not send. `wpa2-5g-no-country` shows what hostapd does |
 | Fast handover | hostapd starts; the network is WPA2 without it **[I]** | The driver walks the key managements hostapd announces, knows PSK, PSK-SHA256, 802.1X and SAE, and for any other only logs `Invalid key mgmt info` (`cfg80211.c:4749` to `4777`). Minimal has no 802.11r at all | Nothing in `iw` or hostapd's state: both say the network is up. The kernel log line is the only trace. Whether a device can join decides it: `devices --network ft` |
@@ -224,38 +234,67 @@ What the map needs is the pair of step 3 and step 5:
 
 ## Results
 
-None from the script yet.
-
 | | 3B+ standard | 3B+ minimal | Pi 5 standard | Pi 5 minimal |
 |---|---|---|---|---|
-| `measure` | not run | not run | not run; some facts by hand **[P5]** | not run |
+| `measure` | not run | not run | run 2026-12-19 | run 2026-12-19 |
 | `devices` | not run | not run | not run | not run |
 
-**By hand on the Pi 5, 2026-12-19, in another thread** (passed on to this one; not repeated here):
+### Pi 5, `measure`, 2026-12-19
 
-- Standard firmware 7.45.265, kernel `6.18.65+rpt-rpi-2712`.
-- Interface combinations: `#{ managed } <= 2, #{ P2P-device } <= 1, #{ P2P-client, P2P-GO } <= 1, total <= 3, #channels <= 2`, and `#{ managed } <= 1, #{ AP } <= 1, #{ P2P-client } <= 1, #{ P2P-device } <= 1, total <= 4, #channels <= 1`. One access point at a time. No AP/VLAN, no software interface modes.
-- Ciphers WEP, TKIP, CCMP-128 and CMAC. Extended features `CQM_RSSI_LIST` and `DFS_OFFLOAD` only.
-- `survey` is not among the supported commands, as expected with the stock module options.
-- The whole `iw phy` output: [`results/pi5-standard-iw-phy.txt`](pi-onboard-radio/results/pi5-standard-iw-phy.txt).
-- Soft blocked, hostapd ends at once with exit code 1 and `rfkill: WLAN soft blocked`.
-- **The board went down at the first access point on an unblocked radio**: `rfkill unblock wlan`, no country, hostapd with an open network on `hw_mode=g`, `channel=6`, `bridge=lan`, the bridge holding the radio only. Within seconds it stopped answering on its wired port and did not come back; after a power cycle it showed a black screen and no link on the wired port. The cause is not known: power, firmware or kernel.
-- The stock card's first-boot setup had installed neither the SSH key nor sudo without a password; both were put on by hand. hostapd (`+rpt`), tcpdump, dnsmasq-base, bridge-utils and rfkill were installed with apt. That card is no longer quite stock.
+One run, exit code 0, the board put back as found (`after/verify.txt`). Scrubbed copy: [`results/pi5-2026-12-19/`](pi-onboard-radio/results/pi5-2026-12-19/), `summary.txt` first. Raspberry Pi 5 Model B Rev 1.0, kernel `6.18.65+rpt-rpi-2712`, Debian's hostapd `2:2.10-24+deb13u2`, reached through a jump host. Standard is 7.45.265 (FWID 01-b677b91b), minimal 7.45.241 (FWID 01-5209c09), as the package's files said.
 
-**This thread's attempt the same day.** The board's name resolved from the dev host, and neither ping nor SSH reached it in six tries over 100 seconds, nor in a later try of 25 seconds with the script itself: it is on another lab network than the dev host, reached only through the lab's router. Nothing of this script ran on it.
+| Step | Standard | Minimal |
+|---|---|---|
+| Interface combinations | `#{ managed } <= 2, #{ P2P-device } <= 1, #{ P2P-client, P2P-GO } <= 1, total <= 3, #channels <= 2` and `#{ managed } <= 1, #{ AP } <= 1, #{ P2P-client } <= 1, #{ P2P-device } <= 1, total <= 4, #channels <= 1` | the same |
+| The HAL's reading | `ap=yes pair=no band=a` | the same |
+| Driver features | `MCHAN PNO P2P SCAN_RANDOM_MAC MFP DOT11H SAE_EXT` | `MCHAN PNO P2P SCAN_RANDOM_MAC MFP DOT11H FWAUTH` |
+| Survey after a scan, as shipped | no entries | no entries |
+| `open-2g`, `wpa2-2g`, `n-2g` | up in 0.26 s, 20 MHz | up in 0.26 to 0.33 s, 20 MHz |
+| `wpa2-5g`, country set | up in 0.26 s, 20 MHz | the same |
+| `ac-5g` | up in 4.3 s, 80 MHz | the same |
+| `acs` | gives up, exit code 0: `ACS: Unable to collect survey data`, `ACS: All study options have failed` | the same |
+| `ft` | up; kernel: `brcmf_configure_wpaie: Invalid key mgmt info` | the same |
+| `owe-alone` | refused, exit code 1; kernel: `Invalid key mgmt info`, `brcmf_cfg80211_start_ap: brcmf_parse_configure_security error` | the same |
+| `two-networks`, `owe-pair`, `hal-setup`, `hal-setup-g` | refused by hostapd, exit code 1: `Invalid BSSID mask … for start address …` | the same |
+| `hal-household`, `hal-household-g` | gives up, exit code 0, as `acs` | the same |
+| `isolate` | `ap_isolate=1` taken, no `ap_isolate iovar failed` in the kernel log; hairpin sets and reads back; `station del` exit 0; `netdev` chains load | the same |
+| Hairpin after hostapd restarts | off | off |
 
-When results exist, a scrubbed copy of each result directory goes beside this page, under `pi-onboard-radio/results/`, and the tables above and the marks **[I]** in this page are settled from them.
+Standard with the driver's survey switched on (phase `standard-survey`):
+
+- Features gain `DUMP_OBSS`. The survey has 32 channels, each with active, busy, receive and transmit time. Every `noise:` reads 0 dBm, which is not a measurement.
+- `acs` comes up in 5.1 seconds, on channel 6. `hal-household-g` comes up the same way, on channel 11, with `Invalid key mgmt info` for its fast handover.
+- The kernel log gets `brcmf_set_channel: set chanspec … fail, reason -52`, one line per channel the firmware will not tune to: 11 lines in one start.
+- The phase's `feature-disable` line reads "was 0x0", though the stock options file says `0x282000` and the survey was empty before. The script's reading of the option as found is not to be trusted.
+
+With no country set (phase `no-country`, standard): `open-2g`, `wpa2-2g` and `wpa2-5g` on channel 36 all come up in 0.26 s. With `country_code=` only in hostapd's file, the network comes up and `iw reg get` reads that country afterwards.
+
+As found (phase `stock`): soft blocked, regulatory domain `00`, hostapd refused at once with `rfkill: WLAN soft blocked`.
+
+### What the results settle about the HAL
+
+- **The band**: confirmed. `radios()` reads this radio as `a`.
+- **The readiness test**: on a start that fails late, the interface is `type AP` with a channel 261 ms in, and `type managed` with the same channel once hostapd has given up. `apply()` returns as soon as it sees the first. It should ask for the `ssid` line of `iw dev … info` too, which only a serving network has, or look again after hostapd has had time to give up.
+- **Its 7 seconds** are enough where channel selection works here: 5.1 seconds.
+- **The rates**: without `ieee80211ac=1` the 5 GHz network is 20 MHz wide, with it 80 MHz. The HAL writes neither line.
+- **The second network's address**: this board's hardware address does not fit hostapd's block for two networks, so hostapd refuses before the radio is asked. With `#{ AP } <= 1` the radio would refuse next.
+
+### By hand on the Pi 5, before the script, 2026-12-19
+
+- The same combinations, ciphers WEP, TKIP, CCMP-128 and CMAC, extended features `CQM_RSSI_LIST` and `DFS_OFFLOAD` only, no AP/VLAN, no software interface modes: [`results/pi5-standard-iw-phy.txt`](pi-onboard-radio/results/pi5-standard-iw-phy.txt).
+- **The board went down at the first access point**: an open network on channel 6, no country. It stopped answering on its wired port within seconds and did not boot again. It was fed from a computer's USB port. On a proper supply it booted, and the same start is among those that held in the script's run, with the under-voltage flags at `0x0` throughout.
+- The stock card's first-boot setup had installed neither the SSH key nor sudo without a password; both were put on by hand. On the stock Lite card `rfkill` is not installed and `iw` is in `/usr/sbin`.
 
 ## Not established
 
-- Anything by this script on a board. Every **[I]** above.
-- Why the Pi 5 went down, and whether a 3B+ does too.
-- Whether the minimal firmware allows a second network.
-- How many devices the standard firmware holds.
-- Whether Raspberry Pi's hostapd (`2:2.10-24+rpt3+deb13u2`) behaves differently from Debian's on this radio. Its patches were not read. `--hostapd rpi` runs the same steps with it.
+- Everything on the 3B+.
+- Everything that needs a device: whether one can join a network with fast handover announced, whether isolated traffic goes up to the bridge, taking a real device off, and how many devices each variant holds.
+- Whether the minimal firmware can survey with the driver's option changed. Its build name says not **[I]**.
+- Whether the radio itself would accept a second network when hostapd's address check passes. Its combinations say not.
+- What the 0 dBm noise does to hostapd's choice of channel.
+- Whether Raspberry Pi's hostapd (`2:2.10-24+rpt3+deb13u2`) behaves differently from Debian's on this radio. `--hostapd rpi` runs the same steps with it.
 - Whether the driver in the packaged 6.18.65 differs from the branch head that was read.
-- Whether the firmware is loaded from the initramfs, in which case switching the variant would need the initramfs rebuilt. The script checks after its reboot that the variant it asked for is the one running, and stops if not.
-- The script itself has not run against a board. Its reading of `iw phy` is tested (`radio-check selftest`, and against the Pi 5's real output). Its phases on the board were run start to end in a Debian trixie container with the board's shell and `awk`, a stand-in for the radio and for hostapd, and real `ip`, `bridge` and `nft`: that found and fixed one fault (the board's `awk` is stricter than the dev host's). The parts that talk to a real radio, the reboots, and the path through a jump host are unproven until the first run.
+- An extender on the box's Wi-Fi.
 
 ## Sources
 

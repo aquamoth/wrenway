@@ -1,0 +1,79 @@
+1797708896.417154: random: getrandom() support available
+1797708896.417218: Configuration file: /var/lib/wrenway-radio-check/out/standard/two-networks/hostapd.conf
+1797708896.421156: nl80211: Supported cipher 00-0f-ac:1
+1797708896.421184: nl80211: Supported cipher 00-0f-ac:5
+1797708896.421187: nl80211: Supported cipher 00-0f-ac:2
+1797708896.421189: nl80211: Supported cipher 00-0f-ac:4
+1797708896.421191: nl80211: Supported cipher 00-0f-ac:6
+1797708896.421216: nl80211: Using driver-based off-channel TX
+1797708896.421223: nl80211: Supported vendor command: vendor_id=0x1018 subcmd=1
+1797708896.421232: nl80211: Use separate P2P group interface (driver advertised support)
+1797708896.421234: nl80211: Enable multi-channel concurrent (driver advertised support)
+1797708896.421236: nl80211: use P2P_DEVICE support
+1797708896.421238: nl80211: key_mgmt=0xd0f enc=0x10f auth=0x7 flags=0x3a00fac4 rrm_flags=0x0 probe_resp_offloads=0x0 max_stations=0 max_remain_on_chan=5000 max_scan_ssids=10
+1797708896.421242: nl80211: interface wlan0 in phy phy0
+1797708896.421406: nl80211: Set mode ifindex 3 iftype 3 (AP)
+1797708896.421528: nl80211: Setup AP(wlan0) - device_ap_sme=1 use_monitor=0
+1797708896.421545: nl80211: Subscribe to mgmt frames with AP handle 0x5555ef4dae60 (device SME)
+1797708896.421549: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=04 multicast=0
+1797708896.421564: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=0501 multicast=0
+1797708896.421574: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=0503 multicast=0
+1797708896.421584: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=0504 multicast=0
+1797708896.421593: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=06 multicast=0
+1797708896.421602: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=08 multicast=0
+1797708896.421612: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=09 multicast=0
+1797708896.421622: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=0a multicast=0
+1797708896.421632: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=11 multicast=0
+1797708896.421642: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=12 multicast=0
+1797708896.421651: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x5555ef4dae60 match=7f multicast=0
+1797708896.421660: nl80211: Register frame type=0xb0 (WLAN_FC_STYPE_AUTH) nl_handle=0x5555ef4dae60 match= multicast=0
+1797708896.421679: nl80211: Enable Probe Request reporting nl_preq=0x5555ef4dae10
+1797708896.421682: nl80211: Register frame type=0x40 (WLAN_FC_STYPE_PROBE_REQ) nl_handle=0x5555ef4dae10 match= multicast=0
+1797708896.421897: rfkill: initial event: idx=1 type=1 op=0 soft=0 hard=0
+1797708896.422765: nl80211: Add own interface ifindex 5 (ifidx_reason 3)
+1797708896.422776: nl80211: if_indices[16]: 5(3)
+1797708896.422784: nl80211: Add own interface ifindex 5 (ifidx_reason 3)
+1797708896.422787: nl80211: ifindex 5 already in the list
+1797708896.422789: nl80211: Add own interface ifindex 3 (ifidx_reason -1)
+1797708896.422791: nl80211: if_indices[16]: 5(3) 3(-1)
+1797708896.422804: nl80211: Adding interface wlan0 into bridge lan
+1797708896.423071: phy: phy0
+1797708896.423079: BSS count 2, BSSID mask 02:00:00:00:01:03 (1 bits)
+1797708896.423082: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.
+1797708896.423085: Start address must be the first address in the block (i.e., addr AND mask == addr).
+1797708896.423087: wlan0: Unable to setup interface.
+1797708896.423092: hostapd_interface_deinit_free(0x5555ef4c2570)
+1797708896.423095: hostapd_interface_deinit_free: num_bss=2 conf->num_bss=2
+1797708896.423097: hostapd_interface_deinit(0x5555ef4c2570)
+1797708896.423099: wlan0: interface state UNINITIALIZED->DISABLED
+1797708896.423101: hostapd_bss_deinit: deinit bss wwcheck1
+1797708896.423112: wwcheck1: Deauthenticate all stations
+1797708896.424282: nl80211: sta_remove -> DEL_STATION wlan0 ff:ff:ff:ff:ff:ff --> 0 (Success)
+1797708896.424337: nl80211: bridge FDB entry delete for ff:ff:ff:ff:ff:ff ifindex=3 failed: Object not found
+1797708896.424346: wwcheck1: AP-DISABLED 
+1797708896.424348: hostapd_cleanup(hapd=0x5555ef4c58f0 (wwcheck1))
+1797708896.424351: wwcheck1: CTRL-EVENT-TERMINATING 
+1797708896.424354: hostapd_free_hapd_data: Interface wwcheck1 wasn't started
+1797708896.424356: hostapd_bss_deinit: deinit bss wlan0
+1797708896.424359: wlan0: Deauthenticate all stations
+1797708896.424843: nl80211: sta_remove -> DEL_STATION wlan0 ff:ff:ff:ff:ff:ff --> 0 (Success)
+1797708896.424861: nl80211: bridge FDB entry delete for ff:ff:ff:ff:ff:ff ifindex=3 failed: Object not found
+1797708896.424865: wlan0: AP-DISABLED 
+1797708896.424867: hostapd_cleanup(hapd=0x5555ef4c3d40 (wlan0))
+1797708896.424869: wlan0: CTRL-EVENT-TERMINATING 
+1797708896.424871: hostapd_free_hapd_data: Interface wlan0 wasn't started
+1797708896.424877: hostapd_interface_deinit_free: driver=0x5555c3c2e588 drv_priv=0x5555ef4db470 -> hapd_deinit
+1797708896.424880: nl80211: deinit ifname=wlan0 disabled_11b_rates=0
+1797708896.443323: nl80211: Disable Probe Request reporting nl_preq=0x8888dddd67c52699
+1797708896.443594: nl80211: Remove monitor interface: refcount=0
+1797708896.443601: nl80211: Remove beacon (ifindex=3)
+1797708896.463322: netlink: Operstate: ifindex=3 linkmode=0 (kernel-control), operstate=6 (IF_OPER_UP)
+1797708896.991394: nl80211: Set mode ifindex 3 iftype 2 (STATION)
+1797708896.995112: nl80211: Teardown AP(wlan0) - device_ap_sme=1 use_monitor=0
+1797708896.995122: nl80211: Unsubscribe mgmt frames handle 0x8888dddd67c526e9 (AP teardown (dev SME))
+1797708896.995144: hostapd_interface_free(0x5555ef4c2570)
+1797708896.995147: hostapd_interface_free: free hapd 0x5555ef4c3d40
+1797708896.995149: hostapd_interface_free: free hapd 0x5555ef4c58f0
+1797708896.995151: hostapd_cleanup_iface(0x5555ef4c2570)
+1797708896.995154: hostapd_cleanup_iface_partial(0x5555ef4c2570)
+1797708896.995166: hostapd_cleanup_iface: free iface=0x5555ef4c2570

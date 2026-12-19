@@ -1,0 +1,10 @@
+[   39.388193] lan: port 1(wlan0) entered blocking state
+[   39.388203] lan: port 1(wlan0) entered disabled state
+[   39.388215] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[   39.388286] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[   39.459329] lan: port 1(wlan0) entered blocking state
+[   39.459335] lan: port 1(wlan0) entered forwarding state
+[   39.742273] systemd-journald[307]: Time jumped backwards, rotating.
+[   39.767632] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[   39.767640] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[   39.767660] lan: port 1(wlan0) entered disabled state

@@ -1,0 +1,18 @@
+1797708930.219244: ACS: Automatic channel selection started, this may take a bit
+1797708930.239616: wlan0: interface state UNINITIALIZED->ACS
+1797708930.239642: wlan0: ACS-STARTED 
+1797708931.828454: ACS: Unable to collect survey data
+1797708931.828477: ACS: All study options have failed
+1797708931.828480: Interface initialization failed
+1797708931.828482: wlan0: interface state ACS->DISABLED
+1797708931.828485: wlan0: AP-DISABLED 
+1797708931.828487: ACS: Possibly channel configuration is invalid, please report this along with your config file.
+1797708931.828490: ACS: Failed to start
+1797708931.828494: wlan0: AP-DISABLED 
+1797708931.828696: hostapd_free_hapd_data: Interface wlan0 wasn't started
+1797708931.828701: nl80211: deinit ifname=wlan0 disabled_11b_rates=0
+1797708932.386864: wlan0: interface state DISABLED->DISABLED
+1797708932.386896: wlan0: interface state DISABLED->DISABLED
+1797708932.386901: wlan0: AP-DISABLED 
+1797708932.386905: wlan0: CTRL-EVENT-TERMINATING 
+1797708932.386941: hostapd_free_hapd_data: Interface wlan0 wasn't started

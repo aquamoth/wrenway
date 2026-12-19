@@ -1,0 +1,149 @@
+loaded: minimal
+$ update-alternatives --display cyfmac43455-sdio.bin
+cyfmac43455-sdio.bin - manual mode
+  link best version is /usr/lib/firmware/cypress/cyfmac43455-sdio-standard.bin
+  link currently points to /usr/lib/firmware/cypress/cyfmac43455-sdio-minimal.bin
+  link cyfmac43455-sdio.bin is /usr/lib/firmware/cypress/cyfmac43455-sdio.bin
+/usr/lib/firmware/cypress/cyfmac43455-sdio-minimal.bin - priority 10
+/usr/lib/firmware/cypress/cyfmac43455-sdio-standard.bin - priority 50
+[exit 0]
+
+$ sh -c ls -l /usr/lib/firmware/brcm/ | grep -E '43455-sdio(\.raspberrypi,[35]-model-b(-plus)?)?\.(bin|txt|clm_blob)'
+lrwxrwxrwx 1 root root      31 Dec  9 10:04 brcmfmac43455-sdio.bin -> ../cypress/cyfmac43455-sdio.bin
+lrwxrwxrwx 1 root root      36 Dec  9 10:04 brcmfmac43455-sdio.clm_blob -> ../cypress/cyfmac43455-sdio.clm_blob
+lrwxrwxrwx 1 root root      31 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,3-model-a-plus.bin -> ../cypress/cyfmac43455-sdio.bin
+lrwxrwxrwx 1 root root      36 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,3-model-a-plus.clm_blob -> ../cypress/cyfmac43455-sdio.clm_blob
+lrwxrwxrwx 1 root root      22 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,3-model-a-plus.txt -> brcmfmac43455-sdio.txt
+lrwxrwxrwx 1 root root      31 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,3-model-b-plus.bin -> ../cypress/cyfmac43455-sdio.bin
+lrwxrwxrwx 1 root root      36 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,3-model-b-plus.clm_blob -> ../cypress/cyfmac43455-sdio.clm_blob
+lrwxrwxrwx 1 root root      22 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,3-model-b-plus.txt -> brcmfmac43455-sdio.txt
+lrwxrwxrwx 1 root root      31 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,4-compute-module.bin -> ../cypress/cyfmac43455-sdio.bin
+lrwxrwxrwx 1 root root      36 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,4-compute-module.clm_blob -> ../cypress/cyfmac43455-sdio.clm_blob
+lrwxrwxrwx 1 root root      22 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,4-compute-module.txt -> brcmfmac43455-sdio.txt
+lrwxrwxrwx 1 root root      31 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,4-model-a.bin -> ../cypress/cyfmac43455-sdio.bin
+lrwxrwxrwx 1 root root      36 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,4-model-a.clm_blob -> ../cypress/cyfmac43455-sdio.clm_blob
+lrwxrwxrwx 1 root root      22 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,4-model-a.txt -> brcmfmac43455-sdio.txt
+lrwxrwxrwx 1 root root      31 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,4-model-b.bin -> ../cypress/cyfmac43455-sdio.bin
+lrwxrwxrwx 1 root root      36 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,4-model-b.clm_blob -> ../cypress/cyfmac43455-sdio.clm_blob
+lrwxrwxrwx 1 root root      22 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,4-model-b.txt -> brcmfmac43455-sdio.txt
+lrwxrwxrwx 1 root root      31 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,500.bin -> ../cypress/cyfmac43455-sdio.bin
+lrwxrwxrwx 1 root root      36 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,500.clm_blob -> ../cypress/cyfmac43455-sdio.clm_blob
+lrwxrwxrwx 1 root root      22 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,500.txt -> brcmfmac43455-sdio.txt
+lrwxrwxrwx 1 root root      31 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,5-compute-module.bin -> ../cypress/cyfmac43455-sdio.bin
+lrwxrwxrwx 1 root root      36 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,5-compute-module.clm_blob -> ../cypress/cyfmac43455-sdio.clm_blob
+lrwxrwxrwx 1 root root      22 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,5-compute-module.txt -> brcmfmac43455-sdio.txt
+lrwxrwxrwx 1 root root      31 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,5-model-b.bin -> ../cypress/cyfmac43455-sdio.bin
+lrwxrwxrwx 1 root root      36 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,5-model-b.clm_blob -> ../cypress/cyfmac43455-sdio.clm_blob
+lrwxrwxrwx 1 root root      22 Dec  9 10:04 brcmfmac43455-sdio.raspberrypi,5-model-b.txt -> brcmfmac43455-sdio.txt
+-rw-r--r-- 1 root root    2074 Dec  9 10:04 brcmfmac43455-sdio.txt
+[exit 0]
+
+$ sh -c cd /usr/lib/firmware/cypress && sha256sum cyfmac43455-sdio-standard.bin cyfmac43455-sdio-minimal.bin
+d608f866582519c0a28d86db43040f4f1b98dd1d153e72e9752586546b4a36c3  cyfmac43455-sdio-standard.bin
+3075cb0bdc4b28ed4f08e01b1a216d0ebc70f4022d9d3272a4a43b3c90456e60  cyfmac43455-sdio-minimal.bin
+[exit 0]
+
+$ sh -c cd /usr/lib/firmware/cypress && for v in standard minimal; do echo $v; grep -a -o '43455c0-roml[ -~]*FWID 01-[0-9a-f]*' cyfmac43455-sdio-$v.bin | tail -1; done
+standard
+minimal
+[exit 0]
+
+$ sh -c journalctl -k -b -o cat --no-pager | grep -i -E 'brcmf|cfg80211|regulatory' | tail -60
+cfg80211: Loading compiled-in X.509 certificates for regulatory database
+brcmfmac: F1 signature read @0x18000000=0x15264345
+brcmfmac: brcmf_fw_alloc_request: using brcm/brcmfmac43455-sdio for chip BCM4345/6
+usbcore: registered new interface driver brcmfmac
+brcmfmac: brcmf_c_process_txcap_blob: no txcap_blob available (err=-2)
+brcmfmac: brcmf_c_preinit_dcmds: Firmware: BCM4345/6 wl0: Nov  1 2021 00:37:12 version 7.45.241 (1a2f2fa CY) FWID 01-5209c09
+[exit 0]
+
+$ ethtool -i wlan0
+driver: brcmfmac
+version: 7.45.241
+firmware-version: 01-5209c09
+expansion-rom-version: 
+bus-info: mmc1:0001:1
+supports-statistics: no
+supports-test: no
+supports-eeprom-access: no
+supports-register-dump: no
+supports-priv-flags: no
+[exit 0]
+
+$ sh -c grep -r . /sys/module/brcmfmac/parameters/ 2>/dev/null
+/sys/module/brcmfmac/parameters/debug:0
+/sys/module/brcmfmac/parameters/roamoff:1
+[exit 0]
+
+$ sh -c grep -rs -E 'brcmfmac|rfkill|cfg80211' /etc/modprobe.d /usr/lib/modprobe.d /run/modprobe.d
+/etc/modprobe.d/rfkill_default.conf:options rfkill default_state=0
+/usr/lib/modprobe.d/rpi-brcmfmac.conf:options brcmfmac roamoff=1 feature_disable=0x282000
+[exit 2]
+
+$ cat /sys/kernel/debug/ieee80211/phy0/features
+Features: 00140896
+	MCHAN
+	PNO
+	P2P
+	SCAN_RANDOM_MAC
+	MFP
+	DOT11H
+	FWAUTH
+
+Quirks:   00000000
+[exit 0]
+
+$ cat /sys/kernel/debug/ieee80211/phy0/fwcap
+ap
+sta
+wme
+802.11d
+802.11h
+rm
+cqa
+cac
+dualband
+ampdu
+ampdu_tx
+ampdu_rx
+amsdurx
+radio_pwrsave
+btamp
+p2p
+proptxstatus
+mchan
+p2po
+anqpo
+vht-prop-rates
+dfrts
+txpwrcache
+stbc-tx
+stbc-rx-1ss
+epno
+pfnx
+wnm
+bsstrans
+mfp
+idauth
+[exit 0]
+
+$ cat /sys/kernel/debug/ieee80211/phy0/revinfo
+vendorid: 0x14e4
+deviceid: 0x43ab
+radiorev: 0.88.3.11
+chip: BCM4345/6 (cyw)
+chippkg: 2
+corerev: 54
+boardid: 0x06e4
+boardvendor: 0x14e4
+boardrev: P304
+driverrev: 7.45.241
+ucoderev: 0
+bus: 0
+phytype: 11
+phyrev: 20
+anarev: 0
+nvramrev: 00079ac5
+clmver: API: 12.2 Data: RPi.4 Compiler: 1.29.4 ClmImport: 1.39.1 Customization: v2 21/11/15 Creation: 2021-11-15 01:32:40 
+[exit 0]
+

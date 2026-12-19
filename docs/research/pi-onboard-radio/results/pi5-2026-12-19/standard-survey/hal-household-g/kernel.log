@@ -1,0 +1,20 @@
+[  317.357408] lan: port 1(wlan0) entered blocking state
+[  317.357422] lan: port 1(wlan0) entered disabled state
+[  317.357435] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  317.357543] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  320.258672] brcmfmac: brcmf_set_channel: set chanspec 0xd022 fail, reason -52
+[  320.362661] brcmfmac: brcmf_set_channel: set chanspec 0xd026 fail, reason -52
+[  320.462733] brcmfmac: brcmf_set_channel: set chanspec 0xd02a fail, reason -52
+[  320.562663] brcmfmac: brcmf_set_channel: set chanspec 0xd02e fail, reason -52
+[  322.162662] brcmfmac: brcmf_set_channel: set chanspec 0xd090 fail, reason -52
+[  322.162852] brcmfmac: brcmf_set_channel: set chanspec 0xd095 fail, reason -52
+[  322.163075] brcmfmac: brcmf_set_channel: set chanspec 0xd099 fail, reason -52
+[  322.163263] brcmfmac: brcmf_set_channel: set chanspec 0xd09d fail, reason -52
+[  322.163460] brcmfmac: brcmf_set_channel: set chanspec 0xd0a1 fail, reason -52
+[  322.163665] brcmfmac: brcmf_set_channel: set chanspec 0xd0a5 fail, reason -52
+[  322.213954] ieee80211 phy1: brcmf_configure_wpaie: Invalid key mgmt info
+[  322.265958] lan: port 1(wlan0) entered blocking state
+[  322.265964] lan: port 1(wlan0) entered forwarding state
+[  322.575071] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  322.575082] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  322.575106] lan: port 1(wlan0) entered disabled state

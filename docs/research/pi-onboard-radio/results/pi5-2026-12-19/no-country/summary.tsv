@@ -1,0 +1,10 @@
+safety	reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+firmware-loaded	standard
+regulatory-domain	00
+channel-36	 * 5180.0 MHz [36] (20.0 dBm)
+soft-block	was on; taken off with rfkill unblock wlan for the steps below
+wpa2-2g-no-country	up enabled=262ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+open-2g-no-country	up enabled=259ms hal-criterion=259ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+wpa2-5g-no-country	up enabled=259ms hal-criterion=259ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+wpa2-5g-country-in-conf	up enabled=259ms hal-criterion=259ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+country-after-hostapd	with country_code in hostapd's file only, the regulatory domain read XX afterwards

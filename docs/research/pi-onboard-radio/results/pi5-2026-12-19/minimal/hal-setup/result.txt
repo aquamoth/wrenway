@@ -1,0 +1,13 @@
+test=hal-setup
+verdict=refused
+ended_by_itself=yes
+exit_code=1
+exit_code_when_stopped=
+ap_enabled_after_ms=
+hal_criterion_after_ms=
+hostapd_state=
+iw_info= type managed channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz 
+kernel_error_lines=0
+hostapd_said=Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+under_voltage_and_throttling_flags=0x0
+debug_run_exit_code=1

@@ -1,0 +1,13 @@
+test=owe-alone
+verdict=refused
+ended_by_itself=yes
+exit_code=1
+exit_code_when_stopped=
+ap_enabled_after_ms=
+hal_criterion_after_ms=259
+hostapd_state=
+iw_info= type managed channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz 
+kernel_error_lines=2
+hostapd_said=Failed to set beacon parameters|wlan0: Could not connect to kernel driver|Interface initialization failed|wlan0: AP-DISABLED |
+under_voltage_and_throttling_flags=0x0
+debug_run_exit_code=1

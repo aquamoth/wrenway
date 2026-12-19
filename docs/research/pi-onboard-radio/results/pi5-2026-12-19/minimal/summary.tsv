@@ -1,0 +1,30 @@
+safety	reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+firmware	
+combinations	 * #{ managed } <= 2, #{ P2P-device } <= 1, #{ P2P-client, P2P-GO } <= 1, total <= 3, #channels <= 2 * #{ managed } <= 1, #{ AP } <= 1, #{ P2P-client } <= 1, #{ P2P-device } <= 1, total <= 4, #channels <= 1 
+hal-reads	ap=yes pair=no band=a access_points_at_once=1
+band-line	 * 2412.0 MHz [1] (20.0 dBm)
+driver-features	Features: 00140896 MCHAN PNO P2P SCAN_RANDOM_MAC MFP DOT11H FWAUTH Quirks: 00000000 
+soft-block	was on; taken off with rfkill unblock wlan for the steps below
+country	iw reg set: the regulatory domain now reads XX
+survey	channels=0 with-noise=0 with-busy-time=0 (scan heard 8 networks)
+wpa2-2g	up enabled=259ms hal-criterion=259ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+open-2g	up enabled=331ms hal-criterion=1ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+wpa2-5g	up enabled=263ms hal-criterion=1ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+acs	gave-up-exit-0 exit=0 hal-criterion=1ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+ft	up enabled=260ms hal-criterion=260ms state=ENABLED kernel-errors=1 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+owe-alone	refused exit=1 hal-criterion=259ms kernel-errors=2 said: Failed to set beacon parameters|wlan0: Could not connect to kernel driver|Interface initialization failed|wlan0: AP-DISABLED |
+two-networks	refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+owe-pair	refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+hairpin	bridge link set dev wlan0 hairpin on: exit 0; reads back: hairpin on
+ap-isolate	hostapd took ap_isolate=1 and came up; the kernel log has 0 'ap_isolate iovar failed' lines since boot; hostapd said: 
+station-del-nobody	iw dev wlan0 station del (an address that is not on it): exit 0 
+netdev-hooks	ingress and egress chains on wlan0: exit 0 
+hairpin-after-restart	hairpin off (hostapd restarted, enabled again after 264ms)
+isolate	up enabled=262ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+hal-household	gave-up-exit-0 exit=0 hal-criterion=262ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+hal-setup	refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+hal-household-g	gave-up-exit-0 exit=0 hal-criterion=262ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+hal-setup-g	refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+n-2g	up enabled=261ms hal-criterion=261ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+ac-5g	up enabled=4338ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+control	up enabled=262ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|

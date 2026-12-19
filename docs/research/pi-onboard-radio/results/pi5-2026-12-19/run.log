@@ -1,0 +1,148 @@
+== The board as found
+   model: Raspberry Pi 5 Model B Rev 1.0
+   kernel: 6.18.65+rpt-rpi-2712
+   firmware-loaded: standard
+   soft-block: 1 (1 = soft blocked)
+   regulatory-domain: 00
+   ip-forward: 0
+   hostapd: 2:2.10-24+deb13u2 (debian build, unpacked, not installed)
+   safety: reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+   link-up-as-found: RTNETLINK answers: Operation not possible due to RF-kill [exit 2] 
+-> stock/asfound-open-2g
+   asfound-open-2g: refused exit=1 kernel-errors=0 said: rfkill: WLAN soft blocked|Failed to set beacon parameters|wlan0: Could not connect to kernel driver|Interface initialization failed|
+== Measuring with the standard firmware (a few minutes)
+   safety: reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+   firmware: 
+   combinations:  * #{ managed } <= 2, #{ P2P-device } <= 1, #{ P2P-client, P2P-GO } <= 1, total <= 3, #channels <= 2 * #{ managed } <= 1, #{ AP } <= 1, #{ P2P-client } <= 1, #{ P2P-device } <= 1, total <= 4, #channels <= 1 
+   hal-reads: ap=yes pair=no band=a access_points_at_once=1
+   band-line:  * 2412.0 MHz [1] (20.0 dBm)
+   driver-features: Features: 02040896 MCHAN PNO P2P SCAN_RANDOM_MAC MFP DOT11H SAE_EXT Quirks: 00000000 
+   soft-block: was on; taken off with rfkill unblock wlan for the steps below
+   country: iw reg set: the regulatory domain now reads XX
+-> standard/scan-and-survey
+   survey: channels=0 with-noise=0 with-busy-time=0 (scan heard 8 networks)
+-> standard/wpa2-2g
+   wpa2-2g: up enabled=261ms hal-criterion=261ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> standard/open-2g
+   open-2g: up enabled=262ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> standard/wpa2-5g
+   wpa2-5g: up enabled=262ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> standard/acs
+   acs: gave-up-exit-0 exit=0 hal-criterion=261ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+-> standard/ft
+   ft: up enabled=261ms hal-criterion=261ms state=ENABLED kernel-errors=1 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> standard/owe-alone
+   owe-alone: refused exit=1 hal-criterion=262ms kernel-errors=2 said: Failed to set beacon parameters|wlan0: Could not connect to kernel driver|Interface initialization failed|wlan0: AP-DISABLED |
+-> standard/two-networks
+   two-networks: refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+-> standard/owe-pair
+   owe-pair: refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+-> standard/isolate
+   hairpin: bridge link set dev wlan0 hairpin on: exit 0; reads back: hairpin on
+   ap-isolate: hostapd took ap_isolate=1 and came up; the kernel log has 0 'ap_isolate iovar failed' lines since boot; hostapd said: 
+   station-del-nobody: iw dev wlan0 station del (an address that is not on it): exit 0 
+   netdev-hooks: ingress and egress chains on wlan0: exit 0 
+   hairpin-after-restart: hairpin off (hostapd restarted, enabled again after 264ms)
+   isolate: up enabled=262ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> standard/hal-household
+   hal-household: gave-up-exit-0 exit=0 hal-criterion=262ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+-> standard/hal-setup
+   hal-setup: refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+-> standard/hal-household-g
+   hal-household-g: gave-up-exit-0 exit=0 hal-criterion=1ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+-> standard/hal-setup-g
+   hal-setup-g: refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+-> standard/n-2g
+   n-2g: up enabled=264ms hal-criterion=1ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> standard/ac-5g
+   ac-5g: up enabled=4333ms hal-criterion=2ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> standard/control
+   control: up enabled=264ms hal-criterion=2ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+== The driver loaded again with its channel survey switched on
+   safety: reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+   feature-disable: was 0x0; loaded again with 0x0 (DUMP_OBSS, 0x200000, no longer switched off)
+-> standard-survey/reload-driver
+   driver-features: Features: 02240896 MCHAN PNO P2P SCAN_RANDOM_MAC MFP DOT11H DUMP_OBSS SAE_EXT Quirks: 00000000 
+   country: iw reg set: the regulatory domain now reads XX
+-> standard-survey/scan-and-survey
+   survey: channels=32 with-noise=32 with-busy-time=32 (scan heard 9 networks)
+-> standard-survey/acs
+   acs: up enabled=5095ms hal-criterion=1ms state=ENABLED kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |wlan0: ACS-COMPLETED freq=2437 channel=6|nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> standard-survey/hal-household-g
+   hal-household-g: up enabled=5095ms hal-criterion=1ms state=ENABLED kernel-errors=11 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |wlan0: ACS-COMPLETED freq=2462 channel=11|nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> standard-survey/control
+   control: up enabled=264ms hal-criterion=2ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+update-alternatives: using /usr/lib/firmware/cypress/cyfmac43455-sdio-minimal.bin to provide /usr/lib/firmware/cypress/cyfmac43455-sdio.bin (cyfmac43455-sdio.bin) in manual mode
+== Measuring with the minimal firmware (a few minutes)
+   safety: reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+   firmware: 
+   combinations:  * #{ managed } <= 2, #{ P2P-device } <= 1, #{ P2P-client, P2P-GO } <= 1, total <= 3, #channels <= 2 * #{ managed } <= 1, #{ AP } <= 1, #{ P2P-client } <= 1, #{ P2P-device } <= 1, total <= 4, #channels <= 1 
+   hal-reads: ap=yes pair=no band=a access_points_at_once=1
+   band-line:  * 2412.0 MHz [1] (20.0 dBm)
+   driver-features: Features: 00140896 MCHAN PNO P2P SCAN_RANDOM_MAC MFP DOT11H FWAUTH Quirks: 00000000 
+   soft-block: was on; taken off with rfkill unblock wlan for the steps below
+   country: iw reg set: the regulatory domain now reads XX
+-> minimal/scan-and-survey
+   survey: channels=0 with-noise=0 with-busy-time=0 (scan heard 8 networks)
+-> minimal/wpa2-2g
+   wpa2-2g: up enabled=259ms hal-criterion=259ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> minimal/open-2g
+   open-2g: up enabled=331ms hal-criterion=1ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> minimal/wpa2-5g
+   wpa2-5g: up enabled=263ms hal-criterion=1ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> minimal/acs
+   acs: gave-up-exit-0 exit=0 hal-criterion=1ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+-> minimal/ft
+   ft: up enabled=260ms hal-criterion=260ms state=ENABLED kernel-errors=1 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> minimal/owe-alone
+   owe-alone: refused exit=1 hal-criterion=259ms kernel-errors=2 said: Failed to set beacon parameters|wlan0: Could not connect to kernel driver|Interface initialization failed|wlan0: AP-DISABLED |
+-> minimal/two-networks
+   two-networks: refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+-> minimal/owe-pair
+   owe-pair: refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+-> minimal/isolate
+   hairpin: bridge link set dev wlan0 hairpin on: exit 0; reads back: hairpin on
+   ap-isolate: hostapd took ap_isolate=1 and came up; the kernel log has 0 'ap_isolate iovar failed' lines since boot; hostapd said: 
+   station-del-nobody: iw dev wlan0 station del (an address that is not on it): exit 0 
+   netdev-hooks: ingress and egress chains on wlan0: exit 0 
+   hairpin-after-restart: hairpin off (hostapd restarted, enabled again after 264ms)
+   isolate: up enabled=262ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> minimal/hal-household
+   hal-household: gave-up-exit-0 exit=0 hal-criterion=262ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+-> minimal/hal-setup
+   hal-setup: refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+-> minimal/hal-household-g
+   hal-household-g: gave-up-exit-0 exit=0 hal-criterion=262ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+-> minimal/hal-setup-g
+   hal-setup-g: refused exit=1 kernel-errors=0 said: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.|wlan0: Unable to setup interface.|wwcheck1: AP-DISABLED |wlan0: AP-DISABLED |
+-> minimal/n-2g
+   n-2g: up enabled=261ms hal-criterion=261ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> minimal/ac-5g
+   ac-5g: up enabled=4338ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> minimal/control
+   control: up enabled=262ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+update-alternatives: using /usr/lib/firmware/cypress/cyfmac43455-sdio-standard.bin to provide /usr/lib/firmware/cypress/cyfmac43455-sdio.bin (cyfmac43455-sdio.bin) in manual mode
+== With no country set (the start a Pi 5 once did not survive: everything else is already kept)
+   safety: reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+   firmware-loaded: standard
+   regulatory-domain: 00
+   channel-36:  * 5180.0 MHz [36] (20.0 dBm)
+   soft-block: was on; taken off with rfkill unblock wlan for the steps below
+-> no-country/wpa2-2g-no-country
+   wpa2-2g-no-country: up enabled=262ms hal-criterion=262ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> no-country/open-2g-no-country
+   open-2g-no-country: up enabled=259ms hal-criterion=259ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> no-country/wpa2-5g-no-country
+   wpa2-5g-no-country: up enabled=259ms hal-criterion=259ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+-> no-country/wpa2-5g-country-in-conf
+   wpa2-5g-country-in-conf: up enabled=259ms hal-criterion=259ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+   country-after-hostapd: with country_code in hostapd's file only, the regulatory domain read XX afterwards
+   put back: firmware variant, packages, NetworkManager, soft block
+same       firmware alternative: auto /usr/lib/firmware/cypress/cyfmac43455-sdio-standard.bin
+same       firmware loaded: standard
+same       soft block: 1
+same       NetworkManager's Wi-Fi switch: disabled
+same       regulatory domain: 00
+same       bridge lan: absent
+same       hostapd running: no
+same       packages this check installed: 

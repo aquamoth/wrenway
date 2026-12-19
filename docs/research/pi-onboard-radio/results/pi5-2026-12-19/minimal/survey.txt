@@ -1,0 +1,7 @@
+$ ip link set wlan0 up
+[exit 0]
+
+$ iw dev wlan0 scan: exit 0, 8 networks heard, 0 other lines
+$ iw dev wlan0 survey dump
+[exit 0]
+

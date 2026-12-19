@@ -1,0 +1,12 @@
+test=control
+verdict=up
+ended_by_itself=no
+exit_code=
+exit_code_when_stopped=0
+ap_enabled_after_ms=264
+hal_criterion_after_ms=2
+hostapd_state=ENABLED
+iw_info= ssid wrenway-check type AP channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz 
+kernel_error_lines=0
+hostapd_said=nl80211: deinit ifname=wlan0 disabled_11b_rates=0|
+under_voltage_and_throttling_flags=0x0

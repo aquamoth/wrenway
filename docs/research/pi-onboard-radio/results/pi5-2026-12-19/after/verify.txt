@@ -1,0 +1,8 @@
+same       firmware alternative: auto /usr/lib/firmware/cypress/cyfmac43455-sdio-standard.bin
+same       firmware loaded: standard
+same       soft block: 1
+same       NetworkManager's Wi-Fi switch: disabled
+same       regulatory domain: 00
+same       bridge lan: absent
+same       hostapd running: no
+same       packages this check installed: 

@@ -1,0 +1,13 @@
+test=hal-household
+verdict=gave-up-exit-0
+ended_by_itself=yes
+exit_code=0
+exit_code_when_stopped=
+ap_enabled_after_ms=
+hal_criterion_after_ms=262
+hostapd_state=
+iw_info= type managed channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz 
+kernel_error_lines=0
+hostapd_said=ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+under_voltage_and_throttling_flags=0x0
+debug_run_exit_code=0

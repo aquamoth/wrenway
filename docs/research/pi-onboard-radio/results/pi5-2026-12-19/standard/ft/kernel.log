@@ -1,0 +1,10 @@
+[  218.816016] lan: port 1(wlan0) entered blocking state
+[  218.816033] lan: port 1(wlan0) entered disabled state
+[  218.816047] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  218.816242] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  218.879763] ieee80211 phy0: brcmf_configure_wpaie: Invalid key mgmt info
+[  218.974168] lan: port 1(wlan0) entered blocking state
+[  218.974175] lan: port 1(wlan0) entered forwarding state
+[  219.179086] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  219.179096] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  219.179123] lan: port 1(wlan0) entered disabled state

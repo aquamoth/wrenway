@@ -1,0 +1,11 @@
+1797708938.833900: Invalid BSSID mask 02:00:00:00:01:03 for start address 02:00:00:00:01:02.
+1797708938.833952: Start address must be the first address in the block (i.e., addr AND mask == addr).
+1797708938.833956: wlan0: Unable to setup interface.
+1797708938.833962: wlan0: interface state UNINITIALIZED->DISABLED
+1797708938.834751: wwcheck1: AP-DISABLED 
+1797708938.834767: wwcheck1: CTRL-EVENT-TERMINATING 
+1797708938.834770: hostapd_free_hapd_data: Interface wwcheck1 wasn't started
+1797708938.835359: wlan0: AP-DISABLED 
+1797708938.835382: wlan0: CTRL-EVENT-TERMINATING 
+1797708938.835385: hostapd_free_hapd_data: Interface wlan0 wasn't started
+1797708938.835392: nl80211: deinit ifname=wlan0 disabled_11b_rates=0
