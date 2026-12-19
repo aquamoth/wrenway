@@ -319,3 +319,40 @@ async fn an_access_point_offline_has_no_wifi_line_and_isnt_tried_until_it_is_bac
     assert_eq!(item["status"]["adoption"]["radio"].get("failure"), None, "{item}");
     assert!(unit.saved_config().contains("ssid Attic Loft"), "{}", unit.saved_config());
 }
+
+#[tokio::test]
+async fn a_trusted_nwas_hand_setup_steps_leave_its_management_on_the_lan_while_a_gs1900s_move_it_onto_vlan_99() {
+    const GS1900: &str = "02:00:00:00:00:41";
+    let mut core = TestCore::signed_in().await;
+    let mut ports: Vec<_> = (1..=9).map(|_| crate::links::switch_port(None, &[], None)).collect();
+    ports.push(crate::links::switch_port(Some(1000), &[crate::links::THE_APPLIANCE], None));
+    core.gs1900("127.0.5.41", GS1900, &ports).await;
+    core.zyxel_nwa("127.0.5.61", NWA, 2, LABEL).await;
+    core.mock.report(crate::links::heard(&[(GS1900, 4), (NWA, 2)]));
+    core.heard_answering().await;
+
+    // Both reached by cable, so trusted at once (#203), with their steps; neither adopted.
+    let steps = |list: &Value, mac: &str| {
+        list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == mac).unwrap()["status"]
+            ["hand_setup"]
+            .clone()
+    };
+    let list = until(&core, "/api/v1/infrastructure", |l| {
+        [GS1900, NWA]
+            .iter()
+            .all(|mac| l["items"].as_array().unwrap().iter().any(|i| i["status"]["hardware_address"] == *mac))
+            && steps(l, GS1900).is_object()
+            && steps(l, NWA).is_object()
+    })
+    .await;
+    let (nwa, gs1900) = (steps(&list, NWA), steps(&list, GS1900));
+    assert_eq!(
+        (&nwa["infrastructure_vlan"], &nwa["infrastructure_subnet"]),
+        (&Value::Null, &Value::Null),
+        "managed on the LAN untagged (#292): {nwa}"
+    );
+    assert_eq!(gs1900["infrastructure_vlan"], 99, "{gs1900}");
+    assert!(gs1900["infrastructure_subnet"].is_string(), "{gs1900}");
+    // Its other steps stay as they are.
+    assert_eq!((&nwa["vlans"], &nwa["snmp_community"]), (&gs1900["vlans"], &gs1900["snmp_community"]));
+}

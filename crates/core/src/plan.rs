@@ -27,6 +27,8 @@
 //! (#179: the item's management address goes on its VLAN, on DHCP or fixed in its subnet, and every
 //! trunk carries it), the appliance's address as the RADIUS server, the RADIUS secret, and RADIUS
 //! Disconnect turned on, so a device that moves to another access group gets its new VLAN at once.
+//! A model managed on the LAN (#291) leaves its management there: its item's steps carry no
+//! Infrastructure VLAN or subnet (#292, set where the item is derived).
 //! One whose roles aren't known, such as one not trusted yet, which is set up by hand before it is
 //! trusted (#158), gets every step but its ports by role ([`Plan::unwired`]), which it sets by rule.
 //!

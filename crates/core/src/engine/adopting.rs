@@ -319,8 +319,8 @@ impl Engine {
         let state = self.store().state()?;
         let own = state.snmp_community.clone();
         let setup = item.status.hand_setup.as_ref().ok_or_else(|| not("Its setup isn't worked out yet."))?;
-        let infrastructure_vlan =
-            setup.infrastructure_vlan.ok_or_else(|| not("The Infrastructure network has no VLAN yet."))?;
+        // From the state, not its steps: a model managed on the LAN has no management VLAN in them (#292).
+        let network = state.infrastructure_network.ok_or_else(|| not("The Infrastructure network has no VLAN yet."))?;
         let roles: BTreeMap<u32, crate::resources::PortRole> =
             item.status.ports.iter().filter_map(|p| Some((p.port, p.role?))).collect();
         let hardware_address = item
@@ -349,12 +349,8 @@ impl Engine {
             factory,
             pin,
             own,
-            station: state
-                .infrastructure_network
-                .ok_or_else(|| not("The Infrastructure network has no subnet yet."))?
-                .subnet
-                .address(),
-            infrastructure_vlan,
+            station: network.subnet.address(),
+            infrastructure_vlan: network.vlan,
             managed_on: self.catalog().managed_on(item.status.model.as_deref()),
             vlans: setup.vlans.clone(),
             roles,

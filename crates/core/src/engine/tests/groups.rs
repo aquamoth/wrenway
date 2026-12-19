@@ -277,7 +277,7 @@ pub(super) async fn a_preview_shows_a_group_created_and_one_deleted() {
 
     let changeset = changeset(serde_json::json!([
         { "op": "delete_group", "id": "1" },
-        { "op": "create_group", "spec": { "name": "Guests", "subnet": "192.168.77.0/24" } },
+        { "op": "create_group", "spec": { "name": "Guests" } },
     ]));
     let preview = engine.preview(&changeset, None).await.unwrap();
 
