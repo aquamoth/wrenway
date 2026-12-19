@@ -2812,6 +2812,17 @@
             ],
             "description": "The adoption under way, or the last one since the appliance started, by its job's id."
           },
+          "ports": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PortsStatus",
+                "description": "On an adopted switch whose ports the router sets itself (#259): how that goes."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "radio": {
             "oneOf": [
               {
@@ -6469,6 +6480,36 @@
           "untagged",
           "disabled"
         ]
+      },
+      "PortsStatus": {
+        "type": "object",
+        "description": "How an adopted switch's ports follow the plan (#259): the router sets them itself whenever the\nplan for it changes, and puts back a port set otherwise by hand.",
+        "required": [
+          "updating",
+          "ports"
+        ],
+        "properties": {
+          "failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the router couldn't set its ports to the plan, though it answered: the anomaly on each\nport that differs says what to do by hand."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Its ports whose VLAN settings, as last read back, differ from the plan."
+          },
+          "updating": {
+            "type": "boolean",
+            "description": "Its ports differ from the plan, or the router hasn't set them to it yet, and setting them is\nunder way: no failure. One that doesn't answer is set once it does."
+          }
+        }
       },
       "Preview": {
         "type": "object",

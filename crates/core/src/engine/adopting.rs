@@ -493,6 +493,11 @@ impl Engine {
             status.error = error.clone();
             true
         });
+        if error.is_none()
+            && let Err(e) = self.adopted_to_plan(&id)
+        {
+            tracing::warn!("device {id}'s ports couldn't be kept as set: {e}");
+        }
         if let (Ok(before), Ok(now)) = (before, self.shown()) {
             self.announce_all(before.changes(now));
         }

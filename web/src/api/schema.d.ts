@@ -1181,6 +1181,7 @@ export interface components {
             firmware?: string | null;
             /** @description The adoption under way, or the last one since the appliance started, by its job's id. */
             job?: string | null;
+            ports?: components["schemas"]["PortsStatus"] | null;
             radio?: components["schemas"]["RadioStatus"] | null;
             /**
              * @description The device saved its new password before a later step failed. The owner
@@ -2751,6 +2752,24 @@ export interface components {
          * @enum {string}
          */
         PortRole: "trunk" | "mab" | "untagged" | "disabled";
+        /**
+         * @description How an adopted switch's ports follow the plan (#259): the router sets them itself whenever the
+         *     plan for it changes, and puts back a port set otherwise by hand.
+         */
+        PortsStatus: {
+            /**
+             * @description Why the router couldn't set its ports to the plan, though it answered: the anomaly on each
+             *     port that differs says what to do by hand.
+             */
+            failure?: string | null;
+            /** @description Its ports whose VLAN settings, as last read back, differ from the plan. */
+            ports: number[];
+            /**
+             * @description Its ports differ from the plan, or the router hasn't set them to it yet, and setting them is
+             *     under way: no failure. One that doesn't answer is set once it does.
+             */
+            updating: boolean;
+        };
         /**
          * @description A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`
          *     is the changeset with `base` filled in, ready to apply as it is.

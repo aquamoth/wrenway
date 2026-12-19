@@ -366,9 +366,12 @@ impl Engine {
             }
             (state, seen)
         };
-        // An adopted switch whose ports the router sets is set to the plan first (#259): a port set
-        // otherwise by hand is put back.
+        // An adopted switch whose ports the router sets is read, and set to the plan first where it
+        // differs (#259): a port set otherwise by hand is put back.
         if derive::follows(&state, &seen, self.catalog()) {
+            if let Err(e) = self.read_item(id).await {
+                tracing::warn!("{} {id} couldn't be read for its check: {e}", seen.kind.as_str());
+            }
             self.follow_plan(Some(id)).await?;
         }
         // One whose model has a registered driver is checked through its driver.

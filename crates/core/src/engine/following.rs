@@ -58,11 +58,11 @@ impl Engine {
     }
 
     /// Sets every adopted switch that differs from the plan to it, nearest the router first; or
-    /// `only` that one, whether it seems to differ or not, as its check does.
+    /// `only` that one, as its check does.
     pub(super) async fn follow_plan(&self, only: Option<&InfrastructureId>) -> Result<(), Error> {
         let _one_round = self.following.lock().await;
         let mut work = self.to_follow()?;
-        work.retain(|f| only.map_or(f.due, |id| f.id == *id));
+        work.retain(|f| f.due && only.is_none_or(|id| f.id == *id));
         work.sort_by_key(|f| f.depth);
         for f in work {
             let applied = tokio::time::timeout(PORTS_WITHIN, f.driver.configure_ports(&f.reach, &f.creds, &f.plan))
@@ -97,6 +97,28 @@ impl Engine {
             if changed && let Err(e) = self.read_item(&f.id).await {
                 tracing::warn!("switch {} couldn't be read once its ports were set: {e}", f.id);
             }
+        }
+        Ok(())
+    }
+
+    /// Keeps that the adoption of switch `id` just set it to the plan as it is now: nothing is sent
+    /// to it again until the plan changes, a port reads back otherwise, or it is back online.
+    pub(super) fn adopted_to_plan(&self, id: &InfrastructureId) -> Result<(), Error> {
+        let (state, devices, infrastructure) = {
+            let store = self.store();
+            (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let Some(seen) = infrastructure.iter().find(|seen| seen.id == *id) else { return Ok(()) };
+        if !derive::follows(&state, seen, self.catalog()) {
+            return Ok(());
+        }
+        let wiring = self.wiring_in(&state, &devices, &infrastructure);
+        let failed = self.adoptions().failed_switches();
+        let plan = derive::plan(&state, &infrastructure, &wiring, self.catalog(), &failed);
+        if let Some(target) = crate::adoption::ports_plan(&state, &plan, &wiring, id) {
+            let mut live = self.adoptions();
+            live.switches.insert(id.clone(), (target, Ok(())));
+            live.follow_again.remove(id);
         }
         Ok(())
     }

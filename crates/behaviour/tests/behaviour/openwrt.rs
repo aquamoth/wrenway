@@ -17,7 +17,8 @@ use std::{
 };
 
 use wrenway_adoption::{
-    AdoptionPlan, Credentials, DeviceKind, Driver, PortRole, Reach, ReadAuth, Session, Timing, WebPorts,
+    AdoptionPlan, Credentials, DeviceKind, Driver, PortRole, PortsApplied, PortsPlan, Reach, ReadAuth, Session, Timing,
+    WebPorts,
 };
 use wrenway_behaviour::{Core, OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Probe, Testbed};
 use wrenway_driver_openwrt::OpenWrt;
@@ -289,6 +290,51 @@ async fn an_adopted_openwrt_switch_is_reached_on_the_infrastructure_vlan_alone()
     tried.extend(on_management.iter().map(|at| Probe::Tcp(format!("[{at}%eth0]:443"))));
     let probes: Vec<_> = tried.iter().map(|p| (&access_point, p.clone())).collect();
     assert_eq!(bed.answered(&probes).await, vec![true; tried.len()], "the access point reaches it at {tried:?}");
+}
+
+/// Once adopted, an OpenWrt switch follows the plan (#259): an access point plugged in behind its port
+/// 2 makes that port a trunk, which the core's driver sets on it with OpenWrt's own rollback and keeps
+/// once it answers again; the access point's management, on the Infrastructure VLAN behind it, gets
+/// its address there. Set again, nothing is applied.
+#[tokio::test]
+async fn an_adopted_openwrt_switch_follows_the_plan_when_an_access_point_is_plugged_in_behind_it() {
+    let (bed, _core) = the_box().await;
+    let switch = bed.plug_openwrt(2).await;
+    let driver = driver(&switch, Duration::from_secs(120));
+    let plan = plan_for(roles());
+    let mut session = driver.session(&Reach::direct(AT)).await;
+    adopt_up_to_management(&mut *session, &plan).await;
+    infrastructure_address(&switch, Duration::from_secs(60)).await.expect("its lease on the Infrastructure VLAN");
+    assert!(session.answers(AT, &plan).await);
+    session.run_step("save", &plan, AT).await.expect("saved");
+    let reach = Reach { pin: Some(session.pinned().expect("its certificate, pinned")), ..Reach::direct(AT) };
+    let creds = Credentials { trusted: true, admin_password: Some(PASSWORD.into()), ..Credentials::default() };
+
+    let mut roles = roles();
+    roles.insert(2, PortRole::Trunk);
+    let ports = PortsPlan {
+        vlans: plan.vlans.clone(),
+        infrastructure_vlan: INFRASTRUCTURE_VLAN,
+        port_roles: roles,
+        uplink: OPENWRT_UPLINK,
+    };
+    assert_eq!(
+        driver.configure_ports(&reach, &creds, &ports).await.expect("set"),
+        Some(PortsApplied { changed: true })
+    );
+    let ports_99 =
+        switch.setting(&format!("network.wrenway_vlan{INFRASTRUCTURE_VLAN}.ports")).await.unwrap_or_default();
+    assert!(ports_99.contains("lan2:t"), "port 2 carries the Infrastructure VLAN tagged: {ports_99}");
+
+    let access_point =
+        bed.plug_dhcp_client_into_openwrt_on_vlan(&switch, 2, "ap", ACCESS_POINT, INFRASTRUCTURE_VLAN).await;
+    let aps = bed.ask_for_address(&access_point).await.expect("the access point's address, through the switch");
+    assert!(in_subnet_of(&aps, INFRASTRUCTURE), "{aps}: in the Infrastructure subnet");
+    assert_eq!(
+        driver.configure_ports(&reach, &creds, &ports).await.expect("read"),
+        Some(PortsApplied { changed: false }),
+        "as the plan says already"
+    );
 }
 
 #[tokio::test]
