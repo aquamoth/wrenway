@@ -1409,6 +1409,11 @@ export interface components {
             one_network: boolean;
         };
         /**
+         * @description Why the card the box runs from couldn't take its `/var` and its second slot at this boot.
+         * @enum {string}
+         */
+        CardProblem: "too_small" | "failed";
+        /**
          * @description A changeset: several operations, made in order, all or none, and saved as one revision. A
          *     single write is a changeset with one operation.
          */
@@ -3257,7 +3262,8 @@ export interface components {
             /**
              * @description The steps the wizard has, in its order. The Wi-Fi step (`wifi`) is among them once there is
              *     Wi-Fi to configure (the first access point trusted, out of the Black hole, brings it), and from
-             *     then on for good; a step not listed can't be moved to.
+             *     then on for good. Your network (`scan`) is not among them on a box with one port, whose LAN side
+             *     is its own radio (#278). A step not listed can't be moved to.
              */
             steps: components["schemas"]["Step"][];
         };
@@ -3296,6 +3302,7 @@ export interface components {
         };
         /** @description What the appliance knows about itself. Only the appliance writes it. */
         SystemStatus: {
+            card?: components["schemas"]["CardProblem"] | null;
             /**
              * @description The disks "Install on this box" may erase and install onto, while the box runs live: each
              *     named as people tell them apart. Never the install stick, a USB disk, or one too small. Empty

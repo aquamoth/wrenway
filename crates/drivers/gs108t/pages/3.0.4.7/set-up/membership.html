@@ -1,0 +1,485 @@
+<script  src="rollover.js" type="text/javascript"></script>
+<script language=JavaScript>
+	mT()
+
+if (document.images)
+{
+  pic1= new Image(17,17); 
+  pic1.src="grey_b.gif"; 
+
+  pic2= new Image(17,17); 
+  pic2.src="grey_t.gif"; 
+
+  pic3= new Image(17,17); 
+  pic3.src="grey_u.gif"; 
+
+  pic4= new Image(17,17); 
+  pic4.src="orange_b.gif"; 
+
+  pic5= new Image(17,17); 
+  pic5.src="orange_t.gif"; 
+
+  pic6= new Image(17,17); 
+  pic6.src="orange_u.gif"; 
+}
+
+////////////////////////////////////////////////////////////////////////////////	
+	var MaxVlanNum = 256;
+	var VlanType = "8021q";
+	
+	var Vlan_Number  = 0;
+	
+    var Vlan_Vid    = new Array();
+    var Vlan_Name   = new Array();
+    var Vlan_Member = new Array();
+    var PVid        = new Array();
+    
+	i = 0;
+	
+    	Vlan_Vid[i]    = "1";
+    	Vlan_Name[i]   = "";
+    	Vlan_Member[i] = "11111111";
+    	Vlan_Number++;
+    	i++;
+    
+    	Vlan_Vid[i]    = "10";
+    	Vlan_Name[i]   = "ww10";
+    	Vlan_Member[i] = "02000000";
+    	Vlan_Number++;
+    	i++;
+    
+    	Vlan_Vid[i]    = "20";
+    	Vlan_Name[i]   = "ww20";
+    	Vlan_Member[i] = "02000000";
+    	Vlan_Number++;
+    	i++;
+    
+    	Vlan_Vid[i]    = "30";
+    	Vlan_Name[i]   = "ww30";
+    	Vlan_Member[i] = "02000000";
+    	Vlan_Number++;
+    	i++;
+    
+    	Vlan_Vid[i]    = "40";
+    	Vlan_Name[i]   = "ww40";
+    	Vlan_Member[i] = "02000000";
+    	Vlan_Number++;
+    	i++;
+    
+    	Vlan_Vid[i]    = "99";
+    	Vlan_Name[i]   = "ww99";
+    	Vlan_Member[i] = "02000000";
+    	Vlan_Number++;
+    	i++;
+    
+    i = 0;
+	
+    	PVid[i] = "1";
+    	i++;
+    
+    	PVid[i] = "1";
+    	i++;
+    
+    	PVid[i] = "1";
+    	i++;
+    
+    	PVid[i] = "1";
+    	i++;
+    
+    	PVid[i] = "1";
+    	i++;
+    
+    	PVid[i] = "1";
+    	i++;
+    
+    	PVid[i] = "1";
+    	i++;
+    
+    	PVid[i] = "1";
+    	i++;
+    
+    
+////////////////////////////////////////////////////////////////////////////////
+	function Check_VlanType()
+	{
+		if(VlanType == "8021q")
+			return "IEEE 802.1Q";
+		else
+			return "Port-Based";
+	}
+</script>
+<body>
+<form id="form_Membership" method="get" name="form_Membership">
+    <input type="hidden" id="hd">
+    <div class="mainBody mainContainer">
+        <table class="detailsAreaContainer">
+            <tr>
+                <td class="font15Bold">VLAN Membership</td>
+            </tr>
+            <tr>
+                <td class="spacerHeight9"></td>
+            </tr>
+            <tr>
+                <td>
+                	<table class="tableStyle">
+            			<tr>
+                			<td colspan="3"><script>tbhdrTest('VLAN Membership','vlanMembership')</script></td>
+            			</tr>
+						<tr>
+							<td class="subSectionBodyDot">&nbsp;</td>
+							<td class="spacer100Percent paddingsubSectionBodyWide">
+								<table class="tableStyle" id="tbl1">
+									<script language=JavaScript>
+										document.write("<tr>");
+										document.write("	<td class=\"cosTableHeaderText spacer25Percent white10Bold messageTableHeaderVerticalBorder\">VLAN Identifier</td>");
+										document.write("	<td class=\"cosTableHeaderBorderText messageTableHeaderVerticalBorder spacer25Percent \">");
+										document.write("		<select name=\"vlanId\" class=\"select\" onChange=\"enableImage();Change_Vlan()\">");
+										for(i=0; i<Vlan_Number; i++)
+										{
+											document.write("		<option value=\"" + Vlan_Vid[i] + "\">" + Vlan_Vid[i]);
+									    }
+										document.write("		</select></td>");
+										document.write("	<td colspan=\"4\" class=\"cosTableHeaderBorderText spacer25Percent white10Bold messageTableHeaderVerticalBorder\">&nbsp;</td>");
+				/*						document.write("	<td class=\"cosTableHeaderBorderText spacer25Percent white10Bold messageTableHeaderVerticalBorder\">Group Operation</td>");
+										document.write("	<td class=\"cosTableHeaderBorderText spacer25Percent messageTableHeaderVerticalBorder\">");
+										if(VlanType == "8021q")
+										{
+											document.write("	<select name=\"select\" class=\"select\" id=\"groupOpera\" onChange=\"imgtag('groupOpera');enableImage()\">");
+											document.write("		<option value=\"Untag All\" selected=\"selected\">Untag All");
+											document.write("		<option value=\"Tag All\">Tag All");
+											document.write("		<option value=\"Remove All\">Remove All");
+											document.write("	</select>");
+										}
+										else
+										{
+											document.write("	<select name=\"select\" class=\"select\" id=\"groupOpera\" onChange=\"Select_SelectAll()\">");
+											document.write("		<option value=\"Add All\">Add All");
+											document.write("		<option value=\"Remove All\" selected=\"selected\">Remove All");
+											document.write("	</select>");
+										}
+										document.write("	</td>");
+										document.write("</tr>");
+			  */
+										document.write("<tr>");
+										document.write("	<td class=\"cosTableHeaderText white10Bold messageTableHeaderVerticalBorder\" id=\"a\">VLAN Name</td>");
+										document.write("	<td class=\"cosTableHeaderBorderText messageTableHeaderVerticalBorder\">");
+										document.write("		<input name=\"inputBox_AddressAging22\" type=\"text\" class=\"inputDisabled\" size=\"15\" disabled=\"disabled\" onKeyUp=\"enableImage()\"/>");
+										document.write("	</td>");
+										document.write("	<td id=\"b\" class=\"cosTableHeaderText white10Bold messageTableHeaderVerticalBorder\">VLAN Type</td>");
+        								document.write("	<td class=\"cosTableHeaderBorderText messageTableHeaderVerticalBorder\">");
+        								document.write("		<input name=\"inputBox_AddressAging222\" type=\"text\" disabled=\"disabled\" class=\"inputDisabled\" value=\"" + Check_VlanType()+ "\" size=\"15\" onKeyUp=\"enableImage()\"/>");
+        								document.write("	</td>");
+										document.write("</tr>");
+            							document.write("<tr>");
+            							document.write("	<td colspan=\"4\" class=\"orangeBg\">");
+            							document.write("		<table class=\"tableStyle\">");
+            							document.write("			<tr id=\"blueLink10\">");
+            							document.write("				<td class=\"pointer\" onClick=\"toggleLyr('unit1');chngeImg(this,'unit1');\"><img src=\"arrow_blue_up.gif\"/></td>");
+            							if(VlanType == "8021q")
+            							{
+            								document.write("			<td><img src=\"clear.gif\" width=\"2\" height=\"2\"/></td>");
+            								document.write("			<td>");
+            								document.write("				<a href=\"javascript:void(0)\" onClick=\"tagImage(this,'unit1tb');toggleImage(this);enableButton('btn_Cancel','btn_Apply')\" ><img src=\"orange_b.gif\" name=\"imx\" width=\"17\" height=\"17\" id=\"img_unit0\"/></a>");
+            								document.write("			</td>");
+            								document.write("			<td><img src=\"clear.gif\" width=\"4\" height=\"2\"/></td>");
+            							}
+            							else
+            							document.write("				<td><input name=\"CBox_1\" type=\"checkbox\" onClick=\"Checkbox_SelectAll()\"/>");            		
+            							document.write("				<td class=\"pointer blue10Bold whiteSpace\">");
+            							document.write("					<a href=\"javascript:void(0)\" onClick=\"toggleLyr('unit1');chngeImg(this,'unit1');\">Unit 1</a>");
+            							document.write("				</td>");
+            							document.write("				<td class=\"pointer spacer100Percent\" onClick=\"toggleLyr('unit1');chngeImg(this,'unit1');\">&nbsp;</td>");
+            							document.write("			</tr>");
+            							document.write("		</table>");
+            							document.write("	</td>");
+            							document.write("</tr>");
+            							if(VlanType == "8021q")
+            							{
+                							document.write("<tr id=\"unit1\" style=\"display:none\">");
+                							document.write("	<td colspan=\"4\">");
+                							document.write("		<table class=\"tableStyle\" id=\"unit1tb\" >");
+                							document.write("		<tr class=\"font10Bold messageTableWhite centerHAlign\">");
+                            				document.write("			<td class=\"padding5LeftRight\">Port</td>");
+                            				for(i=0; i<Vlan_Member[0].length; i++)
+                            				{
+            									if(i+1 < 10)
+            										document.write("<td>0" + (i+1) + "</td>");
+            									else
+            										document.write("<td>" + (i+1) + "</td>");
+            								}
+                        					document.write("</tr>");
+            								document.write("<tr class=\"messageTableGrey centerHAlign\">");
+            								document.write("	<td>&nbsp;</td>");
+            								for(i=0; i<Vlan_Member[0].length; i++)
+            									document.write("<td><a href=\"javascript:void(0)\" onClick=\"toggleImage(this,'img_unit0');enableButton('btn_Cancel','btn_Apply')\"><img src=\"grey_u.gif\" name=\"imx\"/></a></td>");
+            								document.write("</tr>");
+										}
+										else
+										{
+											document.write("<tr id=\"unit1\" style=\"display:none\">");
+                							document.write("	<td colspan=\"4\">");
+                							document.write("		<table class=\"tableStyle\" id=\"unit1tb\" >");
+                							document.write("		<tr class=\"font10Bold messageTableWhite centerHAlign\">");
+                            				document.write("			<td class=\"padding5LeftRight\">Port</td>");
+                            				for(i=0; i<Vlan_Member[0].length; i++)
+                            				{
+            									if(i+1 < 10)
+            										document.write("<td class=\"centerHAlign\">0" + (i+1) + "</td>");
+            									else
+            										document.write("<td class=\"centerHAlign\">" + (i+1) + "</td>");
+            								}
+                        					document.write("</tr>");
+            								document.write("<tr class=\"messageTableGrey centerHAlign\">");
+            								document.write("	<td>&nbsp;</td>");
+            								for(i=0; i<Vlan_Member[0].length; i++)            									
+                                                document.write("<td class=\"centerHAlign\"><input type=\"checkbox\" name=\"CBox_1\" value=\"checkbox\"/ onClick=\"enableButton('btn_Cancel','btn_Apply');isSelectAll()\"></td>");
+            								document.write("</tr>");
+
+										}
+									</script>
+								</table>
+							</td>
+							<td class="subSectionBodyDot">&nbsp;</td>
+						</tr>
+						<tr>
+							<td colspan="3" class="subSectionBottom">&nbsp;</td>
+						</tr>
+					</table>
+				</td>
+			</tr>
+		</table></div>
+<script language=JavaScript>
+	var str=CreateEditblBtns('Cancel','parent.maincontent.Cancel()','btn_Cancel');
+	str+=CreateEditblBtns('Apply','parent.maincontent.Apply()','btn_Apply')
+	PaintButtons(str);
+	var f = document.form_Membership;
+	/* change vlan name and members follow select */
+    var SelectVid = 1;
+	for( i = 0; i<Vlan_Number; i++ )
+    {
+       if (f.vlanId[i].value == SelectVid)
+           	f.vlanId[i].selected = true;
+    }	
+	
+	function Change_Vlan()
+	{
+		var idx;
+		if(VlanType == "8021q")
+		{
+			/* change name */
+			for(idx=0; idx<Vlan_Number; idx++)
+			{
+				if(f.vlanId.value == Vlan_Vid[idx])
+				{
+					f.inputBox_AddressAging22.value = Vlan_Name[idx];
+					break;
+				}
+			}
+			/* change img src */		
+			for(i=0; i<Vlan_Member[idx].length; i++)
+			{
+				if(Vlan_Member[idx].substring(i, i+1) == "0")
+					f.imx[i+1].src = f.imx[i+1].src.substring(0,f.imx[i+1].src.length-5)+"b.gif";
+				else if(Vlan_Member[idx].substring(i, i+1) == "1")
+					f.imx[i+1].src = f.imx[i+1].src.substring(0,f.imx[i+1].src.length-5)+"u.gif";
+				else
+					f.imx[i+1].src = f.imx[i+1].src.substring(0,f.imx[i+1].src.length-5)+"t.gif";
+			}
+		}
+		else
+		{
+			/* change name */
+			for(idx=0; idx<Vlan_Number; idx++)
+			{
+				if(f.vlanId.value == Vlan_Vid[idx])
+				{
+					f.inputBox_AddressAging22.value = Vlan_Name[idx];
+					break;
+				}
+			}
+			/* change checked */
+			for(i=0; i<Vlan_Member[idx].length; i++)
+			{
+				if(Vlan_Member[idx].substring(i, i+1) == "0")
+					f.CBox_1[i+1].checked = false;
+				else
+					f.CBox_1[i+1].checked = true;
+			}
+		}
+	}
+	/* parse img.src for tag and untag image file name */
+	function Parse_imgSrc(str)
+	{
+		return str.substr(str.length-10,10);
+	}
+	/* <select> select all */
+	function Select_SelectAll()
+	{
+		if(f.select.value == "Add All")
+		{
+			for(i=0; i<f.CBox_1.length; i++)
+				f.CBox_1[i].checked = true;
+		}
+		else
+		{
+			for(i=0; i<f.CBox_1.length; i++)
+				f.CBox_1[i].checked = false;
+		}
+	}
+	/* <checkbox> select all */
+	function Checkbox_SelectAll()
+	{
+		if(f.CBox_1[0].checked == true)
+		{
+			for(i=0; i<f.CBox_1.length; i++)
+				f.CBox_1[i].checked = true;
+		}
+		else
+		{
+			for(i=0; i<f.CBox_1.length; i++)
+				f.CBox_1[i].checked = false;
+		}
+			
+	}
+	
+	function Apply()
+	{
+		var cookie_str ="";
+	if(isOn('btn_Apply')){
+		if(VlanType == "8021q")
+		{
+			var meet = MaxVlanNum;
+			for(i=0; i<MaxVlanNum; i++)
+			{
+				if(f.vlanId.value == Vlan_Vid[i])
+				{
+					meet = i;
+					break;
+				}
+			}
+			
+			if (Vlan_Name[meet] == "") 
+        	{
+        	    // The length of null description must be longer than 8.
+        	    Vlan_Name[meet] = "NULLDESCRIPTION,";
+        	} 
+        	
+			cookie_str += Vlan_Vid[meet] + ","+ Vlan_Name[meet] + ",";
+			for(i=0; i<Vlan_Member[0].length; i++)
+			{
+				if(Parse_imgSrc(f.imx[i+1].src) == "grey_u.gif")
+					cookie_str += '1';
+				else if(Parse_imgSrc(f.imx[i+1].src) == "grey_t.gif")
+					cookie_str += '2';
+				else//remove must check pvid
+				{
+					if(Vlan_Vid[meet] == PVid[i])
+					{
+						alert("Can't remove port "+ (i+1) +" from this vlan, its PVID not changed");
+						return;
+					}
+					else
+						cookie_str += '0';
+				}
+			}
+			if(!Check_Trunk(cookie_str.substr(cookie_str.length-Vlan_Member[0].length, Vlan_Member[0].length)))
+			{
+				alert("All members of trunk must belong to this vlan or have the same egress rule.");
+				return;
+			}
+		}
+		else
+		{
+			var meet = MaxVlanNum;
+			for(i=0; i<MaxVlanNum; i++)
+			{
+				if(f.vlanId.value == Vlan_Vid[i])
+				{
+					meet = i;
+					break;
+				}
+			}
+			cookie_str += Vlan_Vid[meet] + ",";
+			
+			if (Vlan_Name[meet] == "") 
+        	{
+        	    // The length of null description must be longer than 8.
+        	    cookie_str += "NULLDESCRIPTION,";
+        	} else
+        	{
+        	    cookie_str += Vlan_Name[meet]+",";
+        	}
+			
+			for(i=0; i<Vlan_Member[0].length; i++)
+			{
+				if(f.CBox_1[i+1].checked == true)
+					cookie_str += '1';
+				else
+					cookie_str += '0';
+			}
+			
+		}
+		document.member.config.value = cookie_str;
+		document.member.submit();
+	}
+}
+	function Cancel()
+	{
+		if(!isOn('btn_Cancel')){
+            return;		        
+        }
+        //document.location.reload(true);
+        //document.location.href="membership.html"
+        Change_Vlan();
+        disableButton('btn_Cancel','btn_Apply');
+	}
+	function Check_Trunk(str)
+	{
+	    var LagId_En = "00";
+	    var LagId_Member = "--------";
+		var i, j;
+    	var tag = new Array(LagId_Member.length);
+    	var untag = new Array(LagId_Member.length);
+    	
+    	for(i=0; i<LagId_En.length; i++)//by trunk groups
+    	{
+    		var tmp = "123456";
+    		if(LagId_En.substring(i, i+1) == "1")//if trunk group enable
+    		{
+    			for(j=0; j<LagId_Member.length; j++)//search lagid by ports
+    			{
+    				if(LagId_Member.substring(j, j+1) == i)
+    				{
+    					if(tmp == "123456")//get tag type first time
+    						tmp = str.substring(j, j+1);
+    					else if(str.substring(j, j+1) != tmp)
+    						return false;
+    					else
+    						continue;
+    				}
+    			}
+    		}
+    	}
+    	return true;
+	}
+	function isSelectAll()
+	{
+		for(var i=0; i<f.CBox_1.length; i++)
+			{
+				if(f.CBox_1[i].checked == true) 
+					continue;
+				else 
+					f.CBox_1[0].checked =false
+			}
+	}	
+////////////////////////////////////////////////////////////////////////////////	
+	Change_Vlan();
+</script>
+</form>
+
+<form name="member" method="post" action="membership.cgi">
+<INPUT type=hidden name=config>
+</form>
+
+</body></html>
+

@@ -54,6 +54,9 @@ struct Target {
     /// If it sits at a factory address, the address and port reached through the HAL's relay to it
     /// alone.
     factory: Option<FactoryProbe>,
+    /// Where the router hears it now, at a lease: Try again looks for it there too, after `address`,
+    /// as one may have left its factory address before the next probe saw it go (#257).
+    heard_at: Option<std::net::Ipv4Addr>,
     /// The identity key (TLS certificate or SSH host key) it showed when it was found, pinned for
     /// the adoption (#218).
     pin: Option<String>,
@@ -334,19 +337,16 @@ impl Engine {
             let adoptions = self.adoptions();
             (adoptions.at_factory.get(&hardware_address).copied(), adoptions.pins.get(&hardware_address).cloned())
         };
+        let heard_at = item.status.ip_address.as_deref().and_then(|a| a.parse().ok());
         let address = match factory {
             Some(probe) => probe.address,
-            None => item
-                .status
-                .ip_address
-                .as_deref()
-                .and_then(|a| a.parse().ok())
-                .ok_or_else(|| not("Its address isn't known."))?,
+            None => heard_at.ok_or_else(|| not("Its address isn't known."))?,
         };
         Ok(Target {
             hardware_address,
             address,
             factory,
+            heard_at,
             pin,
             own,
             station: network.subnet.address(),
@@ -654,9 +654,9 @@ impl Engine {
     }
 
     /// Try again's sign-in (#258): a session of `driver`, signed in to the device wherever the router
-    /// knew it, as `target` has it now, then where the failed adoption `from` reached it, over the
-    /// identity key it pinned; with where it answered, and how it was found. `Err` when it answers
-    /// nowhere, or as something its driver doesn't recognise.
+    /// knew it, as `target` has it now and where it is heard, then where the failed adoption `from`
+    /// reached it, over the identity key it pinned; with where it answered, and how it was found.
+    /// `Err` when it answers nowhere, or as something its driver doesn't recognise.
     async fn resume(
         &self,
         driver: &Arc<dyn Driver>,
@@ -665,7 +665,8 @@ impl Engine {
         plan: &AdoptionPlan,
     ) -> Result<(Box<dyn Session>, (std::net::Ipv4Addr, Option<FactoryProbe>), Resumed), Failure> {
         let mut places = vec![(target.address, target.factory)];
-        for place in &from.places {
+        let heard = target.heard_at.map(|address| state::RetryPlace { address, factory: None });
+        for place in heard.iter().chain(&from.places) {
             if !places.contains(&(place.address, place.factory)) {
                 places.push((place.address, place.factory));
             }

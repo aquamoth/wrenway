@@ -1,0 +1,61 @@
+<script  src="rollover.js" type="text/javascript"></script>
+<script>mT()</script>
+<body>
+<form id="factoryDefault" method="get" name="frm">
+  <div class="mainBody mainContainer">
+    <table class="detailsContainer">
+      <tr>
+        <td class="font15Bold">Factory Default</td>
+      </tr>
+      <tr>
+        <td class="spacerHeight9"></td>
+      </tr>
+      <tr class="detailsContainer">
+        <td><table class="tableStyle">
+          <tr>
+            <td colspan="3"><script>tbhdrTest('Factory Default','factoryDefault')</script></td>
+          </tr>
+          <tr>
+            <td class="subSectionBodyDot">&nbsp;</td>
+            <td class="spacer100Percent paddingsubSectionBodyList"><table class="tableStyle">
+                <tr>
+                  <td class="font10Bold spacer73Percent">Check this box and click APPLY below to reboot and return all configuration settings to default values</td>
+                  <td class="spacer25Percent"><input type="checkbox" name="CBox_12" value="checkbox" onClick="enableImage1(this)"/></td>
+                </tr>
+            </table></td>
+            <td class="subSectionBodyDotRight">&nbsp;</td>
+          </tr>
+          <tr>
+            <td colspan="3" class="subSectionBottom">&nbsp;</td>
+          </tr>
+        </table></td>
+      </tr>
+    </table>
+  </div></form><script>
+
+function Apply()
+{
+  var val = window.confirm("This Operation will return all configuration settings to default value and Reboot the switch. Would you like to Proceed?");
+  if (val) {
+    document.restore.val.value = "2";
+    document.restore.submit();
+  }
+} 
+
+function Cancel()
+{
+  if(!isOn('btn_Cancel')){
+    return;		        
+  }
+  document.location.href="factoryDefault.html";
+}
+
+var str=CreateEditblBtns('Cancel','parent.maincontent.Cancel()','btn_Cancel');
+str+=CreateEditblBtns('Apply','parent.maincontent.Apply()','btn_Apply')
+PaintButtons(str);</script>
+
+<form name="restore" action="restored.cgi" method="post">
+<input name="val" type="hidden">
+</form>
+
+</body></html>

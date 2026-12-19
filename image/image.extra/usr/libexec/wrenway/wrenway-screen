@@ -1,7 +1,8 @@
 #!/bin/sh
 # Tells the box's screen (Plymouth, with Wrenway's theme) that the box is up and what its LAN
 # address is: the LAN bridge's (`lan`, as the HAL names it), for devices that can't resolve .local
-# names; and whether it runs live, from the install stick, so nothing is kept after power off. It
+# names; and whether it runs live, from the install stick, or its card couldn't take its /var (a
+# Raspberry Pi's, which never runs live), so nothing is kept after power off. It
 # looks every 2 seconds and tells it again when the address changes, or when plymouthd didn't take
 # the last message. When it stops, as at shutdown, it takes the message back, and the screen shows
 # the pulsing dots again. wrenway-screen.service runs it; wrenway.script says what the messages
@@ -16,9 +17,19 @@ hide() {
 }
 trap hide TERM INT
 
-# Live is one fact, decided once at boot: /var is a RAM drive (wrenway-var-generator).
+# Live is one fact, decided once at boot: /var is a RAM drive (wrenway-var-generator). On a box
+# whose image lays out its card, that means the card couldn't take its layout, and wrenway-card
+# said why when it was too small.
 live=
-[ "$(stat -f -c %T /var 2>/dev/null)" = tmpfs ] && live=live:
+if [ "$(stat -f -c %T /var 2>/dev/null)" = tmpfs ]; then
+    if [ ! -d /usr/lib/wrenway/repart.d ]; then
+        live=live:
+    elif [ "$(cat /run/wrenway-card/problem 2>/dev/null)" = too_small ]; then
+        live=card-too-small:
+    else
+        live=card-failed:
+    fi
+fi
 
 while :; do
     # `ip -o` prints an address on one line: "7: lan    inet 192.0.2.1/24 brd ... scope global lan".

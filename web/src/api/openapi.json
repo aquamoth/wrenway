@@ -3238,6 +3238,14 @@
           }
         }
       },
+      "CardProblem": {
+        "type": "string",
+        "description": "Why the card the box runs from couldn't take its `/var` and its second slot at this boot.",
+        "enum": [
+          "too_small",
+          "failed"
+        ]
+      },
       "ChangesetSpec": {
         "type": "object",
         "description": "A changeset: several operations, made in order, all or none, and saved as one revision. A\nsingle write is a changeset with one operation.",
@@ -7623,7 +7631,7 @@
             "items": {
               "$ref": "#/components/schemas/Step"
             },
-            "description": "The steps the wizard has, in its order. The Wi-Fi step (`wifi`) is among them once there is\nWi-Fi to configure (the first access point trusted, out of the Black hole, brings it), and from\nthen on for good; a step not listed can't be moved to."
+            "description": "The steps the wizard has, in its order. The Wi-Fi step (`wifi`) is among them once there is\nWi-Fi to configure (the first access point trusted, out of the Black hole, brings it), and from\nthen on for good. Your network (`scan`) is not among them on a box with one port, whose LAN side\nis its own radio (#278). A step not listed can't be moved to."
           }
         }
       },
@@ -7695,6 +7703,17 @@
           "disks"
         ],
         "properties": {
+          "card": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CardProblem",
+                "description": "Why the card the box runs from couldn't take its `/var` and its second slot at this boot,\nso nothing is kept after power off: on a box that runs from the card it was flashed to (a\nRaspberry Pi), which never runs live. `null` when it could, and on every other box."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "disks": {
             "type": "array",
             "items": {

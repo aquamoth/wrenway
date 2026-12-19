@@ -1,0 +1,62 @@
+<script  src="rollover.js" type="text/javascript"></script>
+<script>mT()</script>
+<body>
+<form id="deviceReboot" method="get" name="frm">
+  <div class="mainBody mainContainer">
+    <table class="detailsContainer">
+      <tr>
+        <td class="font15Bold">Device Reboot</td>
+      </tr>
+      <tr>
+        <td class="spacerHeight9"></td>
+      </tr>
+      <tr class="detailsContainer">
+        <td><table class="tableStyle">
+          <tr>
+            <td colspan="3"><script>tbhdrTest('Device Reboot','deviceReboot')</script></td>
+          </tr>
+          <tr>
+            <td class="subSectionBodyDot">&nbsp;</td>
+            <td class="spacer100Percent paddingsubSectionBodyNone"><table class="tableStyle">
+                <tr>
+                  <td class="font10Bold spacer80Percent">Check this box and click APPLY below to reboot unit</td>
+                  <td class="spacer18Percent"><input type="checkbox" name="CBox_12" value="checkbox" onClick="enableImage1(this)"/></td>
+                </tr>
+            </table></td>
+            <td class="subSectionBodyDotRight">&nbsp;</td>
+          </tr>
+          <tr>
+            <td colspan="3" class="subSectionBottom">&nbsp;</td>
+          </tr>
+        </table></td>
+      </tr>
+    </table>
+  </div></form><script>
+
+function Apply()
+{
+  var val = window.confirm("This Operation will Reboot the switch Would you like to Proceed?");
+  if (val) {
+    document.reset.confirm.value = "yes";
+    document.reset.submit();
+  }
+}    
+  
+function Cancel()
+{
+  if(!isOn('btn_Cancel')){
+    return;		        
+  }
+  document.location.href="deviceReboot.html";
+}
+
+var str=CreateEditblBtns('Cancel','parent.maincontent.Cancel()','btn_Cancel');
+str+=CreateEditblBtns('Apply','parent.maincontent.Apply()','btn_Apply')
+PaintButtons(str);
+</script>
+
+<form name="reset" action="restart.cgi" method="post">
+<input name="confirm" type="hidden">
+</form>
+
+</body></html>

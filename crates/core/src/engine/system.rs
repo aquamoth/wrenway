@@ -111,7 +111,7 @@ impl Engine {
     pub async fn system(&self) -> System {
         let live = self.runs_live();
         let disks = if live { self.install_disks().await.unwrap_or_default() } else { vec![] };
-        System::now(live, disks)
+        System::now(live, disks, self.card_problem())
     }
 
     /// The disks an install may use, named, as the HAL lists them now.
@@ -336,6 +336,13 @@ impl Engine {
 
     pub(super) fn this_box(&self) -> Option<Origin> {
         self.on_box.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Whether the box has a port for its LAN side: any box but one with a single port, which is the
+    /// internet's (#278). Until a HAL has told what box this is, it is taken to have one, as every box
+    /// did before.
+    pub(super) fn lan_ports(&self) -> bool {
+        self.this_box().is_none_or(|this| this.ports.len() > 1)
     }
 
     /// Restores the configuration file `file`, one of two ways:

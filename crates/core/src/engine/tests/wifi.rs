@@ -353,3 +353,25 @@ async fn after_activate_a_new_country_is_a_revision_handed_to_the_radio_and_unco
     let Err(Error::Refused(refusal)) = engine.update_wifi(&country("XX"), root()).await else { panic!("refused") };
     assert_eq!(refusal.code(), "unknown_country");
 }
+
+#[tokio::test]
+async fn a_box_with_one_port_and_a_radio_has_the_wifi_step_and_no_your_network_step() {
+    let (engine, mock) = connected_engine().await;
+    mock.set_radio(true, false);
+    engine.handshake_has_radio(one_network_radio());
+    engine.is_on_box(crate::configuration::Origin { id: "board".into(), model: String::new(), ports: vec![1] });
+    engine.connected(mock.clone(), vec![1]).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+
+    let setup = engine.setup().unwrap();
+
+    assert_eq!(
+        setup.status.steps,
+        [Step::Welcome, Step::Check, Step::Password, Step::Wifi, Step::Devices, Step::Ready]
+    );
+    let Err(Error::Refused(refusal)) = engine.update_setup(&SetupSpecPatch { step: Some(Step::Scan) }) else {
+        panic!("refused")
+    };
+    assert_eq!(refusal.code(), "no_lan_ports");
+    assert_eq!(engine.update_setup(&SetupSpecPatch { step: Some(Step::Wifi) }).unwrap().spec.step, Step::Wifi);
+}

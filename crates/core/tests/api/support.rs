@@ -367,7 +367,8 @@ impl TestCore {
         switch
     }
 
-    /// A GS108T without SNMP, either at its fallback address through the HAL or at a lease.
+    /// A GS108T without SNMP, either at its fallback address through the HAL or at a lease
+    /// (`127.0.5.48`). It takes a lease at `127.0.5.49` as it restarts or its management changes.
     pub async fn gs108t(&mut self, mac: &str, fallback: bool, uplink: usize) -> wrenway_fakes::gs108t::Gs108t {
         let switch = wrenway_fakes::gs108t::Gs108t::factory(bytes(mac), uplink);
         let mut ports = vec![Port::default(); 8];
@@ -408,7 +409,10 @@ impl TestCore {
             );
         }
         let (mock, hardware_address) = (self.mock.clone(), mac.to_string());
-        switch.on_management(move |vlan| {
+        switch.on_lease(move || {
+            // Nothing answers at its fallback address once it has a lease, even before a probe sees it go.
+            let gone = Relay { socket: None, address: Some(format!("{at}:1")) };
+            mock.set_relay(&hardware_address, &factory, served.port(), gone);
             mock.remove_factory(&factory, &hardware_address);
             let ip_address = "127.0.5.49".to_string();
             mock.report(Observation::lease(Lease {
@@ -419,9 +423,8 @@ impl TestCore {
                 asked_again: false,
                 client: None,
             }));
-            mock.report(Observation::presence(
-                Presence::online(hardware_address.as_str(), Some(ip_address)).on_vlan(Some(vlan)),
-            ));
+            // Heard on the LAN untagged, as a real one is whatever its management VLAN (#257).
+            mock.report(Observation::presence(Presence::online(hardware_address.as_str(), Some(ip_address))));
         });
         let socket = tokio::net::UdpSocket::bind(("127.0.5.49", snmp_port)).await.unwrap();
         self.agents.push(tokio::spawn(switch.agent().serve(socket)));

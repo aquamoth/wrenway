@@ -243,8 +243,8 @@ impl Engine {
             changed.push(Changed::Wifi(wifi));
         }
         // The Wi-Fi brings in the wizard's step for it (or a rollback takes both away).
-        if state::steps(before) != state::steps(after) {
-            changed.push(Changed::Setup(derive::setup(after, &self.store().wizard_place()?)));
+        if state::steps(before, self.lan_ports()) != state::steps(after, self.lan_ports()) {
+            changed.push(Changed::Setup(derive::setup(after, &self.store().wizard_place()?, self.lan_ports())));
         }
         changed.extend(differences((before, earlier), (after, now)));
         Ok(changed)

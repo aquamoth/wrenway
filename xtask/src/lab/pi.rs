@@ -8,10 +8,15 @@
 //! (`lab/pi/virtio-modules/`), and hands them over in an initrd of its own, appended to the
 //! image's (`lab/pi/lab-initrd`). The image carries nothing of it.
 //!
-//! The box's card is a copy of the image (`target/lab/box-pi-<profile>.card.raw`), kept from run to
-//! run; a new build of the image, or `lab reset`, writes it again. Its two Ethernet ports are virtio
-//! NICs on `virt`'s PCIe host, on the lab's `port1` and `port2`, as the x86 box's are, so the client,
-//! the switches and every cable work as they do for it. Its serial console is the lab's box console.
+//! The box's card is a copy of the image (`target/lab/box-pi-<profile>.card.raw`) on a card of 8
+//! GiB, as a real card is larger than the image, kept from run to run; a new build of the image, or
+//! `lab reset`, writes it again. The box makes its `/var` and its second slot on it at its first
+//! boot. Its two Ethernet ports are virtio NICs, virtio-mmio platform devices as the Pi 5's Ethernet
+//! is a platform device, on the lab's `port1` and `port2`, as the x86 box's are, so the client, the
+//! switches and every cable work as they do for it. Its serial console is the lab's box console.
+//!
+//! Its device tree is `virt`'s own, with the serial number and the model a Pi's firmware puts in the
+//! board's ([`device_tree`]), so the box names itself as a Pi does.
 
 use std::{
     fs,
@@ -21,6 +26,8 @@ use std::{
 
 use super::{Lab, say};
 use crate::image::{self, execute};
+
+mod device_tree;
 
 /// The kernel the Pi image is built with (`image/raspberry-pi/mkosi.conf`), as its modules
 /// directory names it: the lab's virtio modules are built for it, and load into no other.
@@ -57,15 +64,37 @@ const SOURCES: [(&str, &str); 5] = [
 const DEBIAN_IMAGE: &str =
     "docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2";
 
+/// The size of the box's card: a common card's, larger than the image as every real card is, so the
+/// box has room for its `/var` and its second slot. The file is sparse: it takes only what is
+/// written.
+const CARD_SIZE: u64 = 8 << 30;
+
 /// The Pi box's hardware addresses: fixed, as the x86 box's are.
 const PORT_MACS: [&str; 2] = ["52:54:00:00:05:01", "52:54:00:00:05:02"];
 
-/// What QEMU boots: the box's card, and what the firmware would load from it.
+/// The Pi box's serial number, made up, as the Pi's firmware sets it in the device tree from the
+/// board's: the box's id and its machine ID come from it.
+const SERIAL_NUMBER: &str = "1000000000000501";
+
+/// The Pi box's model, as the Pi 5's firmware has it in the device tree.
+const MODEL: &str = "Raspberry Pi 5 Model B Rev 1.0";
+
+/// `virt` as the Pi box is: GICv3, with the Pi 5's core (Cortex-A76; never `max`, on which this
+/// kernel panics) and four of them, 2 GB, with `more` after `-machine`'s `virt,gic-version=3`.
+fn machine(more: &str) -> Vec<String> {
+    let machine = format!("virt,gic-version=3{more}");
+    ["-machine", &machine, "-cpu", "cortex-a76", "-smp", "4", "-m", "2048", "-nodefaults", "-display", "none"]
+        .map(String::from)
+        .into()
+}
+
+/// What QEMU boots: the box's card, what the firmware would load from it, and the device tree.
 pub struct PiBox {
     card: PathBuf,
     kernel: PathBuf,
     initrd: PathBuf,
     cmdline: String,
+    device_tree: PathBuf,
 }
 
 /// Gets the Pi box ready to boot `image`: the virtio modules (built the first time), the card (a
@@ -123,7 +152,22 @@ pub fn prepare(lab: &Lab, profile: &str, image: &Path) -> Result<PiBox, String> 
     both.extend(fs::read(&lab_initrd).map_err(|e| format!("{}: {e}", lab_initrd.display()))?);
     fs::write(&initrd, both).map_err(|e| format!("{}: {e}", initrd.display()))?;
 
-    Ok(PiBox { card, kernel, initrd, cmdline: firmware_cmdline(&cmdline) })
+    // `virt`'s own device tree, as QEMU makes it for the box, with what the firmware adds.
+    let virt = boot.join("virt.dtb");
+    execute(
+        Command::new("qemu-system-aarch64")
+            .args(machine(&format!(",dumpdtb={}", virt.display())))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+    .map_err(|e| format!("can't get virt's device tree from QEMU: {e}"))?;
+    let dtb = fs::read(&virt).map_err(|e| format!("{}: {e}", virt.display()))?;
+    let dtb = device_tree::with_root_strings(&dtb, &[("serial-number", SERIAL_NUMBER), ("model", MODEL)])
+        .map_err(|e| format!("{}: {e}", virt.display()))?;
+    let device_tree = boot.join("device-tree.dtb");
+    fs::write(&device_tree, dtb).map_err(|e| format!("{}: {e}", device_tree.display()))?;
+
+    Ok(PiBox { card, kernel, initrd, cmdline: firmware_cmdline(&cmdline), device_tree })
 }
 
 /// The kernel and the initrd `config.txt` names (`kernel=`, `initramfs <file> followkernel`), or the
@@ -174,7 +218,8 @@ pub fn new_card(lab: &Lab, profile: &str, image: &Path) -> Result<(), String> {
     card(lab, &format!("box-pi-{profile}"), image).map(|_| ())
 }
 
-/// The box's card, kept from run to run: a copy of `image`, made again for a new build of it.
+/// The box's card, kept from run to run: a copy of `image` on a card of [`CARD_SIZE`], made again
+/// for a new build of it.
 fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
     let card = lab.state.join(format!("{name}.card.raw"));
     let stamp = lab.state.join(format!("{name}.base"));
@@ -187,6 +232,11 @@ fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
     }
     fs::create_dir_all(&lab.state).map_err(|e| format!("{}: {e}", lab.state.display()))?;
     fs::copy(image, &card).map_err(|e| format!("{}: {e}", card.display()))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&card)
+        .and_then(|file| file.set_len(CARD_SIZE))
+        .map_err(|e| format!("{}: {e}", card.display()))?;
     fs::write(&stamp, build).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(card)
 }
@@ -197,16 +247,9 @@ fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
 /// directory.
 fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
     let here = lab.root.join("lab/pi/virtio-modules");
-    let mut files: Vec<PathBuf> = fs::read_dir(&here)
-        .map_err(|e| format!("{}: {e}", here.display()))?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("{}: {e}", here.display()))?;
-    files.sort();
     let mut inputs = Vec::new();
-    for file in files {
-        inputs.extend(file.file_name().map(|n| n.as_encoded_bytes().to_vec()).unwrap_or_default());
-        inputs.extend(fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?);
+    for file in ["Kbuild", "build", "virtio_anchor_mod.c"] {
+        inputs.extend(fs::read(here.join(file)).map_err(|e| format!("{}: {e}", here.join(file).display()))?);
     }
     let digest = ring::digest::digest(&ring::digest::SHA256, &inputs);
     let hash: String = digest.as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect();
@@ -255,36 +298,21 @@ fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// The Pi box: QEMU's `virt` under emulation, with the Pi 5's core (Cortex-A76; never `max`, on
-/// which this kernel panics) and four of them, 2 GB, and the kernel, the initrd and the command
-/// line the firmware would load. Its card is a virtio disk, its entropy virtio's. Its ports are
-/// virtio-net NICs on `virt`'s PCIe host, `nic1` on the lab's `port1` and `nic2` on `port2`, in
-/// that PCI order, so the HAL numbers them as it numbers a box's built-in PCI NICs: modern virtio
-/// only, with no option ROM, which only firmware reads. Its serial console, the PL011, which gets
+/// The Pi box: QEMU's `virt` under emulation ([`machine`]), with the kernel, the initrd and the
+/// command line the firmware would load, and the device tree with what it adds. Its card is a
+/// virtio disk, its entropy virtio's. Its ports are virtio-net NICs on virtio-mmio, `nic1` on the
+/// lab's `port1` and `nic2` on `port2`, which the HAL numbers as built-in NICs on the board, by
+/// their place on it: QEMU gives each virtio-mmio device the free transport highest on the board,
+/// so `nic2` comes first, and `nic1` lower, as port 1. Its serial console, the PL011, which gets
 /// systemd's messages, is logged and can be attached to on a socket, as the x86 box's is. No
 /// screen: `virt` has no display this kernel drives.
 pub fn qemu_argv(lab: &Lab, the_box: &PiBox) -> Vec<String> {
-    let mut argv: Vec<String> = [
-        "qemu-system-aarch64",
-        "-name",
-        "box",
-        "-machine",
-        "virt,gic-version=3",
-        "-accel",
-        "tcg,thread=multi",
-        "-cpu",
-        "cortex-a76",
-        "-smp",
-        "4",
-        "-m",
-        "2048",
-        "-nodefaults",
-        "-display",
-        "none",
-    ]
-    .map(String::from)
-    .into();
+    let mut argv: Vec<String> =
+        ["qemu-system-aarch64", "-name", "box", "-accel", "tcg,thread=multi"].map(String::from).into();
+    argv.extend(machine(""));
     argv.extend([
+        "-dtb".into(),
+        the_box.device_tree.display().to_string(),
         "-kernel".into(),
         the_box.kernel.display().to_string(),
         "-initrd".into(),
@@ -298,14 +326,12 @@ pub fn qemu_argv(lab: &Lab, the_box: &PiBox) -> Vec<String> {
         "-device".into(),
         "virtio-rng-device".into(),
     ]);
-    for (port, mac) in (1..).zip(PORT_MACS) {
+    for (port, mac) in (1u8..=2).zip(PORT_MACS).rev() {
         argv.extend([
             "-netdev".into(),
             format!("tap,id=net{port},ifname=box{port},script=no,downscript=no"),
             "-device".into(),
-            format!(
-                "virtio-net-pci,id=nic{port},netdev=net{port},mac={mac},bus=pcie.0,addr=0x{port:x},disable-legacy=on,romfile="
-            ),
+            format!("virtio-net-device,id=nic{port},netdev=net{port},mac={mac}"),
         ]);
     }
     argv.extend([

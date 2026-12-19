@@ -1,7 +1,8 @@
 //! networkd's files: written only where they differ, as networkd would read them, and every file
 //! in its runtime directory that isn't the HAL's removed. Then one `networkctl reload`, and each
 //! link whose file changed is reconfigured: networkd may leave a port that left the bridge
-//! unmanaged otherwise.
+//! unmanaged otherwise. A device whose `.netdev` file went (a group VLAN's) is deleted then:
+//! networkd leaves it, and fails to make it again once its file is back (#298).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,6 +21,9 @@ pub struct Plan {
     pub remove: BTreeSet<String>,
     /// The links to reconfigure once networkd has read the files again.
     pub reconfigure: BTreeSet<String>,
+    /// The devices to delete once networkd has read the files again: those the removed `.netdev`
+    /// files made, unless a file still there makes it.
+    pub delete: BTreeSet<String>,
 }
 
 impl Plan {
@@ -36,10 +40,20 @@ pub fn plan(on_disk: &BTreeMap<String, String>, rendered: &Files) -> Plan {
         .filter(|(name, text)| on_disk.get(*name).is_none_or(|now| settings(now) != settings(text)))
         .map(|(name, _)| name.clone())
         .collect();
-    let remove = on_disk.keys().filter(|name| !rendered.files.contains_key(*name)).cloned().collect();
+    let remove: BTreeSet<String> = on_disk.keys().filter(|name| !rendered.files.contains_key(*name)).cloned().collect();
     let reconfigure =
         rendered.links.iter().filter(|(_, link)| write.contains(&link.file)).map(|(name, _)| name.clone()).collect();
-    Plan { write, remove, reconfigure }
+    let made: BTreeSet<String> = rendered.files.iter().filter_map(|(name, text)| netdev(name, text)).collect();
+    let delete = remove.iter().filter_map(|name| netdev(name, &on_disk[name])).filter(|d| !made.contains(d)).collect();
+    Plan { write, remove, reconfigure, delete }
+}
+
+/// The device the file `name` makes, when it is a `.netdev` file: its `[NetDev]` section's `Name=`.
+fn netdev(name: &str, text: &str) -> Option<String> {
+    if !name.ends_with(".netdev") {
+        return None;
+    }
+    settings(text).into_iter().find(|(section, key, _)| section == "NetDev" && key == "Name").map(|(_, _, value)| value)
 }
 
 /// Brings networkd's files to `rendered`, and has networkd read them when any changed.
@@ -61,6 +75,10 @@ pub async fn converge(rendered: &Files) -> Result<(), String> {
         std::fs::remove_file(&path).map_err(|e| format!("{path}: {e}"))?;
     }
     tools::run("networkctl", &["reload"]).await?;
+    for device in plan.delete.iter().filter(|d| exists(d)) {
+        tracing::info!("networkd: deleting {device}, whose .netdev file went");
+        tools::run("ip", &["link", "delete", "dev", device]).await?;
+    }
     let present: Vec<&str> = plan.reconfigure.iter().map(String::as_str).filter(|l| exists(l)).collect();
     reconfigure(&present).await
 }
@@ -125,5 +143,41 @@ mod tests {
         assert_eq!(plan.write, ["10-wrenway-lan.netdev".to_string()].into());
         assert_eq!(plan.remove, ["50-by-hand.network".to_string()].into());
         assert!(plan.reconfigure.is_empty(), "a .netdev configures no link: networkd makes the bridge");
+        assert!(plan.delete.is_empty(), "the bridge's .netdev is written, not removed");
+    }
+
+    /// The files with Home's subnet, on VLAN 10 when `vlan` is.
+    fn with_home(vlan: Option<u16>) -> Files {
+        let mut desired = desired(Some(1), &[2, 3]);
+        desired.networks.groups =
+            vec![wrenway_hal::GroupNetwork { id: "home".into(), address: "192.168.42.1".into(), prefix: 24, vlan }];
+        render(&desired, &ports()).unwrap().networkd
+    }
+
+    #[test]
+    fn a_group_vlan_that_goes_has_its_device_deleted_which_networkd_would_leave() {
+        let (before, after) = (with_home(Some(10)), with_home(None));
+
+        let plan = plan(&before.files, &after);
+
+        assert_eq!(
+            plan.remove,
+            ["11-wrenway-lan.10.netdev".to_string(), "11-wrenway-lan.10.network".to_string()].into()
+        );
+        assert_eq!(plan.delete, ["lan.10".to_string()].into());
+        assert!(super::plan(&after.files, &before).delete.is_empty(), "a VLAN that comes is networkd's to make");
+    }
+
+    #[test]
+    fn a_device_a_file_still_makes_is_never_deleted_and_a_removed_network_file_deletes_nothing() {
+        let rendered = with_home(Some(10));
+        let mut on_disk = rendered.files.clone();
+        on_disk.insert("50-by-hand.netdev".into(), "[NetDev]\nName=lan.10\nKind=vlan\n".into());
+        on_disk.insert("50-by-hand.network".into(), "[Match]\nName=wp1\n".into());
+
+        let plan = plan(&on_disk, &rendered);
+
+        assert_eq!(plan.remove.len(), 2);
+        assert!(plan.delete.is_empty(), "{:?}", plan.delete);
     }
 }

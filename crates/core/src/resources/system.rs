@@ -23,6 +23,29 @@ pub struct SystemStatus {
     /// named as people tell them apart. Never the install stick, a USB disk, or one too small. Empty
     /// when the box isn't live, or no disk can take an install.
     pub disks: Vec<InstallDisk>,
+    /// Why the card the box runs from couldn't take its `/var` and its second slot at this boot,
+    /// so nothing is kept after power off: on a box that runs from the card it was flashed to (a
+    /// Raspberry Pi), which never runs live. `null` when it could, and on every other box.
+    pub card: Option<CardProblem>,
+}
+
+/// Why the card the box runs from couldn't take its `/var` and its second slot at this boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CardProblem {
+    /// The card is too small for them.
+    TooSmall,
+    /// Making them failed otherwise.
+    Failed,
+}
+
+impl From<wrenway_hal::CardProblem> for CardProblem {
+    fn from(problem: wrenway_hal::CardProblem) -> Self {
+        match problem {
+            wrenway_hal::CardProblem::TooSmall => CardProblem::TooSmall,
+            wrenway_hal::CardProblem::Failed => CardProblem::Failed,
+        }
+    }
 }
 
 /// A disk an install may use, named.
@@ -41,10 +64,10 @@ pub struct InstallDisk {
 }
 
 impl System {
-    /// The appliance as it runs now: live from the install stick, or not, and the disks it may be
-    /// installed onto.
-    pub fn now(live: bool, disks: Vec<InstallDisk>) -> Self {
-        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned(), live, disks } }
+    /// The appliance as it runs now: live from the install stick, or not, the disks it may be
+    /// installed onto, and why its card couldn't take its layout.
+    pub fn now(live: bool, disks: Vec<InstallDisk>, card: Option<CardProblem>) -> Self {
+        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned(), live, disks, card } }
     }
 }
 

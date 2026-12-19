@@ -344,7 +344,8 @@ async fn adopt_netgear(core: &TestCore) -> (String, Value) {
 
 #[tokio::test]
 async fn the_gs108t_is_adopted_from_its_fallback_address_or_a_lease_using_its_actual_uplink() {
-    for (fallback, uplink, mask) in [(true, 8, "00000002"), (false, 3, "00200000")] {
+    // From its fallback address it restarts to take a lease; at a lease it stays where it is.
+    for (fallback, uplink, mask, at) in [(true, 8, "00000002", "127.0.5.49"), (false, 3, "00200000", "127.0.5.48")] {
         let mut core = TestCore::signed_in().await;
         let switch = core.gs108t(NETGEAR, fallback, uplink).await;
         let (path, status) = adopt_netgear(&core).await;
@@ -352,7 +353,7 @@ async fn the_gs108t_is_adopted_from_its_fallback_address_or_a_lease_using_its_ac
         switch.power_cycle();
         let settings = switch.settings();
         assert!(settings.dot1q);
-        assert_eq!(settings.management, INFRASTRUCTURE_VLAN);
+        assert_eq!(settings.management, 0, "managed on the LAN, where it answers anyway (#257)");
         assert_eq!(settings.vlans[&1].1, "11111111");
         assert_eq!(settings.vlans[&99].1, mask);
         assert_eq!(settings.vlans[&10].1, mask);
@@ -361,7 +362,7 @@ async fn the_gs108t_is_adopted_from_its_fallback_address_or_a_lease_using_its_ac
         let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
         assert_eq!(item["status"]["adoption"]["state"], "adopted");
         assert!(item["status"]["adoption"]["user"].is_null());
-        assert_eq!(item["status"]["ip_address"], "127.0.5.49");
+        assert_eq!(item["status"]["ip_address"], at);
         let (_, kept) = core.get(&format!("{path}/admin-password")).await;
         assert!(kept["admin_password"] == settings.password && settings.password.len() == 15);
         assert!(!item.to_string().contains(&settings.password));
@@ -397,15 +398,22 @@ async fn a_gs108t_that_ignores_a_membership_change_needs_a_factory_reset_not_a_r
 }
 
 #[tokio::test]
-async fn a_gs108t_answering_on_every_vlan_cannot_pass_with_an_ignored_management_change() {
+async fn a_gs108t_is_managed_on_the_lan_where_it_answers_whatever_its_management_vlan() {
     let mut core = TestCore::signed_in().await;
     let switch = core.gs108t(NETGEAR, false, 2).await;
-    switch.ignore_management();
     let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "done", "{status}");
+    let steps = status["steps"].as_array().unwrap();
+    assert!(steps.iter().all(|s| s["id"] != "management"), "{status}");
     assert_eq!(switch.settings().management, 0);
-    assert_eq!(status["state"], "failed");
-    assert!(status["error"].as_str().unwrap().contains("management VLAN"), "{status}");
-    assert_eq!(core.get(&path).await.1["status"]["adoption"]["recovery_password_available"], true);
+    // It answers on the LAN untagged and on every VLAN of its uplink, as a real one does (#257).
+    let heard = switch.heard_on();
+    assert!(heard.contains(&None) && heard.contains(&Some(INFRASTRUCTURE_VLAN)), "{heard:?}");
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    assert_eq!(item["status"]["ip_address"], "127.0.5.48");
+    let (_, anomalies) = core.get("/api/v1/anomalies").await;
+    assert!(!anomalies.to_string().contains("management_vlan"), "{anomalies}");
 }
 
 #[tokio::test]
@@ -476,9 +484,9 @@ fn step_ids(job: &Value, found_done: bool) -> Vec<String> {
 #[tokio::test]
 async fn a_gs108t_that_failed_at_its_last_wait_is_tried_again_with_its_kept_password_and_adopted() {
     let mut core = TestCore::signed_in().await;
-    let switch = core.gs108t(NETGEAR, false, 2).await;
-    // Slow to come up on its management VLAN: the router's wait for it ends first.
-    switch.hold_moves();
+    let switch = core.gs108t(NETGEAR, true, 2).await;
+    // Slow to come up after its restart: the router's wait for it ends first.
+    switch.hold_lease();
     let (path, status) = adopt_netgear(&core).await;
     assert_eq!((status["state"].as_str(), status["step"].as_str()), (Some("failed"), Some("reached")), "{status}");
     assert!(
@@ -489,27 +497,27 @@ async fn a_gs108t_that_failed_at_its_last_wait_is_tried_again_with_its_kept_pass
         "{status}"
     );
     let item = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
-    // What the router saw of it while it waited: still on the LAN, where it was.
-    assert_eq!(item["status"]["adoption"]["last_seen"], "Last seen on the LAN untagged, at 127.0.5.48.");
+    // What the router saw of it while it waited: nothing, as it restarted from its fallback address.
+    assert_eq!(item["status"]["adoption"]["last_seen"], "Not seen while the router waited.");
     let (password, sign_ins) = (switch.settings().password, switch.sign_ins());
 
     // It comes up there at last, and Try again picks the adoption up.
-    switch.release_moves();
+    switch.release_lease();
     until(&core, &path, |i| i["status"]["ip_address"] == "127.0.5.49").await;
     let (code, job) = core.post(&format!("{path}/adopt"), json!({})).await;
     assert_eq!(code, 202, "{job}");
     assert_eq!(
         step_ids(&job, false),
-        ["way_up", "resume", "inspect", "vlans", "ports", "password", "snmp", "management", "reached", "save"]
+        ["way_up", "resume", "inspect", "vlans", "ports", "password", "snmp", "address", "reached", "save"]
     );
     let job =
         until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
             .await;
     assert_eq!(job["status"]["state"], "done", "{job}");
-    assert_eq!(step_ids(&job, true), ["inspect", "vlans", "ports", "password", "snmp", "management"]);
+    assert_eq!(step_ids(&job, true), ["inspect", "vlans", "ports", "password", "snmp", "address"]);
     assert_eq!(switch.sign_ins(), sign_ins + 1, "signed in once, with the password the router kept");
     let settings = switch.settings();
-    assert_eq!((settings.password, settings.management), (password.clone(), INFRASTRUCTURE_VLAN));
+    assert_eq!((settings.password, settings.management), (password.clone(), 0));
     let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
     assert_eq!(item["status"]["adoption"]["state"], "adopted");
     assert_eq!(item["status"]["adoption"].get("retry"), None);
@@ -522,8 +530,8 @@ async fn what_try_again_needs_outlives_a_restart_of_the_core() {
     let db = dir.path().join("store.sqlite");
     let mut core = TestCore::start_on(&db).await;
     assert_eq!(core.client.save_password(crate::support::PASSWORD).await.0, 201);
-    let switch = core.gs108t(NETGEAR, false, 2).await;
-    switch.hold_moves();
+    let switch = core.gs108t(NETGEAR, true, 2).await;
+    switch.hold_lease();
     let (path, status) = adopt_netgear(&core).await;
     assert_eq!(status["step"], "reached", "{status}");
     let failed = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
@@ -536,14 +544,14 @@ async fn what_try_again_needs_outlives_a_restart_of_the_core() {
     // The core starts again on its store: the failure, and Try again, are still there.
     let mut core = TestCore::start_on(&db).await;
     assert_eq!(core.client.sign_in(crate::support::PASSWORD).await.0, 204);
-    core.plug_gs108t(&switch, NETGEAR, false).await;
+    core.plug_gs108t(&switch, NETGEAR, true).await;
     let item = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
     assert_eq!(item["status"]["adoption"]["state"], "failed", "{item}");
     assert_eq!(item["status"]["adoption"]["why"], failed["status"]["adoption"]["why"]);
     assert_eq!(item["status"]["adoption"]["last_seen"], failed["status"]["adoption"]["last_seen"]);
     let sign_ins = switch.sign_ins();
 
-    switch.release_moves();
+    switch.release_lease();
     // Read again over SNMP, as the adoption left it: its ports' roles are known once more.
     let has_roles = |i: &Value| i["status"]["ports"].as_array().is_some_and(|p| p.iter().any(|p| p["role"] == "trunk"));
     until(&core, &path, |i| i["status"]["ip_address"] == "127.0.5.49" && has_roles(i)).await;
@@ -553,7 +561,7 @@ async fn what_try_again_needs_outlives_a_restart_of_the_core() {
         until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
             .await;
     assert_eq!(job["status"]["state"], "done", "{job}");
-    assert_eq!(step_ids(&job, true), ["inspect", "vlans", "ports", "password", "snmp", "management"]);
+    assert_eq!(step_ids(&job, true), ["inspect", "vlans", "ports", "password", "snmp", "address"]);
     assert_eq!(switch.sign_ins(), sign_ins + 1, "signed in once, with the password the store kept");
     let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
     assert_eq!(item["status"]["adoption"]["state"], "adopted");
@@ -572,11 +580,11 @@ async fn a_restore_keeps_what_try_again_needs_as_the_device_is_now() {
     core.client.save_password(PASSWORD).await;
     assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
     let (_, before_failure, _) = core.client.download(PASSWORD).await;
-    let switch = core.gs108t(NETGEAR, false, 2).await;
-    switch.hold_moves();
+    let switch = core.gs108t(NETGEAR, true, 2).await;
+    switch.hold_lease();
     let (path, status) = adopt_netgear(&core).await;
     assert_eq!(status["step"], "reached", "{status}");
-    until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    let failed = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
     let password = switch.settings().password;
     let (_, after_failure, _) = core.client.download(PASSWORD).await;
 
@@ -585,10 +593,11 @@ async fn a_restore_keeps_what_try_again_needs_as_the_device_is_now() {
     assert_eq!(code, 201, "{window}");
     assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await.0, 204);
     let item = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
-    assert_eq!(item["status"]["adoption"]["state"], "failed");
+    assert_eq!(item["status"]["adoption"]["state"], failed["status"]["adoption"]["state"]);
+    assert_eq!(item["status"]["adoption"]["why"], failed["status"]["adoption"]["why"]);
     assert_eq!(rusqlite_state(&db)["retries"][NETGEAR]["admin_password"], password);
 
-    switch.release_moves();
+    switch.release_lease();
     until(&core, &path, |i| i["status"]["ip_address"] == "127.0.5.49").await;
     let (_, job) = core.post(&format!("{path}/adopt"), json!({})).await;
     let job =
@@ -614,8 +623,8 @@ async fn a_factory_reset_of_the_router_erases_what_try_again_needs() {
     let db = dir.path().join("store.sqlite");
     let mut core = TestCore::start_on(&db).await;
     core.client.save_password(PASSWORD).await;
-    let switch = core.gs108t(NETGEAR, false, 2).await;
-    switch.hold_moves();
+    let switch = core.gs108t(NETGEAR, true, 2).await;
+    switch.hold_lease();
     let (path, _) = adopt_netgear(&core).await;
     until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
     let password = switch.settings().password;

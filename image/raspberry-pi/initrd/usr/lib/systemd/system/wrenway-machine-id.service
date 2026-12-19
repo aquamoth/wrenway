@@ -1,0 +1,13 @@
+# In the Raspberry Pi image's initrd: the machine ID from the board's serial number, for the
+# system after the initrd (/usr/lib/wrenway/machine-id-from-serial says how).
+[Unit]
+Description=Machine ID from the board's serial number
+DefaultDependencies=no
+Before=initrd.target
+ConditionPathExists=/etc/initrd-release
+ConditionPathExists=/sys/firmware/devicetree/base/serial-number
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/wrenway/machine-id-from-serial

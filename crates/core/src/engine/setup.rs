@@ -8,7 +8,7 @@ impl Engine {
 
     pub fn setup(&self) -> Result<Setup, Error> {
         let store = self.store();
-        Ok(derive::setup(&store.state()?, &store.wizard_place()?))
+        Ok(derive::setup(&store.state()?, &store.wizard_place()?, self.lan_ports()))
     }
 
     /// Moves the wizard. Its place is saved before this returns, so it resumes there after a
@@ -21,10 +21,10 @@ impl Engine {
         state::check_wizard_open(&state)?;
         let mut place = store.wizard_place()?;
         if let Some(step) = patch.step {
-            place = place.moved_to(step, &state)?;
+            place = place.moved_to(step, &state, self.lan_ports())?;
             store.save_wizard_place(&place)?;
         }
-        let setup = derive::setup(&state, &place);
+        let setup = derive::setup(&state, &place, self.lan_ports());
         self.announce(Changed::Setup(setup.clone()));
         Ok(setup)
     }
@@ -50,7 +50,7 @@ impl Engine {
             let state = rules::claim(&before, seen.iter().find(|seen| Some(&seen.id) == caller));
             let mut place = store.wizard_place()?;
             if state == before {
-                return Ok(derive::setup(&before, &place));
+                return Ok(derive::setup(&before, &place, self.lan_ports()));
             }
             store.save_state(&state)?;
             if let Some(first) = &before.driving_setup {
@@ -59,7 +59,7 @@ impl Engine {
                 place = place.started_again();
                 store.save_wizard_place(&place)?;
             }
-            (derive::setup(&state, &place), before, state)
+            (derive::setup(&state, &place, self.lan_ports()), before, state)
         };
         // Clients hear of both devices, then of setup. The first device's live sockets, their session
         // ended, close on the first of these.
@@ -112,7 +112,7 @@ impl Engine {
             }
             // Announced once saved, as `commit_change` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
-            self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?)));
+            self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?, self.lan_ports())));
             (revision, before, state)
         };
         hand_over_saved(&mut conn, self.handing()?).await;
