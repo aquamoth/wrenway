@@ -38,6 +38,12 @@ pub(super) async fn wait_booted(container: &str) -> Result<(), String> {
 }
 
 impl Testbed {
+    /// Simulate a missing firewall tool in this test's container. The clock still works.
+    pub async fn firewall_tool_available(&self, available: bool) {
+        self.run(if available { "mv /usr/sbin/nft.off /usr/sbin/nft" } else { "mv /usr/sbin/nft /usr/sbin/nft.off" })
+            .await;
+    }
+
     /// Restarts the HAL under systemd, as an update of it or `systemctl restart` would: it stops,
     /// and starts again. The core connects again by itself on its next call.
     pub async fn restart_hal(&self) {

@@ -451,6 +451,17 @@
         ],
         "summary": "Read the confirm window, while one is open: a risky change was applied, and reverts at its\n`deadline` unless the client that made it confirms. Every change made while it is open joins it\nand moves the deadline, and they revert together. The live topic `confirm_window` follows it.",
         "operationId": "get_pending",
+        "parameters": [
+          {
+            "name": "for_probe",
+            "in": "query",
+            "description": "Require the HAL to have taken the changes before opening a fresh connection.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -470,6 +481,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Still applying the changes. Try again before probing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -479,7 +500,7 @@
         "tags": [
           "changesets"
         ],
-        "summary": "Confirm the confirm window: every change in it stays, and it no longer reverts. The client that\nmade a risky change confirms once it reaches the appliance again under the new state: the web UI\nwhen its live socket reconnects. Name the window by its id, so that a confirm never keeps another\nwindow's changes than the one the client saw. Every live subscriber hears the window close.",
+        "summary": "Confirm the confirm window: every change in it stays, and it no longer reverts. The client that\nmade a risky change confirms once it reaches the appliance again under the new state: the web UI\nopens a new connection after reading the window with `for_probe=true`. Name the window and\nthe latest revision seen before probing. Every live subscriber hears the window close.",
         "operationId": "confirm",
         "requestBody": {
           "content": {
@@ -497,6 +518,16 @@
           },
           "404": {
             "description": "That window isn't open: it was confirmed or reverted already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Still applying or a later revision joined. Probe again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4184,6 +4215,17 @@
         "properties": {
           "id": {
             "$ref": "#/components/schemas/RevisionId"
+          },
+          "revision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RevisionId",
+                "description": "Last revision proved by the new connection. Omission proves only the opening revision."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
