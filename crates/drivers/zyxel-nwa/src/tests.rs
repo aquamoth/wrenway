@@ -89,7 +89,9 @@ fn show_version_names_the_confirmed_model_and_firmware() {
     let sibling = manifest.models.iter().find(|m| m.matches("NWA90AX PRO")).unwrap();
     assert_eq!(sibling.support(Some("V7.10(ACGE.4)"), false), ModelSupport::UntestedModel);
     let ids: Vec<&str> = spec.steps.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["sign_in", "password", "inspect", "cloud", "radios", "login", "management", "save"]);
+    assert_eq!(ids, ["sign_in", "password", "inspect", "cloud", "radios", "login", "save"]);
+    assert_eq!(spec.managed_on, wrenway_adoption::ManagedOn::Lan, "a single management VLAN (#291)");
+    assert!(manifest.models.iter().all(|m| m.managed_on == wrenway_adoption::ManagedOn::Lan));
 }
 
 #[test]
@@ -240,7 +242,7 @@ async fn serve(fake: Fake) -> (Fake, ZyxelNwa, Reach) {
     (fake, ZyxelNwa::new(port, timing()), Reach::direct(Ipv4Addr::LOCALHOST))
 }
 
-const CONFIGURE: &[&str] = &["sign_in", "password", "inspect", "cloud", "radios", "login", "management"];
+const CONFIGURE: &[&str] = &["sign_in", "password", "inspect", "cloud", "radios", "login"];
 const COMMIT: &[&str] = &["save"];
 
 /// Runs `steps` in order: the first that fails, with why.
@@ -273,7 +275,7 @@ async fn adopted() -> (Fake, ZyxelNwa, Reach) {
 }
 
 #[tokio::test]
-async fn a_factory_unit_is_adopted_and_saved_only_once_reached_on_the_management_vlan() {
+async fn a_factory_unit_is_adopted_on_the_lan_untagged_and_saved_only_once_reached_there() {
     let (fake, driver, reach) = unit().await;
     let moved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = moved.clone();
@@ -287,7 +289,7 @@ async fn a_factory_unit_is_adopted_and_saved_only_once_reached_on_the_management
     assert!(outcome.password_set && outcome.password_persists);
     assert_eq!(fake.password().as_deref(), Some(PASSWORD));
     run(session.as_mut(), &CONFIGURE[2..], &plan()).await.unwrap();
-    assert_eq!(*moved.lock().unwrap(), [Some(VLAN)]);
+    assert!(moved.lock().unwrap().is_empty(), "its management never moved (#291)");
     assert!(!fake.saved(), "nothing but the password is saved before the router reaches it");
     assert!(fake.saved_config().contains("manager ap vlan vlan-id 1 untag"));
 
@@ -296,7 +298,8 @@ async fn a_factory_unit_is_adopted_and_saved_only_once_reached_on_the_management
     session.close().await;
     assert!(fake.saved());
     let saved = fake.saved_config();
-    assert!(saved.contains(&format!("manager ap vlan vlan-id {VLAN} tag")), "{saved}");
+    assert!(saved.contains("manager ap vlan vlan-id 1 untag"), "on the LAN untagged, as at the factory: {saved}");
+    assert!(!fake.log().iter().any(|line| line.starts_with("manager ap vlan")), "no management VLAN sent");
     assert!(!saved.contains("manager ap login-ip"), "no login address holding Wi-Fi clients: {saved}");
     assert!(saved.contains("manager ap ac-discovery disable"), "{saved}");
     assert!(!fake.netconf(), "cloud management off");
@@ -312,7 +315,6 @@ async fn a_factory_unit_is_adopted_and_saved_only_once_reached_on_the_management
         "no activate",
         "exit",
         NO_LOGIN_ADDRESS,
-        "manager ap vlan vlan-id ",
         "write",
         "configure terminal",
     ];
@@ -470,12 +472,11 @@ async fn a_refused_change_restarts_it_which_drops_everything_unsaved() {
 }
 
 #[tokio::test]
-async fn a_unit_never_reached_on_the_management_vlan_must_be_power_cycled() {
-    let fake = Fake::factory(LABEL, 7);
-    fake.fail_at(Fault::Unreached);
-    let (fake, driver, reach) = serve(fake).await;
+async fn a_unit_the_router_no_longer_reaches_must_be_power_cycled() {
+    let (fake, driver, reach) = unit().await;
     let mut session = driver.session(&reach).await;
     run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
+    fake.fail_at(Fault::Unreached);
     assert!(!session.answers(Ipv4Addr::LOCALHOST, &plan()).await);
     assert!(!session.undo(Ipv4Addr::LOCALHOST).await);
     assert!(session.recovery(false).contains("power-cycle it"));
@@ -738,7 +739,7 @@ async fn resumed(driver: &ZyxelNwa, reach: &Reach, fake: &Fake) -> (Box<dyn Sess
 
 #[tokio::test]
 async fn tried_again_where_its_wait_ended_it_signs_in_with_the_kept_password_and_skips_every_change_it_finds() {
-    // Every change made, and never reached on the management VLAN in time: nothing undone yet.
+    // Every change made, and not reached in time: nothing undone yet.
     let (fake, driver, reach) = unit().await;
     let mut session = driver.session(&reach).await;
     run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
@@ -748,7 +749,7 @@ async fn tried_again_where_its_wait_ended_it_signs_in_with_the_kept_password_and
     let (mut session, found) = resumed(&driver, &reach, &fake).await;
     assert_eq!(found, Ok(Resumed::AsLeft { password: true }));
     assert_eq!(fake.sign_ins(), sign_ins + 1, "once, with the router's password");
-    for step in ["sign_in", "password", "cloud", "radios", "login", "management"] {
+    for step in ["sign_in", "password", "cloud", "radios", "login"] {
         assert_eq!(session.done(step, &plan(), Ipv4Addr::LOCALHOST).await, Ok(true), "{step}");
     }
     // Checked again, though not at its factory settings any more.
@@ -761,9 +762,7 @@ async fn tried_again_where_its_wait_ended_it_signs_in_with_the_kept_password_and
 
 #[tokio::test]
 async fn tried_again_after_its_restart_it_runs_again_what_the_restart_dropped() {
-    let fake = Fake::factory(LABEL, 7);
-    fake.fail_at(Fault::Unreached);
-    let (fake, driver, reach) = serve(fake).await;
+    let (fake, driver, reach) = unit().await;
     let mut session = driver.session(&reach).await;
     run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
     session.close().await;
@@ -773,24 +772,26 @@ async fn tried_again_after_its_restart_it_runs_again_what_the_restart_dropped() 
     let (mut session, found) = resumed(&driver, &reach, &fake).await;
     assert_eq!(found, Ok(Resumed::AsLeft { password: true }));
     assert_eq!(session.done("password", &plan(), Ipv4Addr::LOCALHOST).await, Ok(true));
-    for step in ["cloud", "radios", "login", "management"] {
+    for step in ["cloud", "radios", "login"] {
         assert_eq!(session.done(step, &plan(), Ipv4Addr::LOCALHOST).await, Ok(false), "{step}: dropped");
     }
 }
 
 #[tokio::test]
-async fn tried_again_with_its_management_moved_elsewhere_by_hand_it_stops_there() {
+async fn tried_again_with_its_management_moved_off_the_lan_by_hand_it_isnt_saved() {
     let (fake, driver, reach) = unit().await;
     let mut session = driver.session(&reach).await;
-    run(session.as_mut(), &CONFIGURE[..6], &plan()).await.unwrap();
+    run(session.as_mut(), CONFIGURE, &plan()).await.unwrap();
     session.close().await;
     fake.by_hand(&["manager ap vlan vlan-id 50 tag"]);
 
     let (mut session, found) = resumed(&driver, &reach, &fake).await;
     assert_eq!(found, Ok(Resumed::AsLeft { password: true }));
     assert_eq!(session.done("login", &plan(), Ipv4Addr::LOCALHOST).await, Ok(true));
-    let stopped = session.done("management", &plan(), Ipv4Addr::LOCALHOST).await.unwrap_err();
-    assert!(stopped.0.contains("another VLAN"), "{stopped}");
+    let (at, failed) = run(session.as_mut(), COMMIT, &plan()).await.unwrap_err();
+    assert_eq!(at, "save");
+    assert!(failed.contains("isn't on the LAN untagged"), "{failed}");
+    assert!(!fake.saved());
 }
 
 #[tokio::test]

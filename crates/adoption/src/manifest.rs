@@ -148,6 +148,23 @@ pub struct ModelSpec {
     /// Whether, once adopted, its driver keeps its ports and VLANs as the plan has them (#259).
     #[serde(default)]
     pub ports: PortsSupport,
+    /// Where its management is once adopted (#291).
+    #[serde(default)]
+    pub managed_on: ManagedOn,
+}
+
+/// Where an adopted model's management is (#291).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedOn {
+    /// On the Infrastructure network's VLAN, tagged: its adoption moves it there, and the router
+    /// waits for it there before its commit steps.
+    #[default]
+    InfrastructureVlan,
+    /// On the LAN untagged, where it is at its factory settings: its adoption never moves it, and the
+    /// router waits for it there. For a model whose firmware has a single management VLAN, where
+    /// tagging it would drop what comes back untagged to its Wi-Fi.
+    Lan,
 }
 
 /// Whether an adopted model's ports and VLANs follow the plan (#259).
@@ -176,6 +193,7 @@ impl ModelSpec {
             wifi: None,
             lldp_numeric_ports: None,
             ports: PortsSupport::ByHand,
+            managed_on: ManagedOn::InfrastructureVlan,
         }
     }
 
@@ -190,6 +208,7 @@ impl ModelSpec {
             wifi: None,
             lldp_numeric_ports: None,
             ports: PortsSupport::ByHand,
+            managed_on: ManagedOn::InfrastructureVlan,
         }
     }
 

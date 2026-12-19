@@ -360,10 +360,15 @@ pub fn wiring(
         }
     }
     wiring.place_dropped(&ports.dropped, &known, &untrusted, &black_holed);
-    // Heard on the LAN untagged, its management isn't on its VLAN (#199).
+    // Heard on the LAN untagged, its management isn't on its VLAN (#199), unless its model is managed
+    // on the LAN (#291).
+    let on_the_lan = |id: &InfrastructureId| {
+        let model = rest.iter().find(|seen| seen.id == *id).and_then(|seen| seen.model.as_deref());
+        catalog.managed_on(model) == crate::adoption::ManagedOn::Lan
+    };
     wiring.untagged = known
         .iter()
-        .filter(|(_, hardware_address)| ports.answers_on.get(hardware_address) == Some(&None))
+        .filter(|(id, hardware_address)| ports.answers_on.get(hardware_address) == Some(&None) && !on_the_lan(id))
         .map(|(id, _)| id.clone())
         .collect();
     wiring

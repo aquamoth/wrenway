@@ -745,8 +745,9 @@ impl World {
     /// behind a switch or an access point (`on`), as a device is (#251). It asks for a lease with its
     /// hostname at once, at an address of the loopback of its own, where it serves its CLI over SSH
     /// on the access point SSH port: the core recognises it by that hostname and offers to adopt it.
-    /// Its management moving onto a VLAN, its lease is heard there. Gives where it listens, and the
-    /// box's port it is heard on. Plugged in again, it moves.
+    /// Its management moved onto a VLAN (by hand: its adoption leaves it on the LAN, #291), its lease
+    /// is heard there. Gives where it listens, and the box's port it is heard on. Plugged in again, it
+    /// moves.
     pub async fn answer_zyxel_nwa(
         self: &Arc<Self>,
         hardware_address: &str,

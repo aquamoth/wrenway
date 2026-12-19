@@ -208,6 +208,11 @@ test('an access point adopted after Activate is adopted once the Wi-Fi runs on i
   const adopted = (await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item
   const job = (await testbed.get(`/api/v1/jobs/${adopted.status.adoption.job}`)).body as Job
   expect(job.status.steps.at(-1)?.label).toBe('Start the household Wi-Fi')
+  // Its management stays on the LAN untagged, where its Wi-Fi is (#291): checked OK, with no anomaly.
+  const check = async () => ((await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as { status: { check: string | null } }).status.check
+  await expect.poll(check, { timeout: 30_000 }).toBe('passed')
+  const { body: anomalies } = await testbed.get('/api/v1/anomalies')
+  expect((anomalies as { items: { id: string }[] }).items.map((a) => a.id)).not.toContain(`management_vlan:${ap.id}`)
 
   // Renamed, it is updated on the access point: under way, in no warning's colour, until it runs.
   expect((await testbed.request('PATCH', '/api/v1/wifi', { spec: { name: 'Attic Loft' } })).status).toBe(200)

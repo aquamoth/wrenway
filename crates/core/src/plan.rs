@@ -49,7 +49,8 @@
 //!
 //! **The management** (#199): a reported item the box hears answering on the LAN untagged
 //! ([`Wiring::untagged`]), while its last step moves its management onto the Infrastructure network's
-//! VLAN (once that is picked), is an anomaly on the item, a fault. **Its check** ([`verdict`]) fails
+//! VLAN (once that is picked), is an anomaly on the item, a fault; never one of a model managed on the
+//! LAN (#291). **Its check** ([`verdict`]) fails
 //! while either stands on it, its ports first, so "Settings OK" never claims more than was checked.
 
 use std::collections::{BTreeMap, BTreeSet};

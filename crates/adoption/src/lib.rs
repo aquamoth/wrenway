@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 pub use counters::{BURST, Counters, STANDS_OUT, StoodOut, rises, stands_out};
 pub use jiff::Timestamp;
 pub use manifest::{
-    DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ModelPattern, ModelSpec, ModelSupport, PortsSupport,
-    StepPhase, StepSpec, WifiCapabilities, firmware_token,
+    DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, ModelSupport,
+    PortsSupport, StepPhase, StepSpec, WifiCapabilities, firmware_token,
 };
 pub use reading::{ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station};
 pub use registry::{Catalog, DEFAULT_REACHED_WITHIN, Registry};

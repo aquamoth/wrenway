@@ -91,6 +91,12 @@ impl Catalog {
         self.lookup(model).map_or(crate::PortsSupport::ByHand, |(_, spec)| spec.ports)
     }
 
+    /// Where the adopted units of `model` are managed (#291): on the Infrastructure network's VLAN
+    /// unless its driver says otherwise.
+    pub fn managed_on(&self, model: Option<&str>) -> crate::ManagedOn {
+        self.lookup(model).map_or(crate::ManagedOn::InfrastructureVlan, |(_, spec)| spec.managed_on)
+    }
+
     /// The manifest and household Wi-Fi capabilities of `model`, if it is an adoptable access
     /// point.
     pub fn wifi_capabilities(&self, model: Option<&str>) -> Option<(&DriverManifest, &WifiCapabilities)> {
