@@ -72,7 +72,7 @@ const SERIAL_NUMBER: &str = "1000000000000501";
 const MODEL: &str = "Raspberry Pi 5 Model B Rev 1.0";
 
 /// `virt` as the Pi box is: GICv3, with the Pi 5's core (Cortex-A76; never `max`, on which this
-/// kernel panics) and four of them, 2 GB. `machine` is `-machine`'s value without `virt,gic-version=3`.
+/// kernel panics) and four of them, 2 GB, with `more` after `-machine`'s `virt,gic-version=3`.
 fn machine(more: &str) -> Vec<String> {
     let machine = format!("virt,gic-version=3{more}");
     ["-machine", &machine, "-cpu", "cortex-a76", "-smp", "4", "-m", "2048", "-nodefaults", "-display", "none"]
