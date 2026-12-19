@@ -1,0 +1,75 @@
+#!/bin/bash
+# Boots one of the spike's cards on QEMU's model of the Raspberry Pi 3 Model B, playing the
+# firmware: the kernel, the initrd and the command line are read from the card's own boot
+# partition, and the card is the SD card. Then it fetches the summary over the network, takes a
+# picture of the screen, and stops QEMU.
+#   boot-card <card image> <name> [more for the kernel command line]
+# What it leaves in target/pi-card-spike/emulated/<name>/: summary.txt (the summary and the details
+# under it, as port 80 gives them), screen.png (the HDMI screen), serial.log, and card.raw, the
+# card as the boot left it.
+#
+# What QEMU is given that isn't on the card: the device tree (the kernel package's for the 3B with
+# its disable-bt overlay, for a serial console; `build` leaves it beside the image), a serial
+# console before the card's own console, and the screen's size, which the firmware adds on a board.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+out=$root/target/pi-card-spike
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/wrenway
+card=$(realpath "$1") name=$2
+shift 2
+limit=${LIMIT:-300}
+
+tools() {
+    "$cache/mkosi-v26/bin/mkosi" --directory "$here/mkosi" --tools-tree="$cache/tools/mkosi-v26-trixie" sandbox -- "$@"
+}
+
+work=$out/emulated/$name
+rm -rf "$work"
+mkdir -p "$work"
+cp --sparse=always "$card" "$work/card.raw"
+# QEMU's SD card takes only a size that is a power of two. A GPT's second copy is then no longer
+# at the end, as on any card bigger than the image.
+truncate --size 512M "$work/card.raw"
+
+# The boot partition is the first one in every card.
+read -r first < <(partx --raw --noheadings --output START --nr 1 "$work/card.raw")
+tools mcopy -i "$work/card.raw@@$((first * 512))" ::kernel8.img ::initramfs8 ::cmdline.txt "$work/"
+
+# A TCP port on loopback that nothing listens on.
+free-port() {
+    local port
+    while port=$((20000 + RANDOM % 40000)); (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do :; done
+    echo "$port"
+}
+web=$(free-port) monitor=$(free-port)
+timeout "$((limit + 60))" qemu-system-aarch64 -machine raspi3b -accel tcg,thread=multi -display none \
+    -serial "file:$work/serial.log" -monitor "tcp:127.0.0.1:$monitor,server,nowait" \
+    -kernel "$work/kernel8.img" -initrd "$work/initramfs8" -dtb "$out/image/qemu-raspi3b.dtb" \
+    -append "console=ttyAMA0,115200 $(cat "$work/cmdline.txt") bcm2708_fb.fbwidth=1280 bcm2708_fb.fbheight=720 $*" \
+    -drive "if=sd,format=raw,file=$work/card.raw" \
+    -netdev "user,id=wan,restrict=on,hostfwd=tcp:127.0.0.1:$web-:80" -device usb-net,netdev=wan &
+qemu=$!
+trap 'kill $qemu 2>/dev/null || true' EXIT
+
+# Up when the summary answers and the boot is done.
+started=$SECONDS
+until curl --silent --max-time 10 "http://127.0.0.1:$web/" >"$work/summary.txt" &&
+    grep --quiet --extended-regexp '^ System    (running|degraded)' "$work/summary.txt"; do
+    if ((SECONDS - started > limit)) || ! kill -0 $qemu 2>/dev/null; then
+        echo "boot-card: no summary after $((SECONDS - started)) s; see $work/serial.log" >&2
+        exit 1
+    fi
+    sleep 3
+done
+echo "boot-card: the summary answered after $((SECONDS - started)) s"
+
+# A minute idle, so the memory figure is the idle one and the screen has been drawn.
+sleep "${IDLE:-60}"
+curl --silent --max-time 10 "http://127.0.0.1:$web/" >"$work/summary.txt"
+exec 3<>"/dev/tcp/127.0.0.1/$monitor"
+echo "screendump $work/screen.png -f png" >&3
+sleep 2
+echo quit >&3
+wait $qemu || true
+sed -n '1,/^== /p' "$work/summary.txt" | sed '$d'

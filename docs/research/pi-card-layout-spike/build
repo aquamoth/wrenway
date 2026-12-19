@@ -1,0 +1,30 @@
+#!/bin/bash
+# Builds the spike's image with the mkosi that `cargo xtask image` fetched (~/.cache/wrenway/),
+# without root, into target/pi-card-spike/image. make-cards then makes the cards from it.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+out=$root/target/pi-card-spike
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/wrenway
+mkdir -p "$out"
+
+# Raspberry Pi's archive key, from its keyring package, checked against the hash the archive's
+# index lists for it.
+keyring=$out/keyring
+deb=$out/raspberrypi-archive-keyring.deb
+if [[ ! -d $keyring ]]; then
+    curl --fail --silent --show-error --location --output "$deb" \
+        https://archive.raspberrypi.com/debian/pool/main/r/raspberrypi-archive-keyring/raspberrypi-archive-keyring_2025.1+rpt1_all.deb
+    echo "2e727149d7acb8cc7f604e66d0049161039c8aa1eaf1175e54f9e69d963d60e4  $deb" | sha256sum --check --quiet
+    mkdir "$keyring.partial"
+    dpkg-deb --fsys-tarfile "$deb" | tar --extract --directory "$keyring.partial" ./usr/share/keyrings
+    mv "$keyring.partial" "$keyring"
+fi
+
+exec "$cache/mkosi-v26/bin/mkosi" \
+    --directory "$here/mkosi" \
+    --tools-tree="$cache/tools/mkosi-v26-trixie" \
+    --sandbox-tree="$keyring" \
+    --output-directory="$out/image" \
+    --package-cache-dir="$cache/mkosi-packages" \
+    --force build

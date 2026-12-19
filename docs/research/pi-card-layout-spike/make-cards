@@ -1,0 +1,100 @@
+#!/bin/bash
+# Makes the spike's cards from the image `build` left in target/pi-card-spike/image: the same
+# three partitions and the same boot files under three partition tables.
+#   card-gpt.raw     the image as mkosi made it: a GPT with its protective MBR
+#   card-hybrid.raw  the same GPT, with the boot partition in the MBR too (a hybrid MBR)
+#   card-mbr.raw     an MBR alone, the table every Raspberry Pi OS card has: the control
+# The boot partition gets the files the boards' firmware loads: the 3B+'s firmware, the device
+# trees and the overlay (boot-files/, from mkosi.finalize), config.txt (boot/), the kernel, the
+# initrd, and cmdline.txt with the verity root hash. Without root: mtools, from mkosi's tools tree,
+# writes into the FAT file system where it lies in the image.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+out=$root/target/pi-card-spike
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/wrenway
+name=wrenway-pi-card
+image=$out/image
+
+tools() {
+    "$cache/mkosi-v26/bin/mkosi" --directory "$here/mkosi" --tools-tree="$cache/tools/mkosi-v26-trixie" sandbox -- "$@"
+}
+
+# The image's partitions, in 512-byte sectors.
+start=() sectors=()
+while read -r number first count; do
+    start[number]=$first sectors[number]=$count
+done < <(partx --raw --noheadings --output NR,START,SECTORS "$image/$name.raw")
+[[ ${#start[@]} == 3 ]]
+
+# The boot partition's files, all but cmdline.txt, which differs between the cards.
+files=$out/boot
+rm -rf "$files"
+cp -r "$image/boot-files" "$files"
+cp "$here/boot/config.txt" "$files/"
+cp "$image/$name.vmlinuz" "$files/kernel8.img"
+cp "$image/$name.initrd" "$files/initramfs8"
+
+# The command line: the real image's, with the screen as the console and without `quiet`, so a boot
+# that stops shows where; and with systemd.gpt_auto=0, or systemd mounts the boot partition at /boot
+# read-write on a GPT card, and the card is no longer what was written to it. One line: the
+# firmware reads only the first.
+cmdline="console=tty1 usrhash=$(cat "$image/$name.roothash") root=tmpfs rd.systemd.mount-extra=/sysroot/usr/share/factory/etc:/sysroot/etc:none:bind,x-initrd.mount systemd.show_status=yes consoleblank=0 systemd.gpt_auto=0"
+
+# command-line <card> <command line>: writes it into the card's boot partition as cmdline.txt.
+command-line() {
+    echo "$2" >"$out/cmdline.txt"
+    tools mcopy -o -i "$1@@$((start[1] * 512))" "$out/cmdline.txt" ::cmdline.txt
+    rm "$out/cmdline.txt"
+}
+
+# put <card> <byte offset> <hex digits>: writes those bytes there.
+put() {
+    printf "$(sed 's/../\\x&/g' <<<"$3")" | dd of="$1" bs=1 seek="$2" conv=notrunc status=none
+}
+le32() {
+    printf '%02x%02x%02x%02x' $(($1 & 255)) $(($1 >> 8 & 255)) $(($1 >> 16 & 255)) $(($1 >> 24 & 255))
+}
+# A sector's address as cylinder, head and sector (255 heads, 63 sectors), as fdisk writes it.
+chs() {
+    local cylinder=$(($1 / 16065))
+    if ((cylinder > 1023)); then
+        printf 'feffff'
+    else
+        printf '%02x%02x%02x' $(($1 / 63 % 255)) $((($1 % 63 + 1) | (cylinder >> 8) << 6)) $((cylinder & 255))
+    fi
+}
+# entry <type> <first sector> <sectors>: one of the MBR's four 16-byte partition entries.
+entry() {
+    printf '00%s%s%s%s%s' "$(chs "$2")" "$1" "$(chs $(($2 + $3 - 1)))" "$(le32 "$2")" "$(le32 "$3")"
+}
+empty=$(printf '%032d' 0)
+
+# 1. GPT: the image as it is.
+cp --sparse=always "$image/$name.raw" "$out/card-gpt.raw"
+tools mcopy -i "$out/card-gpt.raw@@$((start[1] * 512))" -s "$files"/* ::
+command-line "$out/card-gpt.raw" "$cmdline"
+
+# 2. Hybrid MBR: the same card, with the MBR's entries replaced. The first is the boot partition as
+# FAT32 (type 0c), where every Raspberry Pi OS card has it. The second is the GPT's protective
+# entry (type ee), starting at sector 1 and covering the GPT's own sectors: Linux takes a disk for
+# GPT only when it finds that entry at sector 1 (block/partitions/efi.c).
+cp --sparse=always "$out/card-gpt.raw" "$out/card-hybrid.raw"
+put "$out/card-hybrid.raw" 446 "$(entry 0c "${start[1]}" "${sectors[1]}")$(entry ee 1 $((start[1] - 1)))$empty$empty"
+
+# 3. MBR alone: the three partitions where they were, the GPT's two copies gone. Without a GPT,
+# systemd doesn't find /usr's two partitions by the root hash, so the command line names them, by
+# the MBR's disk signature.
+signature=5772656e
+cp --sparse=always "$out/card-gpt.raw" "$out/card-mbr.raw"
+dd if=/dev/zero of="$out/card-mbr.raw" bs=512 seek=1 count=$((start[1] - 1)) conv=notrunc status=none
+truncate --size $(((start[3] + sectors[3]) * 512)) "$out/card-mbr.raw"
+put "$out/card-mbr.raw" 440 "$(le32 $((16#$signature)))0000$(entry 0c "${start[1]}" "${sectors[1]}")$(entry 83 "${start[2]}" "${sectors[2]}")$(entry 83 "${start[3]}" "${sectors[3]}")$empty"
+command-line "$out/card-mbr.raw" "$cmdline systemd.verity_usr_data=PARTUUID=$signature-02 systemd.verity_usr_hash=PARTUUID=$signature-03"
+
+for card in gpt hybrid mbr; do
+    echo "== card-$card.raw: $(stat --format=%s "$out/card-$card.raw") bytes"
+    partx --show --output NR,START,SECTORS,SCHEME,TYPE "$out/card-$card.raw"
+    echo "MBR types: $(for i in 0 1 2 3; do od -An -tx1 -j $((450 + 16 * i)) -N 1 "$out/card-$card.raw"; done | tr -d '\n')"
+done
+tools mdir -i "$out/card-gpt.raw@@$((start[1] * 512))" -/ ::

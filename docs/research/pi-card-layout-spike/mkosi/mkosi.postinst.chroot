@@ -1,0 +1,9 @@
+#!/bin/sh
+# The device tree QEMU's raspi3b machine is given (boot-card): the kernel package's own for the 3B,
+# with its disable-bt overlay applied, which makes the PL011 the serial console. The firmware does
+# this on a board when config.txt says dtoverlay=disable-bt; QEMU reads no config.txt. It is not on
+# the card.
+set -e
+dtb=$(echo /usr/lib/modules/*/dtb)
+fdtoverlay --input "$dtb/broadcom/bcm2710-rpi-3-b.dtb" --output /usr/share/wrenway-spike/qemu-raspi3b.dtb \
+    "$dtb/overlays/disable-bt.dtbo"

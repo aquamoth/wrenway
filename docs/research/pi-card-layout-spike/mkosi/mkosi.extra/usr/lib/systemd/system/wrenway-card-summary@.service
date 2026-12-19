@@ -1,0 +1,8 @@
+[Unit]
+Description=The card spike's summary, for one request
+
+[Service]
+ExecStart=/usr/libexec/wrenway-spike/card-summary --http
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal

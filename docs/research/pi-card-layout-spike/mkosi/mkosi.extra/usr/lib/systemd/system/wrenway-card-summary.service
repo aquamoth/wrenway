@@ -1,0 +1,13 @@
+# The summary on the screen (the first virtual console), with no login: drawn once the boot is
+# done, and again every 5 seconds.
+[Unit]
+Description=The card spike's summary on the screen
+After=systemd-vconsole-setup.service
+
+[Service]
+ExecStart=/usr/libexec/wrenway-spike/card-summary --screen
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+Restart=always
+RestartSec=5

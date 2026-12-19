@@ -1,0 +1,241 @@
+#!/bin/bash
+# What the spike's card says about the board it booted on (#264): the board, the partition table
+# of the card /usr came from, whether /usr is checked by dm-verity, the Ethernet port, the radio
+# and the memory in use.
+#   card-summary            prints it
+#   card-summary --screen   draws it on the console it was started on, again every 5 seconds
+#   card-summary --http     answers one HTTP request on stdin (the socket unit starts it): the
+#                           summary and the details under it; /dmesg and /journal give those
+#   card-summary --repart   adds a partition to the card with systemd-repart (the unit that runs
+#                           it starts only when the kernel command line asks: wrenway_spike.repart)
+# Nothing that names the board is shown: hardware addresses and serial numbers are replaced.
+set -u
+export LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin
+
+hide() {
+    sed -E -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/xx:xx:xx:xx:xx:xx/g' \
+        -e 's/enx[0-9a-f]{12}/enx<address>/g' \
+        -e 's/([Ss]erial[A-Za-z_.-]*[=: ]+)(0x)?[0-9A-Fa-f]{8,}/\1<hidden>/g'
+}
+
+# The device-mapper device /usr is mounted from, by its number: "dm-0".
+usr_dm() {
+    local source
+    source=$(findmnt -no SOURCE /usr 2>/dev/null) || return 1
+    basename "$(readlink -f "/sys/dev/block/$(stat -L --format=%Hr:%Lr "$source")")"
+}
+
+# The disk /usr came from, by that device's first member: "mmcblk0".
+usr_disk() {
+    local dm member
+    dm=$(usr_dm) || return 1
+    member=$(ls "/sys/block/$dm/slaves" 2>/dev/null | head -n 1)
+    [[ -n $member ]] || return 1
+    basename "$(readlink -f "/sys/class/block/$member/..")"
+}
+
+byte() { dd if="$1" bs=1 skip="$2" count="${3:-1}" status=none | od -An -tx1 | tr -d ' \n'; }
+
+# The MBR's four partition types, as it is on the disk: "0c ee 00 00".
+mbr_types() {
+    local i types=()
+    for i in 0 1 2 3; do types+=("$(byte "/dev/$1" $((450 + 16 * i)))"); done
+    echo "${types[*]}"
+}
+
+table() {
+    local disk=$1 types gpt=no
+    types=$(mbr_types "$disk")
+    [[ $(byte "/dev/$disk" 512 8) == 4546492050415254 ]] && gpt=yes   # "EFI PART" at sector 1
+    case "$gpt $types" in
+    "yes ee 00 00 00") echo "GPT, protective MBR (MBR types $types)" ;;
+    yes*ee*) echo "GPT WITH A HYBRID MBR (MBR types $types)" ;;
+    yes*) echo "GPT, NO PROTECTIVE MBR ENTRY (MBR types $types)" ;;
+    *) echo "MBR, NO GPT (MBR types $types)" ;;
+    esac
+}
+
+seconds() {
+    local s=${1%.*}
+    if ((s >= 60)); then printf '%d min %02d s' $((s / 60)) $((s % 60)); else printf '%d s' "$s"; fi
+}
+
+summary() {
+    local model revision disk dm name status hash members net driver address link line radios=0 ports=0
+    local total available state failed uptime first rule speed
+
+    read -r uptime _ </proc/uptime
+    rule=$(printf '%.0s-' {1..76})
+    printf ' Wrenway card spike (#264)%*s\n' 50 "up $(seconds "$uptime")"
+    echo " $rule"
+
+    model=$(tr -d '\0' </proc/device-tree/model 2>/dev/null)
+    revision=$(awk '/^Revision/ { print $3 }' /proc/cpuinfo)
+    echo " Board     ${model:-unknown}${revision:+  (revision $revision)}"
+    echo " Kernel    $(uname -r), $(getconf PAGESIZE)-byte pages, $(nproc) CPUs"
+
+    if disk=$(usr_disk) && [[ -b /dev/$disk ]]; then
+        echo " Card      $disk, $(lsblk -dno SIZE "/dev/$disk" | tr -d ' ')"
+        echo " Table     $(table "$disk"), Linux reads $(lsblk -dno PTTYPE "/dev/$disk")"
+    else
+        echo " Card      not found"
+    fi
+
+    dm=$(usr_dm)
+    name=$(cat "/sys/block/$dm/dm/name" 2>/dev/null)
+    if [[ -n $name && $(dmsetup table "$name" 2>/dev/null) == *" verity "* ]]; then
+        status=$(dmsetup status "$name" | awk '{ print $4 }')
+        hash=$(grep -o 'usrhash=[0-9a-f]*' /proc/cmdline | cut -d= -f2)
+        members=$(ls "/sys/block/$dm/slaves" | tr '\n' ' ')
+        echo " /usr      VERITY YES: $(findmnt -no FSTYPE /usr), dm-verity status $status, root hash ${hash:0:12}..."
+        echo "           data and hashes on: $members"
+    else
+        echo " /usr      VERITY NO: $(findmnt -no FSTYPE,SOURCE /usr)"
+    fi
+
+    for net in /sys/class/net/*; do
+        name=$(basename "$net")
+        [[ $name == lo || ! -e $net/device ]] && continue
+        driver=$(basename "$(readlink -f "$net/device/driver")")
+        if [[ -e $net/phy80211 ]]; then
+            ((radios++ < 2)) || continue
+            first=$(iw phy "$(cat "$net/phy80211/name")" info | grep -qx $'\t\t \* AP' && echo yes || echo no)
+            echo " Radio     $name ($driver), access point mode: $first"
+            line=$(dmesg | sed -n 's/.*brcmf_c_preinit_dcmds: Firmware: //p' | head -n 1)
+            [[ -n $line ]] && echo "           $line"
+        else
+            ((ports++))
+            address=$(ip -4 -o addr show dev "$name" | awk '{ print $4 }' | head -n 1)
+            if [[ $(cat "$net/carrier" 2>/dev/null) == 1 ]]; then
+                speed=$(cat "$net/speed" 2>/dev/null)
+                [[ $speed == -1 ]] && speed=
+                link="link up${speed:+ $speed Mb/s}"
+            else
+                link="no link"
+            fi
+            echo " Ethernet  $name ($driver), $link, ${address:-no address}" | hide
+        fi
+    done
+    ((ports)) || echo " Ethernet  NONE FOUND"
+    ((radios)) || echo " Radio     NONE FOUND"
+
+    total=$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)
+    available=$(awk '/^MemAvailable/ { print $2 }' /proc/meminfo)
+    echo " Memory    $(((total - available) / 1024)) MiB used of $((total / 1024)) MiB"
+
+    state=$(systemctl is-system-running)
+    failed=$(systemctl --failed --no-legend | wc -l)
+    echo " System    $state, $failed units failed"
+    echo " $rule"
+    address=$(ip -4 -o addr show scope global | awk '{ print $4 }' | head -n 1)
+    if [[ -n $address ]]; then
+        echo " More:     curl http://${address%/*}/   (and /dmesg, /journal)"
+    else
+        echo " More:     plug in the Ethernet port, then curl http://<address>/"
+    fi
+}
+
+section() { printf '\n== %s\n' "$1"; }
+
+details() {
+    local disk net file
+    section "kernel command line"
+    cat /proc/cmdline
+    section "what the firmware says of the boot (/proc/device-tree/chosen/bootloader)"
+    for file in /proc/device-tree/chosen/bootloader/*; do
+        [[ -f $file ]] || continue
+        printf '%s: %s\n' "$(basename "$file")" "$(od -An -tx1 "$file" | tr -d ' \n')"
+    done
+    if disk=$(usr_disk); then
+        section "the card's first two sectors: the MBR's partition entries, and the GPT signature"
+        od -Ax -tx1 -j 440 -N 72 "/dev/$disk"
+        od -Ax -c -j 512 -N 8 "/dev/$disk"
+        section "partitions"
+        lsblk -o NAME,SIZE,TYPE,PTTYPE,PARTTYPE,PARTLABEL,PARTUUID,FSTYPE,MOUNTPOINTS "/dev/$disk"
+    fi
+    section "device-mapper"
+    dmsetup table
+    dmsetup status
+    findmnt /usr
+    section "network"
+    ip -br link
+    ip -4 -br addr
+    for net in /sys/class/net/*; do
+        [[ -e $net/device ]] || continue
+        echo "$(basename "$net"):"
+        udevadm info --query=property --path="$net" |
+            grep -E '^(ID_NET_NAME[A-Z_]*|ID_NET_DRIVER|ID_PATH|ID_BUS|ID_MODEL|ID_VENDOR|DEVTYPE)=' | sed 's/^/  /'
+    done
+    section "radio"
+    iw dev
+    iw list | sed -n '/Supported interface modes/,/Band 1/p; /valid interface combinations/,/HT Capability/p'
+    iw reg get
+    section "the radio's firmware files"
+    ls -l /usr/lib/firmware/brcm/ /usr/lib/firmware/cypress/ 2>&1 | grep -E '43455-sdio[.-](bin|clm_blob|txt|standard|minimal|raspberrypi,(3-model-b-plus|5-model-b)[.])' | awk '{ print $5, $9, $10, $11 }'
+    ls -l /usr/lib/firmware/regulatory.db* 2>&1 | awk '{ print $5, $9, $10, $11 }'
+    section "memory"
+    free -m
+    section "screen"
+    for file in /sys/class/graphics/fb*; do
+        [[ -e $file/name ]] && echo "$(basename "$file"): $(cat "$file/name"), $(cat "$file/virtual_size")"
+    done
+    section "boot time"
+    systemd-analyze
+    section "failed units"
+    systemctl --failed --no-legend
+    if [[ -e /run/wrenway-spike/repart.log ]]; then
+        section "systemd-repart"
+        cat /run/wrenway-spike/repart.log
+    fi
+    section "the kernel on the card, the network, the radio and the screen"
+    dmesg | grep -E 'Machine model|mmc[0-9]|mmcblk|GPT|verity|erofs|lan78xx|smsc95xx|macb|bcmgenet|brcmfmac|cfg80211|rp1|vc4|bcm2708_fb|simple-framebuffer|fb0|Kernel command line'
+}
+
+case ${1:-} in
+--screen)
+    # Wait for the boot to finish, so its own lines stay readable until then.
+    timeout 180 systemctl is-system-running --wait >/dev/null
+    echo 1 >/proc/sys/kernel/printk
+    read -r _ columns < <(stty size)
+    # The kernel's font is 8 by 16 pixels: 160 columns or more is a screen 1280 pixels wide or
+    # wider, where a font twice the size still gives 80 columns.
+    if ((columns >= 160)); then
+        setfont /usr/share/consolefonts/Uni2-TerminusBold32x16.psf.gz
+        read -r _ columns < <(stty size)
+    fi
+    printf '\033[?25l\033[2J'
+    while :; do
+        text=$(summary 2>&1 | cut -c "1-$((columns - 1))")
+        printf '\033[H'
+        while IFS= read -r line; do printf '%s\033[K\n' "$line"; done <<<"$text"
+        printf '\033[J'
+        sleep 5
+    done
+    ;;
+--http)
+    read -r -t 5 _ path _ || path=/
+    while IFS= read -r -t 2 line; do
+        [[ -z ${line%$'\r'} ]] && break
+    done
+    printf 'HTTP/1.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n'
+    case $path in
+    /dmesg) dmesg | hide ;;
+    /journal) journalctl --boot --no-pager | hide ;;
+    *) { summary; details; } 2>&1 | hide ;;
+    esac
+    exit 0
+    ;;
+--repart)
+    disk=$(usr_disk)
+    mkdir -p /run/wrenway-spike
+    {
+        echo "before: $(table "$disk")"
+        systemd-repart --dry-run=no --definitions=/usr/share/wrenway-spike/repart.d "/dev/$disk"
+        echo "systemd-repart exited $?"
+        echo "after: $(table "$disk")"
+    } >/run/wrenway-spike/repart.log 2>&1
+    ;;
+*)
+    summary
+    ;;
+esac

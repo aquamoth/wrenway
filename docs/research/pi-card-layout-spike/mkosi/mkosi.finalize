@@ -1,0 +1,25 @@
+#!/bin/sh
+# As image/mkosi.finalize: /etc moves into /usr, and the kernel command line binds it back.
+set -e
+mkdir -p "$BUILDROOT/usr/share/factory"
+rm -rf "$BUILDROOT/usr/share/factory/etc"
+cp -a "$BUILDROOT/etc" "$BUILDROOT/usr/share/factory/etc"
+
+# What the boot partition needs from the packages, set aside for make-cards, which adds the kernel,
+# the initrd, config.txt and cmdline.txt. Only what the two boards load is taken, so that a card
+# that boots shows the list is enough.
+boot=$OUTPUTDIR/boot-files
+dtb=$(echo "$BUILDROOT"/usr/lib/modules/*/dtb)
+mkdir -p "$boot/overlays"
+# The 3B+: its boot ROM loads bootcode.bin, which loads start.elf and its fixup.dat.
+cp "$BUILDROOT/usr/lib/raspi-firmware/bootcode.bin" "$BUILDROOT/usr/lib/raspi-firmware/start.elf" \
+    "$BUILDROOT/usr/lib/raspi-firmware/fixup.dat" "$boot/"
+# One device tree per board the card is for (the Pi 5's has a second, for its later chip revision),
+# and the 3B's, which is the nearest board QEMU has.
+cp "$dtb/broadcom/bcm2710-rpi-3-b-plus.dtb" "$dtb/broadcom/bcm2710-rpi-3-b.dtb" \
+    "$dtb/broadcom/bcm2712-rpi-5-b.dtb" "$dtb/broadcom/bcm2712d0-rpi-5-b.dtb" "$boot/"
+# The one overlay config.txt names, for the Pi 5's display, under both its names: the firmware
+# looks in overlay_map.dtb for the file to load on a given board.
+cp "$dtb/overlays/overlay_map.dtb" "$dtb/overlays/vc4-kms-v3d.dtbo" "$dtb/overlays/vc4-kms-v3d-pi5.dtbo" \
+    "$boot/overlays/"
+cp "$BUILDROOT/usr/share/wrenway-spike/qemu-raspi3b.dtb" "$OUTPUTDIR/qemu-raspi3b.dtb"

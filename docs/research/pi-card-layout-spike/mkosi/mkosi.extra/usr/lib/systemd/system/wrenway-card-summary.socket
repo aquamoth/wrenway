@@ -1,0 +1,7 @@
+# The same summary, with the details under it, to anyone who asks on port 80: curl http://<address>/
+[Unit]
+Description=The card spike's summary on port 80
+
+[Socket]
+ListenStream=80
+Accept=yes

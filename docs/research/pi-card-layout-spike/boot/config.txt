@@ -1,0 +1,16 @@
+# Wrenway card spike (#264): one boot partition for the Raspberry Pi 3 Model B+ and the Pi 5.
+# The 64-bit kernel and its initramfs, by name, on both boards.
+arm_64bit=1
+kernel=kernel8.img
+initramfs initramfs8 followkernel
+disable_overscan=1
+
+# The 3B+ shows the console on the firmware's own framebuffer, also with the display plugged in late.
+[pi3]
+hdmi_force_hotplug=1
+
+# The Pi 5 shows it through the kernel's display driver, as Raspberry Pi OS does on every board.
+[pi5]
+dtoverlay=vc4-kms-v3d
+
+[all]

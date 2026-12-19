@@ -1,0 +1,8 @@
+# The Ethernet port takes an address by DHCP, so the summary can be fetched over the network.
+[Match]
+Type=ether
+
+[Network]
+DHCP=ipv4
+LinkLocalAddressing=no
+IPv6AcceptRA=no

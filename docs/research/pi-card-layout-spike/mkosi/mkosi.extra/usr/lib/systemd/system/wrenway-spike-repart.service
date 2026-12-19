@@ -1,0 +1,11 @@
+# Only for the check under emulation that systemd-repart adds a partition to the card and leaves a
+# hybrid MBR as it is. It never runs on a board: nothing on the cards' command lines asks for it.
+[Unit]
+Description=The card spike adds a partition to its card
+ConditionKernelCommandLine=wrenway_spike.repart
+Before=wrenway-card-summary.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/wrenway-spike/card-summary --repart
