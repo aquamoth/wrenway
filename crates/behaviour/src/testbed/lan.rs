@@ -387,6 +387,20 @@ impl Testbed {
         self.on_vlan(switch, &client.name, vlan).await;
     }
 
+    /// Moves `client`, on an access port of `vlan` of `switch`, back onto VLAN 1, untagged towards the
+    /// box: as a device roams from an access point that puts it on its group's VLAN to one that
+    /// bridges its Wi-Fi onto the LAN untagged.
+    pub async fn move_off_vlan(&self, switch: &Switch, client: &Client, vlan: u16) {
+        self.run(&format!(
+            "nsenter --net=/run/netns/{} sh -ec '\
+               bridge vlan add dev sw-{name} vid 1 pvid untagged\n\
+               bridge vlan del dev sw-{name} vid {vlan}'\n",
+            switch.name,
+            name = client.name,
+        ))
+        .await;
+    }
+
     /// Makes the switch port `name`'s client is on an access port of `vlan`: its untagged frames go
     /// in `vlan`, and leave nothing of VLAN 1.
     async fn on_vlan(&self, switch: &Switch, name: &str, vlan: u16) {

@@ -1,6 +1,8 @@
 //! The neighbour table over rtnetlink: the entries on the LAN side (the bridge, and each group
 //! VLAN's device on it) into [`crate::presence`] and [`crate::host_routes`], and what they say
-//! carried out. A thin edge: what an entry means is theirs.
+//! carried out; and the bridge's learning (its forwarding database, whose reports come in the same
+//! group), each hardware address it learns on a group VLAN into [`crate::host_routes`] (#253). A
+//! thin edge: what an entry means is theirs.
 //!
 //! It joins the neighbour group first, then lists the table, then applies each report, so no
 //! change falls between the two. When the kernel dropped reports (the socket's buffer overran) it
@@ -19,12 +21,14 @@ use rtnetlink::{
     packet_core::NetlinkPayload,
     packet_route::{
         AddressFamily, RouteNetlinkMessage,
-        neighbour::{NeighbourAddress, NeighbourAttribute, NeighbourExtFlags, NeighbourMessage, NeighbourState},
+        neighbour::{
+            NeighbourAddress, NeighbourAttribute, NeighbourExtFlags, NeighbourFlags, NeighbourMessage, NeighbourState,
+        },
     },
 };
 
 use crate::{
-    host_routes::{self, Change, HostRoutes, Link, Route, VlanDevice},
+    host_routes::{self, Change, HostRoutes, Learned, Link, Route, UNTAGGED, VlanDevice},
     observations::Observations,
     presence::{self, Action, Entry, Key, Neighbours, State},
     readback::ip,
@@ -82,6 +86,14 @@ async fn follow_once(
                 let Some((report, _)) = report else { return Err("the netlink socket closed".into()) };
                 match report.payload {
                     NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewNeighbour(message)) => {
+                        if let Some((hardware_address, vlan)) = learned(&message) {
+                            let changes = match (links.vlan(vlan).await, vlan) {
+                                (Some(device), _) => routes.learned(&hardware_address, Learned::Vlan(device)),
+                                (None, UNTAGGED) => routes.learned(&hardware_address, Learned::Untagged),
+                                (None, _) => vec![],
+                            };
+                            (vec![], changes)
+                        } else {
                         match entry(&message) {
                             Some(entry) => {
                                 let link = links.of(entry.interface).await;
@@ -98,6 +110,7 @@ async fn follow_once(
                                 (actions, changes)
                             }
                             None => (vec![], vec![]),
+                        }
                         }
                     }
                     // Whatever the interface: presence knows only the LAN side's, and a link that went
@@ -164,11 +177,30 @@ async fn carry_out(handle: &Handle, actions: Vec<Action>, observations: &Observa
 /// that fails is logged: a route whose VLAN device went is gone already.
 async fn route(changes: Vec<Change>, links: &Links) {
     for change in changes {
-        let (Change::Add(Route { ip, interface }) | Change::Remove(Route { ip, interface })) = change;
+        let (add, Route { ip, interface }) = match change {
+            Change::Add(route) => (true, route),
+            Change::Remove(route) => (false, route),
+            Change::Forget { hardware_address, vlan } => {
+                forget(&hardware_address, vlan).await;
+                continue;
+            }
+            Change::Probe { route: Route { ip, interface }, hardware_address } => {
+                let (ip, Some(device)) = (ip.to_string(), name_of(interface)) else { continue };
+                let probed = tools::run(
+                    "ip",
+                    &["neigh", "replace", &ip, "dev", &device, "lladdr", &hardware_address, "nud", "probe"],
+                )
+                .await;
+                if let Err(e) = probed {
+                    tracing::debug!("can't probe {ip} on {device}: {e}");
+                }
+                continue;
+            }
+        };
         let (ip, protocol) = (ip.to_string(), host_routes::PROTOCOL.to_string());
         let device = name_of(interface);
-        let done = match (change, &device) {
-            (Change::Add(_), Some(device)) => {
+        let done = match (add, &device) {
+            (true, Some(device)) => {
                 let Some(vlan) = links.vlans.get(&interface) else { continue };
                 tracing::info!("{ip} is on {device}: routing it there");
                 let source = vlan.address.to_string();
@@ -192,8 +224,8 @@ async fn route(changes: Vec<Change>, links: &Links) {
                 let proxied = tools::run("ip", &["neigh", "replace", "proxy", &ip, "dev", BRIDGE]).await;
                 routed.and(proxied).map(|_| ())
             }
-            (Change::Add(_), None) => continue,
-            (Change::Remove(_), _) => {
+            (true, None) => continue,
+            (false, _) => {
                 tracing::info!("{ip} is no longer on a group VLAN's device: routing it on the bridge");
                 if let Some(device) = &device {
                     let _ = tools::run("ip", &["route", "del", &format!("{ip}/32"), "dev", device, "proto", &protocol])
@@ -204,6 +236,36 @@ async fn route(changes: Vec<Change>, links: &Links) {
         };
         if let Err(e) = done {
             tracing::debug!("host route of {ip}: {e}");
+        }
+    }
+}
+
+/// Has the bridge forget where it learned `hardware_address` on `vlan`, on any port: so it learns it
+/// there afresh, and reports it, once frames from it come in on that VLAN again. A request that fails
+/// is logged: the entry may have aged out already.
+async fn forget(hardware_address: &str, vlan: u16) {
+    let Ok(json) = tools::run("bridge", &["-j", "fdb", "show", "br", BRIDGE]).await else { return };
+    #[derive(serde::Deserialize)]
+    struct Learned {
+        mac: String,
+        ifname: String,
+        vlan: Option<u16>,
+        #[serde(default)]
+        state: String,
+    }
+    let listed: Vec<Learned> = serde_json::from_str(&json).unwrap_or_default();
+    let vlan_id = vlan.to_string();
+    for entry in listed.iter().filter(|e| {
+        e.mac.eq_ignore_ascii_case(hardware_address)
+            && e.vlan == Some(vlan)
+            && e.state != "permanent"
+            && e.state != "static"
+    }) {
+        let deleted =
+            tools::run("bridge", &["fdb", "del", hardware_address, "dev", &entry.ifname, "vlan", &vlan_id, "master"])
+                .await;
+        if let Err(e) = deleted {
+            tracing::debug!("can't have the bridge forget {hardware_address} on VLAN {vlan}: {e}");
         }
     }
 }
@@ -259,6 +321,14 @@ impl Links {
     }
 }
 
+impl Links {
+    /// The group VLAN's device of the VLAN `id` (`lan.<id>`), when it is there and holds an address.
+    async fn vlan(&mut self, id: u16) -> Option<VlanDevice> {
+        let index = index_of(&format!("{BRIDGE}.{id}"))?;
+        self.of(index).await.vlan()
+    }
+}
+
 /// The name of the interface `index` now, if it is there.
 fn name_of(index: u32) -> Option<String> {
     let mut name = [0 as libc::c_char; libc::IF_NAMESIZE];
@@ -294,6 +364,31 @@ fn entry(message: &NeighbourMessage) -> Option<Entry> {
     }
     let state = State::from_nud(message.header.state.into());
     Some(Entry { interface, vlan: None, ip, state, hardware_address, managed })
+}
+
+/// The hardware address and VLAN `message` reports the LAN bridge learned on one of its ports, when
+/// it is such a report: one the bridge learned itself from a frame, never a fixed entry (the box's
+/// own addresses) or one a driver put there.
+fn learned(message: &NeighbourMessage) -> Option<(String, u16)> {
+    const FIXED: u16 = 0x40 | 0x80; // NUD_NOARP, NUD_PERMANENT
+    let header = &message.header;
+    if header.family != AddressFamily::Bridge
+        || u16::from(header.state) & FIXED != 0
+        || header.flags.contains(NeighbourFlags::ExtLearned)
+    {
+        return None;
+    }
+    let (mut hardware_address, mut vlan, mut bridge) = (None, None, None);
+    for attribute in &message.attributes {
+        match attribute {
+            NeighbourAttribute::LinkLayerAddress(bytes) => hardware_address = presence::hardware_address(bytes),
+            NeighbourAttribute::Vlan(id) => vlan = Some(*id),
+            NeighbourAttribute::Controller(index) => bridge = Some(*index),
+            _ => {}
+        }
+    }
+    (name_of(bridge?)? == BRIDGE).then_some(())?;
+    Some((hardware_address?, vlan?))
 }
 
 /// The interface and IP address `message` is about, when it is an IP address's.

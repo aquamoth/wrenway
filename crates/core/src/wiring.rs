@@ -1988,6 +1988,69 @@ mod tests {
             assert_eq!(separation(&not_yet, id), Separation::Weak, "on the LAN untagged until it asks");
         }
     }
+
+    #[test]
+    fn a_device_roaming_between_access_points_of_both_kinds_has_the_separation_of_the_one_it_is_on() {
+        // Mixed access points (#253), both behind the hall switch on the box's port 3: the attic's,
+        // on its port 4, puts each device on its group's VLAN (it asked the appliance's RADIUS
+        // server); the cellar's, on its port 7, can't, and bridges its Wi-Fi onto the LAN untagged.
+        use crate::readings::{ReadPort, Station};
+        const CELLAR_AP: &str = "02:00:00:00:00:24";
+        let cellar = InfrastructureId("4".into());
+        let access_point = |uplink_to: u32, phone: bool| {
+            let mut read = reading(1, &[(THE_APPLIANCE, 1)], &[(1, HALL_SWITCH, uplink_to)]);
+            read.ports.push(ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true });
+            if phone {
+                read.learned.push(crate::readings::Learned { hardware_address: PHONE.into(), port: 2 });
+                read.stations.push(Station { hardware_address: PHONE.into(), signal_dbm: -60 });
+            }
+            read
+        };
+        let heard: Vec<HeardAddress> = [HALL_SWITCH, ATTIC_AP, CELLAR_AP, PHONE]
+            .iter()
+            .map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 })
+            .collect();
+        let devices = [device("5", &[PHONE])];
+        let known = [
+            (hall(), HALL_SWITCH.to_string()),
+            (attic(), ATTIC_AP.to_string()),
+            (cellar.clone(), CELLAR_AP.to_string()),
+        ];
+        let asked_radius = BTreeSet::from([hall(), attic()]);
+        let phone_on = |in_the_attic: bool| {
+            let phone_at = if in_the_attic { 4 } else { 7 };
+            let hall_reading = reading(
+                8,
+                &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (CELLAR_AP, 7), (PHONE, phone_at)],
+                &[(4, ATTIC_AP, 1), (7, CELLAR_AP, 1)],
+            );
+            let readings: Readings = [
+                (hall(), hall_reading),
+                (attic(), access_point(4, in_the_attic)),
+                (cellar.clone(), access_point(7, !in_the_attic)),
+            ]
+            .into_iter()
+            .collect();
+            let wiring = wire(Facts {
+                ports: &[1, 2, 3, 4],
+                wan: Some(1),
+                heard: &heard,
+                speeds: &BTreeMap::new(),
+                devices: &devices,
+                known: &known,
+                untrusted: &[],
+                black_holed: &[],
+                readings: &readings,
+                asked_radius: &asked_radius,
+            });
+            let phone = &wiring.attachments[&DeviceId("5".into())];
+            (phone.point.clone(), phone.separation)
+        };
+
+        assert_eq!(phone_on(true), (at(&attic(), None), Separation::Strong), "on its group's VLAN");
+        assert_eq!(phone_on(false), (at(&cellar, None), Separation::Weak), "on the LAN untagged, as behind a hub");
+        assert_eq!(phone_on(true), (at(&attic(), None), Separation::Strong), "and back");
+    }
     #[test]
     fn a_device_no_reported_switch_learned_is_on_the_switch_nearest_the_box() {
         // Its entry aged out of the hall switch's forwarding table.
