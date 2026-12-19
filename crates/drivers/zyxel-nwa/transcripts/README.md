@@ -25,6 +25,7 @@ hardware trial (#249, #250).
 | `factory-running.txt` | `show running-config` at its factory settings: the `default` network on both radios, with NAT. |
 | `factory-network.txt` | The `show` commands the driver reads at its factory settings: version, management VLAN, Nebula and cloud status, wizard status. |
 | `login-ip.txt` | Its login address removed, in configure mode. Written from the lab's notes, not as the unit printed it: the command was taken, its line was gone from `show running-config` at once, Wi-Fi clients were free with no restart, and after `write` it stayed gone across a restart. `no manager ap login-ip` is a parse error. |
+| `ssid.txt` | An SSID profile's name set and read back. Written from the lab's notes: `ssid` takes the rest of its line as the name, quotes and backslashes included (`ssid "Crimson Grove"` was broadcast with its quotes), and `show running-config` shows it the same way. |
 | `command-help.txt` | `?` in configure mode: the commands it takes. |
 | `profile-help.txt` | `?` in a security profile and an SSID profile: their settings. |
 | `psk-and-radius.txt` | A trial's own profiles, a WPA2 network bridged onto a static VLAN (`data-forward localbridge`), and RADIUS VLANs, which didn't work. |
@@ -48,6 +49,12 @@ wlan-security-profile` still said `Security: wpa2`. Its `show running-config` ha
 a restart didn't bring the security back; `mode wpa2` and `wpa-psk` again, then `write`, did at
 once. So a network counts as secured by its profile's lines in `show running-config` alone, and
 `mode wpa2` and `wpa-psk` go last of any change to a security profile.
+
+**Leaving a radio's or a profile's settings is slow.** After `exit` from `config-wlan-slot…`,
+`config-wlan-ssid …` or `config-wlan-security …`, the unit sets its radios up again: it prints
+unprompted lines such as `Setup 5G 11AX HE160 channel 44`, before and after its prompt, which
+takes 10 to 20 seconds to come back. The driver waits up to 60 seconds for that prompt and skips
+those lines; the fake unit does the same when told to (`Fault::SlowRadios`).
 
 What these never show, the driver's report lists as unproven until a lab run: among others the
 commands that turn cloud management and the radios off, and move management to a tagged VLAN.
