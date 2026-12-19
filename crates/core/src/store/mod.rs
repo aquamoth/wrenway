@@ -7,6 +7,8 @@
 //! sessions and the confirm window are rows of their own, observations are normal tables, and so are
 //! the uploaded icons, which a state names by their hash.
 
+#[cfg(test)]
+pub(crate) mod power_cut;
 mod sqlite;
 
 pub use sqlite::{SCHEMA_VERSION, SqliteStore};

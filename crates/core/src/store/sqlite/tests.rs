@@ -1051,3 +1051,74 @@ fn the_highest_number_an_owners_own_group_had_is_kept_whatever_states_come_after
     let reopened = SqliteStore::from_image(&store.image().unwrap()).unwrap();
     assert_eq!(reopened.last_own_group().unwrap(), 2, "the configuration file keeps it");
 }
+
+// ---- a power cut (#280) ----
+
+use crate::store::power_cut::Disk;
+
+/// A store in the file `store.sqlite` on `disk`, with the tablet's lease and revision 1.
+fn on_a_card(disk: &Disk) -> SqliteStore {
+    let mut store = SqliteStore::open_on(disk, "store.sqlite").unwrap();
+    store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet")), at("2030-01-01T09:00:00Z")).unwrap();
+    store.save_revision(&activated(), &made("2030-01-01T10:00:00Z", "Activated"), WindowAfter::Unchanged).unwrap();
+    store
+}
+
+#[test]
+fn a_revision_answered_as_saved_is_there_after_the_power_is_cut() {
+    let disk = Disk::new();
+    let mut store = on_a_card(&disk);
+    let mut second = activated();
+    second.wan_port = Some(4);
+
+    store.save_revision(&second, &made("2030-01-01T11:00:00Z", "WAN on port 4"), WindowAfter::Unchanged).unwrap();
+    let after = disk.after_power_cut();
+
+    let store = SqliteStore::open_on(&after, "store.sqlite").unwrap();
+    assert_eq!(store.revisions().unwrap().len(), 2);
+    assert_eq!(store.state().unwrap(), second);
+    assert_eq!(store.seen_devices().unwrap().len(), 1, "the lease heard before it is there too");
+}
+
+#[test]
+fn lease_renewals_alone_cause_no_synced_write_each() {
+    let disk = Disk::new();
+    let mut store = on_a_card(&disk);
+    let synced = disk.syncs();
+
+    for minute in 0..60 {
+        let renewed = lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet"));
+        store.record_lease(&renewed, at("2030-01-01T11:00:00Z") + jiff::SignedDuration::from_mins(minute)).unwrap();
+    }
+
+    assert_eq!(disk.syncs(), synced, "an hour of renewals synced nothing");
+    assert_eq!(store.seen_devices().unwrap()[0].last_seen, at("2030-01-01T11:59:00Z"), "each was kept");
+    let after = SqliteStore::open_on(&disk.after_power_cut(), "store.sqlite").unwrap();
+    assert_eq!(after.revisions().unwrap().len(), 1, "a power cut after them leaves the store whole");
+}
+
+#[test]
+fn what_the_box_heard_before_a_revision_is_on_the_disk_with_it() {
+    let disk = Disk::new();
+    let mut store = on_a_card(&disk);
+    store.record_lease(&lease("02:00:00:00:00:02", "192.0.2.11", Some("laptop")), at("2030-01-01T11:00:00Z")).unwrap();
+    let synced = disk.syncs();
+
+    store.save_revision(&activated(), &made("2030-01-01T11:01:00Z", "Laptop named"), WindowAfter::Unchanged).unwrap();
+
+    assert!(disk.syncs() > synced, "the revision synced");
+    let after = SqliteStore::open_on(&disk.after_power_cut(), "store.sqlite").unwrap();
+    assert_eq!(after.seen_devices().unwrap().len(), 2, "the laptop's lease came before it");
+}
+
+#[test]
+fn a_file_stores_image_opens_in_memory_as_a_configuration_files_does() {
+    let disk = Disk::new();
+    let mut store = on_a_card(&disk);
+
+    let image = store.image().unwrap();
+
+    let restored = SqliteStore::from_image(&image).unwrap();
+    assert_eq!(restored.revisions().unwrap().len(), 1);
+    assert_eq!(restored.state().unwrap(), activated());
+}
