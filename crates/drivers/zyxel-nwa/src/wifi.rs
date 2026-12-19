@@ -1,7 +1,15 @@
 //! The household Wi-Fi on an adopted unit, kept as the router says: one network on every radio,
-//! WPA2 with the household password, bridged onto the uplink's untagged LAN (VLAN 1), with 802.11r
-//! in the mobility domain the OpenWrt access points use where the unit takes it. Off until the
+//! WPA2 with the household password, bridged onto the uplink's untagged LAN (VLAN 1). Off until the
 //! appliance is activated.
+//!
+//! No 802.11r: on `V7.10(ACGE.4)`, `dot11r activate` and `dot11r mob-domain-id` in a WPA2-PSK
+//! security profile were taken without an error, and after `write` and a restart the network
+//! beaconed open, with no RSN element, while `show wlan-security-profile` still said `wpa2`; the
+//! running configuration had lost `mode wpa2`, and its `encrypted-wpa-psk` wasn't always there.
+//! `no dot11r activate` and a restart didn't bring the security back; sending `mode wpa2` and
+//! `wpa-psk` again did, at once. So the router never sends a `dot11r` line, tells whether a network
+//! is secured by its profile's lines in `show running-config` alone, never by `show
+//! wlan-security-profile`, and sends `mode wpa2` and `wpa-psk` last of any change to the profile.
 //!
 //! It lives in profiles of the driver's own, `wrenway`, beside the factory's `default` ones, which
 //! are left as they are. Every reconciliation reads the running configuration, changes only what
@@ -16,15 +24,13 @@
 use wrenway_adoption::{Failure, HouseholdWifi, WifiApplied};
 
 use crate::{
-    cli::{Block, Config},
+    cli::{Block, Config, Mode},
     running,
     ssh::Shell,
 };
 
 /// The driver's own profiles.
 pub const PROFILE: &str = "wrenway";
-/// The 802.11r mobility domain of the OpenWrt access points (`mobility_domain` `5752`, in hex).
-pub const MOBILITY_DOMAIN: u16 = 0x5752;
 /// The household network's VLAN on the uplink: the LAN, untagged.
 const LAN: u16 = 1;
 
@@ -34,7 +40,6 @@ pub struct Wanted {
     pub name: String,
     pub password: String,
     pub active: bool,
-    pub fast_handover: bool,
 }
 
 /// `text` as one word of a CLI command: as it is when it has no space, in double quotes when it
@@ -73,7 +78,7 @@ pub fn description(password: &str, encrypted: Option<&str>) -> String {
 /// What differs from `wanted` in `config`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Differs {
-    /// The security profile: its mode, key or 802.11r.
+    /// The security profile: its mode, its key, or a `dot11r` line.
     pub security: bool,
     /// The SSID profile: its name, security, forwarding, VLAN or description.
     pub ssid: bool,
@@ -92,11 +97,33 @@ pub fn encrypted_key(config: &Config) -> Option<&str> {
     config.block(&format!("wlan-security-profile {PROFILE}"))?.value("encrypted-wpa-psk")
 }
 
-/// Whether 802.11r is on in the security profile, in the mobility domain.
-pub fn fast_handover_on(config: &Config) -> bool {
-    config.block(&format!("wlan-security-profile {PROFILE}")).is_some_and(|block| {
-        block.has("dot11r activate") && block.value("dot11r mob-domain-id") == Some(&MOBILITY_DOMAIN.to_string())
-    })
+/// Whether a security profile, as `show running-config` shows it, keeps its network to those with
+/// the password: `mode wpa2` and an `encrypted-wpa-psk` line, and no `dot11r` line, which on this
+/// firmware can leave the network open while the profile still shows `wpa2`.
+pub fn secured(block: &Block) -> bool {
+    block.has("mode wpa2")
+        && block.value("encrypted-wpa-psk").is_some()
+        && !block.body.iter().any(|line| line.starts_with("dot11r"))
+}
+
+/// Whether every network a radio that is on broadcasts is secured as [`secured`] tells, and if one
+/// isn't, what that means, for people.
+pub fn closed(config: &Config) -> Result<(), String> {
+    let open = || Err("The household Wi-Fi is open: anyone nearby can join.".to_string());
+    for (_, slot) in config.slots() {
+        if !slot.has("activate") {
+            continue;
+        }
+        for line in slot.body.iter().filter(|l| l.starts_with("ssid profile ")) {
+            let Some(name) = line.split_whitespace().nth(3) else { return open() };
+            let security = config.block(&format!("wlan-ssid-profile {name}")).and_then(|b| b.value("security"));
+            let profile = security.and_then(|s| config.block(&format!("wlan-security-profile {s}")));
+            if !profile.is_some_and(secured) {
+                return open();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What in `config` isn't as `wanted`.
@@ -111,13 +138,7 @@ pub fn differs(config: &Config, wanted: &Wanted) -> Differs {
         let fuzzy = description(&wanted.password, None);
         let key = ssid.and_then(|b| b.value("description")).is_some_and(|d| d == expected || d == fuzzy);
         let security = config.block(&format!("wlan-security-profile {PROFILE}"));
-        differs.security = !key
-            || security.is_none_or(|block| {
-                block.value("mode") != Some("wpa2")
-                    || block.value("encrypted-wpa-psk").is_none()
-                    || (wanted.fast_handover && !fast_handover_on(config))
-                    || (!wanted.fast_handover && block.has("dot11r activate"))
-            });
+        differs.security = !key || !security.is_some_and(secured);
         differs.ssid = !key
             || ssid.is_none_or(|block| {
                 block.value("ssid").map(unquoted) != Some(wanted.name.as_str())
@@ -195,15 +216,29 @@ async fn slot_on(shell: &mut Shell, slot: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Why the radios were turned off.
+const SHUT: &str = "its Wi-Fi security didn't hold, so its radios were turned off";
+
+/// Turns off every radio that is on, and saves that: for a network that isn't secured after
+/// setting it, so nothing open is broadcast, now or after a restart.
+async fn shut(shell: &mut Shell) -> Result<(), Failure> {
+    // Out of a profile a refused command left it in.
+    if matches!(&shell.mode, Some(Mode::Config(m)) if m != "config") {
+        shell.run("exit").await?;
+    }
+    let config = running(shell).await?;
+    for (slot, block) in config.slots() {
+        if block.has("activate") {
+            slot_off(shell, &slot).await?;
+        }
+    }
+    shell.run("write").await?;
+    Ok(())
+}
+
 /// Brings the unit's household network to what `house` says, and saves it when anything changed.
-/// Gives what was applied, and whether 802.11r is on.
-pub async fn reconcile(
-    shell: &mut Shell,
-    house: &HouseholdWifi,
-    fast_handover: bool,
-) -> Result<(WifiApplied, bool), Failure> {
-    let wanted =
-        Wanted { name: house.name.clone(), password: house.password.clone(), active: house.active, fast_handover };
+pub async fn reconcile(shell: &mut Shell, house: &HouseholdWifi) -> Result<WifiApplied, Failure> {
+    let wanted = Wanted { name: house.name.clone(), password: house.password.clone(), active: house.active };
     let config = running(shell).await?;
     if let Some((slot, name)) = others(&config).into_iter().next() {
         return Err(Failure::new(format!(
@@ -213,9 +248,9 @@ pub async fn reconcile(
     let todo = differs(&config, &wanted);
     // No login address holding Wi-Fi clients, as its adoption left it, removed again if set by hand.
     let login = crate::login_removed(&config).is_err();
+    let unchanged = WifiApplied { changed: false, group_vlans: false, fast_handover: false };
     if !todo.any() && !login {
-        let on = fast_handover_on(&config);
-        return Ok((WifiApplied { changed: false, group_vlans: false, fast_handover: on }, on));
+        return Ok(unchanged);
     }
     if login {
         shell.run(crate::NO_LOGIN_ADDRESS).await?;
@@ -231,20 +266,26 @@ pub async fn reconcile(
         }
         let mut config = config;
         if todo.security {
-            shell.run(&format!("wlan-security-profile {PROFILE}")).await?;
-            shell.run("mode wpa2").await?;
-            shell.run(&format!("wpa-psk {key}")).await?;
-            if wanted.fast_handover {
-                // Unproven on the unit: its help lists both. A unit that refuses them goes without.
-                let on = shell.run("dot11r activate").await.is_ok()
-                    && shell.run(&format!("dot11r mob-domain-id {MOBILITY_DOMAIN}")).await.is_ok();
-                if !on {
-                    tracing::warn!("the access point at {} refused 802.11r", shell.at);
-                    let _ = shell.run("no dot11r activate").await;
+            let set = async {
+                shell.run(&format!("wlan-security-profile {PROFILE}")).await?;
+                // Any other change to the profile goes before these two, which come last: on this
+                // firmware a later line can drop them while the profile still shows `wpa2`.
+                shell.run("mode wpa2").await?;
+                shell.run(&format!("wpa-psk {key}")).await?;
+                shell.run("exit").await?;
+                running(shell).await
+            }
+            .await;
+            // Never on the air unsecured: read back before any radio carries it.
+            match set {
+                Ok(read) if read.block(&format!("wlan-security-profile {PROFILE}")).is_some_and(secured) => {
+                    config = read;
+                }
+                _ => {
+                    shut(shell).await?;
+                    return Err(Failure::new(SHUT));
                 }
             }
-            shell.run("exit").await?;
-            config = running(shell).await?;
         }
         if todo.ssid {
             // The encrypted form, read twice: where it differs, it can't tell a key changed by hand.
@@ -267,13 +308,15 @@ pub async fn reconcile(
         }
     }
     let config = running(shell).await?;
-    let on = fast_handover_on(&config);
-    let check = Wanted { fast_handover: wanted.fast_handover && on, ..wanted.clone() };
-    let left = differs(&config, &check);
+    if closed(&config).is_err() {
+        shut(shell).await?;
+        return Err(Failure::new(SHUT));
+    }
+    let left = differs(&config, &wanted);
     if left.any() {
         return Err(Failure::new(format!("its Wi-Fi isn't as set after setting it: {left:?}")));
     }
     crate::settled(&config).map_err(Failure::new)?;
     shell.run("write").await?;
-    Ok((WifiApplied { changed: true, group_vlans: false, fast_handover: on }, on))
+    Ok(WifiApplied { changed: true, ..unchanged })
 }

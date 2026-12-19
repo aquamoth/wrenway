@@ -17,11 +17,7 @@ pub mod wifi;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    collections::BTreeSet,
-    net::Ipv4Addr,
-    sync::{Arc, Mutex},
-};
+use std::net::Ipv4Addr;
 
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest, DriverRead,
@@ -83,12 +79,12 @@ fn steps() -> Vec<StepSpec> {
     ]
 }
 
-/// What the model can do of the household Wi-Fi: no RADIUS, so no group VLANs; 802.11r where the
-/// unit takes it.
+/// What the model can do of the household Wi-Fi: no RADIUS, so no group VLANs; no 802.11r, which
+/// can leave its network open on this firmware (see the `wifi` module).
 fn capabilities() -> WifiCapabilities {
     WifiCapabilities {
         group_vlans: FeatureSupport::Unsupported,
-        fast_handover: FeatureSupport::DependsOnDevice,
+        fast_handover: FeatureSupport::Unsupported,
         restores_hand_edits: true,
         reads_clients: true,
     }
@@ -98,13 +94,11 @@ fn capabilities() -> WifiCapabilities {
 pub struct ZyxelNwa {
     pub ssh_port: u16,
     pub timing: Timing,
-    /// Units (by host key) that didn't take 802.11r: not asked again until the router restarts.
-    no_fast_handover: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl ZyxelNwa {
     pub fn new(ssh_port: u16, timing: Timing) -> ZyxelNwa {
-        ZyxelNwa { ssh_port, timing, no_fast_handover: Arc::default() }
+        ZyxelNwa { ssh_port, timing }
     }
 
     /// A shell signed in at `reach` with the router's `password`, over the pinned host key, in
@@ -278,7 +272,9 @@ impl Driver for ZyxelNwa {
         password: &str,
         house: &HouseholdWifi,
     ) -> Result<Option<WifiApplied>, Failure> {
-        let Some(pin) = reach.pin.clone() else { return Err(Failure::new("no host key is kept for it")) };
+        if reach.pin.is_none() {
+            return Err(Failure::new("no host key is kept for it"));
+        }
         if password.is_empty() {
             return Err(Failure::new("no admin password is kept for it"));
         }
@@ -287,15 +283,9 @@ impl Driver for ZyxelNwa {
             Err(ssh::Error::NoAnswer(_)) => return Ok(None),
             Err(e) => return Err(e.failure("couldn't sign in to it")),
         };
-        let fast_handover = !self.no_fast_handover.lock().unwrap_or_else(|p| p.into_inner()).contains(&pin);
-        let applied = wifi::reconcile(&mut shell, house, fast_handover).await;
+        let applied = wifi::reconcile(&mut shell, house).await;
         shell.close().await;
-        let (applied, took_fast_handover) = applied?;
-        if fast_handover && !took_fast_handover && house.active {
-            tracing::warn!("access point at {} didn't take 802.11r: its household network goes without", reach.at);
-            self.no_fast_handover.lock().unwrap_or_else(|p| p.into_inner()).insert(pin);
-        }
-        Ok(Some(applied))
+        Ok(Some(applied?))
     }
 }
 
@@ -501,9 +491,10 @@ pub fn login_removed(config: &Config) -> Result<(), String> {
 }
 
 /// Whether an adopted unit's running configuration is as the router keeps it, whatever the
-/// household Wi-Fi is: no login address holding Wi-Fi clients, and no radio that is on broadcasting a
-/// network that does NAT.
+/// household Wi-Fi is: no radio that is on broadcasting an open network, no login address holding
+/// Wi-Fi clients, and no radio that is on broadcasting a network that does NAT.
 pub fn settled(config: &Config) -> Result<(), String> {
+    wifi::closed(config)?;
     login_removed(config)?;
     wifi::nat_free(config)
 }

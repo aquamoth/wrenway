@@ -37,6 +37,17 @@ free, and its `status` reads `default` at the factory and after the forced passw
 `hasWizProfile` once its web wizard made profiles, and `notDefault` after other changes. The driver
 reads `status` as one sign of factory settings.
 
+**802.11r can leave the network open.** `profile-help.txt` is the unit's own help, which lists
+`dot11r activate`, `dot11r ft-over-ds` and `dot11r mob-domain-id`; it is kept as printed, but the
+driver never sends a `dot11r` line. On both lab units, in a WPA2-PSK security profile, `dot11r
+activate` and `dot11r mob-domain-id 22354` were taken with no error; after `write` and a restart
+the network beaconed open, with no RSN element, and a client with no password joined, while `show
+wlan-security-profile` still said `Security: wpa2`. Its `show running-config` had lost `mode wpa2`,
+`encrypted-wpa-psk` wasn't always there, and it showed one `dot11r` line at a time (setting
+`mob-domain-id` after `activate` hid `activate`, and the other way round). `no dot11r activate` and
+a restart didn't bring the security back; `mode wpa2` and `wpa-psk` again, then `write`, did at
+once. So a network counts as secured by its profile's lines in `show running-config` alone, and
+`mode wpa2` and `wpa-psk` go last of any change to a security profile.
+
 What these never show, the driver's report lists as unproven until a lab run: among others the
-commands that turn cloud management and the radios off, move management to a tagged VLAN, and set
-802.11r.
+commands that turn cloud management and the radios off, and move management to a tagged VLAN.

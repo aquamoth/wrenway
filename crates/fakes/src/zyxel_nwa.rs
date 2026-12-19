@@ -8,12 +8,13 @@
 //! Its factory running configuration is the captured one. The commands it takes are those the
 //! captures show the unit take, and those the driver sends that the unit's help lists but no
 //! capture shows taken (`netconf inactivate`, `manager ap ac-discovery disable`, `manager ap vlan
-//! vlan-id N tag`, `dot11r …`, a slot's `activate` and `no activate`), which it takes as the help
-//! says. Anything else is the unit's parse error. It records what was typed ([`ZyxelNwa::log`]) and
+//! vlan-id N tag`, a slot's `activate` and `no activate`), which it takes as the help says. No
+//! `dot11r` line: the driver never sends one (it can leave the network open on this firmware), so
+//! the fake takes none. Anything else is the unit's parse error. It records what was typed ([`ZyxelNwa::log`]) and
 //! can be told to refuse a command or to behave otherwise ([`Fault`]).
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -64,6 +65,9 @@ struct Inner {
     registered: bool,
     /// Set up already, by hand or by its web wizard: `show wizard status` isn't `default`.
     set_up: bool,
+    /// Each security profile's mode as `show wlan-security-profile` says it: the last one typed,
+    /// whatever its running configuration has since.
+    shown_security: BTreeMap<String, String>,
     stations: Vec<(String, i32)>,
     faults: BTreeSet<Fault>,
     log: Vec<String>,
@@ -118,7 +122,7 @@ fn key_of(line: &str) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
     let take = match words.as_slice() {
         ["ssid", "profile", ..] => 3,
-        ["dot11r", ..] | ["server-auth", ..] | ["mac-auth", ..] => 2,
+        ["server-auth", ..] | ["mac-auth", ..] => 2,
         _ => 1,
     };
     words.iter().take(take).copied().collect::<Vec<_>>().join(" ")
@@ -150,6 +154,7 @@ impl ZyxelNwa {
                 standalone: true,
                 registered: false,
                 set_up: false,
+                shown_security: BTreeMap::new(),
                 stations: Vec::new(),
                 faults: BTreeSet::new(),
                 log: Vec::new(),
@@ -179,6 +184,25 @@ impl ZyxelNwa {
         let mut inner = self.inner();
         inner.standalone = false;
         inner.registered = true;
+    }
+
+    /// Its security profile `profile` loses its `mode` line, in its running and its saved
+    /// configuration, while `show wlan-security-profile` still says the mode it had: as both lab
+    /// units did after 802.11r was set in a WPA2-PSK profile and they restarted, beaconing open.
+    pub fn lose_security(&self, profile: &str) {
+        let mut inner = self.inner();
+        let inner = &mut *inner;
+        let head = format!("wlan-security-profile {profile}");
+        for config in [&mut inner.running.config, &mut inner.saved.config] {
+            if let Some(block) = config.iter_mut().find(|b| b.head == head) {
+                block.body.retain(|l| !l.starts_with("mode "));
+            }
+        }
+    }
+
+    /// What `command` prints in configure mode, as typed by hand.
+    pub fn shows(&self, command: &str) -> String {
+        self.command(&mut Mode::Config, command).0
     }
 
     /// Set up already, by hand or by its web wizard.
@@ -316,6 +340,13 @@ impl ZyxelNwa {
             }
             (Mode::Privileged, ["show", "running-config"]) => ("% Insufficient privilege".into(), false),
             (Mode::Config, ["show", "running-config"]) => (render(&inner.running.config), false),
+            (Mode::Config, ["show", "wlan-security-profile", profile]) => {
+                // Not as the unit lays it out, which no capture shows; only its mode, as it says it.
+                match inner.shown_security.get(*profile) {
+                    Some(mode) => (format!("Profile Name: {profile}\nSecurity: {mode}"), false),
+                    None => error(),
+                }
+            }
             (Mode::Config, ["show", "hybrid-mode"]) => {
                 (format!("mode: {}", if inner.standalone { "standalone" } else { "cloud" }), false)
             }
@@ -421,16 +452,21 @@ impl ZyxelNwa {
             }
             (Mode::Sub(_, head), _) => match sub(&head, command) {
                 Some(line) => {
-                    let block = block(&mut inner.running.config, &head);
                     match line {
                         Line::Set(line) => {
+                            if let (Some(profile), Some(mode)) =
+                                (head.strip_prefix("wlan-security-profile "), line.strip_prefix("mode "))
+                            {
+                                inner.shown_security.insert(profile.to_string(), mode.to_string());
+                            }
+                            let block = block(&mut inner.running.config, &head);
                             let key = key_of(&line);
                             match block.body.iter_mut().find(|l| key_of(l) == key) {
                                 Some(existing) => *existing = line,
                                 None => block.body.push(line),
                             }
                         }
-                        Line::Remove(key) => block.body.retain(|l| key_of(l) != key),
+                        Line::Remove(key) => block(&mut inner.running.config, &head).body.retain(|l| key_of(l) != key),
                     }
                     (String::new(), false)
                 }
@@ -473,11 +509,6 @@ fn sub(head: &str, command: &str) -> Option<Line> {
                 let encrypted: String = key.bytes().rev().map(|b| format!("{:02x}", b ^ 0x5a)).collect();
                 Some(Line::Set(format!("encrypted-wpa-psk {encrypted}")))
             }
-            ["dot11r", "activate"] => Some(Line::Set("dot11r activate".into())),
-            ["dot11r", "mob-domain-id", id] if id.parse::<u16>().is_ok_and(|i| i >= 1) => {
-                Some(Line::Set(format!("dot11r mob-domain-id {id}")))
-            }
-            ["no", "dot11r", "activate"] => Some(Line::Remove("dot11r activate".into())),
             _ => None,
         };
     }

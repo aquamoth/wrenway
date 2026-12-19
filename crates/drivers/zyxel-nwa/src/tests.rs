@@ -83,7 +83,7 @@ fn show_version_names_the_confirmed_model_and_firmware() {
     assert_eq!(spec.kind, DeviceKind::AccessPoint);
     let wifi = spec.wifi.as_ref().unwrap();
     assert_eq!(wifi.group_vlans, wrenway_adoption::FeatureSupport::Unsupported);
-    assert_eq!(wifi.fast_handover, wrenway_adoption::FeatureSupport::DependsOnDevice);
+    assert_eq!(wifi.fast_handover, wrenway_adoption::FeatureSupport::Unsupported, "802.11r can leave it open");
     assert!(manifest.asks_label_password && manifest.requires_pin && !manifest.probes_lan);
     assert!(manifest.factory_probes.is_empty(), "nothing is probed before Adopt");
     let sibling = manifest.models.iter().find(|m| m.matches("NWA90AX PRO")).unwrap();
@@ -159,10 +159,9 @@ fn every_command_the_driver_sends_is_one_the_units_help_or_transcripts_show() {
     ] {
         assert!(listed(word), "{word} isn't in the help");
     }
-    for word in ["mode", "wpa-psk", "dot11r", "exit", "ssid", "security", "data-forward", "vlan-id", "description"] {
+    for word in ["mode", "wpa-psk", "exit", "ssid", "security", "data-forward", "vlan-id", "description"] {
         assert!(listed(word), "{word} isn't in the profiles' help");
     }
-    assert!(profile.contains("dot11r mob-domain-id\n<1-65535>"));
     assert!(help.contains("manager ap vlan vlan-id 1\ntag\nuntag"));
     assert_eq!(answer(transcript!("login-ip.txt"), NO_LOGIN_ADDRESS), "", "taken, as the lab saw");
     for line in
@@ -451,13 +450,13 @@ fn house(active: bool) -> HouseholdWifi {
 }
 
 #[tokio::test]
-async fn the_household_wifi_waits_for_activate_then_goes_onto_the_untagged_lan_with_fast_handover() {
+async fn the_household_wifi_waits_for_activate_then_goes_onto_the_untagged_lan_secured_without_802_11r() {
     let (fake, driver, reach) = adopted().await;
     let applied = driver.configure_wifi(&reach, PASSWORD, &house(false)).await.unwrap().unwrap();
     assert!(!applied.changed, "off already, as its adoption left it");
 
     let applied = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
-    assert!(applied.changed && applied.fast_handover && !applied.group_vlans);
+    assert!(applied.changed && !applied.fast_handover && !applied.group_vlans);
     assert!(fake.saved(), "saved once set");
     let config = Config::parse(&fake.running_config());
     let ssid = config.block("wlan-ssid-profile wrenway").unwrap();
@@ -466,8 +465,14 @@ async fn the_household_wifi_waits_for_activate_then_goes_onto_the_untagged_lan_w
     assert_eq!(ssid.value("vlan-id"), Some("1"));
     let security = config.block("wlan-security-profile wrenway").unwrap();
     assert_eq!(security.value("mode"), Some("wpa2"));
-    assert!(security.has("dot11r activate"));
-    assert_eq!(security.value("dot11r mob-domain-id"), Some("22354"), "OpenWrt's mobility domain 5752, in hex");
+    assert!(security.value("encrypted-wpa-psk").is_some());
+    assert!(wifi::secured(security) && wifi::closed(&config).is_ok());
+    let log = fake.log();
+    assert!(!log.iter().any(|l| l.starts_with("dot11r")), "never 802.11r: {log:?}");
+    // In the security profile, `mode wpa2` and `wpa-psk` come last.
+    let at = log.iter().position(|l| l == "wlan-security-profile wrenway").unwrap();
+    let profile: Vec<&str> = log[at + 1..].iter().map(String::as_str).take_while(|l| *l != "exit").collect();
+    assert_eq!(profile, ["mode wpa2", "wpa-psk otter-maple-canyon-ember-4172"]);
     for (_, slot) in config.slots() {
         assert!(slot.has("activate") && slot.value("ssid profile 1") == Some("wrenway"));
     }
@@ -491,6 +496,7 @@ async fn hand_edits_are_put_back_the_wifi_password_too() {
         &["wlan-ssid-profile wrenway", "ssid Elsewhere", "exit"][..],
         &["wlan-ssid-profile wrenway", "data-forward nat", "exit"],
         &["wlan-security-profile wrenway", "wpa-psk another-password-1", "exit"],
+        &["wlan-security-profile wrenway", "mode none", "exit"],
         &["wlan slot2", "no activate", "exit"],
         &["manager ap login-ip 192.0.2.99"],
     ] {
@@ -505,7 +511,6 @@ async fn hand_edits_are_put_back_the_wifi_password_too() {
                     name: "Copper Den".into(),
                     password: "otter-maple-canyon-ember-4172".into(),
                     active: true,
-                    fast_handover: true,
                 }
             )
             .slots
@@ -522,13 +527,39 @@ async fn hand_edits_are_put_back_the_wifi_password_too() {
 }
 
 #[tokio::test]
-async fn a_unit_that_refuses_fast_handover_goes_without_and_isnt_asked_again() {
+async fn a_profile_that_lost_wpa2_while_show_still_says_wpa2_is_told_open_and_secured_again() {
     let (fake, driver, reach) = adopted().await;
-    fake.fail_at(Fault::Refuse("dot11r".into()));
+    driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    assert_eq!(driver.check(&reach, &creds(Some(PASSWORD))).await, Ok(()));
+    // As both lab units after 802.11r and a restart: `mode wpa2` gone, beaconing open.
+    fake.lose_security("wrenway");
+    assert!(fake.shows("show wlan-security-profile wrenway").contains("Security: wpa2"), "what it shows misleads");
+    let open = driver.check(&reach, &creds(Some(PASSWORD))).await.unwrap_err();
+    assert_eq!(
+        (open.reason, open.why.as_str()),
+        (DriverCheckReason::SomethingElse, "The household Wi-Fi is open: anyone nearby can join.")
+    );
+    let asked = fake.log().iter().filter(|l| l.starts_with("show wlan-security-profile")).count();
+    assert_eq!(asked, 1, "the test's own: the driver never asks it");
+    // The Wi-Fi sync sends `mode wpa2` and `wpa-psk` again, which brings it back.
     let applied = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
-    assert!(applied.changed && !applied.fast_handover);
-    let again = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
-    assert!(!again.changed && !again.fast_handover);
+    assert!(applied.changed);
+    assert_eq!(driver.check(&reach, &creds(Some(PASSWORD))).await, Ok(()));
+    assert!(Config::parse(&fake.saved_config()).block("wlan-security-profile wrenway").unwrap().has("mode wpa2"));
+}
+
+#[tokio::test]
+async fn an_open_network_the_router_cant_secure_is_taken_off_the_air() {
+    let (fake, driver, reach) = adopted().await;
+    driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap().unwrap();
+    fake.lose_security("wrenway");
+    fake.fail_at(Fault::Refuse("wpa-psk".into()));
+    let failed = driver.configure_wifi(&reach, PASSWORD, &house(true)).await.unwrap_err();
+    assert!(failed.0.contains("radios were turned off"), "{failed}");
+    for config in [fake.running_config(), fake.saved_config()] {
+        assert!(Config::parse(&config).slots().iter().all(|(_, b)| !b.has("activate")), "{config}");
+    }
+    assert_eq!(driver.check(&reach, &creds(Some(PASSWORD))).await, Ok(()), "nothing open on the air");
 }
 
 #[tokio::test]
