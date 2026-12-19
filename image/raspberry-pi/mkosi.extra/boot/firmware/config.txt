@@ -1,0 +1,10 @@
+# Read by the Pi 5's firmware first, from the boot partition (ADR 0013).
+# The 64-bit kernel and its initrd, by name. The firmware also reads cmdline.txt and the device
+# tree for the board, both beside them.
+arm_64bit=1
+kernel=kernel8.img
+initramfs initramfs8 followkernel
+
+# The screen through the kernel's display driver (vc4, in the initrd), as Raspberry Pi OS has it.
+dtoverlay=vc4-kms-v3d
+disable_overscan=1

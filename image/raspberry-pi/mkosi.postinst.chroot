@@ -1,0 +1,20 @@
+#!/bin/sh
+# Runs in the image as it is built, after the packages and the extra trees.
+set -e
+
+# The radio's firmware in its variant that holds 19 devices, the minimal one (the map #261). The
+# package points the driver's name at the standard variant, by the priority it gives each.
+update-alternatives --set cyfmac43455-sdio.bin /usr/lib/firmware/cypress/cyfmac43455-sdio-minimal.bin
+
+# What the boot partition takes from the packages (mkosi.repart/00-boot.conf), beside config.txt:
+# the kernel, under the name config.txt gives it (the package's vmlinuz, a gzip archive, which the
+# firmware takes as it is), and the Pi 5's device trees, the second for its later chip revision;
+# the firmware refuses a partition without one for the board. And the one overlay config.txt names,
+# under both its names: the firmware finds the Pi 5's variant of it in overlay_map.dtb.
+kver=$(ls /usr/lib/modules)
+dtb=/usr/lib/modules/$kver/dtb
+mkdir -p /boot/firmware/overlays
+cp "/boot/vmlinuz-$kver" /boot/firmware/kernel8.img
+cp "$dtb/broadcom/bcm2712-rpi-5-b.dtb" "$dtb/broadcom/bcm2712d0-rpi-5-b.dtb" /boot/firmware/
+cp "$dtb/overlays/overlay_map.dtb" "$dtb/overlays/vc4-kms-v3d.dtbo" "$dtb/overlays/vc4-kms-v3d-pi5.dtbo" \
+    /boot/firmware/overlays/

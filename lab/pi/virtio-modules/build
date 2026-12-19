@@ -1,0 +1,25 @@
+#!/bin/sh
+# Builds the virtio modules (and virt's GPIO controller's) for Raspberry Pi's kernel, in a Debian 13 arm64 container (rootless
+# podman, under the user-mode emulator), for `cargo xtask lab up --pi` (xtask/src/lab/pi.rs).
+#   /src   the kernel's source (linux_<version>.orig.tar.xz) and its headers packages, read-only
+#   /here  this directory, read-only
+#   /out   where the modules go, compressed as the kernel's own are (xz)
+# The kernel's version, as its modules directory names it, is the first argument.
+set -eu
+kver=$1
+apt-get update -q
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends make gcc-14 kmod xz-utils /src/*.deb
+mkdir /build
+cp /here/Kbuild /here/virtio_anchor_mod.c /build/
+# Only the files the modules are built from, out of the whole source.
+tar --extract --file /src/linux_*.orig.tar.xz --directory /build --strip-components=1 --wildcards \
+    '*/drivers/virtio/virtio.c' '*/drivers/virtio/virtio_ring.c' '*/drivers/virtio/virtio_mmio.c' \
+    '*/drivers/virtio/virtio_anchor.c' '*/drivers/block/virtio_blk.c' '*/drivers/net/virtio_net.c' \
+    '*/drivers/char/hw_random/virtio-rng.c' '*/net/core/failover.c' '*/drivers/net/net_failover.c' \
+    '*/drivers/gpio/gpio-pl061.c'
+find /build -mindepth 2 -name '*.c' -exec mv {} /build/ \;
+make -C "/usr/src/linux-headers-$kver" M=/build modules
+for ko in /build/*.ko; do
+    [ "$(modinfo -F vermagic "$ko" | cut -d' ' -f1)" = "$kver" ]
+    xz --check=crc32 --lzma2=dict=1MiB --force --stdout "$ko" > "/out/$(basename "$ko").xz"
+done
