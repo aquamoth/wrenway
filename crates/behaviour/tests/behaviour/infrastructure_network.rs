@@ -9,7 +9,9 @@
 //! management access or not.
 
 use wrenway_behaviour::{Client, Core, INTERNET, Probe, RadiusAnswer, Testbed};
-use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks, Observation, Presence, Radius, RadiusDevice};
+use wrenway_hal::{
+    AccessGroup, Dhcp, DhcpGroup, GroupNetwork, Hal, Networks, Observation, Presence, Radius, RadiusDevice,
+};
 
 use crate::{
     group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability, router_local_as_a_desktop},
@@ -250,4 +252,81 @@ async fn a_switch_whose_management_moves_from_the_lan_untagged_onto_the_infrastr
         .heard(since, std::time::Duration::from_secs(25), |o| online_on(o, SWITCH, &tagged, Some(INFRASTRUCTURE_VLAN)))
         .await;
     assert!(on_99.is_ok(), "the switch, at {tagged} on VLAN {INFRASTRUCTURE_VLAN} alone: {on_99:?}");
+}
+
+/// The box with short presence timings and the appliance's 15 s grace, serving the access point
+/// (with the switch's hardware address) from Visitors' subnet, as any device it doesn't know yet.
+async fn the_box_for_an_access_point() -> (Testbed, Core, Dhcp) {
+    let (bed, core) = the_box_with_presence(true, Some((2_000, 15))).await;
+    let served = dhcp(&[TABLET], &[PHONE, SWITCH]);
+    core.apply_dhcp(served.clone()).await.unwrap();
+    (bed, core, served)
+}
+
+/// `access_point`, fresh from the factory, as the box first serves it (#284): from Visitors'
+/// subnet, untagged, and online there; then the core has it served from the Infrastructure
+/// network, as once it is found. What the core heard so far, then.
+async fn found(bed: &Testbed, core: &Core, mut served: Dhcp, access_point: &Client) -> usize {
+    let untagged = address_of(bed, access_point).await;
+    assert!(in_subnet_of(&untagged, VISITORS), "{untagged}: served from Visitors' subnet untagged");
+    assert_eq!(bed.answered(&[(access_point, Probe::Dns(VISITORS.into()))]).await, [true]);
+    let heard = core.heard(0, std::time::Duration::from_secs(15), |o| online_on(o, SWITCH, &untagged, None)).await;
+    assert!(heard.is_ok(), "the access point, at {untagged} untagged: {heard:?}");
+    // Settled there, as in the move above.
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    served.groups[1].devices.retain(|d| d != SWITCH);
+    served.groups.push(DhcpGroup { id: "infrastructure".into(), devices: vec![SWITCH.into()] });
+    core.apply_dhcp(served).await.unwrap();
+    core.heard_so_far()
+}
+
+/// The core hears the access point online at `tagged` on the Infrastructure VLAN, after `since`,
+/// once it talks to the box there.
+async fn online_on_the_vlan(bed: &Testbed, core: &Core, access_point: &Client, tagged: &str, since: usize) {
+    assert!(in_subnet_of(tagged, INFRASTRUCTURE), "{tagged}: served from the Infrastructure subnet on its VLAN");
+    assert_eq!(bed.answered(&[(access_point, Probe::Dns(INFRASTRUCTURE.into()))]).await, [true]);
+    let on_99 = core
+        .heard(since, std::time::Duration::from_secs(25), |o| online_on(o, SWITCH, tagged, Some(INFRASTRUCTURE_VLAN)))
+        .await;
+    assert!(on_99.is_ok(), "the access point, at {tagged} on VLAN {INFRASTRUCTURE_VLAN}: {on_99:?}");
+}
+
+/// The core hears the access point is offline after `since`, within the probes and the grace period.
+async fn heard_offline(core: &Core, since: usize) {
+    let offline =
+        core.heard(since, std::time::Duration::from_secs(45), |o| o.presence == Some(Presence::offline(SWITCH))).await;
+    assert!(offline.is_ok(), "the access point left, and the core never heard it is offline: {offline:?}");
+}
+
+/// Behind a VLAN-aware switch (#284), the access point moves its management onto the
+/// Infrastructure VLAN and asks again there; then it leaves. It is offline, like any device.
+#[tokio::test]
+async fn an_access_point_behind_a_switch_that_moved_onto_the_infrastructure_vlan_and_left_is_offline() {
+    let (bed, core, served) = the_box_for_an_access_point().await;
+    let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
+    let access_point = bed.plug_dhcp_client_into(&switch, "management", SWITCH).await;
+    let since = found(&bed, &core, served, &access_point).await;
+    bed.move_to_vlan(&switch, &access_point, INFRASTRUCTURE_VLAN).await;
+    let tagged = address_of(&bed, &access_point).await;
+    online_on_the_vlan(&bed, &core, &access_point, &tagged, since).await;
+
+    let left = core.heard_so_far();
+    bed.leave(&access_point).await;
+    heard_offline(&core, left).await;
+}
+
+/// Plugged straight into a box port that is a trunk (#284), the access point moves its management
+/// onto the Infrastructure VLAN, tagged, and asks again there; then its cable is pulled out. It is
+/// offline, like any device.
+#[tokio::test]
+async fn an_access_point_on_a_box_port_whose_management_moved_onto_the_infrastructure_vlan_is_offline_once_unplugged() {
+    let (bed, core, served) = the_box_for_an_access_point().await;
+    let access_point = bed.plug_dhcp_client(2, "management", SWITCH).await;
+    let since = found(&bed, &core, served, &access_point).await;
+    let tagged = bed.tag_management(&access_point, INFRASTRUCTURE_VLAN).await.expect("an address on the VLAN");
+    online_on_the_vlan(&bed, &core, &access_point, &tagged, since).await;
+
+    let left = core.heard_so_far();
+    bed.unplug(&access_point).await;
+    heard_offline(&core, left).await;
 }
