@@ -30,6 +30,8 @@ impl Hal for SimHal {
         Ok(Handshake {
             radio: radio != Radio::None,
             setup_radio: radio == Radio::Pair,
+            fast_handover: radio == Radio::Pair,
+            channel_survey: radio == Radio::Pair,
             contract_version: self.contract_version,
             product: "wrenway-simulator".into(),
             ports: self.world.ports().collect(),
@@ -56,12 +58,13 @@ impl Hal for SimHal {
     }
 
     /// The box's own radio is handed its Wi-Fi: recorded, and never the password printed. A radio that
-    /// serves one network at a time serves no setup Wi-Fi, as the Debian HAL's doesn't.
+    /// serves one network at a time serves the setup Wi-Fi as one open network, as the Debian HAL's
+    /// does.
     async fn apply_wifi(&self, name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
         match (&name, self.world.radio()) {
             (Some(name), _) => println!("core handed Wi-Fi: the household's, {name:?}"),
-            (None, Radio::Pair) => println!("core handed Wi-Fi: the setup Wi-Fi"),
-            (None, _) => println!("core handed Wi-Fi: the setup Wi-Fi, which this radio can't serve"),
+            (None, Radio::Pair) => println!("core handed Wi-Fi: the setup Wi-Fi, the Enhanced Open pair"),
+            (None, _) => println!("core handed Wi-Fi: the setup Wi-Fi, one open network"),
         }
         self.world.handed_wifi(name);
         Ok(())
@@ -220,17 +223,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_handshake_tells_of_the_radio_and_whether_it_serves_the_setup_pair() {
+    async fn the_handshake_tells_of_the_radio_and_what_it_can_do() {
         let hal = hal();
         let says = async |radio| {
             hal.world.set_radio(radio);
-            let handshake = hal.handshake().await.unwrap();
-            (handshake.radio, handshake.setup_radio)
+            let h = hal.handshake().await.unwrap();
+            (h.radio, h.setup_radio, h.fast_handover, h.channel_survey)
         };
 
-        assert_eq!(says(Radio::None).await, (false, false));
-        assert_eq!(says(Radio::Pair).await, (true, true));
-        assert_eq!(says(Radio::OneNetwork).await, (true, false), "a radio, but no setup pair");
+        assert_eq!(says(Radio::None).await, (false, false, false, false));
+        assert_eq!(says(Radio::Pair).await, (true, true, true, true));
+        assert_eq!(says(Radio::OneNetwork).await, (true, false, false, false), "one network, as a Raspberry Pi's")
     }
 
     #[tokio::test]

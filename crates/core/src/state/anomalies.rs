@@ -40,6 +40,9 @@ pub enum AnomalyKind {
     /// its steps move it onto the Infrastructure network's VLAN (#199). On the item. A fault: it
     /// clears once the box hears it on that VLAN.
     ManagementVlan,
+    /// The box's own radio refused the household's Wi-Fi (#273): it doesn't come up. On the
+    /// appliance. A fault: it clears once the radio takes it.
+    WifiRefused,
 }
 
 impl AnomalyKind {
@@ -53,6 +56,7 @@ impl AnomalyKind {
             AnomalyKind::BlackHoleLink => "black_hole_link",
             AnomalyKind::DroppedVlan => "dropped_vlan",
             AnomalyKind::ManagementVlan => "management_vlan",
+            AnomalyKind::WifiRefused => "wifi_refused",
         }
     }
 
@@ -66,7 +70,8 @@ impl AnomalyKind {
             | AnomalyKind::VlanSettings
             | AnomalyKind::BlackHoleLink
             | AnomalyKind::DroppedVlan
-            | AnomalyKind::ManagementVlan => None,
+            | AnomalyKind::ManagementVlan
+            | AnomalyKind::WifiRefused => None,
         }
     }
 }

@@ -2,12 +2,22 @@
 // does with groups and roaming. The router starts it on an access point as the last step of its
 // adoption, from Activate on; before Activate there is none yet. While it is offline, no line: the
 // sheet says Offline already.
-import type { Infrastructure } from '../api/client'
+//
+// The router's own card says what its built-in Wi-Fi does and doesn't do (builtInLine), and, while
+// its radio refuses the household's Wi-Fi, what it refused: the router's anomaly (#273).
+import type { Anomaly, Infrastructure, Schemas } from '../api/client'
 import { Spinner } from '../ui/Spinner'
-import { radioLine } from './radioLine'
+import { builtInLine, radioLine } from './radioLine'
 
-export function RadioStatus({ item }: { item: Infrastructure }) {
-  if (item.spec.kind === 'appliance') return <p>Built-in Wi-Fi shares one network across groups.</p>
+export function RadioStatus({ item, builtIn, refused }: { item: Infrastructure; builtIn?: Schemas['BuiltInRadio'] | null; refused?: Anomaly }) {
+  if (item.spec.kind === 'appliance') {
+    return (
+      <div role="status" className="space-y-1 text-sm">
+        <p>{builtInLine(builtIn)}</p>
+        {refused && <p className="text-orange-800">{refused.status.why}</p>}
+      </div>
+    )
+  }
   const adoption = item.status.adoption
   if (adoption?.state !== 'adopted') return <p>Set Wi-Fi on this access point by hand, or adopt it.</p>
   if (!item.status.online) return null

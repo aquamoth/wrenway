@@ -62,6 +62,12 @@ pub struct RevertNoticeStatus {
     pub summary: String,
     /// When it reverted, by the appliance's clock.
     pub reverted_at: jiff::Timestamp,
+    /// What the box's own radio refused, when it didn't take the household's Wi-Fi as the window
+    /// reverted (#273): why nobody could confirm it over that Wi-Fi. Null otherwise, and in older
+    /// notices.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub wifi_refused: Option<String>,
 }
 
 /// A changeset: several operations, made in order, all or none, and saved as one revision. A

@@ -361,11 +361,21 @@ export class Testbed {
    * unless `savePassword` already did. First boot is over then: a signed-in phone opens on the daily
    * view, and every device is routed as its access group says. This is how a test starts from an
    * appliance in daily use: `await testbed.activate()`, then `testbed.phone({ signedIn: true })`.
+   * On a box with a radio of its own (#272) it confirms the confirm window Activate opens.
    */
   async activate() {
     if (!this.session) await this.savePassword()
     const { status } = await this.call('POST', '/api/v1/setup/activate')
     if (status !== 201) throw new Error(`activating answered ${status}`)
+    // On a box with a radio of its own, Activate puts the household's Wi-Fi in place of the setup
+    // Wi-Fi under the confirm window: confirmed here, as the owner's page does once it reaches the
+    // router over the household's Wi-Fi. Without one there is no window.
+    await until('the activation to be confirmed', async () => {
+      const pending = await this.get('/api/v1/changesets/pending')
+      if (pending.status === 404) return true
+      const { id } = pending.body as { id: string }
+      return (await this.request('POST', '/api/v1/changesets/pending/confirm', { id })).status === 204
+    })
   }
 
   /**

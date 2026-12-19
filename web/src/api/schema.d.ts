@@ -1252,7 +1252,7 @@ export interface components {
          *     it keeps ([`AnomalyKind::keep`]), or a fault, which can't be accepted and clears itself once fixed.
          * @enum {string}
          */
-        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link" | "dropped_vlan" | "management_vlan";
+        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link" | "dropped_vlan" | "management_vlan" | "wifi_refused";
         /** @description Every anomaly the appliance worked out. */
         AnomalyList: {
             items: components["schemas"]["Anomaly"][];
@@ -1379,6 +1379,16 @@ export interface components {
              * @example 21:00
              */
             start: string;
+        };
+        /** @description What the box's own radio can do, as its hardware tells. */
+        BuiltInRadio: {
+            /** @description Its household Wi-Fi offers fast handover (802.11r). */
+            fast_handover: boolean;
+            /**
+             * @description It serves one network at a time: the household's, and before Activate the setup Wi-Fi as one
+             *     open network.
+             */
+            one_network: boolean;
         };
         /**
          * @description A changeset: several operations, made in order, all or none, and saved as one revision. A
@@ -2971,6 +2981,12 @@ export interface components {
              * @example Restored a configuration
              */
             summary: string;
+            /**
+             * @description What the box's own radio refused, when it didn't take the household's Wi-Fi as the window
+             *     reverted (#273): why nobody could confirm it over that Wi-Fi. Null otherwise, and in older
+             *     notices.
+             */
+            wifi_refused: string | null;
         };
         /**
          * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
@@ -3474,6 +3490,7 @@ export interface components {
              *     in discovery order. Check each access point's adoption status for managed radio progress.
              */
             access_points: components["schemas"]["InfrastructureId"][];
+            built_in: components["schemas"]["BuiltInRadio"] | null;
         };
         /** @description A change to the Wi-Fi: the fields of its `spec` to change. Fields left out stay as they are. */
         WifiUpdate: {

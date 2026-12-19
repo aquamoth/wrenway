@@ -62,8 +62,9 @@ pub(super) fn radio_status(
 impl Engine {
     pub(super) fn wifi_in(&self, state: &state::State, seen: &[SeenInfrastructure]) -> Option<Wifi> {
         let mut wifi = derive::wifi(state, seen)?;
-        if self.onboard() {
+        if let Some(built_in) = self.built_in() {
             wifi.status.access_points.insert(0, crate::wiring::appliance());
+            wifi.status.built_in = Some(built_in);
         }
         Some(wifi)
     }

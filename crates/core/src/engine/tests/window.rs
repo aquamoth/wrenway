@@ -105,6 +105,7 @@ pub(super) async fn with_no_confirm_the_rollback_reverts_when_the_hals_clock_rea
             confirm_seconds: 90,
             summary: "Rolled back to revision 1".into(),
             reverted_at: utc("2030-01-07T12:01:30Z"),
+            wifi_refused: None,
         },
     };
     assert_eq!(engine.revert_notice(), Some(notice.clone()), "every client is to see it");

@@ -281,7 +281,9 @@ impl Hal for DebianHal {
         let radios = wifi::radios(&self.sysfs).await;
         Ok(Handshake {
             radio: !radios.is_empty(),
-            setup_radio: radios.iter().any(|r| r.pair),
+            setup_radio: radios.first().is_some_and(|r| r.pair),
+            fast_handover: !radios.is_empty() && radios.iter().all(|r| r.fast_handover),
+            channel_survey: !radios.is_empty() && radios.iter().all(|r| r.survey),
             contract_version: CONTRACT_VERSION,
             product: PRODUCT.into(),
             ports: self.table.numbers(),

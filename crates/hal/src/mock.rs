@@ -7,7 +7,7 @@
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream (the latest
 //! `heard` reported is what [`Hal::heard_now`] answers),
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
-//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_live`] makes it run live, [`MockHal::set_disks`] gives it disks to list then,
+//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
 //! [`MockHal::end_observations`] ends every observation stream open now, as a HAL does when an
@@ -84,6 +84,9 @@ struct Inner {
     /// Whether the box has a radio of its own that can be an access point, and whether that radio can
     /// serve the setup Wi-Fi's two networks at once, as the handshake says.
     radio: (bool, bool),
+    /// What the radio says when it refuses the household's Wi-Fi, while it does
+    /// ([`MockHal::set_refusing_wifi`]).
+    refusing_wifi: Option<String>,
     /// Which box it is, as the handshake names it.
     box_id: String,
     model: String,
@@ -118,6 +121,7 @@ impl MockHal {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
                 radio: (false, false),
+                refusing_wifi: None,
                 box_id: MOCK_BOX.into(),
                 model: MOCK_MODEL.into(),
                 live: false,
@@ -159,9 +163,16 @@ impl MockHal {
 
     /// The box's own radio, as the handshake says from now on: whether it has one that can be an access
     /// point (`radio`), and whether that one can serve the setup Wi-Fi's two networks at once
-    /// (`setup_radio`). A Raspberry Pi's is `(true, false)`: one network at a time.
+    /// (`setup_radio`). One that can is a capable radio: it has fast handover and a channel survey. A
+    /// Raspberry Pi's is `(true, false)`: one network at a time, with neither.
     pub fn set_radio(&self, radio: bool, setup_radio: bool) {
         self.lock().radio = (radio, setup_radio);
+    }
+
+    /// Makes the radio refuse the household's Wi-Fi from now on, saying `refused`, or take it again
+    /// (`None`). The setup Wi-Fi it still takes.
+    pub fn set_refusing_wifi(&self, refused: Option<&str>) {
+        self.lock().refusing_wifi = refused.map(Into::into);
     }
 
     /// Whether the box runs live, as the handshake says from now on: from install media, its state
@@ -366,6 +377,8 @@ impl Hal for MockHal {
         Ok(Handshake {
             radio: inner.radio.0,
             setup_radio: inner.radio.1,
+            fast_handover: inner.radio.0 && inner.radio.1,
+            channel_survey: inner.radio.0 && inner.radio.1,
             contract_version: inner.contract_version,
             product: "mock HAL".into(),
             ports: inner.ports.clone(),
@@ -401,7 +414,9 @@ impl Hal for MockHal {
     }
 
     async fn apply_wifi(&self, name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
-        self.applied(Call::ApplyWifi(name))
+        let refused = name.as_ref().and_then(|_| self.lock().refusing_wifi.clone());
+        self.applied(Call::ApplyWifi(name))?;
+        refused.map_or(Ok(()), |refused| Err(HalError::Failed(refused)))
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {

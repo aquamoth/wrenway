@@ -157,6 +157,7 @@ mod linux {
             () = restarting("the probe", || hal.probe()) => Ok(()),
             () = restarting("presence", || hal.follow_presence(presence_grace)) => Ok(()),
             () = restarting("hearing", || hal.hear()) => Ok(()),
+            () = restarting("hairpin on the radio", || hal.keep_hairpin()) => Ok(()),
             () = restarting("the dropped VLANs", || hal.hear_dropped_vlans()) => Ok(()),
             () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),
             () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),

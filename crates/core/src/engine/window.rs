@@ -235,11 +235,17 @@ impl Engine {
 
     /// Keeps the notice of a revert made `at`, by the HAL's clock, of the changes `summary` names, in
     /// place of any before it: beside the store and on the disk before the core goes on, so it
-    /// survives a restart that follows at once. Gives what clients must hear. One that can't be
-    /// written is logged, and kept in memory still.
+    /// survives a restart that follows at once, with what the box's own radio refused while it doesn't
+    /// take the household's Wi-Fi (#273). Gives what clients must hear. One that can't be written is
+    /// logged, and kept in memory still.
     pub(super) fn note_revert(&self, summary: String, at: jiff::Timestamp) -> Changed {
         let notice = RevertNotice {
-            status: RevertNoticeStatus { confirm_seconds: CONFIRM_WITHIN.as_secs(), summary, reverted_at: at },
+            status: RevertNoticeStatus {
+                confirm_seconds: CONFIRM_WITHIN.as_secs(),
+                summary,
+                reverted_at: at,
+                wifi_refused: self.wifi_refused(),
+            },
         };
         // Held while the file is written, so a dismiss never comes in between.
         let mut kept = self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

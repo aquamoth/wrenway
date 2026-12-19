@@ -28,7 +28,7 @@ pub fn infrastructure_item(
     catalog: &Catalog,
 ) -> Infrastructure {
     let all = std::slice::from_ref(seen);
-    item(state, seen, checks, online, wiring, &plan(state, all, wiring, catalog, &BTreeSet::new()), catalog)
+    item(state, seen, checks, online, wiring, &plan(state, all, wiring, catalog, &BTreeSet::new(), None), catalog)
 }
 
 fn item(
@@ -125,7 +125,7 @@ pub fn infrastructure(
     let seen = super::known_infrastructure(state, seen);
     let seen = seen.as_ref();
     // Its roles and steps, which no failure to set them changes.
-    let plan = plan(state, seen, wiring, catalog, &BTreeSet::new());
+    let plan = plan(state, seen, wiring, catalog, &BTreeSet::new(), None);
     seen.iter()
         .map(|s| {
             let mut found = item(state, s, checks, online, wiring, &plan, catalog);
@@ -148,13 +148,15 @@ pub fn infrastructure(
 ///
 /// `failed`: the adopted switches the router failed to set to the plan though they answered (#259),
 /// whose ports are anomalies again where they differ; every other adopted switch whose ports the
-/// router sets itself has none while it does ([`plan::Facts::following`]).
+/// router sets itself has none while it does ([`plan::Facts::following`]). `wifi_refused`: what the
+/// box's own radio refused, while it doesn't take the household's Wi-Fi (#273).
 pub fn plan(
     state: &State,
     infrastructure: &[SeenInfrastructure],
     wiring: &Wiring,
     catalog: &Catalog,
     failed: &BTreeSet<InfrastructureId>,
+    wifi_refused: Option<&str>,
 ) -> Plan {
     let infrastructure = super::known_infrastructure(state, infrastructure);
     let infrastructure = infrastructure.as_ref();
@@ -193,6 +195,7 @@ pub fn plan(
         .collect();
     plan::plan(plan::Facts {
         following: &following,
+        wifi_refused,
         wiring,
         reported: &reported,
         vlans: &vlans,
@@ -626,7 +629,7 @@ mod tests {
         assert_eq!(steps(&trusted, &known_no_mab), MacAuthentication::Unsupported, "its ports aren't read yet");
         assert_eq!(steps(&trusted, &other), MacAuthentication::Unknown);
         let reported =
-            plan(&trusted, std::slice::from_ref(&known_no_mab), &Wiring::default(), &catalog, &BTreeSet::new())
+            plan(&trusted, std::slice::from_ref(&known_no_mab), &Wiring::default(), &catalog, &BTreeSet::new(), None)
                 .anomalies;
         assert_eq!(reported, vec![], "nothing to show before a device connects on it");
     }

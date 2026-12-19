@@ -39,4 +39,4 @@ pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
 pub use system::{InstallDisk, Recovery, RecoveryStatus, System, SystemStatus};
 pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};
-pub use wifi::{Wifi, WifiStatus};
+pub use wifi::{BuiltInRadio, Wifi, WifiStatus};
