@@ -462,6 +462,21 @@ fn one_placed_nowhere_makes_none_wait_while_it_is_offline_or_once_it_passed_its_
     assert_eq!((hall.state, hall.why.as_deref()), (AdoptionState::Offered, None), "it would make none wait");
 }
 
+#[test]
+fn one_not_adopted_shows_no_adoption_while_it_is_offline_and_is_offered_once_it_is_back() {
+    let annotated = |online: bool, wiring: &crate::wiring::Wiring| {
+        let mut item = named("1", "Hall switch");
+        item.status.online = online;
+        let mut items = [item];
+        annotate(&mut items, &State::default(), &both_fresh(), &BTreeSet::new(), wiring, &no_plan(), &catalog());
+        let [item] = items;
+        (item.status.adoption.map(|a| (a.state, a.why)), item.status.adoptable)
+    };
+    assert_eq!(annotated(false, &crate::wiring::Wiring::default()), (None, false), "offline, placed nowhere");
+    assert_eq!(annotated(false, &wired(&["1"], &[])), (None, false), "offline, where it was");
+    assert_eq!(annotated(true, &wired(&["1"], &[])), (Some((AdoptionState::Offered, None)), true), "back, and placed");
+}
+
 /// The hall switch, read and checked, on the box's port 2; the desk switch, which the router can't
 /// read, on its port 6, linked there or (`linked` false) placed there too; and the attic switch, which
 /// no link reaches, learned on the hall switch's port 6. Gives the attic switch's state and why.
