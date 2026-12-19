@@ -26,7 +26,7 @@
 //!   readable, or sets a new random one and prints it (see `lab/password.rs`).
 //!
 //! Exit codes: 0 when done, 1 when it couldn't be done (it says why), 2 when the command line is
-//! wrong. Nothing waits for a keypress.
+//! wrong. Only the station join prompts for input.
 //!
 //! **How it is wired.** One unprivileged user and network namespace, made by `pasta`, holds
 //! everything. pasta's interface there, `uplink`, reaches the real internet through the computer's
@@ -56,10 +56,12 @@ mod agent;
 mod cables;
 mod chain;
 mod client;
+mod console;
 mod deploy;
 mod namespace;
 mod password;
 mod qmp;
+mod wifi;
 // The core's own sealing, so the lab opens what the box seals with the same code (ADR 0008).
 #[path = "../../crates/core/src/sealed.rs"]
 mod sealed;
@@ -86,6 +88,8 @@ const USAGE: &str =
        cargo xtask lab switch [N] reset    reset OpenWrt switch N: it boots at its first boot again
        cargo xtask lab client 2 in|out     boot a second desktop behind the switches, or shut it down
        cargo xtask lab chain               both switches in, the client on switch 1 and client 2 on switch 2
+       cargo xtask lab wifi join [NAME]    join the simulated station to the household Wi-Fi
+       cargo xtask lab wifi cable up|down  plug or pull both access points on the switches
        cargo xtask lab reset [--shipped]   empty the box's disk and plug its stick in: it boots live, as a new box
        cargo xtask lab deploy              build the core, the HAL and the web UI, and run them on the debug box
        cargo xtask lab password [--reset]  print the router's admin password (debug image only), or set a new one and print it";
@@ -200,6 +204,10 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         ["client", "2", state @ ("in" | "out")] => Lab::here().and_then(|lab| chain::client2(&lab, *state == "in")),
         ["chain"] => Lab::here().and_then(|lab| chain::chain(&lab)),
+        ["wifi", "join", name @ ..] if name.len() <= 1 => {
+            Lab::here().and_then(|lab| wifi::join(&lab, name.first().copied()))
+        }
+        ["wifi", "cable", state @ ("up" | "down")] => Lab::here().and_then(|lab| wifi::cable(&lab, *state == "up")),
         ["reset"] => reset(None),
         ["reset", "--shipped"] => reset(Some(SHIPPED)),
         ["deploy"] => Lab::here().and_then(|lab| deploy::deploy(&lab)),
