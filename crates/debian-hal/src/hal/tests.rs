@@ -194,3 +194,12 @@ fn at_its_start_the_hal_says_it_leaves_networkds_files_and_the_trunks_vlans_as_t
         "the first start since boot"
     );
 }
+
+#[test]
+fn only_a_device_new_in_the_black_hole_is_taken_off_the_boxs_wifi() {
+    let before = ["02:00:00:00:00:66".to_string()];
+    let now = ["02:00:00:00:00:66".to_string(), "02:00:00:00:00:AB".to_string()];
+
+    assert_eq!(super::newly_black_holed(&before, &now), ["02:00:00:00:00:ab".to_string()].into());
+    assert!(super::newly_black_holed(&now, &before).is_empty());
+}

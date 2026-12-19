@@ -96,6 +96,11 @@ impl Hal for SimHal {
         self.world.bounce_port(port).map_err(HalError::Failed)
     }
 
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        println!("core took {hardware_address} off the box's Wi-Fi");
+        self.world.drop_from_wifi(hardware_address).map_err(HalError::Failed)
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         println!("core handed internet off: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_internet_off(desired);

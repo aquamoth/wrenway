@@ -130,7 +130,7 @@ mod tests {
 
     /// A box whose HAL reported, `since` after boot, these addresses, each on port 2.
     fn heard(since: i64, addresses: &[&str]) -> Ports {
-        let addresses = addresses.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 2 }).collect();
+        let addresses = addresses.iter().map(|a| HeardAddress::on_port(*a, 2)).collect();
         Ports { all: vec![1, 2, 3, 4], hearing: Some(Hearing::new(secs(since), addresses)), ..Ports::default() }
     }
 

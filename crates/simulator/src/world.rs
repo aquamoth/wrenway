@@ -207,6 +207,9 @@ struct Inner {
     /// Every RADIUS Disconnect the core had the box send (`radius_disconnect`), in order, since the
     /// simulator started.
     disconnected: Vec<Disconnected>,
+    /// Every device the core had the box take off its own Wi-Fi (`drop_from_wifi`), by hardware
+    /// address, in order, since the simulator started.
+    dropped_from_wifi: Vec<String>,
     /// How long ago the box booted: this much when `booted` was, and it runs on from there.
     since_boot: (SignedDuration, Instant),
     /// Every hardware address the HAL heard since the box booted, in the order it first did, with the
@@ -264,6 +267,7 @@ impl Default for Inner {
             reboots: 0,
             bounced: Vec::new(),
             disconnected: Vec::new(),
+            dropped_from_wifi: Vec::new(),
             since_boot: (SignedDuration::ZERO, Instant::now()),
             heard: Vec::new(),
             lldp: Vec::new(),
@@ -330,6 +334,10 @@ pub struct HandedWifi {
     // The household Wi-Fi's name. Null while the radio is to serve the setup Wi-Fi, before Activate.
     pub name: Option<String>,
 }
+
+/// The box has no radio of its own, so nothing joins its Wi-Fi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoRadio;
 
 /// A RADIUS Disconnect the core had the box send.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, zlink::introspect::CustomType)]
@@ -675,7 +683,7 @@ impl World {
         hardware_address: &str,
         box_port: Option<u32>,
         on: Option<Behind>,
-    ) -> std::io::Result<(Ipv4Addr, u32)> {
+    ) -> std::io::Result<(Ipv4Addr, Option<u32>)> {
         let running = {
             let inner = self.lock();
             inner.openwrt.iter().find(|o| o.hardware_address == hardware_address).map(|o| o.address)
@@ -749,7 +757,7 @@ impl World {
         label: &str,
         box_port: Option<u32>,
         on: Option<Behind>,
-    ) -> std::io::Result<(Ipv4Addr, u32)> {
+    ) -> std::io::Result<(Ipv4Addr, Option<u32>)> {
         let running = {
             let inner = self.lock();
             inner.zyxel_nwa.iter().find(|z| z.hardware_address == hardware_address).map(|z| z.address)
@@ -1203,6 +1211,43 @@ impl World {
         self.lock().bounced.clone()
     }
 
+    /// The device with `hardware_address` joined the box's own Wi-Fi (`join`), from wherever it was:
+    /// the HAL hears it on the box's radio from now, and every observing core hears that. Refused on
+    /// a box with no radio of its own.
+    pub fn join_wifi(&self, hardware_address: &str) -> Result<(), NoRadio> {
+        let mut inner = self.lock();
+        if inner.radio == Radio::None {
+            return Err(NoRadio);
+        }
+        inner.behind.remove(hardware_address);
+        self.hear_at(&mut inner, hardware_address, None);
+        self.settle(&mut inner);
+        Ok(())
+    }
+
+    /// The core asked the box to take `hardware_address` off its own Wi-Fi. Refused on a box with no
+    /// radio of its own, and for a device that isn't on its Wi-Fi now. A simulated device keeps its
+    /// lease: it is only recorded.
+    pub fn drop_from_wifi(&self, hardware_address: String) -> Result<(), String> {
+        let mut inner = self.lock();
+        if inner.radio == Radio::None {
+            return Err("this box has no radio of its own".into());
+        }
+        let hardware_address = hardware_address.to_ascii_lowercase();
+        let there = inner.heard.iter().any(|h| h.hardware_address == hardware_address && h.port.is_none());
+        if !there {
+            return Err(format!("{hardware_address} isn't on the box's Wi-Fi"));
+        }
+        inner.dropped_from_wifi.push(hardware_address);
+        Ok(())
+    }
+
+    /// Every device the core had the box take off its own Wi-Fi, in order, since the simulator
+    /// started.
+    pub fn dropped_from_wifi(&self) -> Vec<String> {
+        self.lock().dropped_from_wifi.clone()
+    }
+
     /// The core asked the box to send a RADIUS Disconnect for `hardware_address` to `client`. Refused
     /// unless `client` is one of the RADIUS area's clients the core last handed. Nothing answers it:
     /// it is only recorded.
@@ -1227,7 +1272,7 @@ impl World {
             .into_iter()
             .flatten()
             .map(|(answer, _)| FactoryAnswer {
-                port: answer.port.or_else(|| Some(box_port_of(&inner, &answer.hardware_address))),
+                port: answer.port.or_else(|| box_port_of(&inner, &answer.hardware_address)),
                 ..answer.clone()
             })
             .collect();
@@ -1409,14 +1454,14 @@ impl World {
             .online
             .keys()
             .map(|address| {
-                let port = was.iter().find(|h| h.hardware_address == *address).map_or(HEARD_ON, |h| h.port);
+                let port = was.iter().find(|h| h.hardware_address == *address).map_or(Some(HEARD_ON), |h| h.port);
                 HeardAddress { hardware_address: address.clone(), port }
             })
             .collect();
         // A switch it can't reach goes on talking on its port too (#207).
         let unreachable: Vec<HeardAddress> = (inner.lldp.iter().map(|n| (&n.hardware_address, n.port)))
             .chain(inner.dropped.iter().map(|d| (&d.hardware_address, d.port)))
-            .map(|(address, port)| HeardAddress { hardware_address: address.clone(), port })
+            .map(|(address, port)| HeardAddress::on_port(address.clone(), port))
             .collect();
         for address in unreachable {
             if !inner.heard.iter().any(|h| h.hardware_address == address.hardware_address) {
@@ -1467,16 +1512,25 @@ impl World {
     }
 
     /// The HAL heard `hardware_address` on `box_port`, or where it was heard before when that isn't
-    /// given, or on [`HEARD_ON`] when it is new: every observing core hears what it heard, when it is
-    /// new or on another port (it moved). Called under the lock, as [`World::report`] is.
+    /// given, or on [`HEARD_ON`] when it is new ([`World::hear_at`]). Called under the lock, as
+    /// [`World::report`] is.
     fn hear(&self, inner: &mut Inner, hardware_address: &str, box_port: Option<u32>) {
+        let known = inner.heard.iter().any(|h| h.hardware_address == hardware_address);
+        match box_port {
+            Some(port) => self.hear_at(inner, hardware_address, Some(port)),
+            None if known => {}
+            None => self.hear_at(inner, hardware_address, Some(HEARD_ON)),
+        }
+    }
+
+    /// The HAL heard `hardware_address` at `place`, a port of the box, or none: the box's own Wi-Fi.
+    /// Every observing core hears what it heard, when it is new or somewhere else (it moved). Called
+    /// under the lock, as [`World::report`] is.
+    fn hear_at(&self, inner: &mut Inner, hardware_address: &str, place: Option<u32>) {
         match inner.heard.iter_mut().find(|h| h.hardware_address == hardware_address) {
-            Some(heard) if box_port.is_none_or(|port| port == heard.port) => return,
-            Some(heard) => heard.port = box_port.unwrap_or(HEARD_ON),
-            None => inner.heard.push(HeardAddress {
-                hardware_address: hardware_address.to_string(),
-                port: box_port.unwrap_or(HEARD_ON),
-            }),
+            Some(heard) if heard.port == place => return,
+            Some(heard) => heard.port = place,
+            None => inner.heard.push(HeardAddress { hardware_address: hardware_address.to_string(), port: place }),
         }
         let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
     }
@@ -1488,8 +1542,8 @@ impl World {
         match (on, box_port) {
             (Some(on), _) => {
                 inner.behind.insert(hardware_address.to_string(), on);
-                let port = box_port_of(inner, hardware_address);
-                self.hear(inner, hardware_address, Some(port));
+                let place = box_port_of(inner, hardware_address);
+                self.hear_at(inner, hardware_address, place);
             }
             (None, Some(port)) => {
                 inner.behind.remove(hardware_address);
@@ -1639,8 +1693,8 @@ fn bytes(hardware_address: &str) -> Option<[u8; 6]> {
 }
 
 /// The box's port `hardware_address` is heard on: its own, or for something behind a switch or an
-/// access point, the port the first of them is on.
-fn box_port_of(inner: &Inner, hardware_address: &str) -> u32 {
+/// access point, the port the first of them is on. None on the box's own Wi-Fi.
+fn box_port_of(inner: &Inner, hardware_address: &str) -> Option<u32> {
     let mut at = hardware_address;
     // A chain no longer than everything behind anything: a loop can't hold it.
     for _ in 0..=inner.behind.len() {
@@ -1649,7 +1703,7 @@ fn box_port_of(inner: &Inner, hardware_address: &str) -> u32 {
             None => break,
         }
     }
-    inner.heard.iter().find(|h| h.hardware_address == at).map_or(HEARD_ON, |h| h.port)
+    inner.heard.iter().find(|h| h.hardware_address == at).map_or(Some(HEARD_ON), |h| h.port)
 }
 
 /// Everything behind a switch or an access point heard on the box's port it is behind; whether any
@@ -1874,7 +1928,29 @@ mod tests {
     }
 
     fn heard_on(world: &World, address: &str) -> Option<u32> {
-        world.lock().heard.iter().find(|h| h.hardware_address == address).map(|h| h.port)
+        world.lock().heard.iter().find(|h| h.hardware_address == address).and_then(|h| h.port)
+    }
+
+    #[test]
+    fn a_device_that_joins_the_boxs_wifi_is_heard_there_until_plugged_in_and_only_one_there_is_dropped_from_it() {
+        let world = world();
+        assert_eq!(world.join_wifi(TABLET), Err(NoRadio), "the box has no radio yet");
+        world.set_radio(Radio::OneNetwork);
+        world.lease(TABLET.into(), None, Some(2), None);
+        world.lease(LAPTOP.into(), None, Some(3), None);
+        let place = |address: &str| world.lock().heard.iter().find(|h| h.hardware_address == address).map(|h| h.port);
+
+        world.join_wifi(TABLET).unwrap();
+
+        assert_eq!(place(TABLET), Some(None), "heard on no port: on the radio");
+        world.lease(TABLET.into(), None, None, None);
+        assert_eq!(place(TABLET), Some(None), "a renewal leaves it there");
+        assert!(world.drop_from_wifi(LAPTOP.into()).is_err(), "the laptop is on a port");
+        world.drop_from_wifi(TABLET.to_ascii_uppercase()).unwrap();
+        assert_eq!(world.dropped_from_wifi(), [TABLET]);
+        world.lease(TABLET.into(), None, Some(2), None);
+        assert_eq!(place(TABLET), Some(Some(2)), "plugged in again");
+        assert!(world.drop_from_wifi(TABLET.into()).is_err());
     }
 
     #[test]
@@ -2254,7 +2330,7 @@ mod tests {
         let (_, mut live) = world.observe();
 
         let (address, port) = world.answer_openwrt(OPENWRT, Some(2), None).await.unwrap();
-        assert_eq!((address, port), (FIRST_OPENWRT_ADDRESS, 2));
+        assert_eq!((address, port), (FIRST_OPENWRT_ADDRESS, Some(2)));
         let observed: Vec<Observation> = std::iter::from_fn(|| live.try_recv().ok()).collect();
         assert!(observed.contains(&Observation::presence(Presence::online(OPENWRT, None))), "at no address");
         assert_eq!(heard_on(&world, OPENWRT), Some(2));

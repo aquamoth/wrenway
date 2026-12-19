@@ -43,7 +43,7 @@
 //! - `factory`: finding devices at a factory address from the probe namespace, and the core's
 //!   relays to them (Linux).
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
@@ -55,6 +55,7 @@ use wrenway_hal::{
 
 use crate::{
     clock::Clock,
+    drift::Part,
     hearing::Hearing,
     install, interfaces,
     internet_off::Off,
@@ -62,7 +63,7 @@ use crate::{
     observations::Observations,
     ports::{Port, PortTable},
     power::{self, Power},
-    probe::Heard,
+    probe::{HardwareAddress, Heard},
     render, tools, upstream,
 };
 
@@ -262,6 +263,12 @@ pub fn left_alone(
     )
 }
 
+/// The addresses in the black hole `now` that weren't `before`, as `iw` names them.
+fn newly_black_holed(before: &[String], now: &[String]) -> BTreeSet<String> {
+    let addresses = |list: &[String]| -> BTreeSet<String> { list.iter().map(|a| a.to_ascii_lowercase()).collect() };
+    addresses(now).difference(&addresses(before)).cloned().collect()
+}
+
 /// A convergence that failed, logged.
 fn failed(e: String) -> HalError {
     tracing::error!("{e}");
@@ -298,14 +305,32 @@ impl Hal for DebianHal {
         Ok(self.observations.heard_so_far())
     }
 
+    /// Brings the box's own Wi-Fi to the network asked, then converges the firewall again: the black
+    /// hole hooks each interface the radio has now.
+    async fn apply_wifi(&self, name: Option<String>, password: Option<String>) -> Result<(), HalError> {
+        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref()).await.map_err(HalError::Failed)?;
+        let mut areas = self.areas.lock().await;
+        self.converge(&mut areas, &[Part::Firewall]).await
+    }
+
+    /// Takes a device off the box's own Wi-Fi, so that it joins again.
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        let address: HardwareAddress = hardware_address
+            .parse()
+            .map_err(|_| HalError::Failed(format!("{hardware_address:?} isn't a hardware address")))?;
+        if crate::interfaces::radio(&self.sysfs).is_empty() {
+            return Err(HalError::Failed("this box has no radio of its own".into()));
+        }
+        match wifi::drop_station(&self.sysfs, &address.to_string()).await {
+            true => Ok(()),
+            false => Err(HalError::Failed(format!("{address} isn't on the box's Wi-Fi"))),
+        }
+    }
+
     /// Converges the networks area, then the DHCP server, the firewall and the shaping as far as
     /// the areas they wait for have been handed, and the resolver. A LAN the HAL can't carry is
     /// refused, and the last networks area stands: an address that isn't an IPv4 address, a prefix
     /// length out of range, group subnets that overlap, or a group VLAN out of range or two groups'.
-    async fn apply_wifi(&self, name: Option<String>, password: Option<String>) -> Result<(), HalError> {
-        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref()).await.map_err(HalError::Failed)
-    }
-
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
         render::group_vlans(&desired).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
@@ -326,13 +351,21 @@ impl Hal for DebianHal {
     /// changing nothing before it. A state the firewall can't carry is refused, and the last one
     /// stands: an address that isn't one, or is in two groups. Activate is one such call, and one
     /// convergence: the rules are loaded again in one transaction, with no restart of anything.
+    /// A device this call puts in the black hole is then taken off the box's own Wi-Fi, if it is on
+    /// it.
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
         render::nftables::ruleset(None, &Default::default(), &desired).map_err(HalError::Failed)?;
         render::black_hole::table(&Default::default(), &desired.black_hole, &Default::default())
             .map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
+        let before = areas.reachability.as_ref().map(|r| r.black_hole.clone()).unwrap_or_default();
+        let newly = newly_black_holed(&before, &desired.black_hole);
         areas.reachability = Some(desired);
-        self.converge(&mut areas, &TRAFFIC).await
+        self.converge(&mut areas, &TRAFFIC).await?;
+        for address in newly {
+            wifi::drop_station(&self.sysfs, &address).await;
+        }
+        Ok(())
     }
 
     /// Converges the shaping (each throttled device's class on the LAN bridge and the WAN port) and

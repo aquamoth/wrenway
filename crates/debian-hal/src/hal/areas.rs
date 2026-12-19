@@ -278,6 +278,7 @@ impl DebianHal {
             dhcp,
             reachability: reachability.clone(),
             internet_off,
+            radio: crate::interfaces::radio(&self.sysfs),
             rate_limits: rate_limits.clone(),
             ssh: self.ssh,
             reachable_for_ms: self.reachable_for_ms,

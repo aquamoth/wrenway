@@ -292,8 +292,9 @@ impl Engine {
                 Some(since) => since,
                 None => hal.now().await?.since_boot(),
             };
-            // Who is heard for the first time, or on another port than before: they moved.
-            let before: std::collections::BTreeMap<String, u32> = self
+            // Who is heard for the first time, or somewhere else than before (another port, or the
+            // box's own Wi-Fi): they moved.
+            let before: std::collections::BTreeMap<String, Option<u32>> = self
                 .ports()
                 .as_ref()
                 .and_then(|p| p.hearing.as_ref())

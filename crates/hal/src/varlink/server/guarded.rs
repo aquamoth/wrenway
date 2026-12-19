@@ -75,6 +75,10 @@ impl Hal for Guarded {
         guarded("the port bounce", self.0.bounce_port(port)).await
     }
 
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        guarded("the drop from the Wi-Fi", self.0.drop_from_wifi(hardware_address)).await
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         guarded("the internet off area", self.0.apply_internet_off(desired)).await
     }

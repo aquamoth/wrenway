@@ -199,18 +199,18 @@ impl DebianHal {
         }
     }
 
-    /// Hears every hardware address a frame comes in from on the box's ports, for as long as the HAL
-    /// runs, and reports what it heard: once as soon as it listens, with nobody in it, and again each
-    /// time it hears someone new, or someone heard already on another port ([`crate::hearing`]). The
-    /// links are listed again when a frame comes in on an interface the HAL doesn't know, which a NIC
-    /// plugged in since makes.
+    /// Hears every hardware address a frame comes in from on the box's ports and on its own Wi-Fi, for
+    /// as long as the HAL runs, and reports what it heard: once as soon as it listens, with nobody in
+    /// it, and again each time it hears someone new, or someone heard already somewhere else
+    /// ([`crate::hearing`]). The links are listed again when a frame comes in on an interface the HAL
+    /// doesn't know, which a NIC plugged in since makes, or the radio as it starts serving a Wi-Fi.
     #[cfg(target_os = "linux")]
     pub async fn hear(&self) {
         use crate::{packet::PacketSocket, readback::ip};
 
         let list = || async {
             match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
-                Ok(links) => self.hearing().links(&self.ports(), &links),
+                Ok(links) => self.hearing().links(&self.ports(), &crate::interfaces::radio(&self.sysfs), &links),
                 Err(e) => tracing::warn!("hearing can't list the links: {e}"),
             }
         };
@@ -242,8 +242,8 @@ impl DebianHal {
                 }
             }
             match heard {
-                Frame::New => tracing::info!("heard {source} on a port"),
-                Frame::Moved => tracing::info!("heard {source} on another port"),
+                Frame::New => tracing::info!("heard {source} {}", self.hearing().whereabouts(source)),
+                Frame::Moved => tracing::info!("heard {source} {}: it moved", self.hearing().whereabouts(source)),
                 Frame::Known | Frame::NoPort => {}
             }
             if matches!(heard, Frame::New | Frame::Moved) {

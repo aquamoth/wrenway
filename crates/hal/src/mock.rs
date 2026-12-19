@@ -52,6 +52,7 @@ pub enum Call {
     ApplyRateLimits(RateLimits),
     ApplyDhcp(Dhcp),
     BouncePort(u32),
+    DropFromWifi(String),
     ApplyInternetOff(InternetOff),
     ApplyRadius(Radius),
     RadiusDisconnect { client: String, hardware_address: String },
@@ -412,6 +413,10 @@ impl Hal for MockHal {
 
     async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
         self.applied(Call::BouncePort(port))
+    }
+
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        self.applied(Call::DropFromWifi(hardware_address))
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

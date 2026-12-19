@@ -34,11 +34,13 @@ test('a device reported from the command line is in Home before Activate, and th
     wifi: null,
     alarm: { wake_at: null },
     // Nothing answers SNMP until `wrenway-sim snmp` says so, the box hasn't restarted, no port was
-    // bounced and no RADIUS Disconnect sent. It isn't live, so its HAL lists no disk, and it was never installed.
+    // bounced, no RADIUS Disconnect sent and nobody taken off the box's own Wi-Fi. It isn't live, so
+    // its HAL lists no disk, and it was never installed.
     snmp: [],
     reboots: 0,
     bounced: [],
     disconnected: [],
+    dropped_from_wifi: [],
     live: false,
     disks: [],
     installed_on: null,

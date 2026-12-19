@@ -16,7 +16,7 @@ async fn heard(core: &TestCore, addresses: &[&str]) {
     core.mock.set_since_boot(SignedDuration::from_secs(30));
     let reads = || core.mock.calls().iter().filter(|c| **c == Call::Now).count();
     let before = reads();
-    let addresses = addresses.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 2 }).collect();
+    let addresses = addresses.iter().map(|a| HeardAddress::on_port(a.to_string(), 2)).collect();
     core.mock.report(Observation::heard(Heard { addresses }));
     eventually("the core to read the HAL's clock for it", || reads() > before).await;
 }

@@ -4453,7 +4453,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ItemPort",
-                "description": "Where it joins the network: one of the appliance's ports (`{\"item\": \"appliance\", \"port\": 3}`),\nor a switch, an access point or an inferred switch (by its id, with the port where the\nappliance can tell), as the appliance last heard it. Null until the appliance has heard it on\none of its ports (the WAN's aside), and while no HAL is connected."
+                "description": "Where it joins the network: one of the appliance's ports (`{\"item\": \"appliance\", \"port\": 3}`),\nthe appliance's own Wi-Fi (the appliance with no port), or a switch, an access point or an\ninferred switch (by its id, with the port where the appliance can tell), as the appliance last\nheard it. Null until the appliance has heard it on one of its ports (the WAN's aside) or on\nits own Wi-Fi, and while no HAL is connected."
               },
               {
                 "type": "null"
@@ -4545,7 +4545,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Separation",
-                "description": "How strongly its attachment point keeps it apart from other access groups' devices: strong\nalone on one of the appliance's ports, weak behind a switch or an inferred switch. Null with\nno attachment point."
+                "description": "How strongly its attachment point keeps it apart from other access groups' devices: strong\nalone on one of the appliance's ports, weak behind a switch or an inferred switch, and on the\nappliance's own Wi-Fi. Null with no attachment point."
               },
               {
                 "type": "null"

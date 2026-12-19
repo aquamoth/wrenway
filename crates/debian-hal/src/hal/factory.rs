@@ -88,7 +88,7 @@ impl DebianHal {
             .iter()
             .map(|a| FactoryAnswer {
                 hardware_address: a.to_string(),
-                port: heard.addresses.iter().find(|h| h.hardware_address == a.to_string()).map(|h| h.port),
+                port: heard.addresses.iter().find(|h| h.hardware_address == a.to_string()).and_then(|h| h.port),
             })
             .collect();
         let said: Vec<String> = answers

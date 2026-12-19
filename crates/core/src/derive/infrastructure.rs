@@ -299,7 +299,7 @@ pub fn wiring(
     let mut direct = std::collections::BTreeMap::new();
     for neighbour in &ports.lldp {
         let address = crate::lldp::identity(neighbour);
-        if heard.iter().any(|h| h.port == neighbour.port && h.hardware_address == address) {
+        if heard.iter().any(|h| h.port == Some(neighbour.port) && h.hardware_address == address) {
             direct.entry(address).and_modify(|n| *n = None).or_insert(Some(neighbour));
         }
     }
@@ -696,8 +696,7 @@ mod tests {
     }
 
     fn ports(heard: &[(&str, u32)]) -> Ports {
-        let addresses =
-            heard.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
+        let addresses = heard.iter().map(|(a, port)| HeardAddress::on_port(*a, *port)).collect();
         Ports {
             all: vec![1, 2, 3],
             hearing: Some(Hearing { since: SignedDuration::ZERO, addresses }),
@@ -866,7 +865,7 @@ mod tests {
             all: vec![1, 2, 3, 4],
             hearing: Some(Hearing {
                 since: SignedDuration::ZERO,
-                addresses: heard.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 4 }).collect(),
+                addresses: heard.iter().map(|a| HeardAddress::on_port(*a, 4)).collect(),
             }),
             ..Ports::default()
         };

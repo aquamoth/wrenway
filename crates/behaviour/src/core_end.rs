@@ -193,6 +193,12 @@ impl Hal for Core {
         self.recorded("bounce_port", Some(json!({ "port": port })), result)
     }
 
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        let handed = json!({ "hardware_address": hardware_address });
+        let result = self.hal.drop_from_wifi(hardware_address).await;
+        self.recorded("drop_from_wifi", Some(handed), result)
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         let handed = json!(desired);
         let result = self.hal.apply_internet_off(desired).await;

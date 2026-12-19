@@ -95,9 +95,7 @@ async fn a_device_on_a_groups_vlan_behind_a_trunk_gets_an_address_in_that_groups
     );
     let heard = core
         .heard(0, Duration::from_secs(10), |o| {
-            o.heard
-                .as_ref()
-                .is_some_and(|h| h.addresses.contains(&HeardAddress { hardware_address: LAPTOP.into(), port: 2 }))
+            o.heard.as_ref().is_some_and(|h| h.addresses.contains(&HeardAddress::on_port(LAPTOP, 2)))
         })
         .await;
     assert!(heard.is_ok(), "the laptop's tagged frames are heard on the trunk's port");

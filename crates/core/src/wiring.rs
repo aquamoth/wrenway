@@ -381,11 +381,14 @@ enum Someone {
 
 /// The wiring the facts say.
 pub fn wire(facts: Facts) -> Wiring {
-    let heard: BTreeMap<&str, u32> = facts.heard.iter().map(|h| (h.hardware_address.as_str(), h.port)).collect();
+    // Where each was last heard: a port of the box, or none, the box's own Wi-Fi.
+    let heard: BTreeMap<&str, Option<u32>> =
+        facts.heard.iter().map(|h| (h.hardware_address.as_str(), h.port)).collect();
     let port_of = |address: &str| heard.get(address.to_ascii_lowercase().as_str()).copied();
 
-    // Who is behind each port: each device where its newest heard address was last heard.
-    let mut behind: BTreeMap<u32, BTreeSet<Someone>> = BTreeMap::new();
+    // Who is behind each port, and on the box's own Wi-Fi: each device where its newest heard address
+    // was last heard.
+    let mut behind: BTreeMap<Option<u32>, BTreeSet<Someone>> = BTreeMap::new();
     let mut taken = BTreeSet::new();
     for device in facts.devices {
         taken.extend(device.hardware_addresses.iter().map(|a| a.to_ascii_lowercase()));
@@ -422,10 +425,9 @@ pub fn wire(facts: Facts) -> Wiring {
         let here = ItemPort { item: appliance(), port: Some(port) };
         let everyone = match box_port.wan {
             true => BTreeSet::new(),
-            false => behind.remove(&port).unwrap_or_default(),
+            false => behind.remove(&Some(port)).unwrap_or_default(),
         };
-        let heard_here: BTreeSet<String> =
-            facts.heard.iter().filter(|h| h.port == port).map(|h| h.hardware_address.to_ascii_lowercase()).collect();
+        let heard_here = heard_at(&facts, Some(port));
         // The switches and access points here, reported, not trusted yet or in the Black hole: the
         // reported ones first, each in the order they were found.
         let members: Vec<&(InfrastructureId, String)> = facts
@@ -458,8 +460,9 @@ pub fn wire(facts: Facts) -> Wiring {
                 both_can_mbps: both_can_mbps.or(uplink.and_then(|p| p.both_can_mbps)),
                 signal_dbm: None,
             });
+            let behind_root = ItemPort { item: root.clone(), port: None };
             box_port.link = Some(root);
-            tree.wire(&facts, &everyone, &mut wiring);
+            tree.wire(&facts, &everyone, &behind_root, &mut wiring);
         } else if everyone.len() > 1 {
             let id = inferred_id(&appliance(), port);
             wiring.inferred.push(InferredSwitch {
@@ -491,6 +494,9 @@ pub fn wire(facts: Facts) -> Wiring {
         }
         wiring.ports.push(box_port);
     }
+    if let Some(everyone) = behind.remove(&None) {
+        on_own_wifi(&facts, &everyone, &mut wiring);
+    }
 
     // Every item that answered has its ports, reached or not, so its sheet lists them and the plan has a
     // reported one's steps; and a reported one its VLAN settings where it tells them, for the plan to
@@ -506,6 +512,49 @@ pub fn wire(facts: Facts) -> Wiring {
     wiring.cut_off = cut_off(&facts, &wiring);
     wiring.learned_at = learned_at(&facts, &wiring);
     wiring
+}
+
+/// Everyone the box heard at `place`, lowercased: a port of the box, or none, its own Wi-Fi.
+fn heard_at(facts: &Facts, place: Option<u32>) -> BTreeSet<String> {
+    facts.heard.iter().filter(|h| h.port == place).map(|h| h.hardware_address.to_ascii_lowercase()).collect()
+}
+
+/// Wires `everyone` heard on the box's own Wi-Fi. A device there is attached to the box, with no
+/// port, weakly: the radio serves one network, the LAN untagged, to every access group. A switch or
+/// an access point found there reaches the box over that Wi-Fi (source `wifi_client`, no port at
+/// either end), each that no other of them places with a link of its own, since a radio carries
+/// several; what their readings place behind them is there, as behind a box port.
+fn on_own_wifi(facts: &Facts, everyone: &BTreeSet<Someone>, wiring: &mut Wiring) {
+    let here = ItemPort { item: appliance(), port: None };
+    for device in devices(everyone) {
+        wiring.attachments.insert(device, weakly(here.clone(), None));
+    }
+    let heard_here = heard_at(facts, None);
+    let mut members: Vec<&(InfrastructureId, String)> = facts
+        .known
+        .iter()
+        .chain(facts.untrusted)
+        .chain(facts.black_holed)
+        .filter(|(id, _)| everyone.contains(&Someone::Known(id.clone())))
+        .collect();
+    while !members.is_empty() {
+        let tree = Tree::grow(facts, &members, &heard_here);
+        wiring.links.push(Link {
+            ends: [here.clone(), ItemPort { item: tree.root.clone(), port: None }],
+            source: LinkSource::WifiClient,
+            speed_mbps: None,
+            both_can_mbps: None,
+            signal_dbm: None,
+        });
+        // Whom no tree before this one placed behind it.
+        let still_here = |someone: &&Someone| match someone {
+            Someone::Device(device) => wiring.attachments.get(device).is_some_and(|a| a.point == here),
+            _ => true,
+        };
+        let rest: BTreeSet<Someone> = everyone.iter().filter(still_here).cloned().collect();
+        tree.wire(facts, &rest, &here, wiring);
+        members.retain(|(id, _)| !tree.reached.iter().any(|(reached, _)| reached == id));
+    }
 }
 
 /// Where the readings place each switch or access point that no link reaches ([`Wiring::learned_at`]):
@@ -823,8 +872,9 @@ impl Tree {
     }
 
     /// Adds to `wiring` the tree's links, its items' ports, the inferred switches on their ports, and
-    /// where each of `everyone` (heard on the box's port) is behind it.
-    fn wire(&self, facts: &Facts, everyone: &BTreeSet<Someone>, wiring: &mut Wiring) {
+    /// where each of `everyone` (heard where the tree is: on the box's port, or on its own Wi-Fi) is
+    /// behind it; a device no reading places is at `unplaced`.
+    fn wire(&self, facts: &Facts, everyone: &BTreeSet<Someone>, unplaced: &ItemPort, wiring: &mut Wiring) {
         let speed = |id: &InfrastructureId, port: Option<u32>| {
             let reading = reading_of(facts, id)?;
             reading.ports.iter().find(|p| Some(p.port) == port)?.speed_mbps
@@ -988,9 +1038,7 @@ impl Tree {
         }
         for someone in nowhere {
             if let Someone::Device(device) = someone {
-                wiring
-                    .attachments
-                    .insert(device.clone(), weakly(ItemPort { item: self.root.clone(), port: None }, None));
+                wiring.attachments.insert(device.clone(), weakly(unplaced.clone(), None));
             }
         }
         wiring.items.extend(items);
@@ -1060,19 +1108,21 @@ fn cut_off(facts: &Facts, wiring: &Wiring) -> CutOff {
         cut.through.push(Through { on: near.clone(), to: id.clone(), open });
     }
     // The freshest observation wins (#181): an address the box last heard on a port none of them
-    // hangs off is somewhere else now, whatever a switch read before says it learned.
-    let box_port = |id: &InfrastructureId| {
+    // hangs off (or on its own Wi-Fi, when none is there) is somewhere else now, whatever a switch
+    // read before says it learned.
+    // Where on the box each hangs: a port, or none, its own Wi-Fi.
+    let place = |id: &InfrastructureId| {
         let mut at = id;
         for _ in 0..=wiring.links.len() {
             let near = &up(at)?.ends[0];
             if near.item == appliance() {
-                return near.port;
+                return Some(near.port);
             }
             at = &near.item;
         }
         None
     };
-    let theirs: BTreeSet<u32> = facts.black_holed.iter().filter_map(|(id, _)| box_port(id)).collect();
+    let theirs: BTreeSet<Option<u32>> = facts.black_holed.iter().filter_map(|(id, _)| place(id)).collect();
     let elsewhere: BTreeSet<String> =
         facts.heard.iter().filter(|h| !theirs.contains(&h.port)).map(|h| lower(&h.hardware_address)).collect();
     cut.addresses.retain(|a| !elsewhere.contains(a));
@@ -1119,7 +1169,12 @@ mod tests {
     }
 
     fn heard(on: &[(&str, u32)]) -> Vec<HeardAddress> {
-        on.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect()
+        on.iter().map(|(a, port)| HeardAddress::on_port(*a, *port)).collect()
+    }
+
+    /// As [`heard`], with `wifi` heard on the box's own Wi-Fi.
+    fn heard_with_wifi(on: &[(&str, u32)], wifi: &[&str]) -> Vec<HeardAddress> {
+        heard(on).into_iter().chain(wifi.iter().map(|a| HeardAddress::on_wifi(*a))).collect()
     }
 
     fn speeds(on: &[(u32, PortSpeed)]) -> BTreeMap<u32, PortSpeed> {
@@ -1444,8 +1499,7 @@ mod tests {
         untrusted: &[(InfrastructureId, &str)],
         readings: &[(InfrastructureId, ItemReading)],
     ) -> Wiring {
-        let heard: Vec<HeardAddress> =
-            heard.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 }).collect();
+        let heard: Vec<HeardAddress> = heard.iter().map(|a| HeardAddress::on_port(a.to_string(), 3)).collect();
         let owned = |items: &[(InfrastructureId, &str)]| -> Vec<(InfrastructureId, String)> {
             items.iter().map(|(id, a)| (id.clone(), a.to_string())).collect()
         };
@@ -2044,7 +2098,7 @@ mod tests {
         attic_reading.ports.push(ReadPort { port: 2, speed_mbps: Some(866), both_can_mbps: None, wifi: true });
         let heard: Vec<HeardAddress> = [HALL_SWITCH, ATTIC_AP, LAPTOP, TABLET, PRINTER, PHONE]
             .iter()
-            .map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 })
+            .map(|a| HeardAddress::on_port(a.to_string(), 3))
             .collect();
         let devices = [device("1", &[TABLET]), device("2", &[LAPTOP]), device("3", &[PRINTER]), device("5", &[PHONE])];
         let known = [(hall(), HALL_SWITCH.to_string()), (attic(), ATTIC_AP.to_string())];
@@ -2095,10 +2149,8 @@ mod tests {
             }
             read
         };
-        let heard: Vec<HeardAddress> = [HALL_SWITCH, ATTIC_AP, CELLAR_AP, PHONE]
-            .iter()
-            .map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 })
-            .collect();
+        let heard: Vec<HeardAddress> =
+            [HALL_SWITCH, ATTIC_AP, CELLAR_AP, PHONE].iter().map(|a| HeardAddress::on_port(a.to_string(), 3)).collect();
         let devices = [device("5", &[PHONE])];
         let known = [
             (hall(), HALL_SWITCH.to_string()),
@@ -2180,7 +2232,7 @@ mod tests {
         readings: &Readings,
     ) -> Wiring {
         let heard: Vec<HeardAddress> =
-            heard.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
+            heard.iter().map(|(a, port)| HeardAddress::on_port(a.to_string(), *port)).collect();
         let owned = |items: &[(InfrastructureId, &str)]| -> Vec<(InfrastructureId, String)> {
             items.iter().map(|(id, a)| (id.clone(), a.to_string())).collect()
         };
@@ -2538,5 +2590,109 @@ mod tests {
         assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&desk(), Some(3)));
         assert_eq!(wiring.cut_off.items, BTreeSet::from([attic()]));
         assert!(!wiring.cut_off.addresses.contains(PHONE) && !wiring.cut_off.addresses.contains(DESK_SWITCH));
+    }
+
+    /// The box's own Wi-Fi: no port of it.
+    fn own_wifi() -> ItemPort {
+        ItemPort { item: appliance(), port: None }
+    }
+
+    #[test]
+    fn devices_on_the_boxs_own_wifi_are_attached_to_the_box_with_no_port_and_weak_separation() {
+        let devices = [device("1", &[TABLET]), device("2", &[LAPTOP]), device("3", &[PHONE])];
+        let wiring = wired(&heard_with_wifi(&[(LAPTOP, 2)], &[TABLET, PHONE]), &devices, &[]);
+
+        for id in ["1", "3"] {
+            assert_eq!(
+                wiring.attachments[&DeviceId(id.into())],
+                Attachment { point: own_wifi(), separation: Separation::Weak, link_speed_mbps: None, signal_dbm: None },
+                "the radio serves every access group one network"
+            );
+        }
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, on_the_box(2));
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].separation, Separation::Strong, "a port is as it was");
+        assert!(wiring.ports.iter().all(|p| p.device != Some(DeviceId("1".into()))), "the tablet is on no port");
+        assert!(wiring.links.is_empty() && wiring.inferred.is_empty(), "several on a radio are no switch");
+        assert!(wiring.trunks.is_empty());
+    }
+
+    #[test]
+    fn a_device_last_heard_on_the_boxs_own_wifi_has_left_its_port() {
+        // Each address is where it was last heard: the tablet was on port 2, and joined the Wi-Fi.
+        let wiring = wired(&heard_with_wifi(&[], &[TABLET]), &[device("1", &[TABLET])], &[]);
+
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].point, own_wifi());
+        assert_eq!(port(&wiring, 2).device, None);
+    }
+
+    /// The landing extender on the box's own Wi-Fi, its radio (port 2) its way up, with the tablet on
+    /// its own Wi-Fi, and the phone on the box's Wi-Fi beside it. The extender is reported, or in the
+    /// Black hole.
+    fn extender_on_the_boxs_wifi(holed: bool) -> Wiring {
+        let reading = access_point(false, &[(THE_APPLIANCE, 2), (PHONE, 2), (TABLET, 2)], &[], &[(TABLET, -60)]);
+        let readings: Readings = [(landing(), reading)].into_iter().collect();
+        let extender = [(landing(), EXTENDER.to_string())];
+        let (known, black_holed): (&[_], &[_]) = if holed { (&[], &extender) } else { (&extender, &[]) };
+        wire(Facts {
+            ports: &[1, 2, 3, 4],
+            wan: Some(1),
+            heard: &heard_with_wifi(&[(LAPTOP, 2)], &[EXTENDER, TABLET, PHONE]),
+            speeds: &BTreeMap::new(),
+            devices: &[device("1", &[TABLET]), device("2", &[LAPTOP]), device("5", &[PHONE])],
+            known,
+            untrusted: &[],
+            black_holed,
+            readings: &readings,
+            asked_radius: &BTreeSet::new(),
+        })
+    }
+
+    #[test]
+    fn an_access_point_on_the_boxs_own_wifi_reaches_it_over_wifi_with_its_own_clients_behind_it() {
+        let wiring = extender_on_the_boxs_wifi(false);
+
+        assert_eq!(wiring.links.len(), 1);
+        assert_eq!(wiring.links[0].ends, [own_wifi(), at(&landing(), None)]);
+        assert_eq!(wiring.links[0].source, LinkSource::WifiClient);
+        assert_eq!(wiring.links[0].id(), format!("appliance:wifi:{}", landing()));
+        assert!(wiring.reached_over_wifi(&landing()), "no cable leads to it");
+        assert!(wiring.trunks.is_empty(), "a radio carries no group VLAN");
+        let tablet = &wiring.attachments[&DeviceId("1".into())];
+        assert_eq!((&tablet.point, tablet.signal_dbm), (&at(&landing(), None), Some(-60)), "the extender lists it");
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, own_wifi(), "nobody lists the phone");
+        assert!(wiring.unplaced.is_empty());
+    }
+
+    #[test]
+    fn two_access_points_on_the_boxs_own_wifi_that_tell_nothing_each_reach_it_over_wifi() {
+        let found = [(attic(), ATTIC_AP.to_string()), (landing(), EXTENDER.to_string())];
+        let wiring = wire(Facts {
+            ports: &[1, 2, 3, 4],
+            wan: Some(1),
+            heard: &heard_with_wifi(&[], &[ATTIC_AP, EXTENDER, PHONE]),
+            speeds: &BTreeMap::new(),
+            devices: &[device("5", &[PHONE])],
+            known: &[],
+            untrusted: &found,
+            black_holed: &[],
+            readings: &Readings::new(),
+            asked_radius: &BTreeSet::new(),
+        });
+
+        let ends: Vec<&[ItemPort; 2]> = wiring.links.iter().map(|l| &l.ends).collect();
+        assert_eq!(ends, [&[own_wifi(), at(&attic(), None)], &[own_wifi(), at(&landing(), None)]]);
+        assert!(wiring.links.iter().all(|l| l.source == LinkSource::WifiClient));
+        assert!(wiring.unplaced.is_empty(), "a radio carries several, where a port's cable leads to one");
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, own_wifi());
+    }
+
+    #[test]
+    fn an_access_point_in_the_black_hole_on_the_boxs_own_wifi_is_cut_off_with_its_clients_and_nobody_beside_it() {
+        let wiring = extender_on_the_boxs_wifi(true);
+
+        assert_eq!(wiring.cut_off.items, BTreeSet::from([landing()]));
+        assert_eq!(wiring.cut_off.ports, Vec::<u32>::new(), "the radio is never cut whole");
+        assert_eq!(wiring.cut_off.devices, BTreeSet::from([DeviceId("1".into())]));
+        assert_eq!(wiring.cut_off.addresses, BTreeSet::from([EXTENDER.to_string(), TABLET.to_string()]));
     }
 }

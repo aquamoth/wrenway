@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{DhcpClient, Lease, Presence};
 
-use crate::world::{NoBrowser, NotServedYet, PlugError, World};
+use crate::world::{NoBrowser, NoRadio, NotServedYet, PlugError, World};
 
 pub struct DevicesInterface(pub Arc<World>);
 
@@ -113,6 +113,18 @@ impl DevicesInterface {
         Ok(Present { presence })
     }
 
+    /// A device joins the box's own Wi-Fi, from wherever it was: the HAL hears it on the box's radio
+    /// from now, which the simulator reports to the core, until a lease with `box_port` or `on` plugs
+    /// it in somewhere. It asks for its address with a lease, before or after. Refused on a box with
+    /// no radio of its own.
+    async fn join(&self, hardware_address: String) -> Result<(), DevicesError> {
+        let normalised =
+            normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
+        self.0.join_wifi(&normalised).map_err(|_: NoRadio| DevicesError::NoRadio)?;
+        println!("{normalised} joined the box's Wi-Fi");
+        Ok(())
+    }
+
     /// A browser on a device that has a lease: a port on 127.0.0.1 whose connections reach the
     /// core's HTTPS port from the device's own address, so the core takes them for the device's. A
     /// device has one port, opened the first time this is asked for it.
@@ -144,6 +156,7 @@ pub trait DevicesProxy {
         parameter_request_list: Option<&[u8]>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
+    async fn join(&mut self, hardware_address: &str) -> zlink::Result<Result<(), DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;
 }
 
@@ -176,4 +189,6 @@ pub enum DevicesError {
     /// The core has handed the box no networks yet, so there is no subnet to lease from
     /// (`in_subnet`).
     NotServedYet,
+    /// The simulated box has no radio of its own (`run --radio`), so nothing joins its Wi-Fi.
+    NoRadio,
 }
