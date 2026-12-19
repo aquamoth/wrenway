@@ -17,4 +17,17 @@ pub struct WifiStatus {
     /// The appliance if it has a radio, followed by trusted access points outside the Black hole
     /// in discovery order. Check each access point's adoption status for managed radio progress.
     pub access_points: Vec<InfrastructureId>,
+    /// What the box's own radio can do, on a box with one; null on one without.
+    #[schema(required = true)]
+    pub built_in: Option<BuiltInRadio>,
+}
+
+/// What the box's own radio can do, as its hardware tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct BuiltInRadio {
+    /// It serves one network at a time: the household's, and before Activate the setup Wi-Fi as one
+    /// open network.
+    pub one_network: bool,
+    /// Its household Wi-Fi offers fast handover (802.11r).
+    pub fast_handover: bool,
 }

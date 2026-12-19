@@ -99,13 +99,15 @@ impl Engine {
             state.driving_setup = None;
             let made =
                 RevisionStatus { made_at, made_by: Some(made_by), summary: "Activated".into(), same_as_now: true };
-            let window = if self.setup_radio.load(std::sync::atomic::Ordering::Relaxed) {
+            // The box's own radio serves the setup Wi-Fi: the household's takes its place, which may cut
+            // off the device that activates, so Activate reverts unless it is confirmed.
+            let window = if self.onboard() {
                 WindowAfter::Activation { deadline: made_at + CONFIRM_WITHIN }
             } else {
                 WindowAfter::Unchanged
             };
             let revision = store.save_revision(&state, &made, window)?;
-            if self.setup_radio.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.onboard() {
                 self.announce(Changed::ConfirmWindow(confirm_window_in(&**store, self.now().as_ref())?));
             }
             // Announced once saved, as `commit_change` does with every revision after it.

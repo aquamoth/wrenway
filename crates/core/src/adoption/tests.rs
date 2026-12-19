@@ -122,6 +122,7 @@ fn no_plan() -> Plan {
         accepted: &[],
         black_holed: &[],
         following: &[],
+        wifi_refused: None,
     })
 }
 

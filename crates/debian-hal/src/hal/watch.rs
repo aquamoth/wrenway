@@ -201,6 +201,12 @@ impl DebianHal {
         }
     }
 
+    /// Keeps hairpin on each interface of the box's own radio in the LAN bridge, for as long as the
+    /// HAL runs, whoever started hostapd last ([`super::wifi::keep_hairpin`]).
+    pub async fn keep_hairpin(&self) {
+        super::wifi::keep_hairpin(&self.sysfs).await;
+    }
+
     /// Hears every hardware address a frame comes in from on the box's ports and on its own Wi-Fi, for
     /// as long as the HAL runs, and reports what it heard: once as soon as it listens, with nobody in
     /// it, and again each time it hears someone new, or someone heard already somewhere else

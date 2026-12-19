@@ -128,7 +128,7 @@ impl Engine {
         }
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
         let failed = self.adoptions().failed_switches();
-        let plan = derive::plan(&state, &infrastructure, &wiring, self.catalog(), &failed);
+        let plan = derive::plan(&state, &infrastructure, &wiring, self.catalog(), &failed, None);
         if let Some(target) = crate::adoption::ports_plan(&state, &plan, &wiring, id) {
             let mut live = self.adoptions();
             live.switches.insert(id.clone(), (target, Ok(())));
@@ -148,7 +148,7 @@ impl Engine {
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
         let live = self.adoptions().clone();
         let catalog = self.catalog();
-        let plan = derive::plan(&state, &infrastructure, &wiring, catalog, &live.failed_switches());
+        let plan = derive::plan(&state, &infrastructure, &wiring, catalog, &live.failed_switches(), None);
         let online = self.online().clone();
         let known = derive::known_infrastructure(&state, &infrastructure);
         let running = live.running.as_ref().map(|(id, _)| id);

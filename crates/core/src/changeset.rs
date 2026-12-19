@@ -395,7 +395,7 @@ impl Operation {
                 let catalog = context.catalog.unwrap_or(&empty);
                 let wiring =
                     derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings, catalog);
-                let plan = derive::plan(state, context.infrastructure, &wiring, catalog, &Default::default());
+                let plan = derive::plan(state, context.infrastructure, &wiring, catalog, &Default::default(), None);
                 let anomaly = plan.anomalies.iter().find(|a| a.key.id() == *id).ok_or_else(|| no_anomaly(id))?;
                 let what = anomaly_said(state, context, &anomaly.key);
                 match patch.accepted {
@@ -491,7 +491,7 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     let links = come_and_go(derive::links(&wiring_before), derive::links(&wiring_after), |link| &link.id);
     diff.extend(links.map(|(id, before, after)| Difference::Links { id, before, after }));
     let anomalies = |state, wiring| {
-        derive::anomalies(&derive::plan(state, context.infrastructure, wiring, catalog, &Default::default()))
+        derive::anomalies(&derive::plan(state, context.infrastructure, wiring, catalog, &Default::default(), None))
     };
     let anomalies =
         come_and_go(anomalies(before, &wiring_before), anomalies(after, &wiring_after), |anomaly| &anomaly.id);
@@ -761,6 +761,7 @@ fn anomaly_said(state: &State, context: &Context, key: &AnomalyKey) -> String {
         AnomalyKind::BlackHoleLink => format!("{on} still carries what is in the Black hole"),
         AnomalyKind::DroppedVlan => format!("{on} sends tagged what the router drops"),
         AnomalyKind::ManagementVlan => format!("the management of {on} isn't on the Infrastructure VLAN"),
+        AnomalyKind::WifiRefused => format!("{on} refused its Wi-Fi"),
     }
 }
 

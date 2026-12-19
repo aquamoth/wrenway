@@ -93,7 +93,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 39;
+pub const CONTRACT_VERSION: u32 = 40;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -102,12 +102,22 @@ pub const CONTRACT_VERSION: u32 = 39;
 /// against an older contract still reads, and the core can refuse that HAL by its version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct Handshake {
-    // At least one local radio supports access point mode.
+    // At least one local radio supports access point mode: it serves the setup Wi-Fi until Activate,
+    // and the household's from then on.
     #[serde(default)]
     pub radio: bool,
-    // The setup network needs two simultaneous access points.
+    // That radio serves two networks at once, so the setup Wi-Fi is the Enhanced Open transition
+    // pair. One that serves a single network serves the setup Wi-Fi as one open network.
     #[serde(default)]
     pub setup_radio: bool,
+    // The household Wi-Fi on the box's own radio offers fast handover (802.11r). False on a radio
+    // whose devices can't join while it is announced, which then serves plain WPA2.
+    #[serde(default)]
+    pub fast_handover: bool,
+    // The box's own radio surveys its channels, so it picks its channel itself. One that doesn't
+    // runs on a fixed channel.
+    #[serde(default)]
+    pub channel_survey: bool,
     // The version of this contract that the HAL was built against.
     pub contract_version: u32,
     // What the HAL is, for logs ("wrenway-simulator", a hardware model's HAL, …).
@@ -164,7 +174,11 @@ pub trait Hal: Send + Sync {
     /// first networks area it hands keeps the trunks (#204).
     async fn heard_now(&self) -> Result<Heard, HalError>;
 
-    /// A local radio serves setup until activation (no household credentials yet).
+    /// A local radio serves setup until activation (no household credentials yet): the Enhanced Open
+    /// pair on a radio that serves two networks at once, one open network on one that serves one.
+    /// From then on the household's, with what the radio can do: a fixed channel without a channel
+    /// survey, plain WPA2 without fast handover. Refused when the household's Wi-Fi doesn't come up,
+    /// with what the radio refused, in its own words where it said any.
     async fn apply_wifi(&self, _name: Option<String>, _password: Option<String>) -> Result<(), HalError> {
         Ok(())
     }

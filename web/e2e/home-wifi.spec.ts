@@ -226,3 +226,17 @@ test('an access point adopted after Activate is adopted once the Wi-Fi runs on i
   await expect(apSheet.getByText('Adopted ✓')).toBeVisible()
   await expect(apSheet.getByText(/Updating the Wi-Fi|Couldn't update the Wi-Fi|Wi-Fi starts at Activate/)).toHaveCount(0)
 })
+
+test('the Wi-Fi sheet says what the built-in Wi-Fi of a radio that serves one network does and doesn’t do (#273)', async ({ testbed }) => {
+  await testbed.startSimulator(['--ports', '1', '--radio', 'one-network'])
+  await testbed.startCore()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+
+  await tile(page).click()
+
+  const router = sheet(page).getByRole('status').filter({ hasText: 'Built-in Wi-Fi' })
+  await expect(router).toHaveText('Built-in Wi-Fi serves only one network, shared across groups, without fast roaming.')
+})

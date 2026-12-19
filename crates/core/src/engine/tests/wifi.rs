@@ -1,6 +1,7 @@
 //! The engine's tests: the household's Wi-Fi.
 
 use super::*;
+use crate::resources::{AnomalyKind, BuiltInRadio};
 
 /// An engine that heard the switch `hall-switch` (`02:00:00:00:00:15`) and the access point
 /// `attic-ap` (`02:00:00:00:00:16`), both reached by cable, so trusted (#203), which brought the
@@ -13,6 +14,28 @@ pub(super) async fn with_an_access_point() -> (Arc<Engine>, Arc<MockHal>, Infras
     engine.save_password(PASSWORD, None, None).await.unwrap();
     let access_point = found_items(&engine).into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
     (engine, mock, access_point)
+}
+
+/// A capable radio of the box's own, as its handshake tells: two networks at once, fast handover.
+pub(super) fn capable_radio() -> Option<BuiltInRadio> {
+    Some(BuiltInRadio { one_network: false, fast_handover: true })
+}
+
+/// A radio of the box's own that serves one network at a time, with no fast handover, as a Raspberry
+/// Pi's does.
+pub(super) fn one_network_radio() -> Option<BuiltInRadio> {
+    Some(BuiltInRadio { one_network: true, fast_handover: false })
+}
+
+/// An engine on a box whose own radio serves one network at a time, with the admin password saved,
+/// before Activate.
+async fn on_a_one_network_radio() -> (Arc<Engine>, Arc<MockHal>) {
+    let (engine, mock) = connected_engine().await;
+    mock.set_radio(true, false);
+    engine.handshake_has_radio(one_network_radio());
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    (engine, mock)
 }
 
 pub(super) fn wifi_patch(name: Option<&str>, password: Option<&str>) -> WifiSpecPatch {
@@ -139,7 +162,7 @@ pub(super) async fn after_activate_a_change_to_the_wifi_is_a_revision_that_never
 #[tokio::test]
 async fn unconfirmed_activation_on_the_router_radio_restores_setup_and_can_be_retried() {
     let (engine, mock) = connected_engine().await;
-    engine.handshake_has_radio(true, true);
+    engine.handshake_has_radio(capable_radio());
     engine.connected(mock, BOX.to_vec()).await.unwrap();
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.update_wifi(&wifi_patch(Some("Attic Loft"), None), None).await.unwrap();
@@ -159,4 +182,101 @@ async fn unconfirmed_activation_on_the_router_radio_restores_setup_and_can_be_re
     engine.confirm(retry.id, retry.id, root()).await.unwrap();
     assert!(engine.activated().unwrap());
     assert!(engine.confirm_window().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_radio_that_serves_one_network_serves_the_setup_wifi_and_says_what_it_can_do() {
+    let (engine, mock) = on_a_one_network_radio().await;
+
+    assert_eq!(mock.wifi(), Some(None), "the setup Wi-Fi, before Activate");
+    let wifi = engine.wifi().unwrap().expect("its radio brings the Wi-Fi in");
+    assert_eq!(wifi.status.access_points, [crate::wiring::appliance()]);
+    assert_eq!(wifi.status.built_in, one_network_radio());
+}
+
+#[tokio::test]
+async fn on_a_radio_that_serves_one_network_activate_brings_up_the_household_wifi_and_is_confirmed() {
+    let (engine, mock) = on_a_one_network_radio().await;
+    let name = engine.wifi().unwrap().unwrap().spec.name;
+
+    let activated = engine.activate(root()).await.unwrap();
+
+    assert_eq!(mock.wifi(), Some(Some(name)), "the household's Wi-Fi in place of the setup Wi-Fi");
+    let window = engine.confirm_window().unwrap().expect("it may cut off the device that activated");
+    assert_eq!(window.id, activated.id);
+    engine.confirm(activated.id, activated.id, root()).await.unwrap();
+    assert!(engine.confirm_window().unwrap().is_none());
+    clock_at(&engine, &mock, "2030-01-01T00:05:00Z").await;
+    assert!(engine.activated().unwrap(), "confirmed, it stays");
+    assert!(engine.anomalies().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn on_a_radio_that_serves_one_network_an_unconfirmed_activate_brings_the_setup_wifi_back_and_can_be_tried_again()
+{
+    let (engine, mock) = on_a_one_network_radio().await;
+    let (setup, wifi) = (engine.setup().unwrap(), engine.wifi().unwrap());
+    let first = engine.activate(root()).await.unwrap();
+    assert_eq!(mock.wifi(), Some(Some(wifi.as_ref().unwrap().spec.name.clone())));
+
+    clock_at(&engine, &mock, "2030-01-01T00:01:30Z").await;
+
+    assert_eq!(mock.wifi(), Some(None), "the setup Wi-Fi is back");
+    assert!(!engine.activated().unwrap());
+    assert_eq!((engine.setup().unwrap(), engine.wifi().unwrap()), (setup, wifi), "with the settings kept");
+    assert!(engine.revisions().unwrap().is_empty());
+    let notice = engine.revert_notice().expect("the revert says so");
+    assert_eq!((notice.status.summary.as_str(), notice.status.wifi_refused), ("Activated", None));
+    let retry = engine.activate(root()).await.unwrap();
+    assert_ne!(retry.id, first.id);
+    engine.confirm(retry.id, retry.id, root()).await.unwrap();
+    assert!(engine.activated().unwrap());
+}
+
+#[tokio::test]
+async fn a_radio_that_refuses_the_household_wifi_is_an_anomaly_and_the_revert_of_activate_says_what_it_refused() {
+    let (engine, mock) = on_a_one_network_radio().await;
+    mock.set_refusing_wifi(Some("ACS: Unable to collect survey data"));
+    let mut live = engine.subscribe();
+
+    let activated = engine.activate(root()).await.unwrap();
+
+    let anomalies = engine.anomalies().unwrap();
+    let [refused] = anomalies.as_slice() else { panic!("{anomalies:?}") };
+    assert_eq!(refused.status.kind, AnomalyKind::WifiRefused);
+    assert_eq!(refused.status.on.item, crate::wiring::appliance());
+    assert_eq!(refused.status.why, "The built-in Wi-Fi didn't start: ACS: Unable to collect survey data.");
+    assert_eq!(refused.status.keep, None, "a fault");
+    let heard: Vec<Changed> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+    assert!(heard.contains(&Changed::Anomalies(anomalies.clone())), "clients hear it: {heard:?}");
+    let Err(Error::Refused(refusal)) = engine.confirm(activated.id, activated.id, root()).await else {
+        panic!("nobody confirms a change the HAL hasn't taken")
+    };
+    assert_eq!(refusal.code(), "applying");
+
+    clock_at(&engine, &mock, "2030-01-01T00:01:30Z").await;
+
+    assert!(!engine.activated().unwrap());
+    assert_eq!(mock.wifi(), Some(None), "the setup Wi-Fi is back");
+    let notice = engine.revert_notice().expect("the revert says so");
+    assert_eq!(notice.status.wifi_refused.as_deref(), Some("ACS: Unable to collect survey data"));
+    assert!(engine.anomalies().unwrap().is_empty(), "the radio took the setup Wi-Fi");
+
+    // Once the radio takes it, Activate holds.
+    mock.set_refusing_wifi(None);
+    let retry = engine.activate(root()).await.unwrap();
+    engine.confirm(retry.id, retry.id, root()).await.unwrap();
+    assert!(engine.activated().unwrap());
+    assert!(engine.anomalies().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_capable_radio_says_so_and_serves_the_setup_pair_as_before() {
+    let (engine, mock) = connected_engine().await;
+    mock.set_radio(true, true);
+    engine.handshake_has_radio(capable_radio());
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+
+    assert_eq!(mock.wifi(), Some(None), "the setup Wi-Fi");
+    assert_eq!(engine.wifi().unwrap().unwrap().status.built_in, capable_radio());
 }

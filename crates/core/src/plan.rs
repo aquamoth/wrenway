@@ -96,6 +96,9 @@ pub struct Facts<'a> {
     /// The adopted switches whose ports the router sets to the plan itself, and hasn't failed to
     /// (#259): a port of one that differs is being set, no anomaly.
     pub following: &'a [InfrastructureId],
+    /// What the box's own radio refused, while it doesn't take the household's Wi-Fi (#273): the
+    /// HAL's words.
+    pub wifi_refused: Option<&'a str>,
 }
 
 /// A switch or an access point the appliance knows (reported).
@@ -166,6 +169,7 @@ const KINDS: &[(AnomalyKind, Finds)] = &[
     (AnomalyKind::BlackHoleLink, black_hole_link),
     (AnomalyKind::DroppedVlan, dropped_vlan),
     (AnomalyKind::ManagementVlan, management_vlan),
+    (AnomalyKind::WifiRefused, wifi_refused),
 ];
 
 /// The plan the facts say.
@@ -560,6 +564,18 @@ fn management_vlan(facts: &Facts) -> Vec<Found> {
             fix: Some(format!("Set its management VLAN to {vlan}, as its last step says.")),
         })
         .collect()
+}
+
+/// The box's own radio refused the household's Wi-Fi (#273): an anomaly on the appliance, saying what
+/// it refused.
+fn wifi_refused(facts: &Facts) -> Vec<Found> {
+    let Some(refused) = facts.wifi_refused else { return Vec::new() };
+    let refused = refused.trim().trim_end_matches('.');
+    vec![Found {
+        on: ItemPort { item: crate::wiring::appliance(), port: None },
+        why: format!("The built-in Wi-Fi didn't start: {refused}."),
+        fix: None,
+    }]
 }
 
 /// How a check of the reported switch or access point `id` goes on what the plan tells of it (#199):
@@ -1267,6 +1283,7 @@ mod tests {
             accepted: &[],
             black_holed: &[(attic(), InfrastructureKind::AccessPoint)],
             following: &[],
+            wifi_refused: None,
         })
     }
 
@@ -1321,6 +1338,7 @@ mod tests {
             accepted: &[],
             black_holed: &[(extender, InfrastructureKind::AccessPoint)],
             following: &[],
+            wifi_refused: None,
         });
 
         let found = plan.anomalies.iter().find(|a| a.key.kind == AnomalyKind::BlackHoleLink).expect("the anomaly");
@@ -1442,6 +1460,22 @@ mod tests {
         assert_eq!(management(&plan(facts)), []);
     }
 
+    #[test]
+    fn a_radio_that_refuses_the_household_wifi_is_a_fault_on_the_router_saying_what_it_refused() {
+        let wiring = household();
+        let reported = [];
+        let refused =
+            plan(Facts { wifi_refused: Some("ACS: Unable to collect survey data"), ..facts_of(&wiring, &reported) });
+
+        let [anomaly] = refused.anomalies.as_slice() else { panic!("{:?}", refused.anomalies) };
+        assert_eq!(anomaly.key, AnomalyKey { kind: AnomalyKind::WifiRefused, on: at(&appliance(), None) });
+        assert_eq!(anomaly.why, "The built-in Wi-Fi didn't start: ACS: Unable to collect survey data.");
+        assert_eq!(anomaly.key.id(), format!("wifi_refused:{}", appliance()));
+        assert!(AnomalyKind::WifiRefused.keep().is_none(), "a fault, never accepted");
+        let taken = plan(facts_of(&wiring, &reported));
+        assert!(taken.anomalies.is_empty(), "it clears once the radio takes it");
+    }
+
     fn facts_of<'a>(wiring: &'a Wiring, reported: &'a [Reported]) -> Facts<'a> {
         Facts {
             wiring,
@@ -1457,6 +1491,7 @@ mod tests {
             accepted: &[],
             black_holed: &[],
             following: &[],
+            wifi_refused: None,
         }
     }
 
