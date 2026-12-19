@@ -1,4 +1,5 @@
-//! Which box this is: the id the handshake names it by, and its model, as the firmware says (pure).
+//! Which box this is: the id the handshake names it by, and its model, as the firmware or the board
+//! says (pure).
 //!
 //! **The id** is the same on every boot and every install on the box, and on no other box, so a
 //! configuration file made on one box can be told from one made on another. It is derived as systemd
@@ -10,17 +11,21 @@
 //! 1. the firmware's UUID (SMBIOS, `/sys/class/dmi/id/product_uuid`, which only root reads), read by
 //!    the HAL itself: not the machine ID, which the image takes from it but which systemd makes up
 //!    afresh at every boot when the firmware gives none. All zeros or all ones is none;
-//! 2. the hardware address of the box's first built-in NIC that has one;
-//! 3. the machine ID, as a container or a developer's computer has its own. On the image it comes
-//!    after the NICs: without a firmware UUID it is made up at every boot.
+//! 2. the board's serial number, from its device tree (`/proc/device-tree/serial-number`), where
+//!    there is no SMBIOS, as on a Raspberry Pi. The Pi image's initrd makes the machine ID from it
+//!    ([`machine_id_from_serial_number`]), and the id is the one that machine ID gives;
+//! 3. the hardware address of port 1's NIC, whatever bus it is on;
+//! 4. the machine ID, as a container or a developer's computer has its own. On the image it comes
+//!    last: without a firmware UUID or a serial number it is made up at every boot.
 //!
-//! The firmware's UUID gives the id the machine ID gave when the image took it from the firmware, so
-//! a box keeps its id.
+//! The firmware's UUID and the board's serial number give the id the machine ID gave when the image
+//! took it from them, so a box keeps its id.
 //!
 //! **The model** is the firmware's maker and product name (`sys_vendor`, `product_name`), as a
-//! person reads them on the box: a restore from another box names it in its warning ([`model`]).
+//! person reads them on the box, else the board's own name for itself, from its device tree
+//! (`/proc/device-tree/model`): a restore from another box names it in its warning ([`model`]).
 
-use ring::hmac;
+use ring::{digest, hmac};
 
 /// Wrenway's application id: what `systemd-id128 machine-id --app-specific=` takes. Fixed for good;
 /// a new one would make every box another box.
@@ -33,14 +38,24 @@ pub const PRODUCT_UUID: &str = "class/dmi/id/product_uuid";
 pub const SYS_VENDOR: &str = "class/dmi/id/sys_vendor";
 /// The firmware's product name, under sysfs.
 pub const PRODUCT_NAME: &str = "class/dmi/id/product_name";
+/// The board's serial number, under sysfs: its device tree's, which `/proc/device-tree` is too.
+pub const SERIAL_NUMBER: &str = "firmware/devicetree/base/serial-number";
+/// The board's name for itself, under sysfs, from its device tree.
+pub const BOARD_MODEL: &str = "firmware/devicetree/base/model";
 
 /// The box's id, from the first that is usable of: the firmware's UUID (the text of
-/// [`PRODUCT_UUID`]), the hardware address of a built-in NIC (each in `nics`, in the order of the
-/// box's ports), and the text of `/etc/machine-id`. `None` when none is.
-pub fn choose(firmware_uuid: Option<&str>, nics: &[String], machine_id: Option<&str>) -> Option<String> {
+/// [`PRODUCT_UUID`]), the board's serial number (the text of [`SERIAL_NUMBER`]), the hardware
+/// address of port 1's NIC, and the text of `/etc/machine-id`. `None` when none is.
+pub fn choose(
+    firmware_uuid: Option<&str>,
+    serial_number: Option<&str>,
+    port_1: Option<&str>,
+    machine_id: Option<&str>,
+) -> Option<String> {
     firmware_uuid
         .and_then(from_firmware_uuid)
-        .or_else(|| nics.iter().find_map(|address| from_hardware_address(address)))
+        .or_else(|| serial_number.and_then(from_serial_number))
+        .or_else(|| port_1.and_then(from_hardware_address))
         .or_else(|| machine_id.and_then(from_machine_id))
 }
 
@@ -48,6 +63,25 @@ pub fn choose(firmware_uuid: Option<&str>, nics: &[String], machine_id: Option<&
 /// gives none: empty, unreadable, all zeros or all ones.
 pub fn from_firmware_uuid(text: &str) -> Option<String> {
     id128(&text.trim().replace('-', "")).map(|bytes| app_specific(&bytes))
+}
+
+/// The box's id from the board's serial number, as its device tree has it: the id of the machine
+/// ID it gives ([`machine_id_from_serial_number`]). `None` when it has none.
+pub fn from_serial_number(text: &str) -> Option<String> {
+    from_machine_id(&machine_id_from_serial_number(text)?)
+}
+
+/// The machine ID the board's serial number gives, as the Raspberry Pi image's initrd makes it
+/// (`image/raspberry-pi/initrd/usr/lib/wrenway/machine-id-from-serial`): the first 128 bits of the
+/// SHA-256 of the serial number, its NULs and white space left out, as 32 hex digits. `None` when it
+/// is empty or all zeros, which no board is named by.
+pub fn machine_id_from_serial_number(text: &str) -> Option<String> {
+    let serial: String = text.chars().filter(|c| *c != '\0' && !c.is_whitespace()).collect();
+    if serial.chars().all(|c| c == '0') {
+        return None;
+    }
+    let hash = digest::digest(&digest::SHA256, serial.as_bytes());
+    Some(hash.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The box's id from the text of `/etc/machine-id` (32 hex digits), or `None` when it holds no usable
@@ -68,14 +102,15 @@ pub fn from_hardware_address(address: &str) -> Option<String> {
 
 /// The box's model, from the firmware's maker and product name: "Example Corp Example Box", the
 /// maker left out when the product name says it already, and either left out when it is one of the
-/// placeholders firmware ships with ("To be filled by O.E.M.", "System Product Name", …). Empty
-/// when neither says anything.
-pub fn model(vendor: Option<&str>, product: Option<&str>) -> String {
+/// placeholders firmware ships with ("To be filled by O.E.M.", "System Product Name", …). Else the
+/// board's name for itself, from its device tree (the text of [`BOARD_MODEL`]): "Raspberry Pi 5
+/// Model B Rev 1.0". Empty when none says anything.
+pub fn model(vendor: Option<&str>, product: Option<&str>, board: Option<&str>) -> String {
     match (said(vendor), said(product)) {
         (Some(vendor), Some(product)) if product.to_lowercase().starts_with(&vendor.to_lowercase()) => product.into(),
         (Some(vendor), Some(product)) => format!("{vendor} {product}"),
         (Some(one), None) | (None, Some(one)) => one.into(),
-        (None, None) => String::new(),
+        (None, None) => said(board.map(|text| text.trim_end_matches('\0'))).unwrap_or_default().into(),
     }
 }
 
@@ -135,9 +170,12 @@ mod tests {
     const FIRMWARE_UUID: &str = "00112233-4455-6677-8899-AABBCCDDEEFF\n";
     const EXPECTED: &str = "348eaa21bf374bdca46dcd4ef3b32565";
 
-    fn nics() -> Vec<String> {
-        vec!["02:00:00:00:00:01\n".into(), "02:00:00:00:00:02\n".into()]
-    }
+    // A made-up serial number, as a board's device tree has it, ending in a NUL; and the machine ID
+    // it gives: `printf '%s' 1000000012345678 | sha256sum | cut -c1-32`, as the Pi image's initrd
+    // works it out.
+    const SERIAL_NUMBER: &str = "1000000012345678\0";
+    const SERIAL_MACHINE_ID: &str = "f1df9df7db4b760582114013f43c07be";
+    const PORT_1: &str = "02:00:00:00:00:01\n";
 
     #[test]
     fn the_id_is_the_machine_ids_application_id_for_wrenway_as_systemd_works_it_out() {
@@ -150,30 +188,65 @@ mod tests {
     }
 
     #[test]
-    fn the_firmwares_uuid_comes_first_then_a_built_in_nic_then_the_machine_id() {
-        let nic = from_hardware_address("02:00:00:00:00:01");
+    fn the_boards_serial_number_gives_the_machine_id_the_pi_images_initrd_makes() {
+        assert_eq!(machine_id_from_serial_number(SERIAL_NUMBER).as_deref(), Some(SERIAL_MACHINE_ID));
+        assert_eq!(machine_id_from_serial_number("1000000012345678\n").as_deref(), Some(SERIAL_MACHINE_ID));
+        assert_eq!(machine_id_from_serial_number("0000000000000000\0"), None);
+        assert_eq!(machine_id_from_serial_number("\0"), None);
+    }
+
+    #[test]
+    fn the_boards_serial_number_gives_the_id_its_machine_id_gives_so_a_box_keeps_its_id() {
+        assert_eq!(from_serial_number(SERIAL_NUMBER), from_machine_id(SERIAL_MACHINE_ID));
+        assert_ne!(from_serial_number(SERIAL_NUMBER), from_serial_number("1000000012345679\0"));
+        assert_eq!(from_serial_number(""), None);
+    }
+
+    #[test]
+    fn the_firmwares_uuid_comes_first_then_the_serial_number_then_port_1_then_the_machine_id() {
+        let serial = from_serial_number(SERIAL_NUMBER);
+        let nic = from_hardware_address(PORT_1);
         let other = "ffeeddccbbaa99887766554433221100";
-        assert_eq!(choose(Some(FIRMWARE_UUID), &nics(), Some(other)).as_deref(), Some(EXPECTED));
-        assert_eq!(choose(None, &nics(), Some(MACHINE_ID)), nic, "the machine ID may be made up at every boot");
-        assert_eq!(choose(None, &[], Some(MACHINE_ID)).as_deref(), Some(EXPECTED));
-        assert_eq!(choose(None, &[], None), None);
+        assert_eq!(
+            choose(Some(FIRMWARE_UUID), Some(SERIAL_NUMBER), Some(PORT_1), Some(other)).as_deref(),
+            Some(EXPECTED)
+        );
+        assert_eq!(choose(None, Some(SERIAL_NUMBER), Some(PORT_1), Some(other)), serial);
+        assert_eq!(
+            choose(None, None, Some(PORT_1), Some(MACHINE_ID)),
+            nic,
+            "the machine ID may be made up at every boot"
+        );
+        assert_eq!(choose(None, None, None, Some(MACHINE_ID)).as_deref(), Some(EXPECTED));
+        assert_eq!(choose(None, None, None, None), None);
     }
 
     #[test]
     fn a_firmware_uuid_of_all_zeros_or_all_ones_or_none_is_passed_over() {
-        let nic = from_hardware_address("02:00:00:00:00:01");
+        let serial = from_serial_number(SERIAL_NUMBER);
         for unusable in
             ["00000000-0000-0000-0000-000000000000", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF", "", "not one\n"]
         {
             assert_eq!(from_firmware_uuid(unusable), None, "{unusable:?}");
-            assert_eq!(choose(Some(unusable), &nics(), Some(MACHINE_ID)), nic, "{unusable:?}");
+            assert_eq!(
+                choose(Some(unusable), Some(SERIAL_NUMBER), Some(PORT_1), Some(MACHINE_ID)),
+                serial,
+                "{unusable:?}"
+            );
         }
     }
 
     #[test]
-    fn a_nic_without_a_usable_address_is_passed_over() {
-        let nics = vec!["00:00:00:00:00:00\n".into(), "02:00:00:00:00:02\n".into()];
-        assert_eq!(choose(None, &nics, None), from_hardware_address("02:00:00:00:00:02"));
+    fn a_serial_number_of_zeros_or_none_is_passed_over() {
+        let nic = from_hardware_address(PORT_1);
+        for unusable in ["0000000000000000\0", "", "\0"] {
+            assert_eq!(choose(None, Some(unusable), Some(PORT_1), Some(MACHINE_ID)), nic, "{unusable:?}");
+        }
+    }
+
+    #[test]
+    fn port_1_without_a_usable_address_is_passed_over() {
+        assert_eq!(choose(None, None, Some("00:00:00:00:00:00\n"), Some(MACHINE_ID)).as_deref(), Some(EXPECTED));
     }
 
     #[test]
@@ -196,19 +269,31 @@ mod tests {
 
     #[test]
     fn the_model_is_the_maker_and_the_product_as_the_firmware_names_them() {
-        assert_eq!(model(Some("Example Corp\n"), Some("Example Box\n")), "Example Corp Example Box");
-        assert_eq!(model(Some("Example\n"), Some("Example Box 2\n")), "Example Box 2", "the maker isn't said twice");
+        assert_eq!(model(Some("Example Corp\n"), Some("Example Box\n"), None), "Example Corp Example Box");
         assert_eq!(
-            model(Some("QEMU\n"), Some("Standard PC (Q35 + ICH9, 2009)\n")),
+            model(Some("Example\n"), Some("Example Box 2\n"), None),
+            "Example Box 2",
+            "the maker isn't said twice"
+        );
+        assert_eq!(
+            model(Some("QEMU\n"), Some("Standard PC (Q35 + ICH9, 2009)\n"), None),
             "QEMU Standard PC (Q35 + ICH9, 2009)"
         );
     }
 
     #[test]
     fn a_placeholder_or_nothing_is_left_out() {
-        assert_eq!(model(Some("System manufacturer\n"), Some("Example Box\n")), "Example Box");
-        assert_eq!(model(Some("Example Corp\n"), Some("To be filled by O.E.M.\n")), "Example Corp");
-        assert_eq!(model(Some("Default string"), Some("default string")), "");
-        assert_eq!(model(None, None), "");
+        assert_eq!(model(Some("System manufacturer\n"), Some("Example Box\n"), None), "Example Box");
+        assert_eq!(model(Some("Example Corp\n"), Some("To be filled by O.E.M.\n"), None), "Example Corp");
+        assert_eq!(model(Some("Default string"), Some("default string"), Some("Default string\0")), "");
+        assert_eq!(model(None, None, None), "");
+    }
+
+    #[test]
+    fn without_the_firmwares_names_the_model_is_the_boards_own_name_for_itself() {
+        let board = Some("Raspberry Pi 5 Model B Rev 1.0\0");
+        assert_eq!(model(None, None, board), "Raspberry Pi 5 Model B Rev 1.0");
+        assert_eq!(model(Some("Example Corp\n"), Some("Example Box\n"), board), "Example Corp Example Box");
+        assert_eq!(model(Some("Not Specified"), None, board), "Raspberry Pi 5 Model B Rev 1.0");
     }
 }
