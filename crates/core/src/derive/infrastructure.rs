@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    adoption::{Catalog, from_mac_auth},
+    adoption::{Catalog, ManagedOn, from_mac_auth},
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     plan::{self, Plan, Reported},
     resources::{
@@ -80,8 +80,18 @@ fn item(
                     mac_authentication: from_mac_auth(catalog.mac_authentication(seen.model.as_deref())),
                     ..plan.unwired.clone()
                 }),
-            },
+            }
+            .map(|setup| managed(setup, catalog.managed_on(seen.model.as_deref()))),
         },
+    }
+}
+
+/// `setup` as its model is managed: one managed on the LAN (#291) leaves its management there,
+/// untagged, so its steps carry no management VLAN or subnet (#292).
+fn managed(setup: HandSetup, on: ManagedOn) -> HandSetup {
+    match on {
+        ManagedOn::InfrastructureVlan => setup,
+        ManagedOn::Lan => HandSetup { infrastructure_vlan: None, infrastructure_subnet: None, ..setup },
     }
 }
 

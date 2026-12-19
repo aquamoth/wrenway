@@ -8,7 +8,7 @@
 // address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
 // A Zyxel NWA at its factory settings (`wrenway-sim zyxel-nwa`, #251) is adopted with the password on
 // its label: one it refused is refused again at once, without asking it, and its management stays
-// on the LAN untagged (#291). A GS108T whose adoption failed halfway (#258) offers Try again, which
+// on the LAN untagged (#291), as its hand-setup steps leave it (#292). A GS108T whose adoption failed halfway (#258) offers Try again, which
 // goes on from where it failed and adopts it. An access point plugged in behind an adopted GS1900
 // (#259) gets a trunk there from the router itself, with nothing to do by hand, and is offered Adopt.
 import type { Page } from '@playwright/test'
@@ -272,6 +272,13 @@ test('a factory Zyxel NWA is adopted with the password on its label: one it refu
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /NWA50AX PRO/ }).click()
   const sheet = page.getByRole('dialog')
   const label = sheet.getByRole('textbox', { name: 'Password on its label' })
+
+  // Set up by hand, too, its management stays on the LAN (#292): no management VLAN.
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
+  const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
+  await expect(steps.last()).toHaveText('Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.')
+  await expect(steps.filter({ hasText: 'Management VLAN' })).toHaveCount(0)
+  await sheet.getByRole('tab', { name: 'Adoption' }).click()
 
   // A wrong one: the access point says so, and Adopt is back with what to check.
   await label.fill('not-the-label')

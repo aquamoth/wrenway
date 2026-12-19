@@ -181,11 +181,13 @@ pub struct HandSetup {
     /// network's (`infrastructure_vlan`).
     pub vlans: Vec<u16>,
     /// The Infrastructure network's VLAN, which its management address goes on: the network of the
-    /// switches and access points the owner trusted. Null until the appliance has picked it.
+    /// switches and access points the owner trusted. Null until the appliance has picked it, and for a
+    /// model managed on the LAN, untagged, whose management stays there (#292).
     #[schema(example = 99)]
     pub infrastructure_vlan: Option<u16>,
     /// The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
-    /// from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+    /// from (recommended), or which a fixed address is in. Null until the appliance has picked it, and
+    /// for a model managed on the LAN (#292).
     #[schema(example = "192.168.61.0/24")]
     pub infrastructure_subnet: Option<String>,
     /// The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among

@@ -2141,14 +2141,16 @@ export interface components {
             extender: boolean;
             /**
              * @description The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
-             *     from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+             *     from (recommended), or which a fixed address is in. Null until the appliance has picked it, and
+             *     for a model managed on the LAN (#292).
              * @example 192.168.61.0/24
              */
             infrastructure_subnet?: string | null;
             /**
              * Format: int32
              * @description The Infrastructure network's VLAN, which its management address goes on: the network of the
-             *     switches and access points the owner trusted. Null until the appliance has picked it.
+             *     switches and access points the owner trusted. Null until the appliance has picked it, and for a
+             *     model managed on the LAN, untagged, whose management stays there (#292).
              * @example 99
              */
             infrastructure_vlan?: number | null;
