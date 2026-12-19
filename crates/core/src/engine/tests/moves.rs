@@ -23,6 +23,21 @@ pub(super) async fn a_tablet_alone_on_a_box_port_moved_to_home_has_its_port_boun
 }
 
 #[tokio::test]
+pub(super) async fn a_tablet_on_the_boxs_own_wifi_moved_to_home_is_taken_off_it_after_every_area_to_join_again() {
+    let (engine, mock, tablet) = activated_with_a_tablet().await;
+    let on_the_wifi = vec![wrenway_hal::HeardAddress::on_wifi("02:00:00:00:00:01")];
+    engine.observed(Observation::heard(wrenway_hal::Heard { addresses: on_the_wifi })).await.unwrap();
+    mock.clear_calls();
+
+    engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
+
+    let calls = mock.calls();
+    assert_eq!(calls.last(), Some(&Call::DropFromWifi("02:00:00:00:00:01".into())), "{calls:?}");
+    assert!(calls.contains(&Call::ApplyDhcp(served_from(&["02:00:00:00:00:01"], &[], &[]))), "{calls:?}");
+    assert_eq!(bounced(&mock), Vec::<u32>::new(), "it is on no port");
+}
+
+#[tokio::test]
 pub(super) async fn a_tablet_behind_an_unmanaged_switch_is_moved_with_no_bounce() {
     let (engine, mock, tablet) = activated_with_a_tablet().await;
     engine.observed(heard(&[("02:00:00:00:00:01", 3), ("02:00:00:00:00:02", 3)])).await.unwrap();

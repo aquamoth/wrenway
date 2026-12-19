@@ -11,10 +11,7 @@ pub(super) fn secs(s: i64) -> jiff::SignedDuration {
 /// The HAL reports it heard these addresses, each on port 2.
 pub(super) fn heard(addresses: &[&str]) -> Observation {
     Observation::heard(wrenway_hal::Heard {
-        addresses: addresses
-            .iter()
-            .map(|a| wrenway_hal::HeardAddress { hardware_address: a.to_string(), port: 2 })
-            .collect(),
+        addresses: addresses.iter().map(|a| wrenway_hal::HeardAddress::on_port(a.to_string(), 2)).collect(),
     })
 }
 

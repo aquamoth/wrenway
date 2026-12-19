@@ -144,7 +144,7 @@ function DeviceOverdue({ device }: { device: Device }) {
 
 const SEPARATION = { strong: 'Strong', weak: 'Weak', unknown: '—' }
 
-/** Where the device joins the network, in words: an item's port, an access point's Wi-Fi, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
+/** Where the device joins the network, in words: an item's port, an access point's Wi-Fi or the router's own, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
 function attachment(device: Device, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
   const point = device.status.attachment_point
   if (!point) return '—'
@@ -155,5 +155,5 @@ function attachment(device: Device, infrastructure: Infrastructure[], follow?: F
     </FollowLink>
   )
   if (point.port) return <>{name}, port {point.port}</>
-  return item?.spec.kind === 'access_point' ? <>{name}, Wi-Fi</> : name
+  return item?.spec.kind === 'access_point' || item?.spec.kind === 'appliance' ? <>{name}, Wi-Fi</> : name
 }

@@ -7,7 +7,8 @@
 //   (source `wifi_client`, #174) hangs an extender off it on Wi-Fi, with the signal the access point
 //   hears it at, and no port at either end.
 // - **Devices** hang off their attachment point: the item, at its port. One on an access point with no
-//   port is on its Wi-Fi, with its signal where the access point tells it.
+//   port is on its Wi-Fi, with its signal where the access point tells it; one on the router with no
+//   port is on the router's own Wi-Fi (#275).
 // - **What the appliance can't place yet** (a switch or an access point the owner trusted that no
 //   link reaches, a device with no attachment point, as after the box restarted) hangs off the router
 //   with no port, as the core hangs a device no switch learned off the switch nearest the box.
@@ -79,7 +80,7 @@ export type Attach = {
   port?: number
   /** Its own port that leads back up to the parent: its uplink. */
   uplink?: number
-  /** On an access point's Wi-Fi, not a cable. */
+  /** On an access point's Wi-Fi, or the router's own, not a cable. */
   wifi: boolean
   /** The speed the cable runs at, in Mbit/s, where the appliance can tell. */
   speed?: number
@@ -178,7 +179,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     const point = device.status.attachment_point
     const parent = (point && nodes.get(point.item)) || root
     const port = parent === root && point?.item !== ROUTER ? undefined : (point?.port ?? undefined)
-    const wifi = parent.kind === 'access_point' && port === undefined
+    const wifi = port === undefined && (parent.kind === 'access_point' || point?.item === ROUTER)
     parent.children.push({
       port,
       wifi,

@@ -29,6 +29,9 @@ pub struct Shown {
     pub bounced: Vec<u32>,
     // Every RADIUS Disconnect the core had the box send, in order, since the simulator started.
     pub disconnected: Vec<Disconnected>,
+    // Every device the core had the box take off its own Wi-Fi, by hardware address, in order, since
+    // the simulator started.
+    pub dropped_from_wifi: Vec<String>,
     // Whether the box runs live, from the install stick.
     pub live: bool,
     // The disks the HAL lists, while the box runs live: the stick, then each disk put in the box.
@@ -62,6 +65,7 @@ impl AreasInterface {
             reboots: self.0.reboots(),
             bounced: self.0.bounced(),
             disconnected: self.0.disconnected(),
+            dropped_from_wifi: self.0.dropped_from_wifi(),
             live: self.0.live(),
             disks: self.0.disks(),
             installed_on: self.0.installed_on(),

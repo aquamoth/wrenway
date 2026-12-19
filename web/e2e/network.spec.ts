@@ -857,3 +857,36 @@ test('a box with one port shows that port alone on its sheet, the Internet on it
   await expect(ports.getByRole('button', { name: 'Port 1' }).getByRole('img', { name: 'Internet' })).toBeVisible()
   await expect(ports).toContainText('Internet')
 })
+
+test('a device on the box’s own Wi-Fi hangs off the router on a Wi-Fi line, its sheet says so, and moved to another group it is made to join again (#275)', async ({ testbed }) => {
+  // A bare board: one port with the modem in it, and a radio of its own, with the phone and the
+  // tablet on its Wi-Fi.
+  const [PHONE, TABLET] = ['02:00:00:00:00:05', '02:00:00:00:00:06']
+  await testbed.startSimulator(['--ports', '1', '--radio', 'one-network'])
+  await testbed.startCore()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  await testbed.sim('join', PHONE)
+  await testbed.sim('join', TABLET)
+  await testbed.device(PHONE, 'phone')
+  await testbed.device(TABLET, 'tablet')
+  const page = await networkTab(testbed)
+
+  // Each hangs off the router on a solid light-blue line of its own: two on a radio are no switch.
+  await expect(item(page, 'phone Untrusted')).toBeVisible()
+  await expect(item(page, 'tablet Untrusted')).toBeVisible()
+  await expect(page.locator(`svg line[stroke="${WIFI}"]`)).toHaveCount(2)
+  await expect(page.locator('svg line[stroke-dasharray]')).toHaveCount(0)
+  await expect(map(page).getByRole('button', { name: /^Inferred switch/ })).toHaveCount(0)
+
+  await device(page, 'phone').click()
+  const sheet = page.getByRole('dialog', { name: 'phone' })
+  await expect(sheet.getByText('Router, Wi-Fi')).toBeVisible()
+
+  // Moved to Home, the box takes it off its Wi-Fi at once, and nobody else.
+  const chooser = sheet.getByRole('radiogroup', { name: 'Access group' })
+  await chooser.getByRole('radio', { name: 'Home' }).click()
+  await expect(chooser.getByRole('radio', { name: 'Home' })).toBeChecked()
+  await expect.poll(async () => JSON.parse(await testbed.sim('show')).dropped_from_wifi).toEqual([PHONE])
+  await expect(item(page, 'phone Home')).toBeVisible()
+})

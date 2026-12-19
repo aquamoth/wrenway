@@ -29,6 +29,18 @@ pub fn found(sys: &Path) -> io::Result<Vec<Found>> {
     Ok(found)
 }
 
+/// Every interface of the box's own radios in `sys` now, by name: each has a `wireless` or `phy80211`
+/// entry. A radio that serves two networks at once has one for each. None when `sys` can't be read.
+pub fn radio(sys: &Path) -> std::collections::BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(sys.join("class/net")) else { return Default::default() };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join("wireless").exists() || dir.join("phy80211").exists())
+        .filter_map(|dir| dir.file_name().and_then(|n| n.to_str()).map(String::from))
+        .collect()
+}
+
 /// Where an interface's device sits: on PCI by its address, on USB by its path under
 /// `/sys/devices`. A virtual interface, such as a veth or a bridge, has no device. A VM's
 /// virtio-net NIC sits on the PCI device its virtio device hangs off.
@@ -223,5 +235,18 @@ mod tests {
         let found = found(sys.path()).unwrap();
 
         assert_eq!(found, [Found { name: "end0".into(), bus: None }]);
+    }
+
+    #[test]
+    fn the_radios_interfaces_are_the_wireless_ones_each_network_of_a_radio_too() {
+        let sys = Sysfs::new();
+        let wifi = sys.interface("wlan0", "1", Some(("platform/soc/mmc", "platform")));
+        std::fs::create_dir(wifi.join("phy80211")).unwrap();
+        let second = sys.interface("wwowe5412", "1", None);
+        std::fs::create_dir(second.join("wireless")).unwrap();
+        sys.interface("end0", "1", Some(("platform/soc/ethernet", "platform")));
+
+        assert_eq!(radio(sys.path()), ["wlan0".to_string(), "wwowe5412".to_string()].into());
+        assert_eq!(radio(&sys.path().join("nowhere")), Default::default());
     }
 }

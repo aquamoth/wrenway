@@ -90,8 +90,8 @@ pub struct PluggedOpenWrt {
     // Where it listens on the computer's loopback, on the switch HTTPS port: the relay to it leads
     // there, and its lease is there once its management moved onto a VLAN.
     pub listens_at: String,
-    // The box's port it is heard on.
-    pub port: u32,
+    // The box's port it is heard on; null on the box's own Wi-Fi.
+    pub port: Option<u32>,
     // The switch or access point it is plugged into, and that one's port; null on the box's port.
     #[serde(default)]
     pub on: Option<String>,
@@ -106,8 +106,8 @@ pub struct PluggedZyxelNwa {
     // Where its lease is on the computer's loopback, and where it serves its CLI over SSH, on the
     // access point SSH port.
     pub listens_at: String,
-    // The box's port it is heard on.
-    pub port: u32,
+    // The box's port it is heard on; null on the box's own Wi-Fi.
+    pub port: Option<u32>,
     // The switch or access point it is plugged into, and that one's port; null on the box's port.
     #[serde(default)]
     pub on: Option<String>,

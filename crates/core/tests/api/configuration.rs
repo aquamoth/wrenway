@@ -371,7 +371,7 @@ async fn the_recovery_restores_before_sign_in_with_the_files_password_only_on_th
     core.mock.set_since_boot(SignedDuration::from_secs(30));
     let reads = || core.mock.calls().iter().filter(|c| **c == Call::Now).count();
     let before = reads();
-    let heard = vec![HeardAddress { hardware_address: "02:00:00:00:00:01".into(), port: 2 }];
+    let heard = vec![HeardAddress::on_port("02:00:00:00:00:01", 2)];
     core.mock.report(Observation::heard(Heard { addresses: heard }));
     eventually("the core to read the HAL's clock for it", || reads() > before).await;
 

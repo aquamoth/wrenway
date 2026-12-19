@@ -198,6 +198,12 @@ impl Hal for VarlinkHal {
         Ok(())
     }
 
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        let parameters = json!({ "hardware_address": hardware_address });
+        let _: Value = self.call(&format!("{}.DropFromWifi", names::NETWORKS), parameters).await?;
+        Ok(())
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Apply", names::INTERNET_OFF), json!({ "desired": desired })).await?;
         Ok(())

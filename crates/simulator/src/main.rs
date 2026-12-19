@@ -132,6 +132,13 @@ enum Command {
         /// Its hardware address, such as 02:00:00:00:00:01.
         hardware_address: String,
     },
+    /// A device joins the box's own Wi-Fi (`run --radio`), from wherever it was: the box hears it on
+    /// its radio from now, until `lease --port` or `lease --on` plugs it in somewhere. It asks for
+    /// its address with `lease`, before or after.
+    Join {
+        /// Its hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+    },
     /// A browser on a device that has a lease: a port on 127.0.0.1 that reaches the core as that
     /// device, from its address. Open https://localhost:PORT in a browser of its own. It prints
     /// the port's address as JSON.
@@ -637,6 +644,11 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
             Ok(())
         }
+        Command::Join { hardware_address } => {
+            let mut conn = control::connect(&cli.control).await?;
+            conn.join(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            Ok(())
+        }
         Command::Browse { hardware_address } => {
             let mut conn = control::connect(&cli.control).await?;
             let browsing =
@@ -735,6 +747,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             printed["reboots"] = shown.reboots.into();
             printed["bounced"] = serde_json::to_value(&shown.bounced).expect("JSON");
             printed["disconnected"] = serde_json::to_value(&shown.disconnected).expect("JSON");
+            printed["dropped_from_wifi"] = serde_json::to_value(&shown.dropped_from_wifi).expect("JSON");
             printed["live"] = shown.live.into();
             printed["disks"] = serde_json::to_value(&shown.disks).expect("JSON");
             printed["installed_on"] = serde_json::to_value(&shown.installed_on).expect("JSON");

@@ -451,14 +451,14 @@ impl Engine {
         }
     }
 
-    /// Whether `address` is heard on a port of the box where a switch or an access point found is
-    /// heard too.
+    /// Whether `address` is heard on a port of the box, or on its own Wi-Fi, where a switch or an
+    /// access point found is heard too.
     fn behind_a_switch(&self, address: &str) -> Result<bool, Error> {
         if self.snmp.is_none() && self.drivers.get().is_none() {
             return Ok(false);
         }
         let address = address.to_ascii_lowercase();
-        let heard: Vec<(String, u32)> = match self.ports().as_ref().and_then(|p| p.hearing.as_ref()) {
+        let heard: Vec<(String, Option<u32>)> = match self.ports().as_ref().and_then(|p| p.hearing.as_ref()) {
             Some(hearing) => hearing.addresses.iter().map(|h| (h.hardware_address.clone(), h.port)).collect(),
             None => return Ok(false),
         };

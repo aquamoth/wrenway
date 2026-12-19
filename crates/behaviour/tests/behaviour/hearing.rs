@@ -30,7 +30,7 @@ fn reports(core: &Core, since: usize) -> Vec<Heard> {
 }
 
 fn at(hardware_address: &str, port: u32) -> HeardAddress {
-    HeardAddress { hardware_address: hardware_address.into(), port }
+    HeardAddress::on_port(hardware_address, port)
 }
 
 /// The box, as the core leaves it at once: its ports up, every one served (no WAN), and a core
@@ -122,7 +122,7 @@ async fn a_switch_that_only_speaks_spanning_tree_is_heard_though_nothing_behind_
     let before = reports(&core, 0);
 
     bed.speak_spanning_tree(&switch).await;
-    let switch_heard = heard(&core, 0, |h| h.addresses.iter().any(|a| a.port == 3)).await;
+    let switch_heard = heard(&core, 0, |h| h.addresses.iter().any(|a| a.port == Some(3))).await;
 
     assert!(before.iter().all(|h| h.addresses.is_empty()), "a plain switch says nothing: {before:?}");
     assert_eq!(switch_heard.addresses.len(), 1, "{switch_heard:?}");
