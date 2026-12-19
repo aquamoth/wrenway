@@ -28,9 +28,12 @@ pub enum Radio {
     /// The box has no Wi-Fi of its own.
     #[default]
     None,
-    /// One that serves two networks at once, so the setup Wi-Fi's Enhanced Open pair.
+    /// A capable one: it serves two networks at once, so the setup Wi-Fi's Enhanced Open pair, picks
+    /// its channel by its own survey, and offers fast handover.
     Pair,
-    /// One that serves a single network at a time, as a Raspberry Pi's does: it can't serve the pair.
+    /// One that serves a single network at a time, as a Raspberry Pi's does: the setup Wi-Fi is one
+    /// open network, on a fixed channel, since it has no channel survey, and the household's plain
+    /// WPA2, since it has no fast handover.
     OneNetwork,
 }
 
