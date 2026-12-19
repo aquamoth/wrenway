@@ -354,6 +354,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn port_2s_nic_is_added_first_so_port_1s_sits_lower_on_the_board() {
+        let lab = Lab { root: "/r".into(), state: "/r/target/lab".into(), run: "/run/lab".into() };
+        let the_box = PiBox {
+            card: "card".into(),
+            kernel: "kernel".into(),
+            initrd: "initrd".into(),
+            cmdline: String::new(),
+            device_tree: "dtb".into(),
+        };
+
+        let argv = qemu_argv(&lab, &the_box);
+
+        let nics: Vec<&String> = argv.iter().filter(|a| a.starts_with("virtio-net-device,")).collect();
+        assert_eq!(
+            nics,
+            [
+                "virtio-net-device,id=nic2,netdev=net2,mac=52:54:00:00:05:02",
+                "virtio-net-device,id=nic1,netdev=net1,mac=52:54:00:00:05:01",
+            ]
+        );
+        assert!(argv.contains(&"tap,id=net1,ifname=box1,script=no,downscript=no".to_string()));
+        assert!(argv.contains(&"tap,id=net2,ifname=box2,script=no,downscript=no".to_string()));
+    }
+
+    #[test]
     fn the_firmware_loads_the_kernel_and_the_initrd_config_txt_names() {
         let config = "# comment\narm_64bit=1\nkernel=kernel8.img\ninitramfs initramfs8 followkernel\n[pi5]\ndtoverlay=vc4-kms-v3d\n";
 
