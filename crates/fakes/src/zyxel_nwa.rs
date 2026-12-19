@@ -203,6 +203,11 @@ impl ZyxelNwa {
         self.inner().faults.insert(fault);
     }
 
+    /// Every fault it was given is over.
+    pub fn heal(&self) {
+        self.inner().faults.clear();
+    }
+
     /// Managed from Nebula, as a unit claimed there is.
     pub fn in_nebula(&self) {
         let mut inner = self.inner();

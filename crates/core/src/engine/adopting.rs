@@ -414,6 +414,8 @@ impl Engine {
         let mut as_left = false;
         let may_have_run = from.as_ref().map(|from| steps.iter().position(|s| s.id() == from.failed_at));
         let mut stopped = false;
+        // Try again found it couldn't sign in for now: what it would pick up stays as it was.
+        let mut not_now = false;
         // Where it answered on the Infrastructure network, and what the router saw of it while it waited.
         let mut reached_at: Option<std::net::Ipv4Addr> = None;
         let mut last_seen: Option<String> = None;
@@ -466,13 +468,18 @@ impl Engine {
                                     as_left = true;
                                     mutated = true;
                                     password_set |= password;
+                                    Ok(())
                                 }
                                 // Its saved password is gone with the rest.
                                 Resumed::Reset => {
                                     self.adoptions().recovery.remove(&id);
+                                    Ok(())
+                                }
+                                Resumed::NotNow { why } => {
+                                    not_now = true;
+                                    Err(Failure::new(why))
                                 }
                             }
-                            Ok(())
                         }
                         Err(why) => {
                             stopped = true;
@@ -590,6 +597,11 @@ impl Engine {
                 }
                 // What Try again picks up: where it was, and what this one set on it (#258).
                 match (&failed, mutated || stopped) {
+                    _ if not_now => {
+                        if let Some(from) = from.clone() {
+                            adoptions.retries.insert(id.clone(), from);
+                        }
+                    }
                     (Some((step, _)), true) => {
                         let mut places = from.as_ref().map(|from| from.places.clone()).unwrap_or_default();
                         for place in [(target.address, target.factory)].into_iter().chain(reached_at.map(|a| (a, None)))
@@ -598,12 +610,12 @@ impl Engine {
                                 places.push(place);
                             }
                         }
-                        let kept = from.as_ref().and_then(|from| from.password.clone());
                         let retry = Retry {
                             offered: !stopped,
                             failed_at: step.id().to_string(),
                             places,
-                            password: if password_set { Some(plan.admin_password.clone()) } else { kept },
+                            // Set, or being set: it may have taken it even where no answer came back.
+                            password: Some(plan.admin_password.clone()),
                             pin: session
                                 .pinned()
                                 .or_else(|| target.pin.clone())
@@ -669,7 +681,7 @@ impl Engine {
             let mut session = driver.session(&Reach { at: address, connector, pin: pin.clone() }).await;
             match session.resume(plan).await {
                 Ok(found) => {
-                    tracing::info!("adopting device at {address} again: found {found:?}");
+                    tracing::info!("adopting device at {address} again: found it {found:?}");
                     return Ok((session, (address, factory), found));
                 }
                 Err(why) => {

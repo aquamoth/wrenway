@@ -9,6 +9,12 @@
 //! failure before restarts it (`reboot`), which drops everything unsaved. The household Wi-Fi is
 //! reconciled afterwards ([`wifi`]), onto the uplink's untagged LAN: the model has no RADIUS, so no
 //! group VLANs.
+//!
+//! **Try again** (#258) signs in over the pinned host key with the password the failed adoption set,
+//! which it saved at once: the label sign-in and the password change are done then. Checked again
+//! as at Adopt, but for its factory settings, each later change reads back from its CLI, and the
+//! restart that undid them is no matter. One that refuses that password was reset, and starts over
+//! with the password on its label; one that locks sign-in is tried again later.
 
 pub mod cli;
 pub mod ssh;
@@ -22,7 +28,7 @@ use std::net::Ipv4Addr;
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest, DriverRead,
     Failure, FeatureSupport, HouseholdWifi, ItemReading, MacAuthSupport, ModelPattern, ModelSpec, Reach, ReadAuth,
-    Recognised, Session, Station, StepOutcome, StepSpec, Survey, Timing, WifiApplied, WifiCapabilities,
+    Recognised, Resumed, Session, Station, StepOutcome, StepSpec, Survey, Timing, WifiApplied, WifiCapabilities,
     http::Connector,
 };
 
@@ -68,14 +74,14 @@ pub const NO_LOGIN_ADDRESS: &str = "manager ap no login-ip";
 /// comes between the configuring steps and `save`.
 fn steps() -> Vec<StepSpec> {
     vec![
-        StepSpec::inspect("sign_in", "Sign in with the label password"),
-        StepSpec::configure("password", "Set admin password"),
-        StepSpec::inspect("inspect", "Check settings"),
-        StepSpec::configure("cloud", "Turn off cloud management"),
-        StepSpec::configure("radios", "Turn off the factory Wi-Fi"),
-        StepSpec::configure("login", "Let Wi-Fi clients through"),
-        StepSpec::configure("management", "Move to management network"),
-        StepSpec::commit("save", "Save settings"),
+        StepSpec::inspect("sign_in", "Sign in with the label password").reads_back(),
+        StepSpec::configure("password", "Set admin password").reads_back(),
+        StepSpec::inspect("inspect", "Check settings").repeats(),
+        StepSpec::configure("cloud", "Turn off cloud management").reads_back().repeats(),
+        StepSpec::configure("radios", "Turn off the factory Wi-Fi").reads_back().repeats(),
+        StepSpec::configure("login", "Let Wi-Fi clients through").reads_back(),
+        StepSpec::configure("management", "Move to management network").reads_back(),
+        StepSpec::commit("save", "Save settings").repeats(),
     ]
 }
 
@@ -269,6 +275,7 @@ impl Driver for ZyxelNwa {
             pin: reach.pin.clone(),
             password: None,
             label_refused: false,
+            resumed: false,
         })
     }
 
@@ -310,6 +317,8 @@ struct Adopting {
     password: Option<String>,
     /// It refused the password on its label.
     label_refused: bool,
+    /// Try again found it as the failed adoption left it: changed since its factory settings.
+    resumed: bool,
 }
 
 impl Adopting {
@@ -384,7 +393,62 @@ impl Adopting {
         Ok(StepOutcome { reading: None, password_set: true, password_persists: true })
     }
 
+    /// Try again: signed in with the router's password, as a unit the failed adoption left keeps it.
+    async fn resume(&mut self, plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        let pin = self.pin.clone().ok_or_else(|| Failure::new("no host key is kept for it"))?;
+        let opened =
+            Shell::open(&self.connector, self.at, self.port, Some(&pin), &plan.admin_password, self.timing.answer)
+                .await;
+        let (mut shell, start) = match opened {
+            Ok(opened) => opened,
+            // Back at the password on its label: reset.
+            Err(ssh::Error::Password) => return Ok(Resumed::Reset),
+            Err(ssh::Error::Locked) => return Ok(Resumed::NotNow { why: ssh::LOCKED.into() }),
+            Err(e) => return Err(e.failure("it couldn't be signed in to")),
+        };
+        if start != Start::Prompt(Mode::User) {
+            shell.close().await;
+            return Err(Failure::new("it asked for a new password, as no unit the router set does"));
+        }
+        if let Err(why) = to_config(&mut shell).await {
+            shell.close().await;
+            return Err(why);
+        }
+        self.shell = Some(shell);
+        self.password = Some(plan.admin_password.clone());
+        self.resumed = true;
+        Ok(Resumed::AsLeft { password: true })
+    }
+
+    /// Whether step `step` reads back as done, as Try again asks.
+    async fn done(&mut self, step: &str, plan: &AdoptionPlan) -> Result<bool, Failure> {
+        let shell = self.shell()?;
+        match step {
+            // Signed in with the router's password: it took it, the label's no more.
+            "sign_in" | "password" => Ok(true),
+            "cloud" => {
+                Ok(cli::fields(&shell.run("show netconf status").await?).get("active").map(String::as_str)
+                    == Some("no"))
+            }
+            "radios" => Ok(!running(shell).await?.slots().into_iter().any(|(_, block)| block.has("activate"))),
+            "login" => Ok(login_removed(&running(shell).await?).is_ok()),
+            "management" => {
+                let now = cli::management(&shell.run("show manager vlan").await?)
+                    .ok_or_else(|| Failure::new("`show manager vlan` didn't tell its management VLAN"))?;
+                if now == (cli::Management { vlan: plan.infrastructure_vlan, tagged: true, dhcp: true }) {
+                    Ok(true)
+                } else if now == (cli::Management { vlan: 1, tagged: false, dhcp: true }) {
+                    Ok(false)
+                } else {
+                    Err(Failure::new("its management is on another VLAN than the router set"))
+                }
+            }
+            other => Err(Failure::new(format!("its step {other} can't be read back"))),
+        }
+    }
+
     async fn inspect(&mut self) -> Result<StepOutcome, Failure> {
+        let resumed = self.resumed;
         let shell = self.shell()?;
         let version = cli::version(&shell.run("show version").await?)
             .ok_or_else(|| Failure::new("`show version` didn't name its model and firmware"))?;
@@ -409,8 +473,12 @@ impl Adopting {
         let config = running(shell).await?;
         let management = cli::management(&shell.run("show manager vlan").await?)
             .ok_or_else(|| Failure::new("`show manager vlan` didn't tell its management VLAN"))?;
-        factory(&config, wizard.get("status").map(String::as_str), &management)
-            .map_err(|why| Failure::new(format!("it isn't at its factory settings ({why}): factory reset it first")))?;
+        // On Try again it was changed already, by the router: each change reads back on its own.
+        if !resumed {
+            factory(&config, wizard.get("status").map(String::as_str), &management).map_err(|why| {
+                Failure::new(format!("it isn't at its factory settings ({why}): factory reset it first"))
+            })?;
+        }
         Ok(StepOutcome::default())
     }
 
@@ -550,6 +618,14 @@ impl Session for Adopting {
         }
     }
 
+    async fn resume(&mut self, plan: &AdoptionPlan) -> Result<Resumed, Failure> {
+        Adopting::resume(self, plan).await
+    }
+
+    async fn done(&mut self, step_id: &str, plan: &AdoptionPlan, _at: Ipv4Addr) -> Result<bool, Failure> {
+        Adopting::done(self, step_id, plan).await
+    }
+
     async fn answers(&mut self, at: Ipv4Addr, _plan: &AdoptionPlan) -> bool {
         self.sign_in_again(at).await.is_ok()
     }
@@ -591,12 +667,12 @@ impl Session for Adopting {
     fn recovery(&self, undone: bool) -> String {
         match (self.password.is_some(), undone) {
             (false, _) => "Nothing was changed on it.".into(),
-            (true, true) => "Only its new admin password was saved: it restarted without the other changes. Factory \
-                             reset it to adopt it again."
-                .into(),
-            (true, false) => "Its new admin password was saved, but it couldn't be restarted: power-cycle it, then \
-                              factory reset it to adopt it again."
-                .into(),
+            (true, true) => {
+                "Only its new admin password was saved: it restarted without the other changes. Try again.".into()
+            }
+            (true, false) => {
+                "Its new admin password was saved, but it couldn't be restarted: power-cycle it, then try again.".into()
+            }
         }
     }
 

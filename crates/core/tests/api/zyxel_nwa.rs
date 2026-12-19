@@ -190,11 +190,31 @@ async fn an_access_point_whose_wifi_doesnt_start_isnt_adopted_and_says_why() {
     assert!(why.starts_with("Start the household Wi-Fi failed: "), "{why}");
     assert!(why.ends_with("Its settings were saved on it: try again."), "{why}");
     assert_eq!(unit.reboots(), 0, "nothing put back: its settings are saved");
-    let item = until(&core, &format!("/api/v1/infrastructure/{id}"), |i| {
-        i["status"]["adoption"]["recovery_password_available"] == true
-    })
-    .await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["recovery_password_available"] == true).await;
     assert_ne!(item["status"]["adoption"]["state"], "adopted");
+
+    // Try again (#258), once it takes the Wi-Fi: signed in with the router's password, no label asked
+    // for, every change found made, and its Wi-Fi started.
+    until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    unit.heal();
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(status, 202, "{job}");
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let found: Vec<&str> = job["status"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["found_done"] == true)
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(found, ["sign_in", "password", "cloud", "radios", "login", "management"]);
+    assert_eq!(unit.reboots(), 0);
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "adopted").await;
+    assert_eq!(item["status"]["adoption"]["radio"]["current"], true, "{item}");
 }
 
 #[tokio::test]

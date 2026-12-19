@@ -342,7 +342,7 @@ pub struct StepOutcome {
 }
 
 /// What Try again found where it signed in to a device whose adoption failed (#258).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "found", rename_all = "snake_case")]
 pub enum Resumed {
     /// As the failed adoption left it, or near: Try again skips each step that reads back as done.
@@ -350,6 +350,9 @@ pub enum Resumed {
     AsLeft { password: bool },
     /// Back at its factory settings: the adoption starts over, from its first step.
     Reset,
+    /// It can't be signed in to for now, such as while it locks sign-in after too many wrong
+    /// passwords: `why`. Nothing is guessed, and Try again stays offered for later.
+    NotNow { why: String },
 }
 
 /// The household Wi-Fi specification as generic, serialisable data handed to an access point driver
