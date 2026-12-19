@@ -7,10 +7,10 @@
 // (#207), is on the map, and its Adoption tab warns the same. A fresh OpenWrt switch, at its factory
 // address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
 // A Zyxel NWA at its factory settings (`wrenway-sim zyxel-nwa`, #251) is adopted with the password on
-// its label: one it refused is refused again at once, without asking it. A GS108T whose adoption
-// failed halfway (#258) offers Try again, which goes on from where it failed and adopts it. An access
-// point plugged in behind an adopted GS1900 (#259) gets a trunk there from the router itself, with
-// nothing to do by hand, and is offered Adopt.
+// its label: one it refused is refused again at once, without asking it, and its management stays
+// on the LAN untagged (#291). A GS108T whose adoption failed halfway (#258) offers Try again, which
+// goes on from where it failed and adopts it. An access point plugged in behind an adopted GS1900
+// (#259) gets a trunk there from the router itself, with nothing to do by hand, and is offered Adopt.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -289,6 +289,16 @@ test('a factory Zyxel NWA is adopted with the password on its label: one it refu
   await button(page, 'Adopt').click()
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
   await expect(sheet.getByText('Wi-Fi starts at Activate.')).toBeVisible()
+
+  // Managed on the LAN untagged, where it came from the factory (#291): no move, and no anomaly for it.
+  type Item = { id: string; status: { hardware_address: string | null; check: string | null; adoption: { job: string } | null } }
+  const nwa = async () => ((await testbed.get('/api/v1/infrastructure')).body as { items: Item[] }).items.find((i) => i.status.hardware_address === NWA)!
+  await expect.poll(async () => (await nwa()).status.check, { timeout: 30_000 }).toBe('passed')
+  const { id, status } = await nwa()
+  const job = (await testbed.get(`/api/v1/jobs/${status.adoption!.job}`)).body as { status: { steps: { label: string }[] } }
+  expect(job.status.steps.map((s) => s.label)).not.toContain('Move to management network')
+  const { body: anomalies } = await testbed.get('/api/v1/anomalies')
+  expect((anomalies as { items: { id: string }[] }).items.map((a) => a.id)).not.toContain(`management_vlan:${id}`)
 })
 
 test('an access point plugged in behind an adopted GS1900 gets a trunk there from the router itself and is offered Adopt', async ({ testbed }) => {

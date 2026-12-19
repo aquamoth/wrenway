@@ -174,7 +174,7 @@ pub struct Wiring {
     pub dropped: Vec<Dropped>,
     /// The reported switches and access points the box hears answering on the LAN untagged now, by
     /// id (#199): their management isn't on the Infrastructure network's VLAN. One heard on a VLAN,
-    /// or offline, isn't.
+    /// or offline, isn't, nor one of a model managed on the LAN (#291).
     pub untagged: BTreeSet<InfrastructureId>,
     /// The switches and access points heard on a box port beside others that nothing places (#221):
     /// no link reaches them, so where each hangs isn't known. Each with the box port, in its order.

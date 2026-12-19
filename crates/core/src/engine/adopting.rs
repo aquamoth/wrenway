@@ -1,7 +1,7 @@
 //! Adoption in the engine (#205, ADR 0005): `POST /infrastructure/{id}/adopt` starts a job that
 //! sets a factory-fresh switch or access point up step by step through its model's driver
 //! ([`crate::adoption`]), running the steps the driver declares and committing only once the router
-//! reaches the device on the Infrastructure network.
+//! reaches the device on the Infrastructure network, or on the LAN for a model managed there (#291).
 //!
 //! It is its own confirm, rather than a revision in the confirm window: nothing of it is the
 //! router's own configuration but the admin password it keeps, and reverting router revisions
@@ -22,8 +22,9 @@ use std::time::Duration;
 use super::*;
 use crate::{
     adoption::{
-        AdoptionPlan, Adoptions, Catalog, Driver, DriverManifest, FactoryProbe, Failure, ModelSpec, Reach, ReadAuth,
-        Registry, Resumed, Retry, Session, StepPhase, StepSpec, WifiCapabilities, household_wifi, http::Connector,
+        AdoptionPlan, Adoptions, Catalog, Driver, DriverManifest, FactoryProbe, Failure, ManagedOn, ModelSpec, Reach,
+        ReadAuth, Registry, Resumed, Retry, Session, StepPhase, StepSpec, WifiCapabilities, household_wifi,
+        http::Connector,
     },
     resources::{AdoptionState, JobStep},
 };
@@ -60,6 +61,8 @@ struct Target {
     own: Option<String>,
     station: std::net::Ipv4Addr,
     infrastructure_vlan: u16,
+    /// Where its model is managed once adopted: where the router waits for it (#291).
+    managed_on: ManagedOn,
     vlans: Vec<u16>,
     roles: BTreeMap<u32, crate::resources::PortRole>,
 }
@@ -352,6 +355,7 @@ impl Engine {
                 .subnet
                 .address(),
             infrastructure_vlan,
+            managed_on: self.catalog().managed_on(item.status.model.as_deref()),
             vlans: setup.vlans.clone(),
             roles,
         })
@@ -552,10 +556,7 @@ impl Engine {
 
         let error = match &failed {
             None => {
-                tracing::warn!(
-                    "device {id} is adopted: set up and saved, managed on VLAN {}",
-                    target.infrastructure_vlan
-                );
+                tracing::warn!("device {id} is adopted: set up and saved, managed on {}", on(&target));
                 None
             }
             Some((step, why)) => {
@@ -818,8 +819,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Waits until device `id` answers through the router on the Infrastructure VLAN: the router
-    /// hears it there, and its driver session confirms it answers there. Returns its new address.
+    /// Waits until device `id` answers through the router on the Infrastructure VLAN, or on the LAN
+    /// untagged for a model managed there (#291): the router hears it there, and its driver session
+    /// confirms it answers there. Returns its new address.
     /// Should it not, `last_seen` tells what the router saw of it meanwhile (#258).
     async fn reached(
         &self,
@@ -835,12 +837,16 @@ impl Engine {
         let mut seen = Seen::default();
         loop {
             let answers_on = self.ports().as_ref().and_then(|p| p.answers_on.get(&hardware_address).copied());
-            let on_vlan = answers_on == Some(Some(target.infrastructure_vlan));
+            let wanted = match target.managed_on {
+                ManagedOn::InfrastructureVlan => Some(target.infrastructure_vlan),
+                ManagedOn::Lan => None,
+            };
+            let on_vlan = answers_on == Some(wanted);
             let address = self.store().seen_infrastructure_item(id).ok().flatten().and_then(|s| s.address());
             seen.heard(answers_on, address);
             if on_vlan && let Some(address) = address {
                 if session.answers(address, plan).await {
-                    tracing::info!("device {id} answers at {address} on VLAN {}", target.infrastructure_vlan);
+                    tracing::info!("device {id} answers at {address} on {}", on(target));
                     return Ok(address);
                 }
                 seen.unanswered = true;
@@ -980,6 +986,14 @@ impl Seen {
         let at = self.address.map(|a| format!(", at {a}")).unwrap_or_default();
         let unanswered = if self.unanswered { ", not answering the router there" } else { "" };
         format!("Last seen on {}{at}{unanswered}.", on.join(" and "))
+    }
+}
+
+/// Where `target` is managed, for the log: `VLAN 99`, or `the LAN untagged` (#291).
+fn on(target: &Target) -> String {
+    match target.managed_on {
+        ManagedOn::InfrastructureVlan => format!("VLAN {}", target.infrastructure_vlan),
+        ManagedOn::Lan => "the LAN untagged".into(),
     }
 }
 

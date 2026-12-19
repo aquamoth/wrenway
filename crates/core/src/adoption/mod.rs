@@ -22,7 +22,7 @@ use std::{
 
 pub use wrenway_adoption::{
     AdoptionPlan, Catalog, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
-    DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport,
+    DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ManagedOn,
     ModelPattern, ModelSpec, ModelSupport, MovedStation, PortsApplied, PortsPlan, PortsSupport, RadiusServer, Reach,
     ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch,
     WebPorts, WifiApplied, WifiCapabilities, form, http,

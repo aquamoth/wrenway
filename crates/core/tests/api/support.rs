@@ -483,11 +483,10 @@ impl TestCore {
     /// A Zyxel NWA access point at its factory settings (`wrenway-fakes`), the password on its
     /// label `label`, cabled to the box's port `port`: it asks for an address on the LAN as
     /// `NWA50AX-PRO` and gets `ip_address` (`127.0.5.x`), where its SSH answers. Its management
-    /// moving to a VLAN takes a lease at `moved_to` there, where its SSH answers too. Gives it.
+    /// stays there, on the LAN untagged (#291). Gives it.
     pub async fn zyxel_nwa(
         &mut self,
         ip_address: &str,
-        moved_to: &str,
         mac: &str,
         port: u32,
         label: &str,
@@ -496,25 +495,7 @@ impl TestCore {
         let unit = wrenway_fakes::zyxel_nwa::ZyxelNwa::factory(label, 3);
         let ssh = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
         let ssh_port = ssh.local_addr().unwrap().port();
-        let moved = tokio::net::TcpListener::bind((moved_to.parse::<IpAddr>().unwrap(), ssh_port)).await.unwrap();
         self.agents.push(tokio::spawn(unit.clone().serve(ssh)));
-        self.agents.push(tokio::spawn(unit.clone().serve(moved)));
-        let (mock, hardware_address, moved_to) = (self.mock.clone(), mac.to_string(), moved_to.to_string());
-        unit.on_management(move |vlan| {
-            if let Some(vlan) = vlan {
-                mock.report(Observation::lease(Lease {
-                    hardware_address: hardware_address.clone(),
-                    ip_address: moved_to.clone(),
-                    hostname: Some("NWA50AX-PRO".into()),
-                    granted: None,
-                    asked_again: false,
-                    client: None,
-                }));
-                mock.report(Observation::presence(
-                    Presence::online(hardware_address.as_str(), Some(moved_to.clone())).on_vlan(Some(vlan)),
-                ));
-            }
-        });
         let timing = Timing {
             answer: Duration::from_secs(2),
             read_back: Duration::from_millis(300),
