@@ -7,7 +7,8 @@
 //!   shipped one), plugged in only while the box's disk holds no install: a box with an empty disk
 //!   boots live from its stick, an installed one from its disk.
 //! - `lab up --pi [--shipped]` boots the Raspberry Pi box instead, the newest build of the Pi image
-//!   as its card, under emulation, with no client (see `lab/pi.rs`). It takes only `lab down`.
+//!   as its card, under emulation, and the client (see `lab/pi.rs`). Every command works with it,
+//!   but those for what such a box doesn't have: its USB stick, its screen, its radio.
 //! - `lab desktop [2]` opens the client's window again, or client 2's; closing it leaves it running.
 //! - `lab screen` opens a window on the box's screen, as a display plugged into the box shows it.
 //! - `lab down` switches the switches off, shuts the box and the clients down (the power button,
@@ -19,9 +20,10 @@
 //!   switch 1 between the box's LAN port and the client, switch 2 behind switch 1. It takes it out
 //!   again, or resets it. `lab client 2 in|out` boots a second desktop behind them or shuts it down,
 //!   and `lab chain` cables in both switches and both clients at once (see `lab/chain.rs`).
-//! - `lab reset [--shipped]` empties the box's disk and its firmware's variables and plugs its stick
+//! - `lab reset [--pi] [--shipped]` empties the box's disk and its firmware's variables and plugs its stick
 //!   in, so the box boots live from its stick, as a new box does: under a running lab it shuts the
 //!   box down, empties them and starts it again. A new build does the same at the next `lab up`.
+//!   The Raspberry Pi box gets its card written with its image again, as a new box.
 //! - `lab deploy` builds the core, the HAL and the web UI as the image does and puts them onto the
 //!   running debug box, which restarts them and keeps its state (see `lab/deploy.rs`).
 //! - `lab password [--reset]` prints the router's admin password, which only the debug image keeps
@@ -82,7 +84,7 @@ use std::{
 
 const USAGE: &str =
     "usage: cargo xtask lab up [--shipped]      boot the box (the debug image, or the shipped one) and the client
-       cargo xtask lab up --pi [--shipped] boot the Raspberry Pi box under emulation (the debug Pi image, or the shipped one)
+       cargo xtask lab up --pi [--shipped] boot the Raspberry Pi box under emulation (the debug Pi image, or the shipped one) and the client
        cargo xtask lab desktop [1|2]       open the client's window again, or client 2's
        cargo xtask lab screen              open a window on the box's screen
        cargo xtask lab down                stop everything
@@ -99,6 +101,7 @@ const USAGE: &str =
        cargo xtask lab wifi radio          give the box its own radio, on the Wi-Fi lab's medium
        cargo xtask lab wifi activate [--unconfirmed]  set the box up from the station, Activate, join the household Wi-Fi and confirm
        cargo xtask lab reset [--shipped]   empty the box's disk and plug its stick in: it boots live, as a new box
+       cargo xtask lab reset --pi [--shipped]  write the Raspberry Pi box's card again: it boots as a new box
        cargo xtask lab deploy              build the core, the HAL and the web UI, and run them on the debug box
        cargo xtask lab password [--reset]  print the router's admin password (debug image only), or set a new one and print it";
 
@@ -191,14 +194,15 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["up"] => up(DEBUG, false),
-        ["up", "--shipped"] => up(SHIPPED, false),
-        ["up", "--pi"] => up(DEBUG, true),
-        ["up", "--pi", "--shipped"] | ["up", "--shipped", "--pi"] => up(SHIPPED, true),
+        ["up", flags @ ..] if BoxImage::named(flags).is_some() => up(BoxImage::named(flags).expect("checked")),
         // Run by `lab up`, inside the lab's namespace.
         ["namespace", plan] => return namespace::run(Path::new(plan)),
         ["down"] => down(),
-        _ if pi_box_runs() => Err("the lab runs the Raspberry Pi box, which takes only `cargo xtask lab down`".into()),
+        ["stick", "out" | "in"] if pi_box_runs() => {
+            Err("the Raspberry Pi box runs from its card: it has no USB stick".into())
+        }
+        ["screen"] if pi_box_runs() => Err("the Raspberry Pi box has no screen in the lab".into()),
+        ["wifi", "radio"] if pi_box_runs() => Err("the Raspberry Pi box has no radio in the lab".into()),
         ["desktop"] | ["desktop", "1"] => window(&DESKTOP),
         ["desktop", "2"] => window(&DESKTOP2),
         ["screen"] => window(&SCREEN),
@@ -226,7 +230,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ["wifi", "activate"] => Lab::here().and_then(|lab| wifi::activate(&lab, true)),
         ["wifi", "activate", "--unconfirmed"] => Lab::here().and_then(|lab| wifi::activate(&lab, false)),
         ["reset"] => reset(None),
-        ["reset", "--shipped"] => reset(Some(SHIPPED)),
+        ["reset", flags @ ..] if BoxImage::named(flags).is_some() => reset(BoxImage::named(flags)),
         ["deploy"] => Lab::here().and_then(|lab| deploy::deploy(&lab)),
         ["password"] => Lab::here().and_then(|lab| password::password(&lab, false)),
         ["password", "--reset"] => Lab::here().and_then(|lab| password::password(&lab, true)),
@@ -278,13 +282,83 @@ impl Lab {
 
 /// Whether the running lab's box is the Raspberry Pi's (`lab up --pi`).
 fn pi_box_runs() -> bool {
-    Lab::here().is_ok_and(|lab| {
-        lab.running().is_some() && fs::read_to_string(lab.run.join("profile")).is_ok_and(|p| p.starts_with(PI))
-    })
+    Lab::here().is_ok_and(|lab| running_box(&lab).is_some_and(|the_box| the_box.pi))
+}
+
+/// The box the running lab boots, as `lab up` wrote it in the run directory. None when the lab
+/// isn't up, or that can't be read.
+fn running_box(lab: &Lab) -> Option<BoxImage> {
+    lab.running()?;
+    BoxImage::parse(&fs::read_to_string(lab.run.join("profile")).ok()?)
 }
 
 /// What `lab up --pi` writes before the profile in the running lab's `profile` file.
 const PI: &str = "pi-";
+
+/// Which box the lab boots, and from which image: the first platform's (q35, with KVM) or the
+/// Raspberry Pi's under emulation (`--pi`), the debug image or the shipped one (`--shipped`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BoxImage {
+    pi: bool,
+    profile: &'static str,
+}
+
+impl BoxImage {
+    const DEBUG: BoxImage = BoxImage { pi: false, profile: DEBUG };
+
+    /// As the command line names it after `lab up` or `lab reset`: `--pi` and `--shipped`, each at
+    /// most once, in any order.
+    fn named(flags: &[&str]) -> Option<BoxImage> {
+        let pi = flags.iter().filter(|&&f| f == "--pi").count();
+        let shipped = flags.iter().filter(|&&f| f == "--shipped").count();
+        (pi <= 1 && shipped <= 1 && pi + shipped == flags.len())
+            .then_some(BoxImage { pi: pi == 1, profile: if shipped == 1 { SHIPPED } else { DEBUG } })
+    }
+
+    /// As the running lab's `profile` file has it: `debug`, `shipped`, `pi-debug` or `pi-shipped`.
+    fn parse(text: &str) -> Option<BoxImage> {
+        let (pi, profile) = match text.trim().strip_prefix(PI) {
+            Some(profile) => (true, profile),
+            None => (false, text.trim()),
+        };
+        [DEBUG, SHIPPED].into_iter().find(|&p| p == profile).map(|profile| BoxImage { pi, profile })
+    }
+
+    /// What the running lab's `profile` file says.
+    fn tag(self) -> String {
+        if self.pi { format!("{PI}{}", self.profile) } else { self.profile.to_string() }
+    }
+
+    fn debug(self) -> bool {
+        self.profile == DEBUG
+    }
+
+    /// The flags `lab up` and `lab reset` name it with: ` --pi --shipped`.
+    fn flags(self) -> String {
+        format!("{}{}", if self.pi { " --pi" } else { "" }, lab_flag(self.profile))
+    }
+
+    /// As messages call it: "the debug image", "the shipped Pi image".
+    fn what(self) -> String {
+        format!("the {} {}image", self.profile, if self.pi { "Pi " } else { "" })
+    }
+
+    /// The newest build of its image.
+    fn image(self, lab: &Lab) -> PathBuf {
+        let platform = if self.pi { crate::image::Platform::Pi } else { crate::image::Platform::X86_64 };
+        lab.root.join(format!("target/image/{}.raw", platform.image_name(self.profile)))
+    }
+
+    /// Why there is no image to boot, and what builds it.
+    fn missing(self) -> String {
+        format!(
+            "there is no {} yet: `cargo xtask image{}{}` builds it",
+            self.what().trim_start_matches("the "),
+            if self.pi { " --pi" } else { "" },
+            image_flag(self.profile)
+        )
+    }
+}
 
 /// A box port named on the command line.
 fn port_number(word: &str) -> Option<u8> {
@@ -324,46 +398,16 @@ fn lab_flag(profile: &str) -> &'static str {
     if profile == SHIPPED { " --shipped" } else { "" }
 }
 
-fn up(profile: &'static str, pi: bool) -> Result<(), String> {
+fn up(the_box: BoxImage) -> Result<(), String> {
     let lab = Lab::here()?;
     if lab.running().is_some() {
         return Err("the lab is already up; `cargo xtask lab down` stops it".into());
     }
-    needs(pi)?;
-    let debug = profile == DEBUG;
-    if pi {
-        let image = lab.root.join(format!("target/image/wrenway-pi-{profile}.raw"));
-        if !image.exists() {
-            return Err(format!(
-                "there is no {profile} Pi image yet: `cargo xtask image --pi{}` builds it",
-                image_flag(profile)
-            ));
-        }
-        for dir in [&lab.state, &lab.run] {
-            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        // Whatever a lab that was killed left behind.
-        for entry in fs::read_dir(&lab.run).map_err(|e| format!("{}: {e}", lab.run.display()))?.flatten() {
-            let _ = fs::remove_file(entry.path());
-        }
-        let the_box = pi::prepare(&lab, profile, &image)?;
-        return start(&lab, &format!("{PI}{profile}"), vec![("box", pi::qemu_argv(&lab, &the_box))], || {
-            say(&format!("booting the Raspberry Pi box ({profile} image) under emulation, from its card"));
-        })
-        .map(|()| {
-            say(&format!("the box's serial console is logged to {}", lab.state.join("box-serial.log").display()));
-            if debug {
-                say(&format!(
-                    "the box's root console: `socat -,rawer,escape=0x1d UNIX-CONNECT:{}` (Ctrl-] leaves it)",
-                    lab.socket("box.console").display()
-                ));
-            }
-            say("`cargo xtask lab down` stops it");
-        });
-    }
-    let image = lab.root.join(format!("target/image/wrenway-{profile}.raw"));
+    needs(the_box.pi)?;
+    let profile = the_box.profile;
+    let image = the_box.image(&lab);
     if !image.exists() {
-        return Err(format!("there is no {profile} image yet: `cargo xtask image{}` builds it", image_flag(profile)));
+        return Err(the_box.missing());
     }
     let client_image = client::image(&lab)?;
 
@@ -374,38 +418,47 @@ fn up(profile: &'static str, pi: bool) -> Result<(), String> {
     for entry in fs::read_dir(&lab.run).map_err(|e| format!("{}: {e}", lab.run.display()))?.flatten() {
         let _ = fs::remove_file(entry.path());
     }
-    let the_box = box_disks(&lab, profile, &image)?;
-    let stick_in = !holds_install(&the_box.disk)?;
-    let client_disk = disk(&lab, client::ONE.name, &client_image)?;
-    let machines = vec![
-        ("box", box_qemu(&lab, &the_box, stick_in)),
-        ("client", client::qemu_argv(&lab, &client::ONE, &client_disk)),
-    ];
-    start(&lab, profile, machines, || {
-        if stick_in {
-            say(&format!("booting the box live from its USB stick ({profile} image, its disk empty) and the client"));
+    let (box_argv, booting) = if the_box.pi {
+        let card = pi::prepare(&lab, profile, &image)?;
+        (
+            pi::qemu_argv(&lab, &card),
+            format!("booting the Raspberry Pi box under emulation from its card ({profile} image), and the client"),
+        )
+    } else {
+        let disks = box_disks(&lab, profile, &image)?;
+        let stick_in = !holds_install(&disks.disk)?;
+        let booting = if stick_in {
+            format!("booting the box live from its USB stick ({profile} image, its disk empty) and the client")
         } else {
-            say(&format!(
+            format!(
                 "booting the box from its disk, which holds an install, with no USB stick ({profile} image), and the client"
-            ));
-        }
-    })?;
+            )
+        };
+        (box_qemu(&lab, &disks, stick_in), booting)
+    };
+    let client_disk = disk(&lab, client::ONE.name, &client_image)?;
+    let machines = vec![("box", box_argv), ("client", client::qemu_argv(&lab, &client::ONE, &client_disk))];
+    start(&lab, &the_box.tag(), machines, || say(&booting))?;
     match open_window(&lab, &DESKTOP) {
         Ok(()) => say("the client's window is open; closing it leaves the client running"),
         Err(e) => say(&format!("the client's window didn't open ({e}); `cargo xtask lab desktop` opens it")),
     }
     let console = lab.socket("box.console");
     say(&format!("the box's serial console is logged to {}", lab.state.join("box-serial.log").display()));
-    if debug {
+    if the_box.debug() {
         say(&format!(
             "the box's root console: `socat -,rawer,escape=0x1d UNIX-CONNECT:{}` (Ctrl-] leaves it); from the client's terminal: `ssh router.local`",
             console.display()
         ));
         say("`cargo xtask lab deploy` puts new code onto the box");
     }
-    say(
-        "`cargo xtask lab desktop` opens the client's window again, `cargo xtask lab screen` the box's screen, `cargo xtask lab down` stops everything",
-    );
+    if the_box.pi {
+        say("`cargo xtask lab desktop` opens the client's window again, `cargo xtask lab down` stops everything");
+    } else {
+        say(
+            "`cargo xtask lab desktop` opens the client's window again, `cargo xtask lab screen` the box's screen, `cargo xtask lab down` stops everything",
+        );
+    }
     Ok(())
 }
 
@@ -541,28 +594,37 @@ fn down() -> Result<(), String> {
     Ok(())
 }
 
-/// `lab reset [--shipped]`: the box as a new box, its disk empty and its firmware's variables new,
-/// with the newest build of its image as its USB stick, plugged in: it boots live from the stick,
-/// without whatever `lab deploy` put on it. With the lab down it empties those of the image named
-/// (the debug one by default) for the next `lab up`. With the lab up it resets the box that runs: it shuts it down while holding it,
-/// empties its disk, and lets the lab start it again with its stick in and its cables as they
-/// were. The client runs on, but its carrier drops while the box is down, as a device cabled into
-/// it sees, so it asks the new box for an address (`lab/cables.rs`).
-fn reset(named: Option<&'static str>) -> Result<(), String> {
+/// `lab reset [--pi] [--shipped]`: the box as a new box, its disk empty and its firmware's variables
+/// new, with the newest build of its image as its USB stick, plugged in: it boots live from the
+/// stick, without whatever `lab deploy` put on it. The Raspberry Pi box, which runs from its card,
+/// gets its card written with the newest build of its image again. With the lab down it does so for
+/// the box and image named (the x86 box's debug one by default), for the next `lab up`. With the
+/// lab up it resets the box that runs: it shuts it down while holding it, empties its disk (or
+/// writes its card), and lets the lab start it again with its stick in and its cables as they were.
+/// The client runs on, but its carrier drops while the box is down, as a device cabled into it
+/// sees, so it asks the new box for an address (`lab/cables.rs`).
+fn reset(named: Option<BoxImage>) -> Result<(), String> {
     let lab = Lab::here()?;
     let running = lab.running().map(|_| fs::read_to_string(lab.run.join("profile")).unwrap_or_default());
-    let profile = reset_profile(running.as_deref(), named)?;
-    let image = lab.root.join(format!("target/image/wrenway-{profile}.raw"));
+    let the_box = reset_box(running.as_deref(), named)?;
+    let profile = the_box.profile;
+    let image = the_box.image(&lab);
     if !image.exists() {
-        return Err(format!("there is no {profile} image: `cargo xtask image{}` builds it", image_flag(profile)));
+        return Err(the_box.missing());
     }
     let name = format!("box-{profile}");
     if running.is_none() {
         fs::create_dir_all(&lab.state).map_err(|e| format!("{}: {e}", lab.state.display()))?;
-        wipe(&lab, &name);
-        box_disks(&lab, profile, &image)?;
-        say(&format!("the box's disk is empty, and its stick is {}", image.display()));
-        say(&format!("`cargo xtask lab up{}` boots it live from its stick", lab_flag(profile)));
+        if the_box.pi {
+            pi::new_card(&lab, profile, &image)?;
+            say(&format!("the box's card is written with {} again", image.display()));
+            say(&format!("`cargo xtask lab up{}` boots it as a new box", the_box.flags()));
+        } else {
+            wipe(&lab, &name);
+            box_disks(&lab, profile, &image)?;
+            say(&format!("the box's disk is empty, and its stick is {}", image.display()));
+            say(&format!("`cargo xtask lab up{}` boots it live from its stick", the_box.flags()));
+        }
         return Ok(());
     }
 
@@ -582,11 +644,19 @@ fn reset(named: Option<&'static str>) -> Result<(), String> {
             return Err("the box didn't stop".into());
         }
     }
-    wipe(&lab, &name);
-    let the_box = box_disks(&lab, profile, &image)?;
-    // The lab starts the box again as the plan says: now with its stick in, whatever it had.
-    replan(&lab, "box", box_qemu(&lab, &the_box, true))?;
-    say(&format!("the box's disk is empty, and its stick is {}", image.display()));
+    // The lab starts the box again as the plan says: a new box.
+    let argv = if the_box.pi {
+        pi::wipe(&lab, profile);
+        let card = pi::prepare(&lab, profile, &image)?;
+        say(&format!("the box's card is written with {} again", image.display()));
+        pi::qemu_argv(&lab, &card)
+    } else {
+        wipe(&lab, &name);
+        let disks = box_disks(&lab, profile, &image)?;
+        say(&format!("the box's disk is empty, and its stick is {}", image.display()));
+        box_qemu(&lab, &disks, true)
+    };
+    replan(&lab, "box", argv)?;
     // The sockets the box's QEMU made.
     for file in ["box.qmp", "box.console", "box.spice"] {
         let _ = fs::remove_file(lab.socket(file));
@@ -600,7 +670,11 @@ fn reset(named: Option<&'static str>) -> Result<(), String> {
         ));
     }
     cables::box_started(&lab, &cables)?;
-    say("the box starts again, live from its stick");
+    say(if the_box.pi {
+        "the box starts again from its card, as a new box"
+    } else {
+        "the box starts again, live from its stick"
+    });
     if screen {
         if let Some(viewer) = lab.viewer(&SCREEN) {
             signal(viewer, rustix::process::Signal::TERM);
@@ -613,18 +687,15 @@ fn reset(named: Option<&'static str>) -> Result<(), String> {
     Ok(())
 }
 
-/// Which image `lab reset` resets: the running box's, whatever it is, unless another is named; with
-/// the lab down, the one named, or the debug one.
-fn reset_profile(running: Option<&str>, named: Option<&'static str>) -> Result<&'static str, String> {
-    let running = match running {
-        None => return Ok(named.unwrap_or(DEBUG)),
-        Some(DEBUG) => DEBUG,
-        Some(SHIPPED) => SHIPPED,
-        Some(_) => return Err("can't tell which image the box runs; `cargo xtask lab down` first".into()),
-    };
+/// Which box and image `lab reset` resets: the running box's, whatever it is, unless another is
+/// named; with the lab down, the one named, or the x86 box's debug image.
+fn reset_box(running: Option<&str>, named: Option<BoxImage>) -> Result<BoxImage, String> {
+    let Some(running) = running else { return Ok(named.unwrap_or(BoxImage::DEBUG)) };
+    let running =
+        BoxImage::parse(running).ok_or("can't tell which image the box runs; `cargo xtask lab down` first")?;
     match named {
         Some(named) if named != running => {
-            Err(format!("the lab runs the {running} image; `cargo xtask lab reset{}` resets it", lab_flag(running)))
+            Err(format!("the lab runs {}; `cargo xtask lab reset{}` resets it", running.what(), running.flags()))
         }
         _ => Ok(running),
     }
@@ -752,7 +823,7 @@ fn detach(command: &mut Command, log: &Path) -> Result<u32, String> {
 /// The user's own runtime directory, where its systemd user manager listens: `$XDG_RUNTIME_DIR`, or the
 /// one above it, since the Wi-Fi lab (`lab/wifi/demo`) keeps its lab one directory deeper. None
 /// with no user manager.
-fn user_runtime() -> Option<PathBuf> {
+pub(crate) fn user_runtime() -> Option<PathBuf> {
     let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     [runtime.as_path(), runtime.parent()?]
         .into_iter()
@@ -802,22 +873,21 @@ fn tail(log: &Path, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].iter().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n")
 }
 
-/// The programs and files the lab needs on the computer: for the Raspberry Pi box, QEMU for arm64
-/// and podman (for its virtio modules), and no KVM, firmware or windows.
+/// The programs and files the lab needs on the computer: QEMU with KVM and the firmware, for the
+/// clients and the x86 box, and for the Raspberry Pi box QEMU for arm64 too, and podman (for its
+/// virtio modules).
 fn needs(pi: bool) -> Result<(), String> {
     let lab = [("pasta", "passt"), ("dnsmasq", "dnsmasq-base"), ("ip", "iproute2"), ("nft", "nftables")];
     let x86 = [("qemu-system-x86_64", "qemu-system-x86"), ("qemu-img", "qemu-utils"), ("remote-viewer", "virt-viewer")];
     let arm = [("qemu-system-aarch64", "qemu-system-arm"), ("podman", "podman")];
-    let programs: Vec<(&str, &str)> = lab.into_iter().chain(if pi { arm.to_vec() } else { x86.to_vec() }).collect();
+    let programs: Vec<(&str, &str)> =
+        lab.into_iter().chain(x86).chain(if pi { arm.to_vec() } else { vec![] }).collect();
     for (program, package) in programs {
         if Command::new(program).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
             return Err(format!(
                 "{program} is missing (on Debian and Ubuntu, package {package}); see docs/development/lab.md"
             ));
         }
-    }
-    if pi {
-        return Ok(());
     }
     for file in [OVMF_CODE, OVMF_VARS] {
         if !Path::new(file).exists() {
@@ -1033,26 +1103,63 @@ fn box_qemu(lab: &Lab, the_box: &BoxDisks, stick_in: bool) -> Vec<String> {
 mod tests {
     use super::*;
 
+    const SHIPPED_BOX: BoxImage = BoxImage { pi: false, profile: SHIPPED };
+    const PI_DEBUG: BoxImage = BoxImage { pi: true, profile: DEBUG };
+    const PI_SHIPPED: BoxImage = BoxImage { pi: true, profile: SHIPPED };
+
     #[test]
-    fn with_the_lab_down_reset_empties_the_debug_box_unless_the_shipped_one_is_named() {
-        assert_eq!(reset_profile(None, None), Ok("debug"));
-        assert_eq!(reset_profile(None, Some(SHIPPED)), Ok("shipped"));
+    fn with_the_lab_down_reset_empties_the_debug_box_unless_another_is_named() {
+        assert_eq!(reset_box(None, None), Ok(BoxImage::DEBUG));
+        assert_eq!(reset_box(None, Some(SHIPPED_BOX)), Ok(SHIPPED_BOX));
+        assert_eq!(reset_box(None, Some(PI_DEBUG)), Ok(PI_DEBUG));
     }
 
     #[test]
     fn with_the_lab_up_reset_resets_the_box_that_runs() {
-        assert_eq!(reset_profile(Some("debug"), None), Ok("debug"));
-        assert_eq!(reset_profile(Some("shipped"), None), Ok("shipped"));
-        assert_eq!(reset_profile(Some("shipped"), Some(SHIPPED)), Ok("shipped"));
+        assert_eq!(reset_box(Some("debug"), None), Ok(BoxImage::DEBUG));
+        assert_eq!(reset_box(Some("shipped"), None), Ok(SHIPPED_BOX));
+        assert_eq!(reset_box(Some("shipped"), Some(SHIPPED_BOX)), Ok(SHIPPED_BOX));
+        assert_eq!(reset_box(Some("pi-debug"), None), Ok(PI_DEBUG));
+        assert_eq!(reset_box(Some("pi-shipped"), Some(PI_SHIPPED)), Ok(PI_SHIPPED));
     }
 
     #[test]
     fn reset_refuses_to_name_another_image_than_the_one_that_runs() {
         assert_eq!(
-            reset_profile(Some("debug"), Some(SHIPPED)),
+            reset_box(Some("debug"), Some(SHIPPED_BOX)),
             Err("the lab runs the debug image; `cargo xtask lab reset` resets it".into())
         );
-        assert!(reset_profile(Some(""), None).is_err());
+        assert_eq!(
+            reset_box(Some("pi-shipped"), Some(BoxImage::DEBUG)),
+            Err("the lab runs the shipped Pi image; `cargo xtask lab reset --pi --shipped` resets it".into())
+        );
+        assert!(reset_box(Some(""), None).is_err());
+    }
+
+    #[test]
+    fn the_box_is_named_by_pi_and_shipped_in_any_order_each_once() {
+        assert_eq!(BoxImage::named(&[]), Some(BoxImage::DEBUG));
+        assert_eq!(BoxImage::named(&["--shipped"]), Some(SHIPPED_BOX));
+        assert_eq!(BoxImage::named(&["--pi"]), Some(PI_DEBUG));
+        assert_eq!(BoxImage::named(&["--pi", "--shipped"]), Some(PI_SHIPPED));
+        assert_eq!(BoxImage::named(&["--shipped", "--pi"]), Some(PI_SHIPPED));
+        assert_eq!(BoxImage::named(&["--pi", "--pi"]), None);
+        assert_eq!(BoxImage::named(&["--debug"]), None);
+    }
+
+    #[test]
+    fn the_running_box_is_read_back_as_lab_up_wrote_it() {
+        for the_box in [BoxImage::DEBUG, SHIPPED_BOX, PI_DEBUG, PI_SHIPPED] {
+            assert_eq!(BoxImage::parse(&the_box.tag()), Some(the_box));
+        }
+        assert_eq!(PI_SHIPPED.tag(), "pi-shipped");
+        assert_eq!(BoxImage::parse("pi-"), None);
+    }
+
+    #[test]
+    fn a_missing_image_says_what_builds_it() {
+        assert_eq!(BoxImage::DEBUG.missing(), "there is no debug image yet: `cargo xtask image --debug` builds it");
+        assert_eq!(PI_SHIPPED.missing(), "there is no shipped Pi image yet: `cargo xtask image --pi` builds it");
     }
 
     #[test]

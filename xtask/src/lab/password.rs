@@ -6,7 +6,7 @@
 //! run makes and keeps in memory ([`sealed`]): the log holds only the key's public half and the seal.
 //! On the shipped image, which has no shell, it fails at once.
 
-use std::{fs, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 use super::{Lab, console::Console, sealed};
 
@@ -14,16 +14,20 @@ use super::{Lab, console::Console, sealed};
 const CORE: &str = "/usr/libexec/wrenway/wrenway-core";
 const STORE: &str = "/var/lib/wrenway/store.sqlite";
 
-/// How long the box's console has to answer.
+/// How long the box's console has to answer. The Raspberry Pi box, under emulation, answers within a
+/// second too.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
 pub fn password(lab: &Lab, reset: bool) -> Result<(), String> {
     if lab.running().is_none() {
         return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
     }
-    let profile = fs::read_to_string(lab.run.join("profile")).unwrap_or_default();
-    if profile.trim() != "debug" {
-        return Err("the lab's box runs the shipped image, which keeps no admin password; only the debug image does (`cargo xtask lab down`, then `cargo xtask lab up`)".into());
+    let the_box = super::running_box(lab).ok_or("can't tell which image the box runs; `cargo xtask lab down` first")?;
+    if !the_box.debug() {
+        return Err(format!(
+            "the lab's box runs the shipped image, which keeps no admin password; only the debug image does (`cargo xtask lab down`, then `cargo xtask lab up{}`)",
+            if the_box.pi { " --pi" } else { "" }
+        ));
     }
     let opener = sealed::Opener::new();
     let tag = std::process::id();
@@ -101,6 +105,8 @@ fn on_console(console: &Path, line: &str, tag: u32) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
