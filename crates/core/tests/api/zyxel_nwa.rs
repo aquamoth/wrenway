@@ -188,7 +188,7 @@ async fn an_access_point_whose_wifi_doesnt_start_isnt_adopted_and_says_why() {
     assert_eq!(job["status"]["state"], "failed", "{job}");
     let why = job["status"]["error"].as_str().unwrap();
     assert!(why.starts_with("Start the household Wi-Fi failed: "), "{why}");
-    assert!(why.ends_with("Its settings were saved on it: factory reset it to adopt it again."), "{why}");
+    assert!(why.ends_with("Its settings were saved on it: try again."), "{why}");
     assert_eq!(unit.reboots(), 0, "nothing put back: its settings are saved");
     let item = until(&core, &format!("/api/v1/infrastructure/{id}"), |i| {
         i["status"]["adoption"]["recovery_password_available"] == true

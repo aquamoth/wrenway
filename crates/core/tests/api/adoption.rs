@@ -466,3 +466,79 @@ async fn existing_port_based_vlans_are_never_replaced_by_a_gs108t_mode_change() 
     assert!(status["error"].as_str().unwrap().contains("extra VLANs"), "{status}");
     assert!(before == switch.settings());
 }
+
+/// The ids of a job's steps, those Try again found done alone with `found_done`.
+fn step_ids(job: &Value, found_done: bool) -> Vec<String> {
+    let steps = job["status"]["steps"].as_array().unwrap().iter();
+    steps.filter(|s| !found_done || s["found_done"] == true).map(|s| s["id"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_gs108t_that_failed_at_its_last_wait_is_tried_again_with_its_kept_password_and_adopted() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, false, 2).await;
+    // Slow to come up on its management VLAN: the router's wait for it ends first.
+    switch.hold_moves();
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!((status["state"].as_str(), status["step"].as_str()), (Some("failed"), Some("reached")), "{status}");
+    assert!(
+        status["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("Try again, or press the switch’s Factory Defaults button to start over."),
+        "{status}"
+    );
+    let item = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    // What the router saw of it while it waited: still on the LAN, where it was.
+    assert_eq!(item["status"]["adoption"]["last_seen"], "Last seen on the LAN untagged, at 127.0.5.48.");
+    let (password, sign_ins) = (switch.settings().password, switch.sign_ins());
+
+    // It comes up there at last, and Try again picks the adoption up.
+    switch.release_moves();
+    until(&core, &path, |i| i["status"]["ip_address"] == "127.0.5.49").await;
+    let (code, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(code, 202, "{job}");
+    assert_eq!(
+        step_ids(&job, false),
+        ["way_up", "resume", "inspect", "vlans", "ports", "password", "snmp", "management", "reached", "save"]
+    );
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    assert_eq!(step_ids(&job, true), ["inspect", "vlans", "ports", "password", "snmp", "management"]);
+    assert_eq!(switch.sign_ins(), sign_ins + 1, "signed in once, with the password the router kept");
+    let settings = switch.settings();
+    assert_eq!((settings.password, settings.management), (password.clone(), INFRASTRUCTURE_VLAN));
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    assert_eq!(item["status"]["adoption"].get("retry"), None);
+    assert_eq!(core.get(&format!("{path}/admin-password")).await.1["admin_password"], password);
+}
+
+#[tokio::test]
+async fn a_gs108t_whose_networks_were_half_made_is_tried_again_only_up_to_them() {
+    let mut core = TestCore::signed_in().await;
+    let switch = core.gs108t(NETGEAR, true, 8).await;
+    switch.ignore_vlans();
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!((status["state"].as_str(), status["step"].as_str()), (Some("failed"), Some("vlans")), "{status}");
+    until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    let before = switch.settings();
+
+    // Its VLAN mode changed: changing it again would replace what it has, so Try again stops there.
+    let (code, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(code, 202, "{job}");
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!((job["status"]["state"].as_str(), job["status"]["step"].as_str()), (Some("failed"), Some("vlans")));
+    assert_eq!(step_ids(&job, true), ["inspect"]);
+    assert_eq!(
+        job["status"]["error"],
+        "Configure networks failed: its networks are half made. Factory reset it to adopt it again."
+    );
+    assert!(before == switch.settings(), "nothing changed");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["why"] == job["status"]["error"]).await;
+    assert_eq!(item["status"]["adoption"].get("retry"), None, "offered no more: {item}");
+}

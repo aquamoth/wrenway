@@ -948,6 +948,8 @@ fn real_drivers_with_ssh(
                 web,
                 timing,
                 rollback: wrenway_driver_openwrt::OpenWrt::ROLLBACK,
-            })),
+            }))
+            // The fakes come up on the Infrastructure VLAN at once: a wait that ends is one that fails.
+            .with_reached_within(Duration::from_secs(5)),
     )
 }
