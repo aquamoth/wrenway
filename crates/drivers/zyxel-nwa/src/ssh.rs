@@ -33,9 +33,9 @@ use crate::cli::{self, Mode};
 pub const USER: &str = "admin";
 /// What ends a line typed at its CLI.
 const ENTER: &str = "\n";
-/// How long leaving a radio, SSID or security profile may take to come back to a prompt: the unit
-/// reconfigures its radios then, printing `Setup …` lines, and its prompt took 10 to 20 seconds on
-/// the lab's units.
+/// How long entering or leaving a radio, SSID or security profile may take to come back to a
+/// prompt: the unit reconfigures its radios on leaving, printing `Setup …` lines, and its prompt
+/// took 10 to 20 seconds on the lab's units; entering took over 5 seconds right after it came back.
 pub const RECONFIGURE: Duration = Duration::from_secs(60);
 
 /// What a unit that locked sign-in comes to, in one line.
@@ -271,14 +271,12 @@ impl Shell {
         }
     }
 
-    /// Runs `command` and gives what it printed, whatever it was. Leaving a radio, SSID or
-    /// security profile reconfigures its radios, which may take [`RECONFIGURE`]; any other command
-    /// has the usual time to answer. Notices it prints meanwhile ([`cli::notice`]) are no answer.
+    /// Runs `command` and gives what it printed, whatever it was. Entering or leaving a radio,
+    /// SSID or security profile may take [`RECONFIGURE`]; any other command has the usual time to
+    /// answer. Notices it prints meanwhile ([`cli::notice`]) are no answer.
     pub async fn ask(&mut self, command: &str) -> Result<String, Failure> {
         let failed = |e: Error| e.failure(&format!("`{}` got no answer", shown(command)));
-        let reconfigures =
-            command.trim() == "exit" && matches!(&self.mode, Some(Mode::Config(m)) if m.starts_with("config-wlan"));
-        let wait = if reconfigures { RECONFIGURE.max(self.answer) } else { self.answer };
+        let wait = if reconfigures(command, self.mode.as_ref()) { RECONFIGURE.max(self.answer) } else { self.answer };
         self.send(command).await.map_err(failed)?;
         let text = self.read_until(wait, |t| cli::prompt(&cli::without_notices(t)).is_some()).await.map_err(failed)?;
         let text = cli::without_notices(&text);
@@ -353,6 +351,18 @@ impl Shell {
                 Some(_) => {}
             }
         }
+    }
+}
+
+/// Whether `command`, typed in `mode`, enters or leaves a radio (`wlan slot2`), SSID profile
+/// (`wlan-ssid-profile …`) or security profile (`wlan-security-profile …`).
+pub(crate) fn reconfigures(command: &str, mode: Option<&Mode>) -> bool {
+    let mut words = command.split_whitespace();
+    match (words.next(), words.next()) {
+        (Some("exit"), None) => matches!(mode, Some(Mode::Config(m)) if m.starts_with("config-wlan")),
+        (Some("wlan"), Some(slot)) => slot.starts_with("slot"),
+        (Some("wlan-ssid-profile" | "wlan-security-profile"), Some(_)) => true,
+        _ => false,
     }
 }
 
