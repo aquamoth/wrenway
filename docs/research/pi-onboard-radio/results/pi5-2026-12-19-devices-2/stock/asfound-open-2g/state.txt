@@ -1,0 +1,53 @@
+$ iw dev
+phy#0
+	Interface wlan0
+		ifindex 3
+		wdev 0x1
+		addr 02:00:00:00:01:02
+		type managed
+		channel 34 (5170 MHz), width: 20 MHz, center1: 5170 MHz
+[exit 0]
+
+$ iw dev wlan0 info
+Interface wlan0
+	ifindex 3
+	wdev 0x1
+	addr 02:00:00:00:01:02
+	type managed
+	wiphy 0
+	channel 34 (5170 MHz), width: 20 MHz, center1: 5170 MHz
+[exit 0]
+
+$ timeout 3 /var/lib/wrenway-radio-check/hostapd-debian/usr/sbin/hostapd_cli -p /run/wrenway-radio-check/ctrl -i wlan0 status
+Failed to connect to hostapd - wpa_ctrl_open: No such file or directory
+[exit 255]
+
+$ bridge -d link show
+[exit 0]
+
+$ iw reg get
+global
+country 00: DFS-UNSET
+	(755 - 928 @ 2), (N/A, 20), (N/A), PASSIVE-SCAN
+	(2402 - 2472 @ 40), (N/A, 20), (N/A)
+	(2457 - 2482 @ 20), (N/A, 20), (N/A), AUTO-BW, PASSIVE-SCAN
+	(2474 - 2494 @ 20), (N/A, 20), (N/A), NO-OFDM, PASSIVE-SCAN
+	(5170 - 5250 @ 80), (N/A, 20), (N/A), AUTO-BW, PASSIVE-SCAN
+	(5250 - 5330 @ 80), (N/A, 20), (0 ms), DFS, AUTO-BW, PASSIVE-SCAN
+	(5490 - 5730 @ 160), (N/A, 20), (0 ms), DFS, PASSIVE-SCAN
+	(5735 - 5835 @ 80), (N/A, 20), (N/A), PASSIVE-SCAN
+	(57240 - 63720 @ 2160), (N/A, 0), (N/A)
+
+phy#0
+country 99: DFS-UNSET
+	(2402 - 2482 @ 40), (6, 20), (N/A)
+	(2474 - 2494 @ 20), (6, 20), (N/A)
+	(5140 - 5360 @ 160), (6, 20), (N/A)
+	(5460 - 5860 @ 160), (6, 20), (N/A)
+
+[exit 0]
+
+$ systemctl is-active wpa_supplicant.service
+inactive
+[exit 3]
+

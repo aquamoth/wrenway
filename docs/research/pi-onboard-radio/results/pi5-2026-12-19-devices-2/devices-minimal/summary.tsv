@@ -1,0 +1,5 @@
+safety	reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+soft-block	was on; taken off with rfkill unblock wlan for the steps below
+country	iw reg set: the regulatory domain now reads XX
+ft-join	no device got on within 2 minutes; on the radio: 0; hostapd said: wlan0: AP-STA-POSSIBLE-PSK-MISMATCH 02:00:00:00:01:03|wlan0: AP-STA-POSSIBLE-PSK-MISMATCH 02:00:00:00:01:03|wlan0: AP-STA-POSSIBLE-PSK-MISMATCH 02:00:00:00:01:03|
+open-join	a device joined and got an address: the network serves

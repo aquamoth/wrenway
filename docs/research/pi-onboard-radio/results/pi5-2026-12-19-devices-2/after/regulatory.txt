@@ -1,0 +1,88 @@
+$ iw reg get
+global
+country 00: DFS-UNSET
+	(755 - 928 @ 2), (N/A, 20), (N/A), PASSIVE-SCAN
+	(2402 - 2472 @ 40), (N/A, 20), (N/A)
+	(2457 - 2482 @ 20), (N/A, 20), (N/A), AUTO-BW, PASSIVE-SCAN
+	(2474 - 2494 @ 20), (N/A, 20), (N/A), NO-OFDM, PASSIVE-SCAN
+	(5170 - 5250 @ 80), (N/A, 20), (N/A), AUTO-BW, PASSIVE-SCAN
+	(5250 - 5330 @ 80), (N/A, 20), (0 ms), DFS, AUTO-BW, PASSIVE-SCAN
+	(5490 - 5730 @ 160), (N/A, 20), (0 ms), DFS, PASSIVE-SCAN
+	(5735 - 5835 @ 80), (N/A, 20), (N/A), PASSIVE-SCAN
+	(57240 - 63720 @ 2160), (N/A, 0), (N/A)
+
+phy#0
+country 99: DFS-UNSET
+	(2402 - 2482 @ 40), (6, 20), (N/A)
+	(2474 - 2494 @ 20), (6, 20), (N/A)
+	(5140 - 5360 @ 160), (6, 20), (N/A)
+	(5460 - 5860 @ 160), (6, 20), (N/A)
+
+[exit 0]
+
+$ sh -c cat /sys/module/cfg80211/parameters/ieee80211_regdom
+00
+[exit 0]
+
+$ sh -c grep -o 'cfg80211.ieee80211_regdom=[^ ]*' /proc/cmdline /boot/firmware/cmdline.txt
+[exit 1]
+
+$ rfkill list
+0: hci0: Bluetooth
+	Soft blocked: no
+	Hard blocked: no
+1: phy0: Wireless LAN
+	Soft blocked: yes
+	Hard blocked: no
+[exit 0]
+
+$ sh -c for r in /sys/class/rfkill/rfkill*; do echo $r $(cat $r/name $r/type) soft=$(cat $r/soft) hard=$(cat $r/hard); done
+/sys/class/rfkill/rfkill0 hci0 bluetooth soft=0 hard=0
+/sys/class/rfkill/rfkill1 phy0 wlan soft=1 hard=0
+[exit 0]
+
+$ sh -c cat /sys/module/rfkill/parameters/default_state; grep -o 'rfkill[^ ]*' /proc/cmdline
+0
+[exit 1]
+
+$ sh -c for s in /var/lib/systemd/rfkill/*; do echo "$s: $(cat "$s")"; done
+/var/lib/systemd/rfkill/platform-1001100000.mmc:wlan: 1
+/var/lib/systemd/rfkill/platform-107d50c000.serial:bluetooth: 0
+/var/lib/systemd/rfkill/platform-20215040.serial:bluetooth: 0
+/var/lib/systemd/rfkill/platform-3f215040.serial:bluetooth: 0
+/var/lib/systemd/rfkill/platform-fe215040.serial:bluetooth: 0
+/var/lib/systemd/rfkill/platform-soc:bluetooth: 0
+[exit 0]
+
+$ dpkg -S /etc/modprobe.d/rfkill_default.conf /etc/profile.d/wifi-check.sh
+raspberrypi-sys-mods: /etc/modprobe.d/rfkill_default.conf
+raspberrypi-net-mods: /etc/profile.d/wifi-check.sh
+[exit 0]
+
+$ nmcli radio
+WIFI-HW  WIFI      WWAN-HW  WWAN    
+enabled  disabled  missing  enabled 
+[exit 0]
+
+$ nmcli -t -f DEVICE,TYPE,STATE device
+eth0:ethernet:connected
+lo:loopback:connected (externally)
+wlan0:wifi:unavailable
+[exit 0]
+
+$ sh -c grep -s Enabled /var/lib/NetworkManager/NetworkManager.state
+NetworkingEnabled=true
+WirelessEnabled=false
+WWANEnabled=true
+[exit 0]
+
+$ systemctl is-active NetworkManager wpa_supplicant systemd-rfkill.socket
+active
+active
+active
+[exit 0]
+
+$ sysctl net.ipv4.ip_forward
+net.ipv4.ip_forward = 0
+[exit 0]
+

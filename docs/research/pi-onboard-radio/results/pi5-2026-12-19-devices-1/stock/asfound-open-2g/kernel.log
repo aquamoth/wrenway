@@ -1,0 +1,7 @@
+[  496.552073] lan: port 1(wlan0) entered blocking state
+[  496.552085] lan: port 1(wlan0) entered disabled state
+[  496.552102] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  496.552176] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  496.569104] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  496.569110] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  496.569129] lan: port 1(wlan0) entered disabled state

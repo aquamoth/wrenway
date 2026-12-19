@@ -1,0 +1,88 @@
+model: Raspberry Pi 5 Model B Rev 1.0
+compatible: raspberrypi,5-model-b brcm,bcm2712 
+Revision	: d04170
+Model		: Raspberry Pi 5 Model B Rev 1.0
+kernel: Linux 6.18.65+rpt-rpi-2712 #1 SMP PREEMPT Debian 1:6.18.65-1+rpt1 (2026-11-27) aarch64
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+VERSION_CODENAME=trixie
+command line: reboot=w coherent_pool=1M 8250.nr_uarts=1 pci=pcie_bus_safe cgroup_disable=memory numa_policy=interleave nvme.max_host_mem_size_mb=32  numa=fake=8 system_heap.max_order=0 iommu_dma_numa_policy=interleave smsc95xx.macaddr=02:00:00:00:01:01 vc_mem.mem_base=0x3fc00000 vc_mem.mem_size=0x40000000  console=ttyAMA10,115200 console=tty1 root=PARTUUID=(removed) rootfstype=ext4 fsck.repair=yes rootwait
+$ vcgencmd version
+2026/12/02 07:14:07 
+Copyright (c) 2012 Broadcom
+version 8f766213 (release) (embedded)
+[exit 0]
+
+$ vcgencmd bootloader_version
+2026/12/02 07:14:07
+version 8f766213c5769196abf8b8d03fc773c3c4b3ce1a (release)
+timestamp 1796195647
+update-time 1797567321
+capabilities 0x0000007f
+
+[exit 0]
+
+$ vcgencmd get_throttled
+throttled=0x0
+[exit 0]
+
+$ vcgencmd pmic_read_adc
+ 3V7_WL_SW_A current(0)=0.00000000A
+   3V3_SYS_A current(1)=0.12589500A
+   1V8_SYS_A current(2)=0.26154920A
+  DDR_VDD2_A current(3)=0.03513348A
+  DDR_VDDQ_A current(4)=0.00000000A
+   1V1_SYS_A current(5)=0.17566740A
+    0V8_SW_A current(6)=0.30253830A
+  VDD_CORE_A current(7)=2.53612000A
+   3V3_DAC_A current(17)=0.00000000A
+   3V3_ADC_A current(18)=0.00000000A
+   0V8_AON_A current(16)=0.00286935A
+      HDMI_A current(22)=0.00659340A
+ 3V7_WL_SW_V volt(8)=3.60790800V
+   3V3_SYS_V volt(9)=3.31374500V
+   1V8_SYS_V volt(10)=1.81294100V
+  DDR_VDD2_V volt(11)=1.10988900V
+  DDR_VDDQ_V volt(12)=0.60439500V
+   1V1_SYS_V volt(13)=1.10659200V
+    0V8_SW_V volt(14)=0.80109810V
+  VDD_CORE_V volt(15)=0.97965720V
+   3V3_DAC_V volt(20)=3.32142500V
+   3V3_ADC_V volt(21)=3.32050900V
+   0V8_AON_V volt(19)=0.80058540V
+      HDMI_V volt(23)=4.99418000V
+     EXT5V_V volt(24)=5.01026000V
+      BATT_V volt(25)=0.00000000V
+[exit 0]
+
+$ od -An -tu1 /proc/device-tree/chosen/power/max_current
+   0   0  11 184
+[exit 0]
+
+$ dpkg-query -W -f ${Package} ${Version}\n firmware-brcm80211 raspi-firmware raspberrypi-sys-mods raspberrypi-net-mods raspi-config hostapd wpasupplicant iw wireless-regdb network-manager nftables tcpdump dnsmasq-base rpi-eeprom
+dnsmasq-base 2.91-1+deb13u2
+firmware-brcm80211 1:20260519-1~bpo13+1+rpt4
+hostapd 2:2.10-24+rpt3+deb13u2
+iw 6.9-1+b1
+network-manager 1.52.1-1+rpt5
+nftables 1.1.3-1
+raspberrypi-net-mods 1.4.5
+raspberrypi-sys-mods 1:20260914
+raspi-config 20261026+2
+raspi-firmware 1:1.20260915-1
+rpi-eeprom 28.41-1
+tcpdump 4.99.5-2
+wireless-regdb 2026.09.03-1~deb13u1
+wpasupplicant 2:2.10-24+rpt3+deb13u2
+[exit 0]
+
+$ sh -c dpkg-query -W -f '${Package} ${Version}\n' 'linux-image-*' | grep -v '^linux-image-rpi'
+linux-image-6.18.65+rpt-rpi-2712 1:6.18.65-1+rpt1
+linux-image-6.18.65+rpt-rpi-v8 1:6.18.65-1+rpt1
+[exit 0]
+
+$ apt-cache madison hostapd
+   hostapd | 2:2.10-24+rpt3+deb13u2 | http://archive.raspberrypi.com/debian trixie/main arm64 Packages
+   hostapd | 2:2.10-24+deb13u2 | http://deb.debian.org/debian-security trixie-security/main arm64 Packages
+   hostapd |  2:2.10-24 | http://deb.debian.org/debian trixie/main arm64 Packages
+[exit 0]
+

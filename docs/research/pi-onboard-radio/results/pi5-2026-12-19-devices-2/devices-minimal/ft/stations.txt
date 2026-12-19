@@ -1,0 +1,3 @@
+$ iw dev wlan0 station dump
+[exit 0]
+

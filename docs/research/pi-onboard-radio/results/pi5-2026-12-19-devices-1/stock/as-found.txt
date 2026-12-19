@@ -1,0 +1,4 @@
+$ ip link set wlan0 up
+RTNETLINK answers: Operation not possible due to RF-kill
+[exit 2]
+

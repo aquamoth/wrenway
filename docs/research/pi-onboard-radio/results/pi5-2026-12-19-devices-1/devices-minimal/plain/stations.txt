@@ -1,0 +1,22 @@
+$ iw dev wlan0 station dump
+Station 02:00:00:00:01:04 (on wlan0)
+	inactive time:	3000 ms
+	rx bytes:	11533
+	rx packets:	130
+	tx bytes:	17038
+	tx packets:	118
+	tx failed:	0
+	tx bitrate:	65.0 MBit/s
+	rx bitrate:	6.0 MBit/s
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	WMM/WME:	yes
+	TDLS peer:	no
+	DTIM period:	2
+	beacon interval:100
+	short slot time:yes
+	connected time:	120 seconds
+	current time:	1797709916057 ms
+[exit 0]
+

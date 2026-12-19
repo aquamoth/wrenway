@@ -2,7 +2,7 @@
 
 Findings for [#262](https://github.com/aquamoth/wrenway/issues/262), part of the map [#261](https://github.com/aquamoth/wrenway/issues/261). Written 2026-12-19.
 
-**Measured so far: the Pi 5, both firmware variants, everything that needs no Wi-Fi device** (`radio-check measure`, 2026-12-19, [results](pi-onboard-radio/results/pi5-2026-12-19/summary.txt)). Still to do: the steps with two devices on the Pi 5, and all of it on the 3B+. The ticket stays open until then.
+**Measured so far: the Pi 5, both firmware variants** (2026-12-19): everything that needs no Wi-Fi device ([results](pi-onboard-radio/results/pi5-2026-12-19/summary.txt)), and the steps with devices, with a computer and a phone ([results](pi-onboard-radio/results/pi5-2026-12-19-devices-1/summary.txt)). Still to do: all of it on the 3B+. The ticket stays open until then.
 
 This page holds the method, a script that runs the whole check in one go ([`pi-onboard-radio/radio-check`](pi-onboard-radio/radio-check)), what the firmware package, the driver's source and hostapd's source say to expect, how the HAL can tell each thing, and the results.
 
@@ -17,14 +17,17 @@ Measured on the Pi 5 **[P5]**. The two firmware variants gave the same answer at
 - **Automatic channel selection fails as shipped, on both variants**: no channel survey. hostapd says `ACS: Unable to collect survey data` and ends with **exit code 0**.
 - **The HAL's readiness test passes on that failure.** While hostapd tries, the interface is `type AP` with a channel for a moment (met after 261 ms), and then hostapd is gone and the interface is `type managed` again, still showing a channel. `apply()` would say the Wi-Fi is up. A serving network has an `ssid` line in `iw dev … info`; a failed one has none.
 - **The standard firmware can survey, with the driver's option changed** (`feature_disable` without `0x200000`): 32 channels with busy time, and channel selection then completes in 5.1 seconds. The kernel log gets `set chanspec … fail, reason -52` lines, as Raspberry Pi's comment warns, and every channel's noise reads 0 dBm. The minimal firmware was not tried this way; its build has no survey **[I]**.
-- **Fast handover (`FT-PSK`) starts, on both variants**, and the driver logs `brcmf_configure_wpaie: Invalid key mgmt info`. hostapd and `iw` both say the network is up. Whether a device can join it needs a device.
+- **With fast handover (`FT-PSK`) announced, the network starts and no device can join it, on both variants.** hostapd and `iw` both say the network is up; the driver logs `brcmf_configure_wpaie: Invalid key mgmt info`. The radio's beacon then announces WPA2 alone while hostapd's handshake announces both, the joining device sees the two differ and gives up, and hostapd logs `AP-STA-POSSIBLE-PSK-MISMATCH`. The HAL's household configuration serves nobody on this radio until `FT-PSK` is left out.
 - **Enhanced Open is refused**: `brcmf_parse_configure_security error`, hostapd ends at once with exit code 1 and `Failed to set beacon parameters`.
 - **A second network is refused by hostapd before the radio is asked**: `Invalid BSSID mask` for this board's hardware address, exit code 1. The HAL's setup pair ends the same way.
 - **The HAL picks the wrong band on this radio.** `iw` prints `2412.0 MHz`, and `radios()` looks for `2412 MHz`: it concludes `a` and would write `hw_mode=a`.
 - **The HAL's household configuration as written does not come up**: channel selection fails. With the survey switched on and `hw_mode=g` it comes up, on a channel of its choosing.
 - **Nothing keeps the radio off 5 GHz without a country.** With none set, WPA2 on channel 36 comes up. "Without an answer the radio stays on 2.4 GHz" has to be the HAL's own rule. `country_code=` in hostapd's file alone sets the kernel's domain.
 - **Stock Raspberry Pi OS soft blocks the radio until a country is set.** hostapd then ends at once with exit code 1 and `rfkill: WLAN soft blocked`; `ip link set wlan0 up` fails with "Operation not possible due to RF-kill". Plain Debian has neither the block nor the tool that lifts it **[I]**.
-- **Client isolation is accepted, taking a device off is a call that answers, and `netdev` chains load on the radio's interface.** Hairpin on the bridge port is lost when hostapd restarts. Whether isolated traffic goes up to the bridge needs two devices.
+- **With client isolation and hairpin on, traffic between two devices on the radio goes up to the bridge and back out** (minimal firmware): the box's rules apply between them, as #275 designed it. With isolation and no hairpin the two don't reach each other. Hairpin is lost when hostapd restarts.
+- **A device can be dropped at the radio and taken off it** (minimal): `netdev` chains on the radio's interface stop it, `station del` takes it off within a second, and it joins again by itself two seconds later.
+- **No signal is reported per device** (minimal): `station dump` has no `signal:` line for either device.
+- **An open network serves**: a device joined it and got an address.
 - **The variants can be told apart**: the driver's feature list has `SAE_EXT` on standard and `FWAUTH` on minimal, and the kernel log names the firmware version (7.45.265 against 7.45.241). Switching the variant took effect at the next reboot.
 - **A Pi 5 fed from a computer's USB port goes down at its first access point.** That is what took the board down in the first try by hand. On a proper supply every start in this run held, the no-country ones too, with no under-voltage flag.
 - **hostapd's exit code can't be the HAL's signal**: 0 when it gives up late, 1 only for an immediate refusal.
@@ -237,7 +240,7 @@ What the map needs is the pair of step 3 and step 5:
 | | 3B+ standard | 3B+ minimal | Pi 5 standard | Pi 5 minimal |
 |---|---|---|---|---|
 | `measure` | not run | not run | run 2026-12-19 | run 2026-12-19 |
-| `devices` | not run | not run | not run | not run |
+| `devices` | not run | not run | `ft` only, 2026-12-19 | run 2026-12-19: `plain`, `isolate`, `ft`, `open` |
 
 ### Pi 5, `measure`, 2026-12-19
 
@@ -271,9 +274,30 @@ With no country set (phase `no-country`, standard): `open-2g`, `wpa2-2g` and `wp
 
 As found (phase `stock`): soft blocked, regulatory domain `00`, hostapd refused at once with `rfkill: WLAN soft blocked`.
 
+### Pi 5, `devices`, 2026-12-19
+
+Device A was a computer (wpa_supplicant 2.10 under NetworkManager), device B a phone. Three runs, each exit code 0 and the board put back as found. Scrubbed copies: [`results/pi5-2026-12-19-devices-1/`](pi-onboard-radio/results/pi5-2026-12-19-devices-1/) (minimal: `plain`, `isolate`), [`-devices-2/`](pi-onboard-radio/results/pi5-2026-12-19-devices-2/) (minimal: `ft`, `open`), [`-devices-3/`](pi-onboard-radio/results/pi5-2026-12-19-devices-3/) (standard: `ft`).
+
+| Step | Minimal | Standard |
+|---|---|---|
+| Two devices join WPA2 on 2.4 GHz, each gets an address, the box reaches both | yes | not run |
+| A to B with isolation, no hairpin | no answer; A's questions for B's address came up to the bridge (6) and nothing went back out | not run |
+| A to B with isolation and hairpin | answer; 6 frames up from the radio, 6 on the bridge, 6 back out of the radio | not run |
+| A dropped by `netdev` chains on the radio's interface | the box no longer reaches A | not run |
+| `station del` on A | exit 0, off the radio a second later, back by itself after 2 s | not run |
+| `signal:` in `station dump` | for 0 of 2 devices | not run |
+| Devices on the radio at once | 2, all there were; no refusal logged | not run |
+| Join with `FT-PSK` announced | no: `AP-STA-POSSIBLE-PSK-MISMATCH` three times, nobody on the radio after 2 minutes | no: nobody on the radio after 2 minutes |
+| Join an open network | yes, with an address | not run |
+
+- **Why the join fails with fast handover announced**, from the joining computer's log on the standard firmware: the RSN element in the radio's beacon lists one key management, `00-0f-ac:2` (WPA2 with a passphrase), and the one in message 3 of hostapd's handshake lists two, `00-0f-ac:2` and `00-0f-ac:4` (fast handover). The firmware builds the beacon and leaves out what the driver did not pass on; hostapd builds the handshake and does not know. A device has to refuse a handshake whose element differs from the beacon's. The computer then reported "pre-shared key may be incorrect", with the right passphrase.
+- **A to B without isolation is not established.** The run's `plain-a-to-b` says "no answer, nothing came up", but one device was on the radio at that moment (`plain-signal` counted 1): the phone had left the network. The phone answered the same ping later, in the isolation step.
+- **Step 4's "nothing came up" for A's frames to B** is the expected "no": A never learnt B's hardware address, since its questions were not sent back down, so it sent B nothing.
+
 ### What the results settle about the HAL
 
 - **The band**: confirmed. `radios()` reads this radio as `a`.
+- **Fast handover**: the HAL's household configuration announces `FT-PSK`, and with it no device joins on this radio. The HAL can't see that from `iw` or from hostapd's state. It has to know the radio: `brcmfmac` as the interface's driver (`/sys/class/net/…/device/driver`) is the plain test; the absence of `AP/VLAN` and of software interface modes in `iw phy` says the same thing, that the firmware and not hostapd builds the beacon.
 - **The readiness test**: on a start that fails late, the interface is `type AP` with a channel 261 ms in, and `type managed` with the same channel once hostapd has given up. `apply()` returns as soon as it sees the first. It should ask for the `ssid` line of `iw dev … info` too, which only a serving network has, or look again after hostapd has had time to give up.
 - **Its 7 seconds** are enough where channel selection works here: 5.1 seconds.
 - **The rates**: without `ieee80211ac=1` the 5 GHz network is 20 MHz wide, with it 80 MHz. The HAL writes neither line.
@@ -288,7 +312,10 @@ As found (phase `stock`): soft blocked, regulatory domain `00`, hostapd refused 
 ## Not established
 
 - Everything on the 3B+.
-- Everything that needs a device: whether one can join a network with fast handover announced, whether isolated traffic goes up to the bridge, taking a real device off, and how many devices each variant holds.
+- Whether two devices on the radio reach each other without isolation, and whether the radio passes that itself. The design does not use it: the box's Wi-Fi runs with isolation and hairpin.
+- The steps with two devices on the standard firmware.
+- How many devices each variant holds: two were at hand.
+- Whether a phone, as the joining device, fails the same way on a network with fast handover announced. The mismatch is in what the box sends, so it should **[I]**.
 - Whether the minimal firmware can survey with the driver's option changed. Its build name says not **[I]**.
 - Whether the radio itself would accept a second network when hostapd's address check passes. Its combinations say not.
 - What the 0 dBm noise does to hostapd's choice of channel.

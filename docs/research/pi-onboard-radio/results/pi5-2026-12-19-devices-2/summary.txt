@@ -1,0 +1,19 @@
+
+## devices-minimal
+safety      reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+soft-block  was on; taken off with rfkill unblock wlan for the steps below
+country     iw reg set: the regulatory domain now reads XX
+ft-join     no device got on within 2 minutes; on the radio: 0; hostapd said: wlan0: AP-STA-POSSIBLE-PSK-MISMATCH 02:00:00:00:01:03|wlan0: AP-STA-POSSIBLE-PSK-MISMATCH 02:00:00:00:01:03|wlan0: AP-STA-POSSIBLE-PSK-MISMATCH 02:00:00:00:01:03|
+open-join   a device joined and got an address: the network serves
+
+## stock
+model              Raspberry Pi 5 Model B Rev 1.0
+kernel             6.18.65+rpt-rpi-2712
+firmware-loaded    standard
+soft-block         1 (1 = soft blocked)
+regulatory-domain  00
+ip-forward         0
+hostapd            2:2.10-24+deb13u2 (debian build, unpacked, not installed)
+safety             reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+link-up-as-found   RTNETLINK answers: Operation not possible due to RF-kill [exit 2] 
+asfound-open-2g    refused exit=1 kernel-errors=0 said: rfkill: WLAN soft blocked|Failed to set beacon parameters|wlan0: Could not connect to kernel driver|Interface initialization failed|

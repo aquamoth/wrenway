@@ -1,0 +1,195 @@
+1797710487.785220: random: getrandom() support available
+1797710487.785280: Configuration file: /var/lib/wrenway-radio-check/out/stock/asfound-open-2g/hostapd.conf
+1797710487.789225: nl80211: Supported cipher 00-0f-ac:1
+1797710487.789248: nl80211: Supported cipher 00-0f-ac:5
+1797710487.789250: nl80211: Supported cipher 00-0f-ac:2
+1797710487.789252: nl80211: Supported cipher 00-0f-ac:4
+1797710487.789254: nl80211: Supported cipher 00-0f-ac:6
+1797710487.789278: nl80211: Using driver-based off-channel TX
+1797710487.789286: nl80211: Supported vendor command: vendor_id=0x1018 subcmd=1
+1797710487.789295: nl80211: Use separate P2P group interface (driver advertised support)
+1797710487.789297: nl80211: Enable multi-channel concurrent (driver advertised support)
+1797710487.789299: nl80211: use P2P_DEVICE support
+1797710487.789301: nl80211: key_mgmt=0xd0f enc=0x10f auth=0x7 flags=0x3a00fac4 rrm_flags=0x0 probe_resp_offloads=0x0 max_stations=0 max_remain_on_chan=5000 max_scan_ssids=10
+1797710487.789305: nl80211: interface wlan0 in phy phy0
+1797710487.789437: nl80211: Set mode ifindex 3 iftype 3 (AP)
+1797710487.789698: nl80211: Setup AP(wlan0) - device_ap_sme=1 use_monitor=0
+1797710487.789720: nl80211: Subscribe to mgmt frames with AP handle 0x555597d6d390 (device SME)
+1797710487.789724: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=04 multicast=0
+1797710487.789741: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=0501 multicast=0
+1797710487.789753: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=0503 multicast=0
+1797710487.789763: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=0504 multicast=0
+1797710487.789773: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=06 multicast=0
+1797710487.789783: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=08 multicast=0
+1797710487.789793: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=09 multicast=0
+1797710487.789803: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=0a multicast=0
+1797710487.789813: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=11 multicast=0
+1797710487.789823: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=12 multicast=0
+1797710487.789833: nl80211: Register frame type=0xd0 (WLAN_FC_STYPE_ACTION) nl_handle=0x555597d6d390 match=7f multicast=0
+1797710487.789843: nl80211: Register frame type=0xb0 (WLAN_FC_STYPE_AUTH) nl_handle=0x555597d6d390 match= multicast=0
+1797710487.789862: nl80211: Enable Probe Request reporting nl_preq=0x555597d6d340
+1797710487.789865: nl80211: Register frame type=0x40 (WLAN_FC_STYPE_PROBE_REQ) nl_handle=0x555597d6d340 match= multicast=0
+1797710487.790036: rfkill: initial event: idx=1 type=1 op=0 soft=1 hard=0
+1797710487.790042: rfkill: WLAN soft blocked
+1797710487.790046: nl80211: Could not yet enable interface 'wlan0' due to rfkill
+1797710487.790266: nl80211: Add own interface ifindex 4 (ifidx_reason 3)
+1797710487.790277: nl80211: if_indices[16]: 4(3)
+1797710487.790279: nl80211: Add own interface ifindex 3 (ifidx_reason -1)
+1797710487.790282: nl80211: if_indices[16]: 4(3) 3(-1)
+1797710487.790300: nl80211: Adding interface wlan0 into bridge lan
+1797710487.790646: phy: phy0
+1797710487.790657: BSS count 1, BSSID mask 00:00:00:00:00:00 (0 bits)
+1797710487.790671: Using existing control interface directory.
+1797710487.790920: nl80211: Regulatory information - country=00
+1797710487.790928: nl80211: 755-928 @ 2 MHz 20 mBm (no IR)
+1797710487.790931: nl80211: 2402-2472 @ 40 MHz 20 mBm
+1797710487.790935: nl80211: 2457-2482 @ 20 MHz 20 mBm (no IR)
+1797710487.790937: nl80211: 2474-2494 @ 20 MHz 20 mBm (no OFDM) (no IR)
+1797710487.790941: nl80211: 5170-5250 @ 80 MHz 20 mBm (no IR)
+1797710487.790943: nl80211: 5250-5330 @ 80 MHz 20 mBm (DFS) (no IR)
+1797710487.790946: nl80211: 5490-5730 @ 160 MHz 20 mBm (DFS) (no IR)
+1797710487.790954: nl80211: 5735-5835 @ 80 MHz 20 mBm (no IR)
+1797710487.790957: nl80211: 57240-63720 @ 2160 MHz 0 mBm
+1797710487.791019: nl80211: Added 802.11b mode based on 802.11g information
+1797710487.791037: nl80211: Mode IEEE 802.11g: 2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462 2467[DISABLED] 2472[DISABLED] 2484[DISABLED]
+1797710487.791044: nl80211: Mode IEEE 802.11a: 5170[DISABLED] 5180 5190[DISABLED] 5200 5210[DISABLED] 5220 5230[DISABLED] 5240 5260[NO_IR][RADAR] 5280[NO_IR][RADAR] 5300[NO_IR][RADAR] 5320[NO_IR][RADAR] 5500[NO_IR][RADAR] 5520[NO_IR][RADAR]
+1797710487.791049: nl80211: Mode IEEE 802.11b: 2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462 2467[DISABLED] 2472[DISABLED] 2484[DISABLED]
+1797710487.791051: Allowed channel: mode=1 chan=1 freq=2412 MHz max_tx_power=20 dBm
+1797710487.791054: Allowed channel: mode=1 chan=2 freq=2417 MHz max_tx_power=20 dBm
+1797710487.791057: Allowed channel: mode=1 chan=3 freq=2422 MHz max_tx_power=20 dBm
+1797710487.791059: Allowed channel: mode=1 chan=4 freq=2427 MHz max_tx_power=20 dBm
+1797710487.791060: Allowed channel: mode=1 chan=5 freq=2432 MHz max_tx_power=20 dBm
+1797710487.791062: Allowed channel: mode=1 chan=6 freq=2437 MHz max_tx_power=20 dBm
+1797710487.791064: Allowed channel: mode=1 chan=7 freq=2442 MHz max_tx_power=20 dBm
+1797710487.791066: Allowed channel: mode=1 chan=8 freq=2447 MHz max_tx_power=20 dBm
+1797710487.791068: Allowed channel: mode=1 chan=9 freq=2452 MHz max_tx_power=20 dBm
+1797710487.791070: Allowed channel: mode=1 chan=10 freq=2457 MHz max_tx_power=20 dBm
+1797710487.791072: Allowed channel: mode=1 chan=11 freq=2462 MHz max_tx_power=20 dBm
+1797710487.791074: Allowed channel: mode=2 chan=36 freq=5180 MHz max_tx_power=20 dBm
+1797710487.791076: Allowed channel: mode=2 chan=40 freq=5200 MHz max_tx_power=20 dBm
+1797710487.791078: Allowed channel: mode=2 chan=44 freq=5220 MHz max_tx_power=20 dBm
+1797710487.791080: Allowed channel: mode=2 chan=48 freq=5240 MHz max_tx_power=20 dBm
+1797710487.791082: Allowed channel: mode=2 chan=149 freq=5745 MHz max_tx_power=20 dBm
+1797710487.791084: Allowed channel: mode=2 chan=153 freq=5765 MHz max_tx_power=20 dBm
+1797710487.791086: Allowed channel: mode=2 chan=157 freq=5785 MHz max_tx_power=20 dBm
+1797710487.791088: Allowed channel: mode=2 chan=161 freq=5805 MHz max_tx_power=20 dBm
+1797710487.791090: Allowed channel: mode=2 chan=165 freq=5825 MHz max_tx_power=20 dBm
+1797710487.791092: Allowed channel: mode=0 chan=1 freq=2412 MHz max_tx_power=20 dBm
+1797710487.791094: Allowed channel: mode=0 chan=2 freq=2417 MHz max_tx_power=20 dBm
+1797710487.791096: Allowed channel: mode=0 chan=3 freq=2422 MHz max_tx_power=20 dBm
+1797710487.791097: Allowed channel: mode=0 chan=4 freq=2427 MHz max_tx_power=20 dBm
+1797710487.791099: Allowed channel: mode=0 chan=5 freq=2432 MHz max_tx_power=20 dBm
+1797710487.791101: Allowed channel: mode=0 chan=6 freq=2437 MHz max_tx_power=20 dBm
+1797710487.791103: Allowed channel: mode=0 chan=7 freq=2442 MHz max_tx_power=20 dBm
+1797710487.791105: Allowed channel: mode=0 chan=8 freq=2447 MHz max_tx_power=20 dBm
+1797710487.791107: Allowed channel: mode=0 chan=9 freq=2452 MHz max_tx_power=20 dBm
+1797710487.791109: Allowed channel: mode=0 chan=10 freq=2457 MHz max_tx_power=20 dBm
+1797710487.791111: Allowed channel: mode=0 chan=11 freq=2462 MHz max_tx_power=20 dBm
+1797710487.791115: Completing interface initialization
+1797710487.791117: Mode: IEEE 802.11g  Channel: 6  Frequency: 2437 MHz
+1797710487.791119: hostapd_handle_dfs_offload: iface->cac_started: 0
+1797710487.791127: hostapd_handle_dfs_offload: freq 2437 MHz does not require DFS. Continue channel/AP setup
+1797710487.791129: Proceed with AP/channel setup
+1797710487.791132: nl80211: Set freq 2437 (ht_enabled=0, vht_enabled=0, he_enabled=0, bandwidth=20 MHz, cf1=2437 MHz, cf2=0 MHz)
+1797710487.791138:   * freq=2437
+1797710487.791140:   * he_enabled=0
+1797710487.791142:   * vht_enabled=0
+1797710487.791143:   * ht_enabled=0
+1797710487.791145:   * channel_type=0
+1797710487.791167: RATE[0] rate=10 flags=0x1
+1797710487.791173: RATE[1] rate=20 flags=0x1
+1797710487.791175: RATE[2] rate=55 flags=0x1
+1797710487.791177: RATE[3] rate=110 flags=0x1
+1797710487.791179: RATE[4] rate=60 flags=0x0
+1797710487.791180: RATE[5] rate=90 flags=0x0
+1797710487.791182: RATE[6] rate=120 flags=0x0
+1797710487.791184: RATE[7] rate=180 flags=0x0
+1797710487.791186: RATE[8] rate=240 flags=0x0
+1797710487.791187: RATE[9] rate=360 flags=0x0
+1797710487.791189: RATE[10] rate=480 flags=0x0
+1797710487.791191: RATE[11] rate=540 flags=0x0
+1797710487.791192: hostapd_setup_bss(hapd=0x555597d57d60 (wlan0), first=1)
+1797710487.791196: nl80211: flush -> DEL_STATION wlan0 (all)
+1797710487.791210: nl80211: Station flush failed: ret=-100 (Network is down)
+1797710487.791216: Using interface wlan0 with hwaddr 02:00:00:00:01:02 and ssid "wrenway-check-open"
+1797710487.791312: nl80211: Set beacon (beacon_set=0)
+1797710487.791317: nl80211: Beacon head - hexdump(len=69): 80 00 00 00 ff ff ff ff ff ff 2c cf 67 83 65 d9 2c cf 67 83 65 d9 00 00 00 00 00 00 00 00 00 00 64 00 01 04 00 12 77 72 65 6e 77 61 79 2d 63 68 65 63 6b 2d 6f 70 65 6e 01 08 82 84 8b 96 0c 12 18 24 03 01 06
+1797710487.791331: nl80211: Beacon tail - hexdump(len=41): 2a 01 04 32 04 30 48 60 6c 7f 04 00 00 00 02 dd 18 00 50 f2 02 01 01 01 00 03 a4 00 00 27 a4 00 00 42 43 5e 00 62 32 2f 00
+1797710487.791339: nl80211: ifindex=3
+1797710487.791341: nl80211: beacon_int=100
+1797710487.791342: nl80211: beacon_rate=0
+1797710487.791344: nl80211: rate_type=0
+1797710487.791345: nl80211: dtim_period=2
+1797710487.791347: nl80211: ssid=wrenway-check-open
+1797710487.791351:   * beacon_int=100
+1797710487.791353:   * dtim_period=2
+1797710487.791354: nl80211: hidden SSID not in use
+1797710487.791356: nl80211: privacy=0
+1797710487.791358: nl80211: auth_algs=0x3
+1797710487.791359: nl80211: wpa_version=0x0
+1797710487.791361: nl80211: key_mgmt_suites=0x4
+1797710487.791363: nl80211: pairwise_ciphers=0x0
+1797710487.791365: nl80211: group_cipher=0x1
+1797710487.791367: nl80211: beacon_ies - hexdump(len=6): 7f 04 00 00 00 02
+1797710487.791370: nl80211: proberesp_ies - hexdump(len=6): 7f 04 00 00 00 02
+1797710487.791373: nl80211: assocresp_ies - hexdump(len=6): 7f 04 00 00 00 02
+1797710487.791390: nl80211: Beacon set failed: -100 (Network is down)
+1797710487.791393: Failed to set beacon parameters
+1797710487.791398: wlan0: Flushing old station entries
+1797710487.791400: nl80211: flush -> DEL_STATION wlan0 (all)
+1797710487.791410: nl80211: Station flush failed: ret=-100 (Network is down)
+1797710487.791413: wlan0: Could not connect to kernel driver
+1797710487.791415: wlan0: Deauthenticate all stations
+1797710487.791426: nl80211: sta_remove -> DEL_STATION wlan0 ff:ff:ff:ff:ff:ff --> -100 (Network is down)
+1797710487.791452: nl80211: bridge FDB entry delete for ff:ff:ff:ff:ff:ff ifindex=3 failed: Object not found
+1797710487.791472: wpa_driver_nl80211_set_key: ifindex=3 (wlan0) alg=0 addr=(nil) key_idx=0 set_tx=0 seq_len=0 key_len=0 key_flag=0x10
+1797710487.791477: nl80211: DEL_KEY
+1797710487.791484:    broadcast key
+1797710487.791496: nl80211: set_key failed; err=-100 Network is down
+1797710487.791498: Failed to clear default encryption keys (ifname=wlan0 keyidx=0)
+1797710487.791506: wpa_driver_nl80211_set_key: ifindex=3 (wlan0) alg=0 addr=(nil) key_idx=1 set_tx=0 seq_len=0 key_len=0 key_flag=0x10
+1797710487.791510: nl80211: DEL_KEY
+1797710487.791512:    broadcast key
+1797710487.791522: nl80211: set_key failed; err=-100 Network is down
+1797710487.791524: Failed to clear default encryption keys (ifname=wlan0 keyidx=1)
+1797710487.791530: wpa_driver_nl80211_set_key: ifindex=3 (wlan0) alg=0 addr=(nil) key_idx=2 set_tx=0 seq_len=0 key_len=0 key_flag=0x10
+1797710487.791534: nl80211: DEL_KEY
+1797710487.791536:    broadcast key
+1797710487.791545: nl80211: set_key failed; err=-100 Network is down
+1797710487.791548: Failed to clear default encryption keys (ifname=wlan0 keyidx=2)
+1797710487.791554: wpa_driver_nl80211_set_key: ifindex=3 (wlan0) alg=0 addr=(nil) key_idx=3 set_tx=0 seq_len=0 key_len=0 key_flag=0x10
+1797710487.791558: nl80211: DEL_KEY
+1797710487.791560:    broadcast key
+1797710487.791572: nl80211: set_key failed; err=-100 Network is down
+1797710487.791574: Failed to clear default encryption keys (ifname=wlan0 keyidx=3)
+1797710487.791576: hostapd_free_hapd_data(wlan0)
+1797710487.791690: Interface initialization failed
+1797710487.791695: wlan0: interface state UNINITIALIZED->DISABLED
+1797710487.791699: wlan0: AP-DISABLED 
+1797710487.791702: wlan0: Unable to setup interface.
+1797710487.791705: hostapd_interface_deinit_free(0x555597d56570)
+1797710487.791707: hostapd_interface_deinit_free: num_bss=1 conf->num_bss=1
+1797710487.791710: hostapd_interface_deinit(0x555597d56570)
+1797710487.791711: wlan0: interface state DISABLED->DISABLED
+1797710487.791713: hostapd_bss_deinit: deinit bss wlan0
+1797710487.791716: wlan0: Deauthenticate all stations
+1797710487.791736: nl80211: sta_remove -> DEL_STATION wlan0 ff:ff:ff:ff:ff:ff --> -100 (Network is down)
+1797710487.791751: nl80211: bridge FDB entry delete for ff:ff:ff:ff:ff:ff ifindex=3 failed: Object not found
+1797710487.791755: wlan0: AP-DISABLED 
+1797710487.791757: hostapd_cleanup(hapd=0x555597d57d60 (wlan0))
+1797710487.791760: wlan0: CTRL-EVENT-TERMINATING 
+1797710487.791790: hostapd_free_hapd_data: Interface wlan0 wasn't started
+1797710487.791792: hostapd_interface_deinit_free: driver=0x555587c6e588 drv_priv=0x555597d6d980 -> hapd_deinit
+1797710487.791795: nl80211: deinit ifname=wlan0 disabled_11b_rates=0
+1797710487.806999: nl80211: Disable Probe Request reporting nl_preq=0x8888dddd1f5e5bc9
+1797710487.807305: nl80211: Remove monitor interface: refcount=0
+1797710487.807312: nl80211: Remove beacon (ifindex=3)
+1797710487.822992: netlink: Operstate: ifindex=3 linkmode=0 (kernel-control), operstate=6 (IF_OPER_UP)
+1797710487.826206: nl80211: Set mode ifindex 3 iftype 2 (STATION)
+1797710487.826425: nl80211: Teardown AP(wlan0) - device_ap_sme=1 use_monitor=0
+1797710487.826429: nl80211: Unsubscribe mgmt frames handle 0x8888dddd1f5e5b19 (AP teardown (dev SME))
+1797710487.826448: hostapd_interface_free(0x555597d56570)
+1797710487.826451: hostapd_interface_free: free hapd 0x555597d57d60
+1797710487.826454: hostapd_cleanup_iface(0x555597d56570)
+1797710487.826456: hostapd_cleanup_iface_partial(0x555597d56570)
+1797710487.826465: hostapd_cleanup_iface: free iface=0x555597d56570
