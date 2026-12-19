@@ -62,17 +62,10 @@ async fn a_factory_nwa_is_recognised_by_its_hostname_and_adopted_with_the_passwo
     assert!(refused.to_string().contains("label_password"), "{refused}");
     assert!(unit.log().is_empty() && unit.password().is_none());
 
-    // Its first-setup wizard, finished by hand while it is adopted: the router can't yet.
-    let finishing = unit.clone();
-    tokio::spawn(async move {
-        while finishing.netconf() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        finishing.wizard_finished(true);
-    });
     let job = adopt(&core, &id).await;
     assert_eq!(job["status"]["state"], "done", "{job}");
     assert!(unit.saved(), "saved once reached on the management VLAN");
+    assert!(!unit.saved_config().contains("manager ap login-ip"), "no Wi-Fi client held at its login page");
     assert!(
         unit.saved_config().contains(&format!("manager ap vlan vlan-id {} tag", crate::support::INFRASTRUCTURE_VLAN))
     );
@@ -85,13 +78,14 @@ async fn a_factory_nwa_is_recognised_by_its_hostname_and_adopted_with_the_passwo
 }
 
 #[tokio::test]
-async fn an_nwa_whose_first_setup_wizard_isnt_finished_keeps_only_its_new_password() {
+async fn an_nwa_that_refuses_a_change_is_restarted_and_keeps_only_its_new_password() {
     let (core, unit, id) = an_nwa().await;
+    unit.fail_at(wrenway_fakes::zyxel_nwa::Fault::Refuse(wrenway_driver_zyxel_nwa::NO_LOGIN_ADDRESS.into()));
     let path = format!("/api/v1/infrastructure/{id}");
     let job = adopt(&core, &id).await;
     assert_eq!(job["status"]["state"], "failed", "{job}");
     let why = job["status"]["error"].as_str().unwrap();
-    assert!(why.contains("first-setup wizard isn't finished"), "{job}");
+    assert!(why.contains("Parse error"), "{job}");
     assert!(why.contains("Only its new admin password was saved"), "{job}");
     assert_eq!(unit.reboots(), 1, "restarted without the adoption's changes");
     assert!(unit.running_config().contains("manager ap vlan vlan-id 1 untag"));

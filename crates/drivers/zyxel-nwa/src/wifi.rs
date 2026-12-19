@@ -211,14 +211,14 @@ pub async fn reconcile(
         )));
     }
     let todo = differs(&config, &wanted);
-    // Its login page off the internet, as its adoption left it, put back if it was moved by hand.
-    let login = crate::login_moved(&config).is_err();
+    // No login address holding Wi-Fi clients, as its adoption left it, removed again if set by hand.
+    let login = crate::login_removed(&config).is_err();
     if !todo.any() && !login {
         let on = fast_handover_on(&config);
         return Ok((WifiApplied { changed: false, group_vlans: false, fast_handover: on }, on));
     }
     if login {
-        shell.run(&format!("manager ap login-ip {}", crate::LOGIN_ADDRESS)).await?;
+        shell.run(crate::NO_LOGIN_ADDRESS).await?;
     }
     if wanted.active {
         let name = word(&wanted.name, "Wi-Fi name")?;

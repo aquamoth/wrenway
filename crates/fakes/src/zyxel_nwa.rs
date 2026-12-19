@@ -62,8 +62,8 @@ struct Inner {
     saved: Kept,
     standalone: bool,
     registered: bool,
-    /// Its first-setup wizard finished, in its web UI: it outlasts restarts.
-    wizard_finished: bool,
+    /// Set up already, by hand or by its web wizard: `show wizard status` isn't `default`.
+    set_up: bool,
     stations: Vec<(String, i32)>,
     faults: BTreeSet<Fault>,
     log: Vec<String>,
@@ -149,7 +149,7 @@ impl ZyxelNwa {
                 saved: kept,
                 standalone: true,
                 registered: false,
-                wizard_finished: false,
+                set_up: false,
                 stations: Vec::new(),
                 faults: BTreeSet::new(),
                 log: Vec::new(),
@@ -181,10 +181,9 @@ impl ZyxelNwa {
         inner.registered = true;
     }
 
-    /// Its first-setup wizard finished, as the owner does in its web UI, or not. A finished one
-    /// outlasts restarts.
-    pub fn wizard_finished(&self, finished: bool) {
-        self.inner().wizard_finished = finished;
+    /// Set up already, by hand or by its web wizard.
+    pub fn set_up_already(&self) {
+        self.inner().set_up = true;
     }
 
     /// Its Wi-Fi clients: each hardware address and its signal in dBm.
@@ -328,11 +327,14 @@ impl ZyxelNwa {
                 (format!("active: {}", if inner.running.netconf { "yes" } else { "no" }), false)
             }
             (Mode::Config, ["show", "wizard", "status"]) => {
-                // `status` read `default` after a password change and a restart, and `notDefault`
-                // after other changes; what it tells is unknown, and the driver reads `wizard` alone.
-                let status = if inner.wizard_finished { "notDefault" } else { "default" };
-                let wizard = if inner.wizard_finished { "set" } else { "default" };
-                (format!("status: {status}\nwizard: {wizard}"), false)
+                // `status` is `default` at the factory and after the forced password change alone;
+                // `wizard` reads `default` whatever was set.
+                let but_admin = |config: &[Block]| -> Vec<Block> {
+                    config.iter().filter(|b| !b.head.starts_with("username admin ")).cloned().collect()
+                };
+                let changed = inner.set_up || but_admin(&inner.running.config) != but_admin(&parse(FACTORY));
+                let status = if changed { "notDefault" } else { "default" };
+                (format!("status: {status}\nwizard: default"), false)
             }
             (Mode::Config, ["show", "manager", "vlan"]) => {
                 let line = inner
@@ -378,6 +380,12 @@ impl ZyxelNwa {
             }
             (Mode::Config, ["manager", "ap", "login-ip", address]) if address.parse::<std::net::Ipv4Addr>().is_ok() => {
                 set_top(&mut inner.running.config, "manager ap login-ip", command);
+                (String::new(), false)
+            }
+            // Removed, the line is gone from its running configuration (`no manager ap login-ip`
+            // is a parse error, as any command it doesn't know).
+            (Mode::Config, ["manager", "ap", "no", "login-ip"]) => {
+                inner.running.config.retain(|b| !b.head.starts_with("manager ap login-ip"));
                 (String::new(), false)
             }
             (Mode::Config, ["manager", "ap", "vlan", "vlan-id", vlan, tag @ ("tag" | "untag")]) => {
