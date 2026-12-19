@@ -1,0 +1,33 @@
+#!/bin/bash
+# Builds the virtio modules for Raspberry Pi's kernel 6.18.65+rpt-rpi-v8 into
+# target/pi-spike/virtio-modules/: fetches the kernel's source and its headers packages from
+# Raspberry Pi's archive, each checked against the hash the archive's index lists, and compiles in
+# a Debian 13 arm64 container (rootless podman, under the user-mode emulator).
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(cd "$here/../../../.." && pwd)/target/pi-spike
+pool=https://archive.raspberrypi.com/debian/pool/main/l/linux
+work=$out/virtio-modules-build
+mkdir -p "$work/debs" "$work/src" "$out/virtio-modules"
+
+fetch() {  # <file> <sha256> <directory>
+    [[ -f $3/$1 ]] || curl --fail --silent --show-error --location --output "$3/$1" "$pool/$1"
+    echo "$2  $3/$1" | sha256sum --check --quiet
+}
+fetch linux_6.18.65.orig.tar.xz c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d "$work"
+fetch linux-headers-6.18.65+rpt-common-rpi_6.18.65-1+rpt1_all.deb 86b94115efd79619cf707f98ad2bc0d0c844ab48eabd07627c2a417a0db63b12 "$work/debs"
+fetch linux-headers-6.18.65+rpt-rpi-v8_6.18.65-1+rpt1_arm64.deb 827a367751eb306e467575f583b41fc8f6726c5a1f5814b3c5447dffb9f90985 "$work/debs"
+fetch linux-kbuild-6.18.65+rpt_6.18.65-1+rpt1_arm64.deb c55633ce095d058b7c9e85f9dcb622ff7dca4e7f54333f09720026e00bce311a "$work/debs"
+fetch linux-base-6.18.65+rpt-rpi-v8_6.18.65-1+rpt1_arm64.deb cf07a2aeae35f80729999b7ae633f66c34ea619ae292670c16429bd9a13a78e8 "$work/debs"
+
+# The archive's source is Linux 6.18.65 as released; Raspberry Pi's changes are a patch beside it,
+# which touches none of these files.
+tar --extract --file "$work/linux_6.18.65.orig.tar.xz" --directory "$work/src" --strip-components=1 \
+    linux-6.18.65/drivers/virtio linux-6.18.65/drivers/block/virtio_blk.c \
+    linux-6.18.65/drivers/net/virtio_net.c linux-6.18.65/drivers/net/net_failover.c \
+    linux-6.18.65/net/core/failover.c linux-6.18.65/drivers/char/hw_random/virtio-rng.c
+
+podman run --rm --arch arm64 \
+    --volume "$work/src:/src:ro" --volume "$work/debs:/debs:ro" \
+    --volume "$here:/here:ro" --volume "$out/virtio-modules:/out/modules" \
+    docker.io/library/debian:trixie /here/in-container

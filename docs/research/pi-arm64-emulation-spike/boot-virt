@@ -1,0 +1,24 @@
+#!/bin/bash
+# Boots the spike's image on QEMU's `virt` machine under emulation, playing the board's firmware:
+# the kernel, the initrd and the command line with the verity root hash are handed to QEMU, with no
+# UEFI. The disk and the two NICs are virtio over MMIO, whose drivers come in the lab's own initrd.
+#   boot-virt <image directory> <lab initrd> [more QEMU arguments]
+# The console is the terminal; Ctrl-A x stops it. CPU=, SMP= and MEM= choose the CPU model, the
+# number of CPUs and the memory; DISK= boots that file as the disk, as it is, not a copy of the image.
+set -euo pipefail
+image=$(realpath "$1") lab=$(realpath "$2")
+shift 2
+name=$(basename "$image"/*.roothash .roothash)
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+disk=${DISK:-$work/disk.raw}
+[[ -n ${DISK:-} ]] || cp --reflink=auto "$image/$name.raw" "$disk"
+cat "$image/$name.initrd" "$lab" > "$work/initrd"
+qemu-system-aarch64 -machine virt,gic-version=3 -accel tcg,thread=multi \
+    -cpu "${CPU:-cortex-a76}" -smp "${SMP:-4}" -m "${MEM:-1024}" -nographic -nodefaults -serial mon:stdio \
+    -kernel "$image/$name.vmlinuz" -initrd "$work/initrd" \
+    -append "usrhash=$(cat "$image/$name.roothash") root=tmpfs rd.systemd.mount-extra=/sysroot/usr/share/factory/etc:/sysroot/etc:none:bind,x-initrd.mount console=ttyAMA0 systemd.show_status=yes ${APPEND:-}" \
+    -drive if=none,id=disk,format=raw,file="$disk" -device virtio-blk-device,drive=disk \
+    -netdev user,id=wan,restrict=on -device virtio-net-device,netdev=wan \
+    -netdev user,id=lan,restrict=on -device virtio-net-device,netdev=lan \
+    -device virtio-rng-device "$@"

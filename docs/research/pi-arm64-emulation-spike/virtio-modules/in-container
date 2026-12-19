@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs in a Debian 13 arm64 container: /src is the kernel's source (read-only), /debs the kernel's
+# headers packages, /here this directory, /out where the modules go.
+set -eu
+kver=6.18.65+rpt-rpi-v8
+apt-get update -q
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends make gcc-14 kmod xz-utils /debs/*.deb
+mkdir /build
+cp /here/Kbuild /here/virtio_anchor_mod.c /build/
+cd /src
+cp drivers/virtio/virtio.c drivers/virtio/virtio_ring.c drivers/virtio/virtio_mmio.c \
+   drivers/virtio/virtio_anchor.c drivers/block/virtio_blk.c drivers/net/virtio_net.c \
+   drivers/char/hw_random/virtio-rng.c net/core/failover.c drivers/net/net_failover.c /build/
+make -C /usr/src/linux-headers-$kver M=/build modules
+mkdir -p /out/modules
+for ko in /build/*.ko; do
+    modinfo -F vermagic "$ko"
+    xz --check=crc32 --lzma2=dict=1MiB --force --stdout "$ko" > /out/modules/$(basename "$ko").xz
+done

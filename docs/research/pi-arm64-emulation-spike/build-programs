@@ -1,0 +1,21 @@
+#!/bin/bash
+# Cross-compiles the core and the HAL for arm64 in the Debian 13 container `cargo xtask image`
+# builds them in for x86-64, so they link against the image's glibc: trixie's cross compiler and
+# its arm64 C library, and Rust's aarch64-unknown-linux-gnu target. Into target/trixie-arm64/.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/wrenway
+image=docker.io/library/rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7
+mkdir -p "$root/target/trixie-arm64" "$cache/cargo-registry"
+exec podman run --rm --workdir /src \
+    --volume "$root:/src:ro" \
+    --volume "$root/target/trixie-arm64:/target" \
+    --volume "$cache/cargo-registry:/usr/local/cargo/registry" \
+    --env CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+    --env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    "$image" sh -ec '
+        apt-get update -q
+        apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+        rustup target add aarch64-unknown-linux-gnu
+        cargo build --release --locked --target aarch64-unknown-linux-gnu --target-dir /target \
+            -p wrenway-core -p wrenway-debian-hal'

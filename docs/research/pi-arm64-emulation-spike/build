@@ -1,0 +1,48 @@
+#!/bin/bash
+# Builds the spike's image with the mkosi that `cargo xtask image` fetched (~/.cache/wrenway/),
+# without root, into target/pi-spike/image. With --shipped, builds the repository's own image tree
+# for arm64 instead (mkosi-shipped/), with the cross-compiled programs (build-programs, first) and
+# the web UI, into target/pi-spike/image-shipped.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+out=$root/target/pi-spike
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/wrenway
+mkdir -p "$out"
+
+# Raspberry Pi's archive key, from its keyring package, checked against the hash the archive's
+# index lists for it.
+keyring=$out/keyring
+deb=$out/raspberrypi-archive-keyring.deb
+if [[ ! -d $keyring ]]; then
+    curl --fail --silent --show-error --location --output "$deb" \
+        https://archive.raspberrypi.com/debian/pool/main/r/raspberrypi-archive-keyring/raspberrypi-archive-keyring_2025.1+rpt1_all.deb
+    echo "2e727149d7acb8cc7f604e66d0049161039c8aa1eaf1175e54f9e69d963d60e4  $deb" | sha256sum --check --quiet
+    mkdir "$keyring.partial"
+    dpkg-deb --fsys-tarfile "$deb" | tar --extract --directory "$keyring.partial" ./usr/share/keyrings
+    mv "$keyring.partial" "$keyring"
+fi
+
+config=mkosi image=image more=()
+if [[ ${1:-} == --shipped ]]; then
+    config=mkosi-shipped image=image-shipped
+    tree=$out/programs-tree
+    rm -rf "$tree"
+    mkdir -p "$tree/usr/libexec/wrenway" "$tree/usr/share/wrenway"
+    for program in wrenway-core wrenway-debian-hal wrenway-install wrenway-mdns; do
+        cp "$root/target/trixie-arm64/aarch64-unknown-linux-gnu/release/$program" "$tree/usr/libexec/wrenway/"
+    done
+    pnpm --dir "$root/web" install --frozen-lockfile --prefer-offline
+    pnpm --dir "$root/web" build
+    cp -r "$root/web/dist" "$tree/usr/share/wrenway/web"
+    more=(--extra-tree="$tree" --image-version=0.1.0)
+fi
+
+exec "$cache/mkosi-v26/bin/mkosi" \
+    --directory "$here/$config" \
+    --tools-tree="$cache/tools/mkosi-v26-trixie" \
+    --sandbox-tree="$keyring" \
+    --output-directory="$out/$image" \
+    "${more[@]}" \
+    --package-cache-dir="$cache/mkosi-packages" \
+    --force build

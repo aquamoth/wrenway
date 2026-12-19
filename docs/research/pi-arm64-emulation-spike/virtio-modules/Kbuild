@@ -1,0 +1,13 @@
+# The virtio drivers Raspberry Pi's kernel is configured without, built out of tree from the
+# kernel's own unchanged sources (Linux 6.18.65: Raspberry Pi's patch touches none of them), for
+# the lab's QEMU `virt` machine alone. The options are the ones the kernel's Kconfig would set.
+ccflags-y += -DCONFIG_VIRTIO=1 -DCONFIG_VIRTIO_MODULE=1 -DCONFIG_VIRTIO_ANCHOR=1 \
+             -DCONFIG_VIRTIO_MMIO=1 -DCONFIG_VIRTIO_MMIO_MODULE=1 \
+             -DCONFIG_VIRTIO_BLK=1 -DCONFIG_VIRTIO_BLK_MODULE=1 \
+             -DCONFIG_VIRTIO_NET=1 -DCONFIG_VIRTIO_NET_MODULE=1 \
+             -DCONFIG_HW_RANDOM_VIRTIO=1 -DCONFIG_HW_RANDOM_VIRTIO_MODULE=1 \
+             -DCONFIG_FAILOVER=1 -DCONFIG_FAILOVER_MODULE=1 \
+             -DCONFIG_NET_FAILOVER=1 -DCONFIG_NET_FAILOVER_MODULE=1
+
+obj-m += virtio_anchor_mod.o virtio.o virtio_ring.o virtio_mmio.o virtio_blk.o virtio-rng.o \
+         failover.o net_failover.o virtio_net.o

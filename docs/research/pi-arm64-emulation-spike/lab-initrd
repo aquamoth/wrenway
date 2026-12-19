@@ -1,0 +1,22 @@
+#!/bin/bash
+# Makes the lab's own initrd: the virtio modules (virtio-modules/) and a module index that knows
+# them beside the image's own initrd modules. QEMU is handed the image's initrd with this one
+# appended, so the image itself carries nothing of the lab's.
+#   lab-initrd <the image's initrd> <directory of built *.ko.xz> <output>
+set -euo pipefail
+initrd=$(realpath "$1") modules=$(realpath "$2") out=$(realpath -m "$3")
+kver=6.18.65+rpt-rpi-v8
+work=$(mktemp -d)
+trap 'chmod -R u+w "$work"; rm -r "$work"' EXIT
+
+# mkosi's initrd is several archives, each compressed by itself, zero-padded between. The last one
+# has the kernel modules and their index; zstd complains of the padding after it.
+last=$(LC_ALL=C grep --byte-offset --only-matching --text --perl-regexp '\x28\xb5\x2f\xfd' "$initrd" | tail -1 | cut -d: -f1)
+mkdir "$work/all" "$work/lab"
+tail --bytes=+$((last + 1)) "$initrd" | { zstd --decompress --stdout 2>/dev/null || true; } | (cd "$work/all" && cpio --extract --quiet --make-directories --no-absolute-filenames)
+mkdir -p "$work/all/usr/lib/modules/$kver/lab"
+cp "$modules"/*.ko.xz "$work/all/usr/lib/modules/$kver/lab/"
+ln -s usr/lib "$work/all/lib"
+/sbin/depmod --basedir "$work/all" "$kver"
+(cd "$work/all" && find "usr/lib/modules/$kver/lab" usr/lib/modules/$kver/modules.* | sort |
+    cpio --create --format=newc --reproducible --quiet --owner=0:0) | zstd -19 --quiet > "$out"

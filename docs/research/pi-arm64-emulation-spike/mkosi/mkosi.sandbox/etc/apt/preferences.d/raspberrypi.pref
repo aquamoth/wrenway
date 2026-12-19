@@ -1,0 +1,9 @@
+# Raspberry Pi's archive overrides several hundred of Debian's packages (systemd's initramfs-tools,
+# firmware, Mesa, ...). Nothing comes from it but the kernel's own packages.
+Package: *
+Pin: origin archive.raspberrypi.com
+Pin-Priority: -1
+
+Package: linux-image-rpi-v8 linux-image-*-rpi-v8 linux-base-rpi-v8 linux-base-*-rpi-v8
+Pin: origin archive.raspberrypi.com
+Pin-Priority: 500

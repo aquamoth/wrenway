@@ -1,0 +1,6 @@
+#!/bin/sh
+# As image/mkosi.finalize: /etc moves into /usr, and the kernel command line binds it back.
+set -e
+mkdir -p "$BUILDROOT/usr/share/factory"
+rm -rf "$BUILDROOT/usr/share/factory/etc"
+cp -a "$BUILDROOT/etc" "$BUILDROOT/usr/share/factory/etc"

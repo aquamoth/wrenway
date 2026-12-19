@@ -1,0 +1,19 @@
+#!/bin/bash
+# Boots the spike's image on QEMU's model of the Raspberry Pi 3 Model B, with nothing of the
+# lab's in it: the kernel's own device tree for the board, the image on the SD card, and a USB NIC
+# on the board's USB controller (the real board's Ethernet is on USB too).
+#   boot-raspi3b <image directory> <the board's .dtb> [more QEMU arguments]
+set -euo pipefail
+image=$(realpath "$1") dtb=$(realpath "$2")
+shift 2
+name=$(basename "$image"/*.roothash .roothash)
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+cp --reflink=auto "$image/$name.raw" "$work/card.raw"
+# QEMU's SD card takes only a size that is a power of two.
+truncate --size 512M "$work/card.raw"
+qemu-system-aarch64 -machine raspi3b -accel tcg,thread=multi -nographic -nodefaults -serial mon:stdio \
+    -kernel "$image/$name.vmlinuz" -initrd "$image/$name.initrd" -dtb "$dtb" \
+    -append "usrhash=$(cat "$image/$name.roothash") root=tmpfs rd.systemd.mount-extra=/sysroot/usr/share/factory/etc:/sysroot/etc:none:bind,x-initrd.mount console=ttyAMA0,115200 systemd.show_status=yes ${APPEND:-}" \
+    -drive if=sd,format=raw,file="$work/card.raw" \
+    -netdev user,id=wan,restrict=on -device usb-net,netdev=wan "$@"
