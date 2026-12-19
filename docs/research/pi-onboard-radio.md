@@ -1,16 +1,43 @@
-# What the onboard radio of a 3B+ and a Pi 5 can do as an access point
+# What the onboard radio of a Pi 3B and a Pi 5 can do as an access point
 
 Findings for [#262](https://github.com/aquamoth/wrenway/issues/262), part of the map [#261](https://github.com/aquamoth/wrenway/issues/261). Written 2026-12-19.
 
-**Measured so far: the Pi 5, both firmware variants** (2026-12-19): everything that needs no Wi-Fi device ([results](pi-onboard-radio/results/pi5-2026-12-19/summary.txt)), and the steps with devices, with a computer and a phone ([results](pi-onboard-radio/results/pi5-2026-12-19-devices-1/summary.txt)). Still to do: all of it on the 3B+. The ticket stays open until then.
+**Measured: the Pi 5 and the Pi 3B**, 2026-12-19, everything the ticket asks that the devices at hand could show: a computer and a phone. Results: [Pi 5](pi-onboard-radio/results/pi5-2026-12-19/summary.txt), [Pi 5 with devices](pi-onboard-radio/results/pi5-2026-12-19-devices-1/summary.txt), [Pi 3B](pi-onboard-radio/results/pi3b-2026-12-19/summary.txt), [Pi 3B with devices](pi-onboard-radio/results/pi3b-2026-12-19-devices-2/summary.txt).
+
+**The 3B+ was not measured: there is none at hand.** The ticket asked for a 3B+ and a Pi 5; the board taken for a 3B+ turned out to be a Pi 3 Model B, and the 3B was measured in its place. The 3B+ carries the Pi 5's radio and firmware files, so the Pi 5's results are the best guide to it **[I]**; its board and its boot are not.
 
 This page holds the method, a script that runs the whole check in one go ([`pi-onboard-radio/radio-check`](pi-onboard-radio/radio-check)), what the firmware package, the driver's source and hostapd's source say to expect, how the HAL can tell each thing, and the results.
 
-Marks: **[P5]** measured on the Pi 5, by the script unless it says by hand. **[I]** an inference from a source that was read, not something that was run. **[N]** not run or not established.
+Marks: **[P5]** measured on the Pi 5, by the script unless it says by hand. **[3B]** measured on the Pi 3B. **[I]** an inference from a source that was read, not something that was run. **[N]** not run or not established.
 
 ## Answer in short
 
-Measured on the Pi 5 **[P5]**. The two firmware variants gave the same answer at every step; they differ only in what is listed last.
+### What the two boards share
+
+Measured on both **[P5]** **[3B]**. Where the Pi 5 has two firmware variants, both gave the same answer.
+
+- **One access point at a time.** Both report `#{ AP } <= 1`. A second network is refused: on the Pi 5 by hostapd's address check before the radio is asked, on the 3B by the driver itself (`iface validation failed: err=-16`, "Device or resource busy"). By the map's decision the setup Wi-Fi is a single open network.
+- **Open and WPA2 on a fixed 2.4 GHz channel work**, and an open network serves: a device joined and got an address.
+- **Automatic channel selection fails**: no channel survey. hostapd says `ACS: Unable to collect survey data` and ends with exit code 0. On the 3B there is no survey even with the driver's option changed, so the HAL has to pick a fixed channel there.
+- **With fast handover (`FT-PSK`) announced, no device can join.** The network starts and looks up; the beacon announces WPA2 alone while hostapd's handshake announces both, and the device refuses. The HAL's household configuration has to leave `FT-PSK` out on these radios.
+- **Enhanced Open is refused**, exit code 1.
+- **With client isolation and hairpin on, traffic between two devices goes up to the bridge and back out**: the box's rules apply between them, as #275 designed it. Without hairpin they don't reach each other. Hairpin is lost when hostapd restarts.
+- **A device can be dropped at the radio** by `netdev` chains, and `station del` takes it off within a second; it joins again by itself two seconds later.
+- **No signal is reported per device.**
+- **The radio is soft blocked on stock Raspberry Pi OS until a country is set**, and starts on 2.4 GHz without one.
+- **The HAL's band reading was wrong on both** (`2412.0 MHz`; fixed since, #293). On the 3B it mattered most: `hw_mode=a` on a radio with no 5 GHz is refused outright.
+
+### What differs
+
+| | Pi 5 | Pi 3B |
+|---|---|---|
+| Radio, firmware | BCM4345/6; standard 7.45.265 or minimal 7.45.241 | BCM43430/1; one firmware, 7.45.96.s1 |
+| Bands | 2.4 and 5 GHz; 5 GHz also with no country set | 2.4 GHz only, HT20 |
+| An access point is up after | 0.26 s (4.3 s for 80 MHz on 5 GHz) | 0.6 s |
+| Survey with the driver's option changed | yes, standard firmware; selection then takes 5.1 s | no |
+| A second network refused by | hostapd's address check | the driver (`-16`) |
+
+### The Pi 5 in detail
 
 - **One network at a time, on both variants.** Both report `#{ AP } <= 1`. No Enhanced Open pair: by the map's decision the setup Wi-Fi is a single open network.
 - **Open and WPA2 networks on a fixed channel work**, on 2.4 GHz and on 5 GHz, up in about a quarter of a second. With `ieee80211ac=1` the 5 GHz network is 80 MHz wide and takes 4.3 seconds to come up; without it, 20 MHz.
@@ -237,10 +264,10 @@ What the map needs is the pair of step 3 and step 5:
 
 ## Results
 
-| | 3B+ standard | 3B+ minimal | Pi 5 standard | Pi 5 minimal |
+| | Pi 3B | 3B+ | Pi 5 standard | Pi 5 minimal |
 |---|---|---|---|---|
-| `measure` | not run | not run | run 2026-12-19 | run 2026-12-19 |
-| `devices` | not run | not run | `ft` only, 2026-12-19 | run 2026-12-19: `plain`, `isolate`, `ft`, `open` |
+| `measure` | run 2026-12-19 | no board | run 2026-12-19 | run 2026-12-19 |
+| `devices` | run 2026-12-19: `plain`, `isolate`, `ft`, `open` | no board | `ft` only, 2026-12-19 | run 2026-12-19: `plain`, `isolate`, `ft`, `open` |
 
 ### Pi 5, `measure`, 2026-12-19
 
@@ -294,6 +321,37 @@ Device A was a computer (wpa_supplicant 2.10 under NetworkManager), device B a p
 - **A to B without isolation is not established.** The run's `plain-a-to-b` says "no answer, nothing came up", but one device was on the radio at that moment (`plain-signal` counted 1): the phone had left the network. The phone answered the same ping later, in the isolation step.
 - **Step 4's "nothing came up" for A's frames to B** is the expected "no": A never learnt B's hardware address, since its questions were not sent back down, so it sent B nothing.
 
+### Pi 3B, `measure` and `devices`, 2026-12-19
+
+Raspberry Pi 3 Model B Rev 1.2, kernel `6.18.65+rpt-rpi-v8`, the same card as the Pi 5, Debian's hostapd. Every run ended with the board put back as found. Scrubbed copies: [`results/pi3b-2026-12-19/`](pi-onboard-radio/results/pi3b-2026-12-19/) (`measure`), [`-devices-1/`](pi-onboard-radio/results/pi3b-2026-12-19-devices-1/) (`ft`, `open`), [`-devices-2/`](pi-onboard-radio/results/pi3b-2026-12-19-devices-2/) (`plain`, `isolate`). The script learnt to measure a radio with one firmware for this (its phase is named `only`).
+
+| Step | Pi 3B |
+|---|---|
+| Radio | BCM43430/1, firmware 7.45.96.s1 (FWID 01-70bd2af7), `brcmfmac43430-sdio` |
+| Interface combinations | the same two as the Pi 5's: `#{ AP } <= 1` |
+| Bands, channels | 2.4 GHz only, channels 1 to 11 (12 to 14 disabled), HT20 |
+| Ciphers, driver features | WEP, TKIP, CCMP-128, CMAC; `MCHAN PNO P2P SCAN_RANDOM_MAC MFP DOT11H SAE_EXT` |
+| Survey, as shipped and with the driver's option changed | no entries either way; `DUMP_OBSS` never appears |
+| `open-2g`, `wpa2-2g`, `n-2g`, `isolate`, `control` | up in 0.57 to 0.62 s, 20 MHz |
+| `wpa2-5g`, `ac-5g` | refused, exit code 1: `Could not determine operating frequency` |
+| `acs`, `hal-household-g`, `hal-setup-g` | gives up, exit code 0: `ACS: Unable to collect survey data` |
+| `hal-household`, `hal-setup` (`hw_mode=a`, as the HAL wrote before #293) | refused, exit code 1: `Could not select hw_mode and channel` |
+| `ft` | up; kernel: `Invalid key mgmt info` |
+| `owe-alone` | refused, exit code 1 |
+| `two-networks`, `owe-pair` | refused, exit code 1: `Failed to create interface wwcheck1: -16 (Device or resource busy)`; kernel: `brcmf_cfg80211_add_iface: iface validation failed: err=-16` |
+| `ap_isolate=1`, hairpin, `station del`, `netdev` chains | as on the Pi 5; hairpin off after hostapd restarts |
+| With no country | `open-2g`, `wpa2-2g` up; `country_code=` in hostapd's file alone sets the kernel's domain |
+| Two devices join WPA2, each gets an address, the box reaches both | yes |
+| A to B with isolation, no hairpin | no answer; nothing came up |
+| A to B with isolation and hairpin | answer; 6 frames up from the radio, 6 on the bridge, 6 back out |
+| A dropped by `netdev` chains; `station del` on A | the box no longer reaches A; off a second later, back by itself after 2 s |
+| `signal:` in `station dump` | for 0 of 2 devices |
+| Join with `FT-PSK` announced | no: `AP-STA-POSSIBLE-PSK-MISMATCH`, nobody on the radio after 2 minutes |
+| Join an open network | yes, with an address |
+
+- **A to B without isolation is not established on the 3B either.** The ping in `plain-a-to-b` never went out: the address handed to it was mistyped, and the answer "no" was given for a ping that wasn't sent. That row of `-devices-2` is void.
+- `-devices-1` ends with exit code 127 after the board was put back: the script was edited while it ran, which bash does not survive. Its results were all fetched before.
+
 ### What the results settle about the HAL
 
 - **The band**: confirmed. `radios()` reads this radio as `a`.
@@ -311,15 +369,14 @@ Device A was a computer (wpa_supplicant 2.10 under NetworkManager), device B a p
 
 ## Not established
 
-- Everything on the 3B+.
-- Whether two devices on the radio reach each other without isolation, and whether the radio passes that itself. The design does not use it: the box's Wi-Fi runs with isolation and hairpin.
-- The steps with two devices on the standard firmware.
-- How many devices each variant holds: two were at hand.
+- **Anything on a 3B+**: there is none at hand. Its radio and firmware files are the Pi 5's **[I]**.
+- Whether two devices on the radio reach each other without isolation, on either board. The design does not use it: the box's Wi-Fi runs with isolation and hairpin.
+- The steps with two devices on the Pi 5's standard firmware.
+- How many devices each radio holds: two were at hand.
 - Whether a phone, as the joining device, fails the same way on a network with fast handover announced. The mismatch is in what the box sends, so it should **[I]**.
-- Whether the minimal firmware can survey with the driver's option changed. Its build name says not **[I]**.
-- Whether the radio itself would accept a second network when hostapd's address check passes. Its combinations say not.
-- What the 0 dBm noise does to hostapd's choice of channel.
-- Whether Raspberry Pi's hostapd (`2:2.10-24+rpt3+deb13u2`) behaves differently from Debian's on this radio. `--hostapd rpi` runs the same steps with it.
+- Whether the Pi 5's minimal firmware can survey with the driver's option changed. Its build name says not **[I]**.
+- What the 0 dBm noise in the Pi 5's survey does to hostapd's choice of channel.
+- Whether Raspberry Pi's hostapd (`2:2.10-24+rpt3+deb13u2`) behaves differently from Debian's. `--hostapd rpi` runs the same steps with it.
 - Whether the driver in the packaged 6.18.65 differs from the branch head that was read.
 - An extender on the box's Wi-Fi.
 

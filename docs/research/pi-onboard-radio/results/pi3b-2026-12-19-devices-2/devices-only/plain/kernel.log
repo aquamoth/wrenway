@@ -1,0 +1,82 @@
+[   88.656430] lan: port 1(wlan0) entered blocking state
+[   88.656462] lan: port 1(wlan0) entered disabled state
+[   88.656514] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[   88.656790] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[   88.825833] lan: port 1(wlan0) entered blocking state
+[   88.825871] lan: port 1(wlan0) entered forwarding state
+[  291.835414] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  291.835459] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  291.835573] lan: port 1(wlan0) entered disabled state
+[  294.634118] wwcheck: devices isolate
+[  294.844539] lan: port 1(wlan0) entered blocking state
+[  294.844591] lan: port 1(wlan0) entered disabled state
+[  294.844675] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  294.845106] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  295.026891] lan: port 1(wlan0) entered blocking state
+[  295.026941] lan: port 1(wlan0) entered forwarding state
+[  388.623585] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  388.623632] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  388.623755] lan: port 1(wlan0) entered disabled state
+[  431.762694] wwcheck: asfound-open-2g 1797712435123
+[  434.142912] lan: port 1(wlan0) entered blocking state
+[  434.142940] lan: port 1(wlan0) entered disabled state
+[  434.142994] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  434.143278] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  434.167751] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  434.167783] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  434.167904] lan: port 1(wlan0) entered disabled state
+[  435.739636] lan: port 1(wlan0) entered blocking state
+[  435.739713] lan: port 1(wlan0) entered disabled state
+[  435.739793] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  435.740214] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  435.767995] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  435.768041] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  435.768195] lan: port 1(wlan0) entered disabled state
+[  443.393876] wwcheck: devices ft
+[  443.825307] lan: port 1(wlan0) entered blocking state
+[  443.825351] lan: port 1(wlan0) entered disabled state
+[  443.825428] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  443.825775] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  443.928887] ieee80211 phy0: brcmf_configure_wpaie: Invalid key mgmt info
+[  444.177543] lan: port 1(wlan0) entered blocking state
+[  444.177602] lan: port 1(wlan0) entered forwarding state
+[  564.135958] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  564.135997] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  564.136100] lan: port 1(wlan0) entered disabled state
+[  566.353519] wwcheck: devices open
+[  566.529889] lan: port 1(wlan0) entered blocking state
+[  566.529935] lan: port 1(wlan0) entered disabled state
+[  566.530003] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  566.530322] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  566.817363] lan: port 1(wlan0) entered blocking state
+[  566.817401] lan: port 1(wlan0) entered forwarding state
+[  587.724046] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  587.724072] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  587.724167] lan: port 1(wlan0) entered disabled state
+[  640.387458] wwcheck: asfound-open-2g 1797712643747
+[  644.721699] lan: port 1(wlan0) entered blocking state
+[  644.721736] lan: port 1(wlan0) entered disabled state
+[  644.721800] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  644.722158] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  644.748509] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  644.748554] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  644.748888] lan: port 1(wlan0) entered disabled state
+[  646.433941] lan: port 1(wlan0) entered blocking state
+[  646.433987] lan: port 1(wlan0) entered disabled state
+[  646.434065] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  646.434444] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  646.460569] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  646.460614] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  646.460774] lan: port 1(wlan0) entered disabled state
+[  653.895445] wwcheck: devices plain
+[  654.170737] lan: port 1(wlan0) entered blocking state
+[  654.170786] lan: port 1(wlan0) entered disabled state
+[  654.170867] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  654.171321] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  654.493961] lan: port 1(wlan0) entered blocking state
+[  654.494007] lan: port 1(wlan0) entered forwarding state
+[  707.492090] lan: entered promiscuous mode
+[  719.488462] lan: left promiscuous mode
+[  719.592432] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  719.592468] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  719.592560] lan: port 1(wlan0) entered disabled state

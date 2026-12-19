@@ -1,0 +1,15 @@
+20:39:43.413539 02:00:00:00:01:02 > ff:ff:ff:ff:ff:ff, ethertype ARP (0x0806), length 42: Request who-has 192.0.2.67 tell 192.0.2.30, length 28
+20:39:43.482650 02:00:00:00:01:01 > 02:00:00:00:01:02, ethertype ARP (0x0806), length 42: Reply 192.0.2.67 is-at 02:00:00:00:01:01, length 28
+20:39:43.483804 02:00:00:00:01:02 > 02:00:00:00:01:01, ethertype IPv4 (0x0800), length 98: 192.0.2.30 > 192.0.2.67: ICMP echo request, id 41834, seq 1, length 64
+20:39:43.587302 02:00:00:00:01:01 > ff:ff:ff:ff:ff:ff, ethertype ARP (0x0806), length 42: Request who-has 192.0.2.30 tell 192.0.2.67, length 28
+20:39:43.591008 02:00:00:00:01:02 > 02:00:00:00:01:01, ethertype ARP (0x0806), length 42: Reply 192.0.2.30 is-at 02:00:00:00:01:02, length 28
+20:39:43.606560 02:00:00:00:01:01 > 02:00:00:00:01:02, ethertype IPv4 (0x0800), length 98: 192.0.2.67 > 192.0.2.30: ICMP echo reply, id 41834, seq 1, length 64
+20:39:44.424599 02:00:00:00:01:02 > 02:00:00:00:01:01, ethertype IPv4 (0x0800), length 98: 192.0.2.30 > 192.0.2.67: ICMP echo request, id 41834, seq 2, length 64
+20:39:44.507293 02:00:00:00:01:01 > 02:00:00:00:01:02, ethertype IPv4 (0x0800), length 98: 192.0.2.67 > 192.0.2.30: ICMP echo reply, id 41834, seq 2, length 64
+20:39:45.413191 02:00:00:00:01:02 > 02:00:00:00:01:01, ethertype IPv4 (0x0800), length 98: 192.0.2.30 > 192.0.2.67: ICMP echo request, id 41834, seq 3, length 64
+20:39:45.590919 02:00:00:00:01:01 > 02:00:00:00:01:02, ethertype IPv4 (0x0800), length 98: 192.0.2.67 > 192.0.2.30: ICMP echo reply, id 41834, seq 3, length 64
+20:39:46.414699 02:00:00:00:01:02 > 02:00:00:00:01:01, ethertype IPv4 (0x0800), length 98: 192.0.2.30 > 192.0.2.67: ICMP echo request, id 41834, seq 4, length 64
+20:39:46.575192 02:00:00:00:01:01 > 02:00:00:00:01:02, ethertype IPv4 (0x0800), length 98: 192.0.2.67 > 192.0.2.30: ICMP echo reply, id 41834, seq 4, length 64
+20:39:47.416076 02:00:00:00:01:02 > 02:00:00:00:01:01, ethertype IPv4 (0x0800), length 98: 192.0.2.30 > 192.0.2.67: ICMP echo request, id 41834, seq 5, length 64
+20:39:47.657483 02:00:00:00:01:01 > 02:00:00:00:01:02, ethertype IPv4 (0x0800), length 98: 192.0.2.67 > 192.0.2.30: ICMP echo reply, id 41834, seq 5, length 64
+

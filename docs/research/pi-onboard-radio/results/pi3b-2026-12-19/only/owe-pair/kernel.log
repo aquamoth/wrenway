@@ -1,0 +1,10 @@
+[  119.740505] lan: port 1(wlan0) entered blocking state
+[  119.740558] lan: port 1(wlan0) entered disabled state
+[  119.740638] brcmfmac mmc1:0001:1 wlan0: entered allmulticast mode
+[  119.741065] brcmfmac mmc1:0001:1 wlan0: entered promiscuous mode
+[  120.030694] lan: port 1(wlan0) entered blocking state
+[  120.030742] lan: port 1(wlan0) entered forwarding state
+[  120.042811] ieee80211 phy0: brcmf_cfg80211_add_iface: iface validation failed: err=-16
+[  120.230572] brcmfmac mmc1:0001:1 wlan0: left allmulticast mode
+[  120.230626] brcmfmac mmc1:0001:1 wlan0: left promiscuous mode
+[  120.230760] lan: port 1(wlan0) entered disabled state

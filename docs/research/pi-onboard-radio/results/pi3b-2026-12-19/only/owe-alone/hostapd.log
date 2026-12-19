@@ -1,0 +1,11 @@
+1797711813.955228: Failed to set beacon parameters
+1797711813.955572: wlan0: Could not connect to kernel driver
+1797711813.957387: Interface initialization failed
+1797711813.957433: wlan0: interface state UNINITIALIZED->DISABLED
+1797711813.957448: wlan0: AP-DISABLED 
+1797711813.957458: wlan0: Unable to setup interface.
+1797711813.957467: wlan0: interface state DISABLED->DISABLED
+1797711813.957992: wlan0: AP-DISABLED 
+1797711813.958015: wlan0: CTRL-EVENT-TERMINATING 
+1797711813.958131: hostapd_free_hapd_data: Interface wlan0 wasn't started
+1797711813.958144: nl80211: deinit ifname=wlan0 disabled_11b_rates=0

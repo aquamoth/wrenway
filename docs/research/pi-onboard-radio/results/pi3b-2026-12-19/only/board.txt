@@ -1,0 +1,67 @@
+model: Raspberry Pi 3 Model B Rev 1.2
+compatible: raspberrypi,3-model-b brcm,bcm2837 
+Revision	: a02082
+Model		: Raspberry Pi 3 Model B Rev 1.2
+kernel: Linux 6.18.65+rpt-rpi-v8 #1 SMP PREEMPT Debian 1:6.18.65-1+rpt1 (2026-11-27) aarch64
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+VERSION_CODENAME=trixie
+command line: coherent_pool=1M 8250.nr_uarts=0 snd_bcm2835.enable_headphones=0 cgroup_disable=memory snd_bcm2835.enable_headphones=1 snd_bcm2835.enable_hdmi=1 snd_bcm2835.enable_hdmi=0  vc_mem.mem_base=0x3ec00000 vc_mem.mem_size=0x40000000  console=ttyS0,115200 console=tty1 root=PARTUUID=(removed) rootfstype=ext4 fsck.repair=yes rootwait
+$ vcgencmd version
+Sep 14 2026 14:50:41 
+Copyright (c) 2012 Broadcom
+version a86983925695a7e63166327d7c002d64040ed31d (clean) (release) (start)
+[exit 0]
+
+$ vcgencmd bootloader_version
+unknown
+
+[exit 0]
+
+$ vcgencmd get_throttled
+throttled=0x0
+[exit 0]
+
+$ vcgencmd pmic_read_adc
+vc_gencmd_read_response returned -1
+error=1 error_msg="Command not registered"
+[exit 255]
+
+$ od -An -tu1 /proc/device-tree/chosen/power/max_current
+od: /proc/device-tree/chosen/power/max_current: No such file or directory
+[exit 1]
+
+$ dpkg-query -W -f ${Package} ${Version}\n firmware-brcm80211 raspi-firmware raspberrypi-sys-mods raspberrypi-net-mods raspi-config hostapd wpasupplicant iw wireless-regdb network-manager nftables tcpdump dnsmasq-base rpi-eeprom
+dnsmasq-base 2.91-1+deb13u2
+firmware-brcm80211 1:20260519-1~bpo13+1+rpt4
+hostapd 2:2.10-24+rpt3+deb13u2
+iw 6.9-1+b1
+network-manager 1.52.1-1+rpt5
+nftables 1.1.3-1
+raspberrypi-net-mods 1.4.5
+raspberrypi-sys-mods 1:20260914
+raspi-config 20261026+2
+raspi-firmware 1:1.20260915-1
+rpi-eeprom 28.41-1
+tcpdump 4.99.5-2
+wireless-regdb 2026.09.03-1~deb13u1
+wpasupplicant 2:2.10-24+rpt3+deb13u2
+[exit 0]
+
+$ sh -c dpkg-query -W -f '${Package} ${Version}\n' 'linux-image-*' | grep -v '^linux-image-rpi'
+linux-image-6.18.65+rpt-rpi-2712 1:6.18.65-1+rpt1
+linux-image-6.18.65+rpt-rpi-v8 1:6.18.65-1+rpt1
+[exit 0]
+
+$ apt-cache madison hostapd
+   hostapd | 2:2.10-24+rpt3+deb13u2 | http://archive.raspberrypi.com/debian trixie/main arm64 Packages
+   hostapd | 2:2.10-24+deb13u2 | http://deb.debian.org/debian-security trixie-security/main arm64 Packages
+   hostapd |  2:2.10-24 | http://deb.debian.org/debian trixie/main arm64 Packages
+[exit 0]
+
+$ /var/lib/wrenway-radio-check/hostapd-debian/usr/sbin/hostapd -v
+hostapd v2.10
+User space daemon for IEEE 802.11 AP management,
+IEEE 802.1X/WPA/WPA2/EAP/RADIUS Authenticator
+Copyright (c) 2002-2022, Jouni Malinen <j@w1.fi> and contributors
+[exit 1]
+

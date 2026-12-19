@@ -1,0 +1,88 @@
+$ iw dev
+phy#0
+	Interface wlan0
+		ifindex 3
+		wdev 0x1
+		addr 02:00:00:00:01:01
+		ssid wrenway-check
+		type AP
+		channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz
+		txpower 31.00 dBm
+[exit 0]
+
+$ iw dev wlan0 info
+Interface wlan0
+	ifindex 3
+	wdev 0x1
+	addr 02:00:00:00:01:01
+	ssid wrenway-check
+	type AP
+	wiphy 0
+	channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz
+	txpower 31.00 dBm
+[exit 0]
+
+$ timeout 3 /var/lib/wrenway-radio-check/hostapd-debian/usr/sbin/hostapd_cli -p /run/wrenway-radio-check/ctrl -i wlan0 status
+state=ENABLED
+phy=phy0
+freq=2437
+num_sta_non_erp=0
+num_sta_no_short_slot_time=0
+num_sta_no_short_preamble=0
+olbc=0
+num_sta_ht_no_gf=0
+num_sta_no_ht=0
+num_sta_ht_20_mhz=0
+num_sta_ht40_intolerant=0
+olbc_ht=0
+ht_op_mode=0x0
+cac_time_seconds=0
+cac_time_left_seconds=N/A
+channel=6
+edmg_enable=0
+edmg_channel=0
+secondary_channel=0
+ieee80211n=1
+ieee80211ac=0
+ieee80211ax=0
+beacon_int=100
+dtim_period=2
+ht_caps_info=000c
+ht_mcs_bitmask=ff000000000000000000
+supported_rates=02 04 0b 16 0c 12 18 24 30 48 60 6c
+max_txpower=20
+bss[0]=wlan0
+bssid[0]=02:00:00:00:01:01
+ssid[0]=wrenway-check
+num_sta[0]=0
+[exit 0]
+
+$ bridge -d link show
+3: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master lan state forwarding priority 32 cost 100 
+    hairpin off guard off root_block off fastleave off learning on flood on mcast_flood on bcast_flood on mcast_router 1 mcast_to_unicast off neigh_suppress off neigh_vlan_suppress off vlan_tunnel off isolated off locked off mab off mcast_n_groups 0 mcast_max_groups 0 
+[exit 0]
+
+$ iw reg get
+global
+country XX: DFS-ETSI
+	(2400 - 2483 @ 40), (N/A, 20), (N/A)
+	(5150 - 5250 @ 80), (N/A, 23), (N/A), NO-OUTDOOR, AUTO-BW
+	(5250 - 5350 @ 80), (N/A, 20), (0 ms), NO-OUTDOOR, DFS, AUTO-BW
+	(5470 - 5725 @ 160), (N/A, 26), (0 ms), DFS
+	(5725 - 5875 @ 80), (N/A, 13), (N/A)
+	(5945 - 6425 @ 320), (N/A, 23), (N/A), NO-OUTDOOR
+	(57000 - 66000 @ 2160), (N/A, 40), (N/A)
+
+phy#0
+country 99: DFS-UNSET
+	(2402 - 2482 @ 40), (6, 20), (N/A)
+	(2474 - 2494 @ 20), (6, 20), (N/A)
+	(5140 - 5360 @ 160), (6, 20), (N/A)
+	(5460 - 5860 @ 160), (6, 20), (N/A)
+
+[exit 0]
+
+$ systemctl is-active wpa_supplicant.service
+inactive
+[exit 3]
+

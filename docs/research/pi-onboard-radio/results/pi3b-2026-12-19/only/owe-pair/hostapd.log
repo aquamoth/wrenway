@@ -1,0 +1,16 @@
+1797711827.515417: Failed to create interface wwcheck1: -16 (Device or resource busy)
+1797711827.515652: Failed to add BSS (BSSID=02:00:00:00:01:02)
+1797711827.515783: wwcheck1: Could not connect to kernel driver
+1797711827.681240: wlan0: Could not connect to kernel driver
+1797711827.682431: Interface initialization failed
+1797711827.682464: wlan0: interface state UNINITIALIZED->DISABLED
+1797711827.682477: wlan0: AP-DISABLED 
+1797711827.682488: wlan0: Unable to setup interface.
+1797711827.682496: wlan0: interface state DISABLED->DISABLED
+1797711827.683067: wwcheck1: AP-DISABLED 
+1797711827.683123: wwcheck1: CTRL-EVENT-TERMINATING 
+1797711827.683132: hostapd_free_hapd_data: Interface wwcheck1 wasn't started
+1797711827.683535: wlan0: AP-DISABLED 
+1797711827.683549: wlan0: CTRL-EVENT-TERMINATING 
+1797711827.683667: hostapd_free_hapd_data: Interface wlan0 wasn't started
+1797711827.683679: nl80211: deinit ifname=wlan0 disabled_11b_rates=0

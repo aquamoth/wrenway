@@ -1,0 +1,14 @@
+1797711846.830176: Hardware does not support configured mode
+1797711846.830477: 1797711846.830485: wlan0: IEEE 802.11 Hardware does not support configured mode (2) (hw_mode in hostapd.conf)
+1797711846.831152: Could not select hw_mode and channel. (-2)
+1797711846.831336: wlan0: interface state UNINITIALIZED->DISABLED
+1797711846.831366: wlan0: AP-DISABLED 
+1797711846.831383: wlan0: Unable to setup interface.
+1797711846.831398: wlan0: interface state DISABLED->DISABLED
+1797711846.839861: wwcheck1: AP-DISABLED 
+1797711846.840018: wwcheck1: CTRL-EVENT-TERMINATING 
+1797711846.840051: hostapd_free_hapd_data: Interface wwcheck1 wasn't started
+1797711846.842627: wlan0: AP-DISABLED 
+1797711846.842702: wlan0: CTRL-EVENT-TERMINATING 
+1797711846.843043: hostapd_free_hapd_data: Interface wlan0 wasn't started
+1797711846.843123: nl80211: deinit ifname=wlan0 disabled_11b_rates=0

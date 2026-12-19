@@ -1,0 +1,12 @@
+1797712648.081578: rfkill: WLAN soft blocked
+1797712648.086670: Failed to set beacon parameters
+1797712648.086872: wlan0: Could not connect to kernel driver
+1797712648.088779: Interface initialization failed
+1797712648.088851: wlan0: interface state UNINITIALIZED->DISABLED
+1797712648.088878: wlan0: AP-DISABLED 
+1797712648.089352: wlan0: Unable to setup interface.
+1797712648.089874: wlan0: interface state DISABLED->DISABLED
+1797712648.090424: wlan0: AP-DISABLED 
+1797712648.090490: wlan0: CTRL-EVENT-TERMINATING 
+1797712648.090686: hostapd_free_hapd_data: Interface wlan0 wasn't started
+1797712648.090711: nl80211: deinit ifname=wlan0 disabled_11b_rates=0

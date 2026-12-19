@@ -1,0 +1,8 @@
+safety	reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+feature-disable	was 0x0; loaded again with 0x0 (DUMP_OBSS, 0x200000, no longer switched off)
+driver-features	Features: 02040896 MCHAN PNO P2P SCAN_RANDOM_MAC MFP DOT11H SAE_EXT Quirks: 00000000 
+country	iw reg set: the regulatory domain now reads XX
+survey	channels=0 with-noise=0 with-busy-time=0 (scan heard 5 networks)
+acs	gave-up-exit-0 exit=0 hal-criterion=6ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+hal-household-g	gave-up-exit-0 exit=0 hal-criterion=10ms kernel-errors=0 said: ACS: Automatic channel selection started, this may take a bit|wlan0: ACS-STARTED |ACS: Unable to collect survey data|ACS: All study options have failed|
+control	up enabled=616ms hal-criterion=8ms state=ENABLED kernel-errors=0 said: nl80211: deinit ifname=wlan0 disabled_11b_rates=0|

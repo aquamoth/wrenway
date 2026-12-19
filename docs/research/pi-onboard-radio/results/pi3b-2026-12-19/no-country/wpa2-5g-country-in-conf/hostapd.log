@@ -1,0 +1,9 @@
+1797711982.782458: wlan0: interface state UNINITIALIZED->COUNTRY_UPDATE
+1797711982.803064: Could not determine operating frequency
+1797711982.803139: wlan0: interface state COUNTRY_UPDATE->DISABLED
+1797711982.803153: wlan0: AP-DISABLED 
+1797711982.803171: wlan0: interface state DISABLED->DISABLED
+1797711982.803804: wlan0: AP-DISABLED 
+1797711982.803839: wlan0: CTRL-EVENT-TERMINATING 
+1797711982.803979: hostapd_free_hapd_data: Interface wlan0 wasn't started
+1797711982.803994: nl80211: deinit ifname=wlan0 disabled_11b_rates=0

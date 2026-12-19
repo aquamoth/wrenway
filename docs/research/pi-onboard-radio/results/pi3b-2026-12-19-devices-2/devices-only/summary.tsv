@@ -1,0 +1,15 @@
+safety	reboots by itself 10s after a kernel panic (panic_on_oops=1); watchdog: 20s on /dev/watchdog0; under-voltage and throttling flags: 0x0
+soft-block	was on; taken off with rfkill unblock wlan for the steps below
+country	iw reg set: the regulatory domain now reads XX
+joined	two devices on the radio, each with an address
+plain-box-reaches-both	yes
+plain-signal	station dump shows a signal for 0 of 2 devices
+plain-a-to-b	answered=no frames A-to-B: up-from-radio=0 on-bridge=0 back-out-of-radio=0 (A's broadcast questions that came up: 6). Nothing came up to the box and nothing arrived: the radio dropped it itself.
+isolate-box-reaches-both	yes
+isolate-signal	station dump shows a signal for 0 of 2 devices
+isolate-no-hairpin-a-to-b	answered=no frames A-to-B: up-from-radio=0 on-bridge=0 back-out-of-radio=0 (A's broadcast questions that came up: 6). Nothing came up to the box and nothing arrived: the radio dropped it itself.
+isolate-hairpin	exit 0; reads back: hairpin on
+isolate-hairpin-a-to-b	answered=yes frames A-to-B: up-from-radio=6 on-bridge=6 back-out-of-radio=6 (A's broadcast questions that came up: 1). It went through the bridge: up from the radio and back out of it. The box's rules apply between the two.
+isolate-drop-at-radio	chains loaded: exit 0; the box reaches A while dropped: no; counter packets 0 counter packets 3 
+isolate-station-del	exit 0 ; off the radio a second later: yes; back by itself, while still dropped: after 2s2
+devices-at-once	2 on the radio at once (only firmware); refusals hostapd logged: 0
