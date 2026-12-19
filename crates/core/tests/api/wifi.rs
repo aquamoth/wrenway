@@ -56,7 +56,11 @@ async fn a_trusted_access_point_brings_in_the_wifi_with_a_suggestion_and_the_wiz
     let (status, wifi) = core.get("/api/v1/wifi").await;
     assert_eq!(status, 200);
     let id = core.get(&path).await.1["id"].clone();
-    assert_eq!(wifi["status"], json!({ "access_points": [id], "built_in": null }), "the box has no radio of its own");
+    assert_eq!(
+        wifi["status"],
+        json!({ "access_points": [id], "built_in": null, "suggested_country": null }),
+        "the box has no radio of its own, and no time zone is saved"
+    );
     assert!(taken(&wifi["spec"]), "{wifi}");
     assert_eq!(wifi["spec"].as_object().unwrap().len(), 2, "a name and a password, no radio details");
     assert_eq!(core.get("/api/v1/wifi").await.1, wifi, "the suggestion is saved once, the same for every read");
@@ -251,4 +255,46 @@ async fn a_radio_that_serves_one_network_serves_the_setup_wifi_to_the_wizard_and
     assert_eq!(on_the_phone.post("/api/v1/changesets/pending/confirm", confirm).await.0, 204);
     assert_eq!(on_the_phone.get("/api/v1/changesets/pending").await.0, 404, "confirmed");
     assert_eq!(on_the_phone.get("/api/v1/setup").await.1["status"]["activated"], true);
+}
+
+/// The owner says which country the box is in (#274): the time zone saved with the admin password
+/// suggests one, any country the appliance lists can be set, and the box's own radio follows it from
+/// Activate on.
+#[tokio::test]
+async fn the_country_suggested_by_the_time_zone_is_set_and_the_radio_follows_it_from_activate_on() {
+    let mut core = TestCore::on_box(|hal| {
+        hal.set_ports(vec![1]);
+        hal.set_radio(true, false);
+    })
+    .await;
+    let response = core
+        .client
+        .write(reqwest::Method::POST, "/api/v1/accounts")
+        .json(&json!({ "spec": { "password": crate::support::PASSWORD, "time_zone": "Pacific/Auckland" } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    core.client.session = crate::support::session_cookie(&response);
+
+    let wifi = core.get_until("/api/v1/wifi", |w| w["status"]["access_points"] != json!([])).await;
+    assert_eq!((&wifi["status"]["suggested_country"], wifi["spec"].get("country")), (&json!("NZ"), None), "{wifi}");
+    let (status, countries) = core.get("/api/v1/wifi/countries").await;
+    assert_eq!(status, 200);
+    let countries = countries.as_array().unwrap();
+    assert!(countries.contains(&json!({ "code": "NZ", "name": "New Zealand" })), "{countries:?}");
+    assert!(countries.contains(&json!({ "code": "CL", "name": "Chile" })));
+    let names: Vec<&str> = countries.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert!(names.is_sorted(), "by name");
+
+    let (status, refusal) = core.patch("/api/v1/wifi", json!({ "spec": { "country": "Narnia" } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("unknown_country")));
+    let (status, wifi) = core.patch("/api/v1/wifi", json!({ "spec": { "country": "NZ" } })).await;
+    assert_eq!((status, &wifi["spec"]["country"]), (200, &json!("NZ")), "{wifi}");
+    assert_eq!(core.mock.wifi_country(), Some(None), "the setup Wi-Fi follows no country");
+
+    let (status, activated) = core.post("/api/v1/setup/activate", json!({})).await;
+
+    assert_eq!(status, 201, "{activated}");
+    assert_eq!(core.mock.wifi_country(), Some(Some("NZ".into())), "the household's Wi-Fi follows it");
 }

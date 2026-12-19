@@ -131,7 +131,8 @@ mod tests {
 
     /// [`saved`], with the household's Wi-Fi.
     fn with_wifi() -> State {
-        let wifi = WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into() };
+        let wifi =
+            WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into(), country: None };
         State { wifi: Some(wifi), ..saved() }
     }
 

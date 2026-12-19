@@ -100,6 +100,7 @@ pub use accounts::HANDOFF_LASTS;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
+pub use wifi::WIFI_EVERY;
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
 use {accounts::*, jobs::*, window::*, write::*};
@@ -831,8 +832,12 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
         hal.apply_dhcp(dhcp.clone()).await?;
     }
     if *onboard && was.is_none_or(|old| !old.onboard || old.wifi != *wifi) {
-        let applied =
-            hal.apply_wifi(wifi.as_ref().map(|w| w.name.clone()), wifi.as_ref().map(|w| w.password.clone())).await;
+        // The household's Wi-Fi with the country the owner said the box is in; the setup Wi-Fi with none.
+        let (name, password, country) = match wifi {
+            Some(w) => (Some(w.name.clone()), Some(w.password.clone()), w.country.clone()),
+            None => (None, None, None),
+        };
+        let applied = hal.apply_wifi(name, password, country).await;
         engine.wifi_applied(applied.as_ref().map(|_| ()));
         applied?;
     }

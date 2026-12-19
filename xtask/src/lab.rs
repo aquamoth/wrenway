@@ -6,6 +6,8 @@
 //!   once both are running. The box's USB stick is the newest build of the debug image (or the
 //!   shipped one), plugged in only while the box's disk holds no install: a box with an empty disk
 //!   boots live from its stick, an installed one from its disk.
+//! - `lab up --pi [--shipped]` boots the Raspberry Pi box instead, the newest build of the Pi image
+//!   as its card, under emulation, with no client (see `lab/pi.rs`). It takes only `lab down`.
 //! - `lab desktop [2]` opens the client's window again, or client 2's; closing it leaves it running.
 //! - `lab screen` opens a window on the box's screen, as a display plugged into the box shows it.
 //! - `lab down` switches the switches off, shuts the box and the clients down (the power button,
@@ -60,6 +62,7 @@ mod console;
 mod deploy;
 mod namespace;
 mod password;
+mod pi;
 mod qmp;
 mod radio;
 mod wifi;
@@ -79,6 +82,7 @@ use std::{
 
 const USAGE: &str =
     "usage: cargo xtask lab up [--shipped]      boot the box (the debug image, or the shipped one) and the client
+       cargo xtask lab up --pi [--shipped] boot the Raspberry Pi box under emulation (the debug Pi image, or the shipped one)
        cargo xtask lab desktop [1|2]       open the client's window again, or client 2's
        cargo xtask lab screen              open a window on the box's screen
        cargo xtask lab down                stop everything
@@ -187,12 +191,17 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["up"] => up(DEBUG),
-        ["up", "--shipped"] => up(SHIPPED),
+        ["up"] => up(DEBUG, false),
+        ["up", "--shipped"] => up(SHIPPED, false),
+        ["up", "--pi"] => up(DEBUG, true),
+        ["up", "--pi", "--shipped"] | ["up", "--shipped", "--pi"] => up(SHIPPED, true),
+        // Run by `lab up`, inside the lab's namespace.
+        ["namespace", plan] => return namespace::run(Path::new(plan)),
+        ["down"] => down(),
+        _ if pi_box_runs() => Err("the lab runs the Raspberry Pi box, which takes only `cargo xtask lab down`".into()),
         ["desktop"] | ["desktop", "1"] => window(&DESKTOP),
         ["desktop", "2"] => window(&DESKTOP2),
         ["screen"] => window(&SCREEN),
-        ["down"] => down(),
         ["cable", port, state @ ("up" | "down")] if port_number(port).is_some() => {
             Lab::here().and_then(|lab| cables::cable(&lab, port_number(port).expect("checked"), *state == "up"))
         }
@@ -221,8 +230,6 @@ pub fn run(args: &[String]) -> ExitCode {
         ["deploy"] => Lab::here().and_then(|lab| deploy::deploy(&lab)),
         ["password"] => Lab::here().and_then(|lab| password::password(&lab, false)),
         ["password", "--reset"] => Lab::here().and_then(|lab| password::password(&lab, true)),
-        // Run by `lab up`, inside the lab's namespace.
-        ["namespace", plan] => return namespace::run(Path::new(plan)),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -269,6 +276,16 @@ impl Lab {
     }
 }
 
+/// Whether the running lab's box is the Raspberry Pi's (`lab up --pi`).
+fn pi_box_runs() -> bool {
+    Lab::here().is_ok_and(|lab| {
+        lab.running().is_some() && fs::read_to_string(lab.run.join("profile")).is_ok_and(|p| p.starts_with(PI))
+    })
+}
+
+/// What `lab up --pi` writes before the profile in the running lab's `profile` file.
+const PI: &str = "pi-";
+
 /// A box port named on the command line.
 fn port_number(word: &str) -> Option<u8> {
     word.parse().ok().filter(|port| PORTS.contains(port))
@@ -307,13 +324,43 @@ fn lab_flag(profile: &str) -> &'static str {
     if profile == SHIPPED { " --shipped" } else { "" }
 }
 
-fn up(profile: &'static str) -> Result<(), String> {
+fn up(profile: &'static str, pi: bool) -> Result<(), String> {
     let lab = Lab::here()?;
     if lab.running().is_some() {
         return Err("the lab is already up; `cargo xtask lab down` stops it".into());
     }
-    needs()?;
+    needs(pi)?;
     let debug = profile == DEBUG;
+    if pi {
+        let image = lab.root.join(format!("target/image/wrenway-pi-{profile}.raw"));
+        if !image.exists() {
+            return Err(format!(
+                "there is no {profile} Pi image yet: `cargo xtask image --pi{}` builds it",
+                image_flag(profile)
+            ));
+        }
+        for dir in [&lab.state, &lab.run] {
+            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        // Whatever a lab that was killed left behind.
+        for entry in fs::read_dir(&lab.run).map_err(|e| format!("{}: {e}", lab.run.display()))?.flatten() {
+            let _ = fs::remove_file(entry.path());
+        }
+        let the_box = pi::prepare(&lab, profile, &image)?;
+        return start(&lab, &format!("{PI}{profile}"), vec![("box", pi::qemu_argv(&lab, &the_box))], || {
+            say(&format!("booting the Raspberry Pi box ({profile} image) under emulation, from its card"));
+        })
+        .map(|()| {
+            say(&format!("the box's serial console is logged to {}", lab.state.join("box-serial.log").display()));
+            if debug {
+                say(&format!(
+                    "the box's root console: `socat -,rawer,escape=0x1d UNIX-CONNECT:{}` (Ctrl-] leaves it)",
+                    lab.socket("box.console").display()
+                ));
+            }
+            say("`cargo xtask lab down` stops it");
+        });
+    }
     let image = lab.root.join(format!("target/image/wrenway-{profile}.raw"));
     if !image.exists() {
         return Err(format!("there is no {profile} image yet: `cargo xtask image{}` builds it", image_flag(profile)));
@@ -330,7 +377,42 @@ fn up(profile: &'static str) -> Result<(), String> {
     let the_box = box_disks(&lab, profile, &image)?;
     let stick_in = !holds_install(&the_box.disk)?;
     let client_disk = disk(&lab, client::ONE.name, &client_image)?;
+    let machines = vec![
+        ("box", box_qemu(&lab, &the_box, stick_in)),
+        ("client", client::qemu_argv(&lab, &client::ONE, &client_disk)),
+    ];
+    start(&lab, profile, machines, || {
+        if stick_in {
+            say(&format!("booting the box live from its USB stick ({profile} image, its disk empty) and the client"));
+        } else {
+            say(&format!(
+                "booting the box from its disk, which holds an install, with no USB stick ({profile} image), and the client"
+            ));
+        }
+    })?;
+    match open_window(&lab, &DESKTOP) {
+        Ok(()) => say("the client's window is open; closing it leaves the client running"),
+        Err(e) => say(&format!("the client's window didn't open ({e}); `cargo xtask lab desktop` opens it")),
+    }
+    let console = lab.socket("box.console");
+    say(&format!("the box's serial console is logged to {}", lab.state.join("box-serial.log").display()));
+    if debug {
+        say(&format!(
+            "the box's root console: `socat -,rawer,escape=0x1d UNIX-CONNECT:{}` (Ctrl-] leaves it); from the client's terminal: `ssh router.local`",
+            console.display()
+        ));
+        say("`cargo xtask lab deploy` puts new code onto the box");
+    }
+    say(
+        "`cargo xtask lab desktop` opens the client's window again, `cargo xtask lab screen` the box's screen, `cargo xtask lab down` stops everything",
+    );
+    Ok(())
+}
 
+/// Starts the lab's namespace with these machines, by name and command line, and returns once each
+/// runs. `profile` is the box's image, as `lab reset` reads it; `booting` says what boots, once the
+/// namespace is about to start.
+fn start(lab: &Lab, profile: &str, machines: Vec<(&str, Vec<String>)>, booting: impl FnOnce()) -> Result<(), String> {
     let machine = |name: &str, argv: Vec<String>| {
         serde_json::json!({
             "name": name,
@@ -341,13 +423,11 @@ fn up(profile: &'static str) -> Result<(), String> {
             "stopped": lab.socket(&format!("{name}.stopped")),
         })
     };
+    let machines: Vec<serde_json::Value> = machines.into_iter().map(|(name, argv)| machine(name, argv)).collect();
     let plan = serde_json::json!({
         "dns": upstream_dns()?,
         "ready": lab.socket("ready"),
-        "machines": [
-            machine("box", box_qemu(&lab, &the_box, stick_in)),
-            machine("client", client::qemu_argv(&lab, &client::ONE, &client_disk)),
-        ],
+        "machines": machines,
     });
     let plan_file = lab.run.join("plan.json");
     fs::write(&plan_file, serde_json::to_string_pretty(&plan).expect("JSON"))
@@ -356,13 +436,7 @@ fn up(profile: &'static str) -> Result<(), String> {
     let profile_file = lab.run.join("profile");
     fs::write(&profile_file, profile).map_err(|e| format!("{}: {e}", profile_file.display()))?;
 
-    if stick_in {
-        say(&format!("booting the box live from its USB stick ({profile} image, its disk empty) and the client"));
-    } else {
-        say(&format!(
-            "booting the box from its disk, which holds an install, with no USB stick ({profile} image), and the client"
-        ));
-    }
+    booting();
     let log = lab.state.join("lab.log");
     let xtask = std::env::current_exe().map_err(|e| format!("can't find this program: {e}"))?;
     // pasta may only run programs in /usr/bin (its AppArmor profile), so a shell starts this one.
@@ -390,22 +464,6 @@ fn up(profile: &'static str) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(200));
     }
-    match open_window(&lab, &DESKTOP) {
-        Ok(()) => say("the client's window is open; closing it leaves the client running"),
-        Err(e) => say(&format!("the client's window didn't open ({e}); `cargo xtask lab desktop` opens it")),
-    }
-    let console = lab.socket("box.console");
-    say(&format!("the box's serial console is logged to {}", lab.state.join("box-serial.log").display()));
-    if debug {
-        say(&format!(
-            "the box's root console: `socat -,rawer,escape=0x1d UNIX-CONNECT:{}` (Ctrl-] leaves it); from the client's terminal: `ssh router.local`",
-            console.display()
-        ));
-        say("`cargo xtask lab deploy` puts new code onto the box");
-    }
-    say(
-        "`cargo xtask lab desktop` opens the client's window again, `cargo xtask lab screen` the box's screen, `cargo xtask lab down` stops everything",
-    );
     Ok(())
 }
 
@@ -445,7 +503,13 @@ fn down() -> Result<(), String> {
         }
     }
     let client2 = client::running(&lab);
-    say(if client2 { "shutting the box and both clients down" } else { "shutting the box and the client down" });
+    say(if client2 {
+        "shutting the box and both clients down"
+    } else if lab.socket("client.qmp").exists() {
+        "shutting the box and the client down"
+    } else {
+        "shutting the box down"
+    });
     for machine in ["client", "box"] {
         let _ = qmp::execute(&lab.socket(&format!("{machine}.qmp")), "system_powerdown");
     }
@@ -738,23 +802,22 @@ fn tail(log: &Path, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].iter().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n")
 }
 
-/// The programs and files the lab needs on the computer.
-fn needs() -> Result<(), String> {
-    let programs = [
-        ("qemu-system-x86_64", "qemu-system-x86"),
-        ("qemu-img", "qemu-utils"),
-        ("pasta", "passt"),
-        ("dnsmasq", "dnsmasq-base"),
-        ("remote-viewer", "virt-viewer"),
-        ("ip", "iproute2"),
-        ("nft", "nftables"),
-    ];
+/// The programs and files the lab needs on the computer: for the Raspberry Pi box, QEMU for arm64
+/// and podman (for its virtio modules), and no KVM, firmware or windows.
+fn needs(pi: bool) -> Result<(), String> {
+    let lab = [("pasta", "passt"), ("dnsmasq", "dnsmasq-base"), ("ip", "iproute2"), ("nft", "nftables")];
+    let x86 = [("qemu-system-x86_64", "qemu-system-x86"), ("qemu-img", "qemu-utils"), ("remote-viewer", "virt-viewer")];
+    let arm = [("qemu-system-aarch64", "qemu-system-arm"), ("podman", "podman")];
+    let programs: Vec<(&str, &str)> = lab.into_iter().chain(if pi { arm.to_vec() } else { x86.to_vec() }).collect();
     for (program, package) in programs {
         if Command::new(program).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
             return Err(format!(
                 "{program} is missing (on Debian and Ubuntu, package {package}); see docs/development/lab.md"
             ));
         }
+    }
+    if pi {
+        return Ok(());
     }
     for file in [OVMF_CODE, OVMF_VARS] {
         if !Path::new(file).exists() {

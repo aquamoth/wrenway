@@ -176,6 +176,10 @@ _Avoid_: level, port (too narrow), location
 How strongly an attachment point keeps an access group's devices apart from other groups' devices. It is strong when traffic between groups has to pass the appliance, and weak when devices can reach each other directly on the same wire or Wi-Fi. A device has the separation of the attachment point it is on now: one that roams from an access point that puts it on its group VLAN to one that bridges its Wi-Fi onto the LAN untagged goes from strong to weak, and back, with its address and its group's rules unchanged. On several at once, it has the weakest of theirs, since another group's device can reach it through that one. The box's own Wi-Fi is weak: one network, on the LAN untagged, for every access group, with one password. The box lets none of its devices reach another directly, and what one sends another passes its firewall, so their groups' rules hold between them; but they share the Wi-Fi itself, which a group VLAN each would not.
 _Avoid_: level, security level, isolation level
 
+**Country**:
+The country the box is in, which the owner says on the wizard's Wi-Fi step of a box with a radio of its own, with the one the time zone suggests preselected, and changes in Settings. The box's own radio follows its rules: with it, a radio that has 5 GHz serves the household's Wi-Fi there, on channels that need no radar detection; without it, on 2.4 GHz, on a channel every country allows. Adopted access points keep what they have.
+_Avoid_: region, regulatory domain (the kernel's rules for a country)
+
 ## System
 
 **Captive portal**:

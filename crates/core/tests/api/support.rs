@@ -46,6 +46,10 @@ pub use wrenway_snmp::{Kind, Neighbour, Port};
 /// The Infrastructure network's VLAN, as the appliance picks it while no group has it.
 pub const INFRASTRUCTURE_VLAN: u16 = 99;
 
+/// How often the Wi-Fi loop runs here, in place of every 15 s (`WIFI_EVERY`): a failure shows only
+/// on its next try (#297).
+pub const WIFI_AGAIN: Duration = Duration::from_secs(1);
+
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
 
@@ -179,8 +183,8 @@ impl TestCore {
         });
         // It reads its switches and access points as the program does.
         let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
-        // And sets the shared Wi-Fi on its access points as the program does.
-        let wifi = tokio::spawn(engine.clone().keep_wifi());
+        // And sets the shared Wi-Fi on its access points as the program does, more often (#297).
+        let wifi = tokio::spawn(engine.clone().keep_wifi(WIFI_AGAIN));
         // And sets its adopted switches to the plan as the program does.
         let switches = tokio::spawn(engine.clone().keep_switches());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
