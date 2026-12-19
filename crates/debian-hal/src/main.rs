@@ -189,29 +189,30 @@ mod linux {
         }
     }
 
-    /// Which box this is ([`box_id`]): its id, from the firmware's UUID, else the hardware address of
-    /// its first built-in NIC, else its machine ID (empty when none tells), and its model, as the
-    /// firmware names it.
+    /// Which box this is ([`box_id`]): its id, from the firmware's UUID, else the board's serial
+    /// number, else the hardware address of port 1's NIC, else its machine ID (empty when none
+    /// tells), and its model, as the firmware or else the board names it.
     fn this_box(ports: &[Port]) -> (String, String) {
         let sysfs = Path::new(interfaces::SYSFS);
         let read = |path: &Path| std::fs::read_to_string(path).ok();
-        let nics: Vec<String> = ports
+        let port_1 = ports
             .iter()
-            .filter(|p| matches!(p.nic, Nic::Pci(_)))
-            .filter_map(|p| read(&sysfs.join("class/net").join(p.interface.as_deref()?).join("address")))
-            .collect();
+            .find(|p| p.number == 1 && !matches!(p.nic, Nic::Name(_)))
+            .and_then(|p| read(&sysfs.join("class/net").join(p.interface.as_deref()?).join("address")));
         let id = box_id::choose(
             read(&sysfs.join(box_id::PRODUCT_UUID)).as_deref(),
-            &nics,
+            read(&sysfs.join(box_id::SERIAL_NUMBER)).as_deref(),
+            port_1.as_deref(),
             read(Path::new("/etc/machine-id")).as_deref(),
         )
         .unwrap_or_else(|| {
-            tracing::warn!("neither the firmware, a built-in NIC nor a machine ID tells which box this is");
+            tracing::warn!("neither the firmware, the board, port 1 nor a machine ID tells which box this is");
             String::new()
         });
         let model = box_id::model(
             read(&sysfs.join(box_id::SYS_VENDOR)).as_deref(),
             read(&sysfs.join(box_id::PRODUCT_NAME)).as_deref(),
+            read(&sysfs.join(box_id::BOARD_MODEL)).as_deref(),
         );
         (id, model)
     }
