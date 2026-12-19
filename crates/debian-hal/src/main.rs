@@ -49,9 +49,10 @@ mod linux {
     #[command(name = "wrenway-debian-hal", version)]
     struct Cli {
         /// The model's port table, when it has one: one port per line, port 1 first, each
-        /// `pci ADDRESS`, `usb PATH` or `name INTERFACE`. Without the file the ports are numbered
-        /// by the general rule: PCI NICs in PCI order, then USB NICs in USB path order, as found at the
-        /// first start since boot (kept in the runtime directory).
+        /// `pci ADDRESS`, `board PATH`, `usb PATH` or `name INTERFACE`. Without the file the ports
+        /// are numbered by the general rule: built-in NICs first, PCI NICs in PCI order then the
+        /// others by their path on the board, then USB NICs in USB path order, as found at the first
+        /// start since boot (kept in the runtime directory).
         #[arg(long, value_name = "FILE", default_value = "/usr/lib/wrenway/ports.conf")]
         ports: PathBuf,
 

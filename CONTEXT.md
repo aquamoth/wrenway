@@ -219,7 +219,7 @@ A difference the HAL finds when it reads an area of the box back and it no longe
 _Avoid_: tampering, config drift
 
 **Port table**:
-Which interface is which port, by the numbers printed on the box. One general rule numbers a box's Ethernet ports: built-in PCI NICs first in PCI order, then USB NICs by USB path. A hardware model has a table of its own only where the numbers on its case disagree, and a table may name interfaces by name, as the behaviour suite's does. A port stays a port while its NIC is unplugged.
+Which interface is which port, by the numbers printed on the box. One general rule numbers a box's Ethernet ports: built-in NICs first (PCI NICs in PCI order, then the others, such as a Raspberry Pi 5's, in the order of their place on the board), then USB NICs by USB path. A hardware model has a table of its own only where the numbers on its case disagree, and a table may name interfaces by name, as the behaviour suite's does. A port stays a port while its NIC is unplugged.
 _Avoid_: port map, interface list, port order
 
 **Store**:
