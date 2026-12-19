@@ -142,7 +142,7 @@ async fn a_revert_leaves_a_notice_that_every_client_hears_until_one_dismisses_it
 
     core.mock.jump_to("2030-01-01T00:01:30Z".parse().unwrap());
 
-    let notice = json!({ "status": { "summary": "Rolled back to revision 1", "confirm_seconds": 90, "reverted_at": "2030-01-01T00:01:30Z" } });
+    let notice = json!({ "status": { "summary": "Rolled back to revision 1", "confirm_seconds": 90, "reverted_at": "2030-01-01T00:01:30Z", "wifi_refused": null } });
     for live in [&mut first, &mut second] {
         assert_eq!(live.next().await, json!({ "topic": "revert_notice", "kind": "snapshot", "items": [notice] }));
     }

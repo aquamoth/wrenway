@@ -430,7 +430,7 @@ impl Engine {
         };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
         let failed = self.adoptions().failed_switches();
-        Ok(crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring, self.catalog(), &failed), id))
+        Ok(crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring, self.catalog(), &failed, None), id))
     }
 
     /// Keeps how the check of `seen` went, logs it, and tells clients: the item as it is now. Under

@@ -38,6 +38,7 @@ export function WifiSheet({ open, onClose }: SheetProps) {
   const wifi = useLive('wifi')?.[0]
   const live = wifi?.spec
   const accessPoints = useLive('infrastructure')?.filter((item) => wifi?.status.access_points.includes(item.id))
+  const refused = useLive('anomalies')?.find((a) => a.status.kind === 'wifi_refused')
   // What the appliance answered a change with, until the live Wi-Fi follows, so the confirm step
   // doesn't come back for a moment in between.
   const [answered, setAnswered] = useState<Spec | null>(null)
@@ -130,7 +131,7 @@ export function WifiSheet({ open, onClose }: SheetProps) {
       {accessPoints?.map((item) => (
         <div key={item.id} className="mt-2 rounded-xl bg-white p-3 shadow-sm">
           <p className="font-semibold">{item.spec.name}</p>
-          <RadioStatus item={item} />
+          <RadioStatus item={item} builtIn={wifi?.status.built_in} refused={refused} />
         </div>
       ))}
     </BottomSheet>

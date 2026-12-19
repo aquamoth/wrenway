@@ -56,7 +56,7 @@ async fn a_trusted_access_point_brings_in_the_wifi_with_a_suggestion_and_the_wiz
     let (status, wifi) = core.get("/api/v1/wifi").await;
     assert_eq!(status, 200);
     let id = core.get(&path).await.1["id"].clone();
-    assert_eq!(wifi["status"], json!({ "access_points": [id] }));
+    assert_eq!(wifi["status"], json!({ "access_points": [id], "built_in": null }), "the box has no radio of its own");
     assert!(taken(&wifi["spec"]), "{wifi}");
     assert_eq!(wifi["spec"].as_object().unwrap().len(), 2, "a name and a password, no radio details");
     assert_eq!(core.get("/api/v1/wifi").await.1, wifi, "the suggestion is saved once, the same for every read");
@@ -213,5 +213,42 @@ async fn a_one_port_box_with_a_radio_of_its_own_has_wifi_to_set_up_and_serves_it
 
     let wifi = core.get_until("/api/v1/wifi", |w| w["status"]["access_points"] != json!([])).await;
     assert_eq!(wifi["status"]["access_points"], json!(["appliance"]), "{wifi}");
+    assert_eq!(wifi["status"]["built_in"], json!({ "one_network": true, "fast_handover": false }), "{wifi}");
     assert!(wifi["spec"]["name"].is_string(), "a name is suggested: {wifi}");
+}
+
+/// On a box whose own radio serves one network at a time (#272): before Activate its radio serves the
+/// setup Wi-Fi, and a phone on it opens the wizard and drives it; Activate puts the household's Wi-Fi
+/// in its place, under the confirm window, which the phone confirms from the household's Wi-Fi.
+#[tokio::test]
+async fn a_radio_that_serves_one_network_serves_the_setup_wifi_to_the_wizard_and_activate_is_confirmed_over_the_households()
+ {
+    const PHONE: &str = "02:00:00:00:00:05";
+    let core = TestCore::on_box(|hal| {
+        hal.set_ports(vec![1]);
+        hal.set_radio(true, false);
+    })
+    .await;
+    crate::support::eventually("the setup Wi-Fi on the radio", || core.mock.wifi() == Some(None)).await;
+
+    let heard = wrenway_hal::Heard { addresses: vec![wrenway_hal::HeardAddress::on_wifi(PHONE.to_string())] };
+    core.mock.report(wrenway_hal::Observation::heard(heard));
+    let (phone, mut on_the_phone) = core.device_browser(PHONE, "phone", "127.0.2.5").await;
+    let (status, setup) = on_the_phone.get("/api/v1/setup").await;
+    assert_eq!((status, &setup["spec"]["step"]), (200, &json!("welcome")), "{setup}");
+    let (status, setup) = on_the_phone.post("/api/v1/setup/takeover", json!({})).await;
+    assert_eq!((status, &setup["status"]["driven_by"]), (200, &phone["id"]), "{setup}");
+    assert_eq!(on_the_phone.save_password(crate::support::PASSWORD).await.0, 201);
+    let name = on_the_phone.get("/api/v1/wifi").await.1["spec"]["name"].as_str().unwrap().to_string();
+
+    let (status, activated) = on_the_phone.post("/api/v1/setup/activate", json!({})).await;
+
+    assert_eq!(status, 201, "{activated}");
+    assert_eq!(core.mock.wifi(), Some(Some(name)), "the household's Wi-Fi in place of the setup Wi-Fi");
+    let (status, window) = on_the_phone.get("/api/v1/changesets/pending").await;
+    assert_eq!(status, 200, "Activate opened the confirm window: {window}");
+    let confirm = json!({ "id": window["id"], "revision": activated["id"] });
+    assert_eq!(on_the_phone.post("/api/v1/changesets/pending/confirm", confirm).await.0, 204);
+    assert_eq!(on_the_phone.get("/api/v1/changesets/pending").await.0, 404, "confirmed");
+    assert_eq!(on_the_phone.get("/api/v1/setup").await.1["status"]["activated"], true);
 }

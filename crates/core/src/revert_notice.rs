@@ -60,6 +60,7 @@ mod tests {
                 confirm_seconds: 90,
                 summary: summary.into(),
                 reverted_at: "2030-01-01T00:01:30Z".parse().unwrap(),
+                wifi_refused: None,
             },
         }
     }

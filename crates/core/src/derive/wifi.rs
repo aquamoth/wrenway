@@ -7,7 +7,7 @@ use crate::{
 /// The household's Wi-Fi as clients see it, or `None` while the appliance has none to configure.
 pub fn wifi(state: &State, infrastructure: &[SeenInfrastructure]) -> Option<Wifi> {
     let spec = state.wifi.clone()?;
-    Some(Wifi { spec, status: WifiStatus { access_points: access_points(state, infrastructure) } })
+    Some(Wifi { spec, status: WifiStatus { access_points: access_points(state, infrastructure), built_in: None } })
 }
 
 /// The access points that serve the Wi-Fi, in the order they were first found: every trusted one
@@ -78,7 +78,7 @@ mod tests {
         let spec = WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into() };
         state.wifi = Some(spec.clone());
 
-        let status = WifiStatus { access_points: vec![InfrastructureId("1".into())] };
+        let status = WifiStatus { access_points: vec![InfrastructureId("1".into())], built_in: None };
         assert_eq!(wifi(&state, &found), Some(Wifi { spec, status }));
     }
 }

@@ -2927,7 +2927,8 @@
           "vlan_settings",
           "black_hole_link",
           "dropped_vlan",
-          "management_vlan"
+          "management_vlan",
+          "wifi_refused"
         ]
       },
       "AnomalyList": {
@@ -3195,6 +3196,24 @@
           }
         },
         "additionalProperties": false
+      },
+      "BuiltInRadio": {
+        "type": "object",
+        "description": "What the box's own radio can do, as its hardware tells.",
+        "required": [
+          "one_network",
+          "fast_handover"
+        ],
+        "properties": {
+          "fast_handover": {
+            "type": "boolean",
+            "description": "Its household Wi-Fi offers fast handover (802.11r)."
+          },
+          "one_network": {
+            "type": "boolean",
+            "description": "It serves one network at a time: the household's, and before Activate the setup Wi-Fi as one\nopen network."
+          }
+        }
       },
       "ChangesetSpec": {
         "type": "object",
@@ -6812,7 +6831,8 @@
         "required": [
           "confirm_seconds",
           "summary",
-          "reverted_at"
+          "reverted_at",
+          "wifi_refused"
         ],
         "properties": {
           "confirm_seconds": {
@@ -6829,6 +6849,13 @@
             "type": "string",
             "description": "What was reverted: the History summary of each change in the window, oldest first, joined\nwith commas.",
             "example": "Restored a configuration"
+          },
+          "wifi_refused": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the box's own radio refused, when it didn't take the household's Wi-Fi as the window\nreverted (#273): why nobody could confirm it over that Wi-Fi. Null otherwise, and in older\nnotices."
           }
         }
       },
@@ -8013,7 +8040,8 @@
         "type": "object",
         "description": "What the appliance knows about the Wi-Fi. Only the appliance writes it.",
         "required": [
-          "access_points"
+          "access_points",
+          "built_in"
         ],
         "properties": {
           "access_points": {
@@ -8022,6 +8050,17 @@
               "$ref": "#/components/schemas/InfrastructureId"
             },
             "description": "The appliance if it has a radio, followed by trusted access points outside the Black hole\nin discovery order. Check each access point's adoption status for managed radio progress."
+          },
+          "built_in": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BuiltInRadio",
+                "description": "What the box's own radio can do, on a box with one; null on one without."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

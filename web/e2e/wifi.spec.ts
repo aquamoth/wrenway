@@ -150,3 +150,25 @@ test('once it has appeared the Wi-Fi step stays, going back, with its access poi
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()
   expect(await bars(page)).toBe(7)
 })
+
+test('a box whose own radio serves one network serves its setup Wi-Fi to a phone, which reaches the wizard, and Activate puts the household’s in its place (#272)', async ({ testbed }) => {
+  // A bare board: one port, and a radio that serves one network at a time.
+  const PHONE = '02:00:00:00:00:05'
+  await testbed.startSimulator(['--ports', '1', '--radio', 'one-network'])
+  await testbed.startCore()
+  const onTheRadio = async () => (JSON.parse(await testbed.sim('show')).wifi as { name: string | null } | null)?.name
+  await expect.poll(onTheRadio, 'the setup Wi-Fi').toBeNull()
+
+  await testbed.sim('join', PHONE)
+  await testbed.device(PHONE, 'phone')
+  const page = await testbed.phone({ device: PHONE })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
+  await page.getByRole('button', { name: 'Continue without internet' }).click()
+  await expect(page.getByLabel('Admin password')).toBeVisible()
+
+  const { spec } = await wifi(testbed)
+  await testbed.activate()
+  await expect.poll(onTheRadio, "the household's Wi-Fi").toBe(spec.name)
+  expect((await testbed.get('/api/v1/changesets/pending')).status, 'confirmed').toBe(404)
+})

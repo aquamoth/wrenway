@@ -262,12 +262,14 @@ fn port_runs_at(speed_mbps: Option<u32>) -> Observation {
 async fn activated_on_one_port() -> (Arc<Engine>, Arc<MockHal>) {
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
     let mock = MockHal::new();
-    engine.handshake_has_radio(true, false);
+    engine.handshake_has_radio(super::wifi::one_network_radio());
     engine.connected(mock.clone(), vec![1]).await.unwrap();
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.observed(port_runs_at(Some(1000))).await.unwrap();
     engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
-    engine.activate(root_on_the_web()).await.unwrap();
+    let activated = engine.activate(root_on_the_web()).await.unwrap();
+    // The owner's phone reached the router over the household's Wi-Fi.
+    engine.confirm(activated.id, activated.id, root_on_the_web()).await.unwrap();
     assert_eq!(mock.networks().unwrap().wan, Some(1));
     assert_eq!(mock.wifi(), Some(Some(engine.wifi().unwrap().unwrap().spec.name)), "the household's Wi-Fi");
     (engine, mock)
@@ -405,11 +407,12 @@ async fn signing_in_on_the_phone_alone_on_the_setup_wifi_moves_it_into_home_and_
 async fn a_box_with_several_ports_and_a_radio_keeps_the_household_wifi_and_admits_nobody_on_it() {
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
     let mock = MockHal::new();
-    engine.handshake_has_radio(true, false);
+    engine.handshake_has_radio(super::wifi::one_network_radio());
     engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
-    engine.activate(root_on_the_web()).await.unwrap();
+    let activated = engine.activate(root_on_the_web()).await.unwrap();
+    engine.confirm(activated.id, activated.id, root_on_the_web()).await.unwrap();
     engine.disconnected().await;
     engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
     woken(&engine, &mock, "2030-01-07T12:00:00Z", secs(30)).await;
