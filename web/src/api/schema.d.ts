@@ -193,8 +193,8 @@ export interface paths {
         /**
          * Confirm the confirm window: every change in it stays, and it no longer reverts. The client that
          *     made a risky change confirms once it reaches the appliance again under the new state: the web UI
-         *     when its live socket reconnects. Name the window by its id, so that a confirm never keeps another
-         *     window's changes than the one the client saw. Every live subscriber hears the window close.
+         *     opens a new connection after reading the window with `for_probe=true`. Name the window and
+         *     the latest revision seen before probing. Every live subscriber hears the window close.
          */
         post: operations["confirm"];
         delete?: never;
@@ -1702,6 +1702,7 @@ export interface components {
         /** @description A confirm: the window it confirms, by its id. */
         Confirm: {
             id: components["schemas"]["RevisionId"];
+            revision?: components["schemas"]["RevisionId"] | null;
         };
         /**
          * @description The confirm window: a risky change was applied at once, and it reverts unless the client that
@@ -3674,7 +3675,10 @@ export interface operations {
     };
     get_pending: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Require the HAL to have taken the changes before opening a fresh connection. */
+                for_probe?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3691,6 +3695,15 @@ export interface operations {
             };
             /** @description No change is pending */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Still applying the changes. Try again before probing. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3722,6 +3735,15 @@ export interface operations {
             };
             /** @description That window isn't open: it was confirmed or reverted already */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Still applying or a later revision joined. Probe again. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

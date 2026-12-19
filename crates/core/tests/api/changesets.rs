@@ -250,7 +250,7 @@ async fn a_change_another_client_makes_while_one_is_pending_joins_the_window_and
     assert_eq!(other.get("/api/v1/changesets/pending").await, (200, joined_window()));
 
     // The client that made the rollback confirms the window it was answered, and every change in it stays.
-    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3" })).await.0, 204);
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3", "revision": "4" })).await.0, 204);
 
     for live in &mut live {
         assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] }));

@@ -66,7 +66,7 @@ async fn a_kept_password_that_isnt_the_admin_password_any_more_isnt_answered() {
 
     // A rollback brings back the password of revision 1, which the copy no longer is.
     let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
-    engine.confirm(window.id, root_on_the_web()).await.unwrap();
+    engine.confirm(window.id, window.id, root_on_the_web()).await.unwrap();
 
     assert_eq!(kept.read().unwrap().as_deref(), Some("harbor-violet-quartz-meadow-208"));
     assert!(matches!(engine.kept_password(Request::Fetch).await, Answer::NotKept(_)));
