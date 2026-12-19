@@ -167,6 +167,8 @@ impl TestCore {
         let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
         // And sets the shared Wi-Fi on its access points as the program does.
         let wifi = tokio::spawn(engine.clone().keep_wifi());
+        // And sets its adopted switches to the plan as the program does.
+        let switches = tokio::spawn(engine.clone().keep_switches());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = api::router(engine.clone());
@@ -179,7 +181,7 @@ impl TestCore {
         let core = TestCore {
             mock,
             client,
-            tasks: vec![link, reading, wifi, server],
+            tasks: vec![link, reading, wifi, switches, server],
             agents: vec![],
             served: vec![],
             answering: vec![],

@@ -290,6 +290,10 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
         let engine = engine.clone();
         restarting("updating adopted access points", move || engine.clone().keep_wifi())
     });
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("setting adopted switches to the plan", move || engine.clone().keep_switches())
+    });
     // The switches and access points are read over SNMP every few minutes, in a task of its
     // own that starts again when it panics.
     tokio::spawn({

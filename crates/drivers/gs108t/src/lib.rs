@@ -8,8 +8,8 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use wrenway_adoption::{
     AdoptionPlan, BURST, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, FactoryProbe,
-    Failure, MacAuthSupport, ModelPattern, ModelSpec, PortRole, Reach, ReadAuth, Recognised, Session, StepOutcome,
-    StepSpec, Survey, Timing, WebPorts, firmware_token,
+    Failure, MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsSupport, Reach, ReadAuth,
+    Recognised, Session, StepOutcome, StepSpec, Survey, Timing, WebPorts, firmware_token,
     http::{self, Web},
     snmp,
 };
@@ -59,6 +59,7 @@ impl Driver for Gs108t {
         let mut model = ModelSpec::confirmed(ModelPattern::exact(MODEL), DeviceKind::Switch, CONFIRMED_FIRMWARE);
         model.mac_authentication = MacAuthSupport::Unsupported;
         model.steps = steps();
+        model.ports = PortsSupport::Follows;
         DriverManifest {
             // The v1 web password form takes at most 15 printable characters (manual §5).
             password_max_length: Some(15),
@@ -95,8 +96,55 @@ impl Driver for Gs108t {
         }
     }
 
+    /// Through the pages its adoption fills (#259): signed in with the password the router kept, each
+    /// VLAN of the plan made where it is missing, then each VLAN's members set twice, first with
+    /// every port a trunk gains added, then exactly as the plan says. VLAN 1 stays untagged on every
+    /// port, and a VLAN no group has any more is left as it is. Nothing to save: each change is kept
+    /// at once. A port to turn off is refused before anything is sent: this model has no page for it
+    /// that adoption fills.
+    async fn configure_ports(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        plan: &PortsPlan,
+    ) -> Result<Option<PortsApplied>, Failure> {
+        plan.keeps_its_way()?;
+        let password =
+            creds.admin_password.as_deref().ok_or_else(|| Failure::new("the router kept no admin password for it"))?;
+        if let Some(port) = plan.port_roles.iter().find(|(_, role)| **role == PortRole::Disabled).map(|(p, _)| p) {
+            return Err(Failure::new(format!("this model can't turn port {port} off")));
+        }
+        if let Some(port) = plan.port_roles.keys().find(|p| !(1..=8).contains(*p)) {
+            return Err(Failure::new(format!("it has no port {port}")));
+        }
+        let mut setup = self.setup(reach);
+        // A login page it doesn't answer is one it can't be reached at right now.
+        if !matches!(setup.web.request(reach.at, "GET", "/", None).await, Ok(Some(_))) {
+            return Ok(None);
+        }
+        setup.sign_in(password).await?;
+        let applied = setup.follow(plan).await;
+        setup.close().await;
+        applied.map(Some)
+    }
+
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {
-        Box::new(Setup {
+        Box::new(self.setup(reach))
+    }
+
+    async fn burst(&self, reach: &Reach) {
+        let mut web = self.web(reach);
+        for _ in 0..BURST {
+            if !matches!(web.request(reach.at, "GET", "/", None).await, Ok(Some(_))) {
+                break;
+            }
+        }
+    }
+}
+
+impl Gs108t {
+    fn setup(&self, reach: &Reach) -> Setup {
+        Setup {
             web: self.web(reach),
             at: reach.at,
             snmp_port: self.snmp_port,
@@ -108,15 +156,6 @@ impl Driver for Gs108t {
             changed: false,
             millis: 0,
             community: String::new(),
-        })
-    }
-
-    async fn burst(&self, reach: &Reach) {
-        let mut web = self.web(reach);
-        for _ in 0..BURST {
-            if !matches!(web.request(reach.at, "GET", "/", None).await, Ok(Some(_))) {
-                break;
-            }
         }
     }
 }
@@ -275,6 +314,52 @@ impl Setup {
             return Err(Failure::new("the VLAN memberships changed while its ports were being set"));
         }
         Ok(StepOutcome::default())
+    }
+
+    /// Each VLAN of `plan` made, then its members set: every port a trunk gains added first, then
+    /// each exactly as the plan says, so the uplink, a trunk, never leaves one.
+    async fn follow(&mut self, plan: &PortsPlan) -> Result<PortsApplied, Failure> {
+        let mut changed = false;
+        self.table = self.table().await?;
+        for (id, _) in plan.vlans.iter().filter(|(id, _)| *id != 1) {
+            if self.table.contains_key(id) {
+                continue;
+            }
+            // The name field takes at most eight characters.
+            let name = format!("ww{id}");
+            self.post("vlanconfig.cgi", &[("action", "1"), ("config", &format!("{id},{name},"))]).await?;
+            self.verify(*id, &name, None).await?;
+            changed = true;
+        }
+        let exact: String = (1..=8)
+            .map(|p| match plan.port_roles.get(&p) {
+                Some(PortRole::Trunk) => '2',
+                _ => '0',
+            })
+            .collect();
+        for adding in [true, false] {
+            for (id, _) in plan.vlans.iter().filter(|(id, _)| *id != 1) {
+                let (name, now) = self.table.get(id).cloned().ok_or_else(|| Failure::new("a VLAN disappeared"))?;
+                let mask: String = match adding {
+                    true => now
+                        .chars()
+                        .zip(exact.chars())
+                        .map(|(n, e)| if e == '2' || n == '2' { '2' } else { '0' })
+                        .collect(),
+                    false => exact.clone(),
+                };
+                if mask == now {
+                    continue;
+                }
+                self.post("membership.cgi", &[("config", &format!("{id},{name},{mask}"))]).await?;
+                self.verify(*id, &name, Some(&mask)).await?;
+                changed = true;
+            }
+        }
+        if changed {
+            tracing::info!("the GS108T at {} has its ports as the plan says", self.at);
+        }
+        Ok(PortsApplied { changed })
     }
 
     async fn admin_password(&mut self, password: &str) -> Result<StepOutcome, Failure> {

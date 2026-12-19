@@ -3,6 +3,7 @@
 //! its first boot, through its documented interfaces alone, UCI over ubus ([`ubus`]), over HTTPS
 //! alone, signed in as `root` as LuCI is. No page is read.
 
+mod ports;
 pub mod read;
 pub mod ubus;
 pub mod wifi;
@@ -13,8 +14,8 @@ use serde_json::{Value, json};
 use wrenway_adoption::{
     AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
     DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ModelPattern, ModelSpec,
-    PortRole, Reach, ReadAuth, Recognised, Session, StepOutcome, StepSpec, Survey, Timing, Unread, Watch, WebPorts,
-    WifiApplied, WifiCapabilities, http::Web,
+    PortRole, PortsApplied, PortsPlan, PortsSupport, Reach, ReadAuth, Recognised, Session, StepOutcome, StepSpec,
+    Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
 };
 
 use crate::ubus::Ubus;
@@ -117,6 +118,7 @@ impl Driver for OpenWrt {
             ModelSpec::confirmed(ModelPattern::prefix(MODEL_SWITCH), DeviceKind::Switch, CONFIRMED_FIRMWARE);
         switch.mac_authentication = MacAuthSupport::Unsupported;
         switch.steps = steps();
+        switch.ports = PortsSupport::Follows;
 
         DriverManifest {
             admin_user: Some(ROOT.into()),
@@ -238,6 +240,15 @@ impl Driver for OpenWrt {
             Err(_) => return Err(Failure::new("couldn't verify the access point")),
         };
         wifi::reconcile(&mut ubus, reach.at, house).await.map(Some)
+    }
+
+    async fn configure_ports(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        plan: &PortsPlan,
+    ) -> Result<Option<PortsApplied>, Failure> {
+        ports::configure(self, reach, creds, plan).await
     }
 
     async fn watch(&self, reach: &Reach, creds: &Credentials) -> Result<Option<Box<dyn Watch>>, Unread> {
@@ -396,6 +407,32 @@ fn list(section: &Value, option: &str) -> Vec<String> {
     }
 }
 
+/// Stages `values` in the section `name` of `config`, and reads it back staged: refused in words
+/// (`what`) where it doesn't show.
+async fn stage(
+    ubus: &mut Ubus,
+    at: Ipv4Addr,
+    config: &str,
+    name: &str,
+    values: Value,
+    what: &str,
+) -> Result<(), Failure> {
+    ubus.call(at, "uci", "set", json!({ "config": config, "section": name, "values": values }))
+        .await
+        .map_err(|e| e.failure(&format!("it refused {what}")))?;
+    let staged = section(ubus, at, config, name).await?.unwrap_or(Value::Null);
+    let shows = values.as_object().is_some_and(|wanted| {
+        wanted.iter().all(|(option, value)| match value {
+            Value::Array(_) => list(&staged, option) == list(&json!({ "v": value }), "v"),
+            _ => staged.get(option) == Some(value),
+        })
+    });
+    if !shows {
+        return Err(Failure::new(format!("{what} didn't show once staged")));
+    }
+    Ok(())
+}
+
 /// Whether it is at its first-boot settings, read in the signed-in session.
 async fn first_boot(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Bridge, Failure> {
     let lan = section(ubus, at, "network", INTERFACE)
@@ -542,22 +579,7 @@ impl OpenWrtSession {
     }
 
     async fn stage(&mut self, config: &str, name: &str, values: Value, what: &str) -> Result<(), Failure> {
-        let at = self.at;
-        self.ubus
-            .call(at, "uci", "set", json!({ "config": config, "section": name, "values": values }))
-            .await
-            .map_err(|e| e.failure(&format!("it refused {what}")))?;
-        let staged = section(&mut self.ubus, at, config, name).await?.unwrap_or(Value::Null);
-        let shows = values.as_object().is_some_and(|wanted| {
-            wanted.iter().all(|(option, value)| match value {
-                Value::Array(_) => list(&staged, option) == list(&json!({ "v": value }), "v"),
-                _ => staged.get(option) == Some(value),
-            })
-        });
-        if !shows {
-            return Err(Failure::new(format!("{what} didn't show once staged")));
-        }
-        Ok(())
+        stage(&mut self.ubus, self.at, config, name, values, what).await
     }
 
     async fn takes(&self, at: Ipv4Addr, password: &str) -> Result<bool, Failure> {

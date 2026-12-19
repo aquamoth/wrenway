@@ -319,7 +319,7 @@ pub struct WiredPort {
 }
 
 /// A link: two ends, the one nearer the box first, and where it was worked out from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Link {
     pub ends: [ItemPort; 2],
     pub source: LinkSource,

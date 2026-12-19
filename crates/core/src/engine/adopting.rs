@@ -503,6 +503,7 @@ impl Engine {
             }
         }
         self.wifi_changed.notify_one();
+        self.ports_changed();
         self.read_soon();
     }
 
@@ -545,7 +546,9 @@ impl Engine {
     }
 
     /// Whether the way from the router to device `id` carries the Infrastructure VLAN: the router's
-    /// own port toward it is a trunk, and every switch or access point between them passed its check.
+    /// own port toward it is a trunk, and no switch or access point between them holds it back
+    /// ([`crate::adoption::holds`]): each passed its check, or is an adopted switch whose ports on
+    /// that way the router set (#259).
     fn way_up(&self, id: &InfrastructureId) -> Result<(), Failure> {
         let failure = |e: Error| Failure::new(format!("the router's settings couldn't be read: {e}"));
         let (state, devices, infrastructure) = {
@@ -557,7 +560,7 @@ impl Engine {
             )
         };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
-        let checks = self.checks().clone();
+        let items = self.shown_in(&state).map_err(failure)?.infrastructure;
         let mut at = id.clone();
         // At most as many hops as there are items.
         for _ in 0..=infrastructure.len() {
@@ -574,9 +577,10 @@ impl Engine {
                     None => Err(Failure::new("the router's port toward it isn't known")),
                 };
             }
-            if !matches!(checks.get(&up.item), Some(Ok(()))) {
+            let uplink = wiring.links.iter().find(|l| l.ends[1].item == up.item).and_then(|l| l.ends[1].port);
+            if items.iter().find(|i| i.id == up.item).is_none_or(|i| crate::adoption::holds(i, &[up.port, uplink])) {
                 return Err(Failure::new(format!(
-                    "item {} on its way up to the router hasn't passed its check: set it up first",
+                    "item {} on its way up to the router isn't set up for it yet: set it up first",
                     up.item
                 )));
             }

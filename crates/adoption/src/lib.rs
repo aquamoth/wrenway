@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 pub use counters::{BURST, Counters, STANDS_OUT, StoodOut, rises, stands_out};
 pub use jiff::Timestamp;
 pub use manifest::{
-    DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ModelPattern, ModelSpec, ModelSupport, StepPhase,
-    StepSpec, WifiCapabilities, firmware_token,
+    DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ModelPattern, ModelSpec, ModelSupport, PortsSupport,
+    StepPhase, StepSpec, WifiCapabilities, firmware_token,
 };
 pub use reading::{ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station};
 pub use registry::{Catalog, DEFAULT_REACHED_WITHIN, Registry};
@@ -412,6 +412,49 @@ pub struct WifiApplied {
     pub fast_handover: bool,
 }
 
+/// What an adopted switch's ports and VLANs are to be, as the plan has them now (#259), handed to its
+/// driver ([`Driver::configure_ports`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortsPlan {
+    /// Every VLAN a trunk carries tagged (each group VLAN and the Infrastructure VLAN), each with a
+    /// plain ASCII name. A VLAN no longer in it is left as it is.
+    pub vlans: Vec<(u16, String)>,
+    /// The Infrastructure network's VLAN, where its management is.
+    pub infrastructure_vlan: u16,
+    /// Each port's role.
+    pub port_roles: BTreeMap<u32, PortRole>,
+    /// The port the router reaches it by: a trunk, never taken off the Infrastructure VLAN.
+    pub uplink: u32,
+}
+
+impl PortsPlan {
+    /// Whether this plan keeps the switch's own management on the way the router reaches it by: its
+    /// uplink a trunk, which carries the Infrastructure VLAN. If not, why not, in words; a driver
+    /// sets nothing then.
+    pub fn keeps_its_way(&self) -> Result<(), Failure> {
+        let uplink = self.uplink;
+        if self.port_roles.get(&uplink) != Some(&PortRole::Trunk) {
+            return Err(Failure::new(format!(
+                "port {uplink} is its way to the router, and the change would take its management off it"
+            )));
+        }
+        if !self.vlans.iter().any(|(vlan, _)| *vlan == self.infrastructure_vlan) {
+            return Err(Failure::new(format!(
+                "the change would take the management network (VLAN {}) off its way to the router",
+                self.infrastructure_vlan
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// What setting an adopted switch's ports to a [`PortsPlan`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortsApplied {
+    /// Whether anything differed and had to be set: a hand edit put back, or the plan changed.
+    pub changed: bool,
+}
+
 /// Where a device's web UI answers (used by drivers that speak HTTP/HTTPS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebPorts {
@@ -479,6 +522,20 @@ pub trait Driver: Send + Sync {
         _wifi: &HouseholdWifi,
     ) -> Result<Option<WifiApplied>, Failure> {
         Err(Failure::new("this driver cannot configure Wi-Fi"))
+    }
+
+    /// Sets an adopted switch's ports and VLANs to `plan` (#259), over its own channel, signed in with
+    /// what the router kept for it (`creds`): it reads them back, sets only what differs, adds
+    /// whatever a port gains before it takes away what it loses, and never takes the uplink off the
+    /// Infrastructure VLAN ([`PortsPlan::keeps_its_way`]). `Ok(None)` when it didn't answer right
+    /// now; a failure when it answered but refused, or its model can't take the change.
+    async fn configure_ports(
+        &self,
+        _reach: &Reach,
+        _creds: &Credentials,
+        _plan: &PortsPlan,
+    ) -> Result<Option<PortsApplied>, Failure> {
+        Err(Failure::new("its driver doesn't set its ports"))
     }
 
     /// Opens a counter-watching session for locating devices behind switches without a readable

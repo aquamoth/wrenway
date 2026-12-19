@@ -123,6 +123,23 @@ pub struct ModelSpec {
     pub wifi: Option<WifiCapabilities>,
     /// If this model's local LLDP port ID is the printed port number `1..=N`, `Some(N)`.
     pub lldp_numeric_ports: Option<u32>,
+    /// Whether, once adopted, its driver keeps its ports and VLANs as the plan has them (#259).
+    #[serde(default)]
+    pub ports: PortsSupport,
+}
+
+/// Whether an adopted model's ports and VLANs follow the plan (#259).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortsSupport {
+    /// Its driver sets them to the plan ([`crate::Driver::configure_ports`]) whenever the plan
+    /// changes, and puts back a hand edit.
+    Follows,
+    /// It has one port, its way to the router: there is nothing to set.
+    OnePort,
+    /// Its driver doesn't set them once it is adopted: a change is made by hand, by its steps.
+    #[default]
+    ByHand,
 }
 
 impl ModelSpec {
@@ -136,6 +153,7 @@ impl ModelSpec {
             mac_authentication: MacAuthSupport::Unknown,
             wifi: None,
             lldp_numeric_ports: None,
+            ports: PortsSupport::ByHand,
         }
     }
 
@@ -149,6 +167,7 @@ impl ModelSpec {
             mac_authentication: MacAuthSupport::Unknown,
             wifi: None,
             lldp_numeric_ports: None,
+            ports: PortsSupport::ByHand,
         }
     }
 

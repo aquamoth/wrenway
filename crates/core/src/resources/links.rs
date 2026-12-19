@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub use crate::state::ItemPort;
 
@@ -38,7 +38,7 @@ pub struct LinkStatus {
 }
 
 /// Where the appliance worked a link out from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkSource {
     /// The appliance heard a switch or an access point it knows (reported) on its own port.

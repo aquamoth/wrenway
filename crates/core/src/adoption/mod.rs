@@ -23,18 +23,20 @@ use std::{
 pub use wrenway_adoption::{
     AdoptionPlan, Catalog, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
     DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport,
-    ModelPattern, ModelSpec, ModelSupport, MovedStation, RadiusServer, Reach, ReadAuth, Recognised, Registry, Session,
-    StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, form,
-    http,
+    ModelPattern, ModelSpec, ModelSupport, MovedStation, PortsApplied, PortsPlan, PortsSupport, RadiusServer, Reach,
+    ReadAuth, Recognised, Registry, Session, StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch, WebPorts,
+    WifiApplied, WifiCapabilities, form, http,
 };
 
 use crate::{
     derive,
+    plan::Plan,
     resources::{
-        Adoption, AdoptionState, Infrastructure, JobId, MacAuthentication, PortRole, RadioStatus, UntestedAdoption,
-        UntestedKind, WifiCapabilities as ResourceWifiCapabilities, WifiFeatureSupport,
+        Adoption, AdoptionState, Infrastructure, JobId, MacAuthentication, PortRole, PortsStatus, RadioStatus,
+        UntestedAdoption, UntestedKind, WifiCapabilities as ResourceWifiCapabilities, WifiFeatureSupport,
     },
     state::{AdoptedSwitch, InfrastructureId, InfrastructureKind, State, WifiSpec},
+    wiring::Wiring,
 };
 
 /// The VLAN the LAN is on untagged.
@@ -142,6 +144,12 @@ pub struct Adoptions {
     /// The salt of those digests, drawn once per run of the core.
     pub label_salt: Option<[u8; 16]>,
     pub radios: BTreeMap<InfrastructureId, (WifiSpec, RadioStatus)>,
+    /// What the router last set each adopted switch whose ports it sets itself to (#259), and how
+    /// that went: `Err` with why, when it answered and failed.
+    pub switches: BTreeMap<InfrastructureId, (PortsPlan, Result<(), String>)>,
+    /// The adopted switches to set to the plan at the next round even where nothing seems to differ:
+    /// each back online, which may have been changed meanwhile (#259).
+    pub follow_again: BTreeSet<InfrastructureId>,
     /// What each device it can adopt told when last surveyed at its factory settings.
     pub surveys: BTreeMap<InfrastructureId, Survey>,
     /// The adoption under way, if any: one at a time.
@@ -190,9 +198,63 @@ impl Adoptions {
         self.refused_labels.entry(id.clone()).or_default().insert(digest);
     }
 
+    /// The adopted switches the router failed to set to the plan though they answered (#259).
+    pub fn failed_switches(&self) -> BTreeSet<InfrastructureId> {
+        self.switches.iter().filter(|(_, (_, outcome))| outcome.is_err()).map(|(id, _)| id.clone()).collect()
+    }
+
     /// Forgets the label passwords the device `id` refused, as it may have changed.
     pub fn forget_refused_labels(&mut self, id: &InfrastructureId) {
         self.refused_labels.remove(id);
+    }
+}
+
+/// What the adopted switch `id` is set to by the plan (#259): every VLAN a trunk carries, named as
+/// its adoption named them ([`vlan_name`]), and each port's role; `None` while the plan has no roles
+/// for it, its way up isn't known, or the Infrastructure network has no VLAN yet.
+pub fn ports_plan(state: &State, plan: &Plan, wiring: &Wiring, id: &InfrastructureId) -> Option<PortsPlan> {
+    let item = plan.items.get(id)?;
+    let infrastructure = state.infrastructure_network?.vlan;
+    let uplink = wiring.links.iter().find(|l| l.ends[1].item == *id)?.ends[1].port?;
+    Some(PortsPlan {
+        vlans: item.hand_setup.vlans.iter().map(|v| (*v, vlan_name(*v, infrastructure))).collect(),
+        infrastructure_vlan: infrastructure,
+        port_roles: item.roles.iter().map(|(port, role)| (*port, to_port_role(*role))).collect(),
+        uplink,
+    })
+}
+
+/// How the adopted switch `id`'s ports follow the plan (#259), from what the router last set it to,
+/// and its ports `out_of_step` as read back: under way while the router hasn't set it to `target`,
+/// or one differs, until it fails on it.
+fn ports_status(
+    adoptions: &Adoptions,
+    id: &InfrastructureId,
+    target: Option<&PortsPlan>,
+    out_of_step: Vec<u32>,
+) -> PortsStatus {
+    let last = adoptions.switches.get(id).filter(|(set, _)| Some(set) == target).map(|(_, outcome)| outcome);
+    let failure = last.and_then(|outcome| outcome.clone().err());
+    let set = last.is_some_and(Result::is_ok);
+    PortsStatus { updating: failure.is_none() && (!set || !out_of_step.is_empty()), failure, ports: out_of_step }
+}
+
+/// Whether `up`, on the way up to another, holds it back, by its ports on that way (`way`: towards
+/// it, and up): an adopted switch whose ports the router sets (#259) while it sets one of those, or
+/// hasn't read them back, and once it failed to, while one of them differs; any other while it
+/// hasn't passed its check ([`failed_off_the_way`]).
+pub fn holds(up: &Infrastructure, way: &[Option<u32>; 2]) -> bool {
+    use crate::resources::Check;
+    let Some(ports) = up.status.adoption.as_ref().and_then(|a| a.ports.as_ref()) else {
+        return up.status.check != Some(Check::Passed) && !failed_off_the_way(up, way);
+    };
+    let on_the_way = way.iter().any(|port| match port {
+        Some(port) => ports.ports.contains(port),
+        None => !ports.ports.is_empty(),
+    });
+    match &ports.failure {
+        Some(_) => on_the_way,
+        None => ports.updating && (ports.ports.is_empty() || on_the_way),
     }
 }
 
@@ -209,17 +271,25 @@ impl Adoptions {
 /// check, as it would make none wait where it placed. And one the readings place no further than a
 /// port where a switch the router can't read is comes after that switch. A switch whose check failed
 /// only on the settings of ports off its way, as where one was unplugged, holds it not: that failure
-/// shows on the switch alone.
+/// shows on the switch alone. An adopted switch whose ports the router sets itself (#259) holds it
+/// only while one of its ports on the way isn't set yet ([`holds`]), never on its check.
 pub fn annotate(
     items: &mut [Infrastructure],
     state: &State,
     adoptions: &Adoptions,
     tagged: &BTreeSet<String>,
     wiring: &crate::wiring::Wiring,
+    plan: &Plan,
     catalog: &Catalog,
 ) {
     for item in items.iter_mut() {
-        item.status.adoption = adoption_of(item, state, adoptions, tagged, catalog).map(Box::new);
+        let follows = catalog.ports_support(item.status.model.as_deref()) == PortsSupport::Follows;
+        let ports = follows.then(|| {
+            let target = ports_plan(state, plan, wiring, &item.id);
+            let out_of_step = plan.items.get(&item.id).map(|p| p.out_of_step.iter().copied().collect());
+            ports_status(adoptions, &item.id, target.as_ref(), out_of_step.unwrap_or_default())
+        });
+        item.status.adoption = adoption_of(item, state, adoptions, tagged, ports, catalog).map(Box::new);
     }
     let waits: Vec<Option<(AdoptionState, String)>> = items
         .iter()
@@ -313,7 +383,7 @@ fn in_order(
     }
     let first = way.iter().rev().find_map(|(id, ports)| {
         let up = items.iter().find(|i| i.id == *id)?;
-        (up.status.check != Some(Check::Passed) && !failed_off_the_way(up, ports)).then_some(up)
+        holds(up, ports).then_some(up)
     })?;
     Some((AdoptionState::AfterAnother, first_do(first)))
 }
@@ -348,8 +418,15 @@ fn unread_before<'a>(
     })
 }
 
-/// What to do about `first`, which another comes after, by its adoption state.
+/// What to do about `first`, which another comes after, by its adoption state: of an adopted switch
+/// whose ports the router sets (#259), wait while it does, or set them by hand once it failed to.
 fn first_do(first: &Infrastructure) -> String {
+    let name = &first.spec.name;
+    match first.status.adoption.as_ref().and_then(|a| a.ports.as_ref()) {
+        Some(ports) if ports.failure.is_some() => return format!("Set {name}'s ports as its steps say first."),
+        Some(_) => return format!("Wait while the router sets {name}'s ports."),
+        None => {}
+    }
     let what = match first.status.adoption.as_ref().map(|a| a.state) {
         Some(AdoptionState::Adopted) => "Check",
         Some(
@@ -364,12 +441,14 @@ fn first_do(first: &Infrastructure) -> String {
     format!("{what} {} first.", first.spec.name)
 }
 
-/// `tagged`: the hardware addresses the box drops tagged frames from now (#192), lowercase.
+/// `tagged`: the hardware addresses the box drops tagged frames from now (#192), lowercase. `ports`:
+/// how its ports follow the plan, should it be adopted and its model's driver set them (#259).
 fn adoption_of(
     item: &Infrastructure,
     state: &State,
     adoptions: &Adoptions,
     tagged: &BTreeSet<String>,
+    ports: Option<PortsStatus>,
     catalog: &Catalog,
 ) -> Option<Adoption> {
     let kind = to_device_kind(item.spec.kind)?;
@@ -423,8 +502,10 @@ fn adoption_of(
         }
         status
     });
+    let ports = ports.filter(|_| adopted.is_some() && item.spec.kind == InfrastructureKind::Switch);
     let shown = |state: AdoptionState, why: Option<String>, untested: Option<UntestedAdoption>| Adoption {
         radio: radio.clone(),
+        ports: ports.clone().filter(|_| state == AdoptionState::Adopted),
         state,
         untested,
         why,

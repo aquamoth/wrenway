@@ -35,8 +35,8 @@ pub use devices::{device, devices, kept_where_found, spec as device_spec};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
 pub use infrastructure::{
-    anomalies, appliance, black_holed, infrastructure, infrastructure_item, links, plan, spec as infrastructure_spec,
-    waits_behind, wiring,
+    anomalies, appliance, black_holed, follows, infrastructure, infrastructure_item, links, plan,
+    spec as infrastructure_spec, waits_behind, wiring,
 };
 pub use internet_off::internet_off;
 pub use networks::networks;

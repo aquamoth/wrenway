@@ -197,6 +197,17 @@ pub fn delete_link(page: &str, community: &str) -> Option<String> {
     link.starts_with('/').then(|| link.to_string())
 }
 
+/// The name of every community the communities page lists with a Delete, in its order: each row's
+/// first cell, as [`delete_link`] reads it.
+pub fn communities(page: &str) -> Vec<String> {
+    let first_cell = |row: &str| {
+        let text = &row[row.find("<div")?..];
+        let text = &text[text.find('>')? + 1..];
+        Some(text[..text.find('<')?].trim().to_string())
+    };
+    page.split("<tr").filter(|row| row.contains("deleteConfirm('")).filter_map(first_cell).collect()
+}
+
 /// How its pages' script sends a password, at the login and the password change: 321 less its length
 /// random characters, the password reversed into every fifth (positions 5, 10, …, from 1), the tens
 /// of its length at position 123 and the units at 289. It hides nothing: over plain HTTP the

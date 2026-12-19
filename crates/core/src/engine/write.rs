@@ -236,6 +236,8 @@ impl Engine {
         {
             self.wifi_changed.notify_one();
         }
+        // Whatever changed may change the plan for an adopted switch, which follows it (#259).
+        self.ports_changed();
         let wifi = self.wifi_in(after, &infrastructure);
         if self.wifi_in(before, &infrastructure) != wifi {
             changed.push(Changed::Wifi(wifi));
