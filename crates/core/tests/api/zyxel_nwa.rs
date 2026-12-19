@@ -243,3 +243,32 @@ async fn a_unit_that_locked_sign_in_is_said_to_and_its_lockout_neither_records_a
     assert_eq!(status, 422);
     assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
 }
+
+#[tokio::test]
+async fn an_access_point_offline_has_no_wifi_line_and_isnt_tried_until_it_is_back() {
+    let (core, unit, id) = an_nwa_once_activated().await;
+    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+    let path = format!("/api/v1/infrastructure/{id}");
+    until(&core, &path, |i| i["status"]["adoption"]["radio"]["current"] == true).await;
+
+    // Unplugged: no Wi-Fi to tell of, nor a failure, and a change of the Wi-Fi isn't tried on it.
+    core.mock.report(Observation::presence(Presence::offline(NWA)));
+    let item = until(&core, &path, |i| i["status"]["online"] == false).await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted", "{item}");
+    assert!(item["status"]["adoption"].get("radio").is_none_or(Value::is_null), "{item}");
+    let wifi_set = || unit.log().iter().filter(|c| c.starts_with("wlan-ssid-profile")).count();
+    let before = wifi_set();
+    let (status, renamed) = core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await;
+    assert_eq!(status, 200, "{renamed}");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(wifi_set(), before, "not tried: {:?}", unit.log());
+    assert!(!unit.running_config().contains("ssid Attic Loft"));
+    let item = core.get(&path).await.1;
+    assert!(item["status"]["adoption"].get("radio").is_none_or(Value::is_null), "{item}");
+
+    // Back: its Wi-Fi is brought up to date.
+    core.mock.report(Observation::presence(Presence::online(NWA, Some("127.0.5.62".into()))));
+    let item = until(&core, &path, |i| i["status"]["adoption"]["radio"]["current"] == true).await;
+    assert_eq!(item["status"]["adoption"]["radio"].get("failure"), None, "{item}");
+    assert!(unit.saved_config().contains("ssid Attic Loft"), "{}", unit.saved_config());
+}
