@@ -12,7 +12,7 @@ use crate::{
     observations::SeenDevice,
     refusal::Refusal,
     resources::{Group, Lockout, Warning},
-    state::{DeviceSpec, GroupId, GroupSpec, State},
+    state::{DeviceSpec, GroupId, GroupSpec, State, WifiSpec},
 };
 
 /// A change someone asks for: the whole state before it and after it.
@@ -173,7 +173,13 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
     }
     let mut warnings = Vec::new();
     if before.wifi.is_some() && before.wifi != after.wifi {
-        warnings.push(warning("changes_wifi", "If your connection uses Wi-Fi, even through an extender, reconnect with the new details. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts."));
+        // The country alone changes nothing a device joins with, though the box's own radio restarts.
+        let same_details = before.wifi.as_ref().map(WifiSpec::for_access_points)
+            == after.wifi.as_ref().map(WifiSpec::for_access_points);
+        warnings.push(warning("changes_wifi", match same_details {
+            true => "Devices on the router's own Wi-Fi reconnect. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.",
+            false => "If your connection uses Wi-Fi, even through an extender, reconnect with the new details. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.",
+        }));
     }
     if let Some(device) = caller
         && reaches_management(before, device)
