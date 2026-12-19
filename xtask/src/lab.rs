@@ -61,7 +61,7 @@ mod cables;
 mod chain;
 mod client;
 mod console;
-mod deploy;
+pub(crate) mod deploy;
 mod namespace;
 mod password;
 mod pi;

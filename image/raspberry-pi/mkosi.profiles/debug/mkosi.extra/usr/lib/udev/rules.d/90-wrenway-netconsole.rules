@@ -1,0 +1,17 @@
+# The debug Pi image only: the kernel's messages, from the start of the boot, as UDP broadcast out
+# of the board's Ethernet, port 1, where `cargo xtask board console` hears them on the dev host.
+# Also in the initrd (image/raspberry-pi/mkosi.initrd.finalize packs this file, and the profile's
+# mkosi.conf puts netconsole in it), so it loads there, as soon as the NIC is there.
+#
+# - The NIC: the kernel's first, eth0 as the kernel names it, before udev renames it (end0 on a Pi
+#   5): the board's own Ethernet, built into this kernel (macb), or the lab box's port 1. It is
+#   named to netconsole by its hardware address, which a rename doesn't change.
+# - From 169.254.0.1, port 6665, a link-local address nothing routes: netconsole sends before the
+#   port has an address of its own, and needs one to send from.
+# - To 255.255.255.255, port 6666, netconsole's own, and the broadcast hardware address: no
+#   address of the dev host's is in the image.
+#
+# netconsole first sends what the kernel logged since power on, then each message as it comes, at
+# the console's log level (loglevel=7 on the debug Pi image's command line). It stops if the port
+# joins a bridge. xtask/src/board.rs checks these parameters against what it listens for.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0", RUN+="/usr/sbin/modprobe netconsole netconsole=6665@169.254.0.1/$attr{address},6666@255.255.255.255/"
