@@ -89,6 +89,7 @@ async fn the_doorway_warns_about_the_certificate_and_waits_before_it_moves_on_to
     assert!(response.headers().get(LOCATION).is_none(), "no redirect before the warning is read");
     let page = response.text().await.unwrap();
     assert!(page.contains(WARNING), "{page}");
+    assert!(page.contains("Can't accept it? Turn off your VPN."), "{page}");
     assert!(!page.contains("http-equiv=\"refresh\""), "it doesn't move on by itself");
     let continue_to = format!("href=\"https://router.home.arpa:{}/\"", web.https.port());
     assert!(page.contains(&continue_to), "Continue goes to the appliance over HTTPS: {page}");
