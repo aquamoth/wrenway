@@ -1,8 +1,9 @@
-# Tells the box's screen that the box is up, and its LAN address, and again when the address
-# changes. The screen is Plymouth's, with Wrenway's theme, from boot to shutdown on the first
-# virtual console: Plymouth never quits (plymouth-quit.service and plymouth-quit-wait.service are
-# masked in /etc/systemd/system/), and nothing else uses that console (getty@tty1 is masked too,
-# in either profile, and logind starts no getty). The theme (wrenway.script) says how it is told.
+# Tells the box's screen that the box is up, its LAN address, and the Wi-Fi's QR code while the HAL
+# draws one, and again when either changes. The screen is Plymouth's, with Wrenway's theme, from
+# boot to shutdown on the first virtual console: Plymouth never quits (plymouth-quit.service and
+# plymouth-quit-wait.service are masked in /etc/systemd/system/), and nothing else uses that
+# console (getty@tty1 is masked too, in either profile, and logind starts no getty).
+# The theme (wrenway.script) says how it is told.
 [Unit]
 Description=Wrenway's message on the screen
 After=plymouth-start.service wrenway-core.service
@@ -14,8 +15,9 @@ ExecStart=/usr/libexec/wrenway/wrenway-screen
 Restart=always
 RestartSec=5s
 
-# Root, since plymouthd takes requests only from root; but with no capabilities, and it reads the
-# addresses and talks to plymouthd's socket: nothing else.
+# Root, since plymouthd takes requests only from root, and only root reads the Wi-Fi's picture; but
+# with no capabilities, and it reads the addresses and the picture and talks to plymouthd's socket:
+# nothing else.
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict
