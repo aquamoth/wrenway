@@ -52,7 +52,7 @@ struct Wording {
 /// appliance's certificate.
 const SETUP: Wording = Wording {
     title: "Set up your router",
-    note: "On the next page your browser warns that the router's certificate isn't trusted. Accept it to continue.",
+    note: "On the next page your browser warns that the router's certificate isn't trusted. Accept it to continue. Can't accept it? Turn off your VPN.",
     action: "Continue",
 };
 
