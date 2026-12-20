@@ -109,7 +109,7 @@ const SUITES: &[Suite] = &[
     },
     Suite {
         name: "pi",
-        about: "the Raspberry Pi image under emulation, built and booted as a new box: claim, the wizard, Activate, a client's lease and internet, and a restart (named only, by itself)",
+        about: "the Raspberry Pi image under emulation, built and booted as a new box: claim, the wizard, Activate, a client's lease and internet, and a restart, alone",
         commands: &[&["cargo", "xtask", "pi-smoke"]],
         here: cfg!(target_os = "linux"),
         heavy: true,
@@ -129,35 +129,35 @@ const HEAVY_LOCK_WAIT: Duration = Duration::from_secs(30 * 60);
 /// says so and waits up to [`HEAVY_LOCK_WAIT`], then gives up. The lock goes with its process, however
 /// that ends.
 #[cfg(unix)]
-pub fn heavy_lock(alone: bool, who: &str) -> Result<std::fs::File, String> {
-    use rustix::fs::{FlockOperation, flock};
+pub fn heavy_lock(alone: bool, who: &str) -> Result<File, String> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map_or_else(std::env::temp_dir, Into::into);
-    let path = dir.join("wrenway-heavy-tests.lock");
+    lock(&dir.join("wrenway-heavy-tests.lock"), alone, who, HEAVY_LOCK_WAIT)
+}
+
+/// Holds the lock at `path`, shared or `alone`, waiting up to `wait` for it.
+#[cfg(unix)]
+fn lock(path: &Path, alone: bool, who: &str, wait: Duration) -> Result<File, String> {
+    use rustix::fs::{FlockOperation, flock};
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&path)
+        .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let operation =
         if alone { FlockOperation::NonBlockingLockExclusive } else { FlockOperation::NonBlockingLockShared };
     let started = Instant::now();
     let mut said = false;
     while flock(&file, operation).is_err() {
-        if started.elapsed() > HEAVY_LOCK_WAIT {
-            return Err(format!(
-                "{} held {} for {} minutes",
-                holders(alone),
-                path.display(),
-                HEAVY_LOCK_WAIT.as_secs() / 60
-            ));
+        if started.elapsed() >= wait {
+            return Err(format!("{} held {} for {} minutes", holders(alone), path.display(), wait.as_secs() / 60));
         }
         if !said {
             println!(
                 "xtask: {who} waits for {} to end (they hold {}), up to {} minutes",
                 holders(alone),
                 path.display(),
-                HEAVY_LOCK_WAIT.as_secs() / 60
+                wait.as_secs() / 60
             );
             said = true;
         }
@@ -221,12 +221,7 @@ fn test(args: &[String]) -> ExitCode {
     let results = root.join("test-results");
     std::fs::create_dir_all(&results).expect("test-results/ can be made");
 
-    let (quick, heavy): (Vec<&Suite>, Vec<&Suite>) = here()
-        .filter(|s| match names.is_empty() {
-            true => !s.alone && (full || !s.heavy),
-            false => names.iter().any(|n| *n == s.name),
-        })
-        .partition(|s| !s.heavy);
+    let (quick, heavy): (Vec<&Suite>, Vec<&Suite>) = here().filter(|s| runs(s, &names, full)).partition(|s| !s.heavy);
     let mut outcomes = run_quick(&root, &quick);
     let web_built = outcomes.iter().any(|o| o.suite == "web" && o.passed);
     if outcomes.iter().all(|o| o.passed) {
@@ -261,6 +256,15 @@ fn test(args: &[String]) -> ExitCode {
     std::fs::write(results.join("summary.json"), &text).expect("test-results/summary.json can be written");
     println!("xtask: results in test-results/ (summary.json, <suite>.log, behaviour/, e2e/)");
     if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Whether a run with these suites named, or `--full`, runs `suite`: with none named, the quick ones,
+/// or with `--full` the heavy ones too, but never one that runs alone.
+fn runs(suite: &Suite, names: &[&String], full: bool) -> bool {
+    match names.is_empty() {
+        true => !suite.alone && (full || !suite.heavy),
+        false => names.iter().any(|n| *n == suite.name),
+    }
 }
 
 /// Runs the quick suites: the Rust ones (`lint`, `rust`) in order so they don't contend on Cargo's
@@ -460,4 +464,44 @@ fn copy(
             bytes.clear();
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_by(names: &[&str], full: bool) -> Vec<&'static str> {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let names: Vec<&String> = names.iter().collect();
+        SUITES.iter().filter(|s| runs(s, &names, full)).map(|s| s.name).collect()
+    }
+
+    #[test]
+    fn the_pi_suite_runs_only_when_named() {
+        assert_eq!(run_by(&[], false), ["lint", "rust", "web"]);
+        assert_eq!(run_by(&[], true), ["lint", "rust", "web", "behaviour", "e2e"]);
+        assert_eq!(run_by(&["pi"], false), ["pi"]);
+        assert_eq!(run_by(&["lint", "pi"], false), ["lint", "pi"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn heavy_runs_share_the_lock_and_the_one_that_runs_alone_has_it_to_itself() {
+        let dir = std::env::temp_dir().join(format!("xtask-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("heavy.lock");
+        let now = Duration::ZERO;
+
+        let behaviour = lock(&path, false, "behaviour", now).unwrap();
+        let e2e = lock(&path, false, "e2e", now).unwrap();
+        assert!(lock(&path, true, "pi", now).unwrap_err().starts_with("other heavy test runs held"));
+        drop((behaviour, e2e));
+        let pi = lock(&path, true, "pi", now).unwrap();
+        assert!(lock(&path, false, "behaviour", now).unwrap_err().starts_with("the Pi smoke suite held"));
+        assert!(lock(&path, true, "pi", now).is_err());
+        drop(pi);
+        assert!(lock(&path, false, "behaviour", now).is_ok());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

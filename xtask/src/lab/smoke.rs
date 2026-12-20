@@ -237,12 +237,32 @@ fn until<T>(
                     "{what} within {} s: {why}\n  the box's serial console ends ({}):\n{}",
                     limit.as_secs(),
                     lab.state.join("box-serial.log").display(),
-                    tail(&lab.state.join("box-serial.log"), 20)
+                    plain(&tail(&lab.state.join("box-serial.log"), 20))
                 ));
             }
             Err(_) => thread::sleep(Duration::from_secs(2)),
         }
     }
+}
+
+/// Text from a console without its terminal's control sequences (colours, modes): `ESC [`, its
+/// parameters, up to its final letter.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// What a run that was killed left: its namespace, which goes with everything in it, and its
@@ -453,6 +473,14 @@ mod tests {
         assert_eq!(boot_limit(Some("")), Ok(Duration::from_secs(600)));
         assert_eq!(boot_limit(Some("30")), Ok(Duration::from_secs(30)));
         assert!(boot_limit(Some("soon")).is_err());
+    }
+
+    #[test]
+    fn the_consoles_colours_and_modes_are_left_out() {
+        let line =
+            "[\x1b[0;32m  OK  \x1b[0m] Reached target \x1b[0;1;39mreboot.target\x1b[0m\r\n\x1b[?2004hroot@router:~# ";
+
+        assert_eq!(plain(line), "[  OK  ] Reached target reboot.target\nroot@router:~# ");
     }
 
     #[test]
