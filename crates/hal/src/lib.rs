@@ -31,12 +31,14 @@
 //! - **The internet check's host is a constant of the HAL**: `github.com` for the alpha. The check
 //!   runs over each lease, as [`Upstream`] reports it.
 //! - **A resolver** on the LAN address, and on the appliance's address in each group subnet,
-//!   forwards to the DNS servers the WAN lease names, and answers `router.home.arpa` with the
-//!   address it was asked at: the appliance's address in the asking device's own subnet. It
-//!   answers the rest of `home.arpa` itself (no such name), and never asks upstream about it.
-//! - **An mDNS responder** answers `router.local` on the LAN and on each group VLAN, never on the
-//!   WAN: each device from the appliance's address in the device's own subnet, with that address
-//!   alone, since a device takes an mDNS answer only from an address in its own subnet.
+//!   forwards to the DNS servers the WAN lease names, and answers `router.home.arpa` and
+//!   `wrenway.home.arpa` with the address it was asked at: the appliance's address in the asking
+//!   device's own subnet. It answers the rest of `home.arpa` itself (no such name), and never asks
+//!   upstream about it.
+//! - **An mDNS responder** answers `router.local` and `wrenway.local` on the LAN and on each group
+//!   VLAN, never on the WAN: each device from the appliance's address in the device's own subnet,
+//!   with that address alone, since a device takes an mDNS answer only from an address in its own
+//!   subnet.
 //! - **RADIUS reaches the appliance from the LAN untagged** (UDP 1812), where the switches and access
 //!   points are: the RADIUS server answers only the clients the RADIUS area names ([`Radius`]).
 //! - **On a group VLAN, DNS to the appliance lands on its address there**, whichever of its

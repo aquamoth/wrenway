@@ -76,7 +76,7 @@ pub(super) enum Target<'a> {
     /// The HTBs.
     Shaping(&'a render::rate_limits::Shaping),
     /// The names: Unbound on the LAN address, forwarding to the WAN lease's DNS servers, and
-    /// the mDNS responder's file, answering `router.local` on the LAN side.
+    /// the mDNS responder's file, answering `router.local` and `wrenway.local` on the LAN side.
     Resolver(render::unbound::Unbound, String),
     /// FreeRADIUS's files and unit.
     Radius(render::radius::FreeRadius),

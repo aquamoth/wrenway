@@ -45,8 +45,8 @@
 //! - [`drift`]: the parts the HAL converges and reads back, when the drift loop reads which back, and
 //!   the process behind a change to the ruleset.
 //! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.
-//! - [`mdns`]: what the mDNS responder (`wrenway-mdns`) answers: `router.local` to each device from
-//!   the box's address in the device's own subnet.
+//! - [`mdns`]: what the mDNS responder (`wrenway-mdns`) answers: `router.local` and `wrenway.local`
+//!   to each device from the box's address in the device's own subnet.
 //! - [`install`]: what the HAL and the install program (`wrenway-install`) agree on, and their
 //!   decisions: the request, the tools' arguments, the phases as the unit's status, the staging tree.
 //! - [`screen`]: what the box's screen shows of its Wi-Fi: the QR code that joins it, with its name,

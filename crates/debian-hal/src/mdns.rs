@@ -1,5 +1,5 @@
-//! The mDNS responder's answers (pure), which `wrenway-mdns` (`src/bin/`) sends: `router.local`, and
-//! the reverse name of each of the box's addresses, answered on the LAN side only, each from the
+//! The mDNS responder's answers (pure), which `wrenway-mdns` (`src/bin/`) sends: `router.local` and
+//! `wrenway.local` ([`NAMES`], #317), and the reverse name of each of the box's addresses, answered on the LAN side only, each from the
 //! box's address in the asking device's own subnet and carrying that address.
 //!
 //! One interface holds several subnets (the LAN bridge holds the LAN subnet, each group subnet and
@@ -20,7 +20,8 @@
 //!   answered by unicast to its port, repeating its ID and its questions, with a TTL of 10 seconds
 //!   (RFC 6762, 6.7).
 //!
-//! Nothing else: no probing, no announcing, no other name and no service. The records are the
+//! Nothing else: no probing, no announcing, no other name and no service. A reverse name points at
+//! `router.local` alone, the box's one name for it. The records are the
 //! box's host records, with avahi-daemon's TTL for them (120 s).
 
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -31,8 +32,11 @@ pub const PORT: u16 = 5353;
 /// mDNS's IPv4 group.
 pub const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 
-/// The box's mDNS name.
+/// The box's mDNS name, the one a reverse name points at.
 pub const NAME: &str = "router.local";
+
+/// Every mDNS name the box answers: [`NAME`], and the same by the project's name (#317).
+pub const NAMES: [&str; 2] = [NAME, "wrenway.local"];
 
 /// The TTL of the answers, in seconds: avahi-daemon's for a host's records.
 pub const TTL: u32 = 120;
@@ -140,8 +144,8 @@ pub fn reverse_name(address: Ipv4Addr) -> String {
 /// A record the box answers with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Record {
-    /// `router.local` is at this address.
-    A(Ipv4Addr),
+    /// This name, one of [`NAMES`], is at this address.
+    A(&'static str, Ipv4Addr),
     /// This reverse name is `router.local`'s.
     Ptr(String),
 }
@@ -149,7 +153,7 @@ enum Record {
 impl Record {
     fn write(&self, message: &mut Vec<u8>, ttl: u32) {
         let (name, kind, data) = match self {
-            Record::A(address) => (NAME.to_string(), A, address.octets().to_vec()),
+            Record::A(name, address) => (name.to_string(), A, address.octets().to_vec()),
             Record::Ptr(reverse) => {
                 let mut target = Vec::new();
                 write_name(&mut target, NAME);
@@ -180,8 +184,10 @@ impl Question {
         if !matches!(self.class & !UNICAST_ANSWER, IN | ANY) {
             return Vec::new();
         }
-        if self.name == NAME && matches!(self.kind, A | ANY) {
-            return vec![Record::A(ours)];
+        if let Some(name) = NAMES.into_iter().find(|name| self.name == *name)
+            && matches!(self.kind, A | ANY)
+        {
+            return vec![Record::A(name, ours)];
         }
         if matches!(self.kind, PTR | ANY) && held.iter().any(|h| reverse_name(h.address) == self.name) {
             return vec![Record::Ptr(self.name.clone())];
@@ -225,9 +231,11 @@ impl Query {
             let data_at = next + 10;
             let data = message.get(data_at..data_at + length)?;
             match kind {
-                A if name == NAME => {
-                    if let Ok(octets) = <[u8; 4]>::try_from(data) {
-                        known.push((Record::A(Ipv4Addr::from(octets)), ttl));
+                A => {
+                    if let (Some(name), Ok(octets)) =
+                        (NAMES.into_iter().find(|n| name == *n), <[u8; 4]>::try_from(data))
+                    {
+                        known.push((Record::A(name, Ipv4Addr::from(octets)), ttl));
                     }
                 }
                 PTR if read_name(message, data_at).is_some_and(|(target, _)| target == NAME) => {
@@ -366,6 +374,24 @@ mod tests {
             assert_eq!((id, questions), (0, vec![]));
             assert_eq!(records, [("router.local".into(), A, IN, TTL, box_there.to_vec())], "no cache-flush bit");
         }
+    }
+
+    #[test]
+    fn wrenway_local_is_the_box_too_and_both_names_asked_at_once_get_both() {
+        let device = asker([192, 168, 42, 7], PORT);
+        let ask = |questions: &[(&str, u16, u16)]| {
+            read(&answer(&query(0, questions, &[]), device, true, &bridge()).expect("an answer").message).2
+        };
+        let at = |name: &str| (name.to_string(), A, IN, TTL, vec![192, 168, 42, 1]);
+
+        assert_eq!(ask(&[("wrenway.local", A, IN)]), [at("wrenway.local")]);
+        assert_eq!(ask(&[("Wrenway.LOCAL", ANY, IN)]), [at("wrenway.local")]);
+        assert_eq!(
+            ask(&[("router.local", A, IN), ("wrenway.local", A, IN)]),
+            [at("router.local"), at("wrenway.local")]
+        );
+        let known = query(0, &[("wrenway.local", A, IN)], &[("wrenway.local", A, &[192, 168, 42, 1], TTL)]);
+        assert_eq!(answer(&known, device, true, &bridge()), None, "an answer it knows is left out");
     }
 
     #[test]
