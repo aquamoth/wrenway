@@ -64,7 +64,7 @@ mod console;
 pub(crate) mod deploy;
 mod namespace;
 mod password;
-mod pi;
+pub(crate) mod pi;
 pub(crate) mod qmp;
 mod radio;
 mod smoke;

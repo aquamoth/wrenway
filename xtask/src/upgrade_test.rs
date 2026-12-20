@@ -1,6 +1,7 @@
-//! `cargo xtask upgrade-test [--reuse]`: upgrades from a file on a USB stick, end to end, on x86-64
-//! in QEMU/KVM, with no network: both of the box's NICs have no backend, so nothing reaches the
-//! computer's network (docs/design/upgrades.md).
+//! `cargo xtask upgrade-test [--pi] [--reuse]`: upgrades from a file on a USB stick, end to end, on
+//! x86-64 in QEMU/KVM, or with `--pi` on the hands-on lab's emulated Raspberry Pi 5, with no network:
+//! both of the box's NICs have no backend, so nothing reaches the computer's network
+//! (docs/design/upgrades.md).
 //!
 //! It builds four debug images and their upgrade files (with `--reuse`, those already built are
 //! kept): `base`, the normal one, and three variants of it, each another build with a verity hash
@@ -8,8 +9,9 @@
 //! though it runs live from the stick, as a release broken in a way only the installed box shows.
 //! Then, on an empty disk:
 //!
-//! 1. `base` is installed from its stick, through the install API, as the welcome page does, and
-//!    the admin password is saved on it: an upgrade is the root account's.
+//! 1. `base` is installed from its stick, through the install API, as the welcome page does (the
+//!    Pi's card is flashed with it), and the admin password is saved on it: an upgrade is the root
+//!    account's.
 //! 2. `broken`'s file is plugged in on a stick and upgraded to, through the API, into slot B: its
 //!    trial boot fails, and the box starts `base` again by itself. The version is withheld.
 //! 3. `second` (slot B): its trial passes on its health alone (the box isn't activated, so nothing
@@ -22,7 +24,7 @@
 //!    `third`.
 //!
 //! Each boot checks the running image (its usrhash), the boot entries (a spent trial ends in
-//! `+0-1.efi`), the store the core uses, and what `GET /system/firmware` says. At the end both stores
+//! `+0-1.efi`) or the Pi's selector, the store the core uses, and what `GET /system/firmware` says. At the end both stores
 //! are read from the disk's `/var` and checked by SQLite. Everything the box printed is in the work
 //! directory under `target/`, one log per machine.
 //!
@@ -33,9 +35,13 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, ExitCode, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
-    thread,
+    process::{ChildStdin, Command, ExitCode, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -43,7 +49,11 @@ use serde_json::{Value, json};
 
 use crate::{
     image::{self, Platform, Variant},
-    lab::{OVMF_CODE, OVMF_VARS, qmp},
+    lab::{
+        OVMF_CODE, OVMF_VARS,
+        pi::firmware::{self, Restart},
+        qmp,
+    },
     layout::{self, Arch, Kind},
 };
 
@@ -77,15 +87,19 @@ const STAGING: Duration = Duration::from_secs(300);
 const ANSWER: Duration = Duration::from_secs(30);
 
 pub fn run(args: &[String]) -> ExitCode {
-    let reuse = match args {
-        [] => false,
-        [flag] if flag == "--reuse" => true,
-        _ => {
-            eprintln!("usage: cargo xtask upgrade-test [--reuse]");
-            return ExitCode::from(2);
+    let mut board = Board::X86;
+    let mut reuse = false;
+    for arg in args {
+        match arg.as_str() {
+            "--pi" => board = Board::Pi,
+            "--reuse" => reuse = true,
+            _ => {
+                eprintln!("usage: cargo xtask upgrade-test [--pi] [--reuse]");
+                return ExitCode::from(2);
+            }
         }
-    };
-    match test(reuse) {
+    }
+    match test(board, reuse) {
         Ok(work) => {
             println!("xtask: upgrade-test: PASS ({})", work.display());
             ExitCode::SUCCESS
@@ -101,6 +115,60 @@ fn say(what: &str) {
     println!("xtask: upgrade-test: {what}");
 }
 
+/// The box the test upgrades: an x86-64 box under KVM, installed from its stick, or a Raspberry Pi 5
+/// under emulation, flashed, whose firmware the test plays as the hands-on lab does
+/// (`lab::pi::firmware`): one QEMU per start, reading the card's selector each time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Board {
+    X86,
+    Pi,
+}
+
+impl Board {
+    fn platform(self) -> Platform {
+        match self {
+            Board::X86 => Platform::X86_64,
+            Board::Pi => Platform::Pi,
+        }
+    }
+
+    fn arch(self) -> Arch {
+        match self {
+            Board::X86 => Arch::X86_64,
+            Board::Pi => Arch::Arm64,
+        }
+    }
+
+    fn upgrade_platform(self) -> &'static str {
+        match self {
+            Board::X86 => wrenway_upgrade_file::X86_64,
+            Board::Pi => wrenway_upgrade_file::RPI5,
+        }
+    }
+
+    /// How many times as long anything takes: emulation is slow.
+    fn patience(self) -> u32 {
+        match self {
+            Board::X86 => 1,
+            Board::Pi => 4,
+        }
+    }
+
+    /// The disk's layout once the box runs from it, and where each slot's `/usr` and verity hashes
+    /// are in it.
+    fn layout(self) -> (&'static [Kind], [(usize, usize); 2]) {
+        match self {
+            Board::X86 => {
+                (&[Kind::Esp, Kind::Usr, Kind::UsrVerity, Kind::Usr, Kind::UsrVerity, Kind::Var], [(1, 2), (3, 4)])
+            }
+            Board::Pi => (
+                &[Kind::Esp, Kind::Esp, Kind::Esp, Kind::UsrVerity, Kind::Usr, Kind::UsrVerity, Kind::Usr, Kind::Var],
+                [(4, 3), (6, 5)],
+            ),
+        }
+    }
+}
+
 /// An image, its upgrade file, and its usrhash: the UUIDs of its `/usr` and its verity hashes, the
 /// root hash its kernel image names.
 #[derive(Clone)]
@@ -111,24 +179,31 @@ struct Image {
     hash: String,
 }
 
-fn test(reuse: bool) -> Result<PathBuf, String> {
+fn test(board: Board, reuse: bool) -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
-    let images = images(&root, reuse)?;
+    let images = images(&root, board, reuse)?;
     let [base, second, third, broken] = images;
 
     let work = tempdir(&root.join("target"))?;
     say(&format!("work directory: {}", work.display()));
-    let disk = work.join("box.raw");
-    fs::File::create(&disk).and_then(|f| f.set_len(DISK)).map_err(|e| format!("{}: {e}", disk.display()))?;
-    copy(Path::new(OVMF_VARS), &work.join("vars.fd"))?;
-    let w = Work { dir: work.clone(), disk };
+    let mut w = Work { dir: work.clone(), disk: work.join("box.raw"), board };
     let sticks: Vec<PathBuf> = [&second, &third, &broken].iter().map(|i| w.stick(i)).collect::<Result<_, _>>()?;
     let [second_stick, third_stick, broken_stick] = <[PathBuf; 3]>::try_from(sticks).expect("three");
 
-    // 1. base, installed for real, from its stick; the admin password saved.
-    w.install(&base)?;
-    w.slots(Some(&base), None)?;
-    let mut vm = w.boot("box")?;
+    // 1. base, installed for real from its stick (x86), or flashed (the Pi, whose first boot lays
+    //    its card out); the admin password saved.
+    let mut vm = match board {
+        Board::X86 => {
+            fs::File::create(&w.disk)
+                .and_then(|f| f.set_len(DISK))
+                .map_err(|e| format!("{}: {e}", w.disk.display()))?;
+            copy(Path::new(OVMF_VARS), &work.join("vars.fd"))?;
+            w.install(&base)?;
+            w.slots(Some(&base), None)?;
+            w.boot("box")?
+        }
+        Board::Pi => w.flash(&root, &base)?,
+    };
     vm.check(&base, Slot::A)?;
     vm.not_on_trial()?;
     vm.core_active()?;
@@ -207,30 +282,31 @@ fn expect_other(firmware: &Value, state: &str) -> Result<(), String> {
 
 /// Builds the four images and their upgrade files (each beside its image, a variant's named after
 /// it), or with `reuse`, keeps those already built.
-fn images(root: &Path, reuse: bool) -> Result<[Image; 4], String> {
+fn images(root: &Path, board: Board, reuse: bool) -> Result<[Image; 4], String> {
     let out = root.join("target/image");
     let stem = wrenway_upgrade_file::file_name(
         env!("CARGO_PKG_VERSION"),
-        wrenway_upgrade_file::X86_64,
+        board.upgrade_platform(),
         wrenway_upgrade_file::DEBUG,
     );
     let stem = stem.strip_suffix(".wwupdate").unwrap_or(&stem).to_owned();
-    let base_path = out.join("wrenway-debug.raw");
+    let image = board.platform().image_name("debug");
+    let base_path = out.join(format!("{image}.raw"));
     let base_file = out.join(format!("{stem}.wwupdate"));
     if !(reuse && base_path.exists() && base_file.exists()) {
-        image::build(Platform::X86_64, true)?;
+        image::build(board.platform(), true)?;
     }
-    let mut built = vec![image_of("base", base_path, base_file)?];
+    let mut built = vec![image_of(board, "base", base_path, base_file)?];
     for name in VARIANTS {
-        let path = out.join(format!("wrenway-debug-{name}.raw"));
+        let path = out.join(format!("{image}-{name}.raw"));
         let file = out.join(format!("{stem}-{name}.wwupdate"));
         if !(reuse && path.exists() && file.exists()) {
             let tree = root.join("target/image-build/variants").join(name);
             image::remove(&tree)?;
             variant_tree(&tree, name)?;
-            image::build_variant(Platform::X86_64, true, Some(Variant { name, tree: &tree }))?;
+            image::build_variant(board.platform(), true, Some(Variant { name, tree: &tree }))?;
         }
-        built.push(image_of(name, path, file)?);
+        built.push(image_of(board, name, path, file)?);
     }
     for (i, a) in built.iter().enumerate() {
         say(&format!("{}: {} (usrhash {})", a.name, a.path.display(), a.hash));
@@ -258,9 +334,14 @@ fn variant_tree(tree: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn image_of(name: &'static str, path: PathBuf, update: PathBuf) -> Result<Image, String> {
-    let partitions = partitions(&path)?;
-    let hash = usrhash(&partitions, 1).ok_or_else(|| format!("{}: no /usr and verity pair", path.display()))?;
+fn image_of(board: Board, name: &'static str, path: PathBuf, update: PathBuf) -> Result<Image, String> {
+    let partitions = partitions(&path, board.arch())?;
+    let usr = partitions.iter().position(|p| p.kind == Kind::Usr);
+    let verity = partitions.iter().position(|p| p.kind == Kind::UsrVerity);
+    let hash = usr
+        .zip(verity)
+        .and_then(|(usr, verity)| usrhash(&partitions, usr, verity))
+        .ok_or_else(|| format!("{}: no /usr and verity pair", path.display()))?;
     // The file's manifest names the same build.
     let mut head = Vec::new();
     fs::File::open(&update)
@@ -281,15 +362,16 @@ fn image_of(name: &'static str, path: PathBuf, update: PathBuf) -> Result<Image,
 }
 
 /// The partitions of a disk or an image, from its GPT.
-fn partitions(path: &Path) -> Result<Vec<layout::Partition>, String> {
+fn partitions(path: &Path, arch: Arch) -> Result<Vec<layout::Partition>, String> {
     let mut first = vec![0u8; 34 * 512];
     fs::File::open(path).and_then(|mut f| f.read_exact(&mut first)).map_err(|e| format!("{}: {e}", path.display()))?;
-    layout::read(&first, Arch::X86_64)
+    layout::read(&first, arch)
 }
 
-/// The usrhash of the `/usr` partition at `at` and the verity partition after it, if they are one.
-fn usrhash(partitions: &[layout::Partition], at: usize) -> Option<String> {
-    let (usr, verity) = (partitions.get(at)?, partitions.get(at + 1)?);
+/// The usrhash of the `/usr` partition at `usr` and the verity partition at `verity`, if they are
+/// one.
+fn usrhash(partitions: &[layout::Partition], usr: usize, verity: usize) -> Option<String> {
+    let (usr, verity) = (partitions.get(usr)?, partitions.get(verity)?);
     (usr.kind == Kind::Usr && verity.kind == Kind::UsrVerity)
         .then(|| format!("{}{}", usr.uuid, verity.uuid).replace('-', "").to_ascii_lowercase())
 }
@@ -325,7 +407,9 @@ impl Slot {
 
 struct Work {
     dir: PathBuf,
+    /// The box's disk: the x86 box's, or the Pi's card.
     disk: PathBuf,
+    board: Board,
 }
 
 impl Work {
@@ -336,7 +420,18 @@ impl Work {
         say(&format!("boot: {name}"));
         let mut command = self.qemu(&self.dir.join("vars.fd"));
         command.args(["-device", "qemu-xhci,id=xhci"]);
-        Vm::start(command, &self.dir.join(format!("{name}.log")), self.dir.join("qmp.sock"))
+        Vm::start(Machine::Qemu(command), &self.dir.join(format!("{name}.log")), self.dir.join("qmp.sock"), self.board)
+    }
+
+    /// The Pi's card, flashed with `image`, and the box started from it: the first boot lays the
+    /// card out and restarts, and the box comes up from its card.
+    fn flash(&mut self, root: &Path, image: &Image) -> Result<Vm, String> {
+        say("boot: box (the card flashed)");
+        let qmp = self.dir.join("qmp.sock");
+        let _ = fs::remove_file(&qmp);
+        let spec = crate::lab::pi::standalone(root, &self.dir, &image.path, &qmp)?;
+        self.disk = spec.card.clone();
+        Vm::start(Machine::Pi(spec), &self.dir.join("box.log"), qmp, self.board)
     }
 
     fn qemu(&self, vars: &Path) -> Command {
@@ -371,7 +466,8 @@ impl Work {
             .args(["-no-reboot", "-device", "qemu-xhci,id=xhci", "-drive"])
             .arg(format!("if=none,id=stick-image,format=raw,file={},snapshot=on", image.path.display()))
             .args(["-device", "usb-storage,bus=xhci.0,drive=stick-image,id=stick,bootindex=1"]);
-        let mut vm = Vm::start(command, &self.dir.join("install.log"), self.dir.join("qmp.sock"))?;
+        let mut vm =
+            Vm::start(Machine::Qemu(command), &self.dir.join("install.log"), self.dir.join("qmp.sock"), self.board)?;
         vm.check_live(image)?;
         let disk = vm.disk()?;
         let answer = vm.run(
@@ -400,7 +496,7 @@ impl Work {
         let tools = image::tools_tree(&cache, &mkosi)?;
         let notes = self.dir.join("notes.txt");
         fs::write(&notes, "not an upgrade\n").map_err(|e| format!("{}: {e}", notes.display()))?;
-        let target = format!("::/wrenway-{}-x86-64-debug.wwupdate", image.name);
+        let target = format!("::/wrenway-{}-{}-debug.wwupdate", image.name, self.board.upgrade_platform());
         image::execute(image::sandbox(&mkosi, &tools).args(["mkfs.vfat", "-n", "UPGRADE"]).arg(&stick))?;
         image::execute(
             image::sandbox(&mkosi, &tools).args(["mcopy", "-i"]).arg(&stick).arg(&image.update).arg(&target),
@@ -413,15 +509,15 @@ impl Work {
 
     /// Which image each slot holds, by its partitions' UUIDs on the disk.
     fn slots(&self, a: Option<&Image>, b: Option<&Image>) -> Result<(), String> {
-        let partitions = partitions(&self.disk)?;
+        let partitions = partitions(&self.disk, self.board.arch())?;
         let kinds: Vec<Kind> = partitions.iter().map(|p| p.kind).collect();
-        let expected = [Kind::Esp, Kind::Usr, Kind::UsrVerity, Kind::Usr, Kind::UsrVerity, Kind::Var];
+        let (expected, at) = self.board.layout();
         if kinds != expected {
             return Err(format!("the disk is laid out as {kinds:?}, not {expected:?}"));
         }
-        for (slot, at, image) in [(Slot::A, 1, a), (Slot::B, 3, b)] {
+        for ((slot, (usr, verity)), image) in [Slot::A, Slot::B].into_iter().zip(at).zip([a, b]) {
             if let Some(image) = image
-                && usrhash(&partitions, at).as_deref() != Some(image.hash.as_str())
+                && usrhash(&partitions, usr, verity).as_deref() != Some(image.hash.as_str())
             {
                 return Err(format!("slot {slot:?} doesn't hold {}", image.name));
             }
@@ -432,7 +528,7 @@ impl Work {
     /// Both stores, read from the disk's `/var` after the last shutdown: whole, checkpointed, and
     /// with the root account.
     fn stores(&self) -> Result<(), String> {
-        let partitions = partitions(&self.disk)?;
+        let partitions = partitions(&self.disk, self.board.arch())?;
         let var = partitions.iter().find(|p| p.kind == Kind::Var).ok_or("the disk has no /var")?;
         let fs = format!("{}?offset={}", self.disk.display(), var.start);
         for slot in [Slot::A, Slot::B] {
@@ -476,47 +572,62 @@ fn has_accounts(state: &Value) -> bool {
     }
 }
 
+/// What runs the box.
+enum Machine {
+    /// One QEMU, for as long as it runs.
+    Qemu(Command),
+    /// The Pi's firmware, as the lab plays it: a QEMU per start, the card read again before each,
+    /// until the box is off.
+    Pi(firmware::Spec),
+}
+
 /// A running machine and its serial console, a root shell on the debug image.
 struct Vm {
-    child: Child,
-    stdin: ChildStdin,
+    /// What runs the machine, ending when it is off: whether it ended well.
+    machine: Option<JoinHandle<Result<(), String>>>,
+    /// The running QEMU's process, to stop it.
+    qemu: Arc<AtomicU32>,
+    /// Set to stop: no QEMU starts after it.
+    stop: Arc<AtomicBool>,
+    /// The running QEMU's serial console.
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     output: Receiver<Vec<u8>>,
     /// What it printed and nothing waited for yet.
     seen: String,
-    /// Whether it has exited (its console closed).
+    /// Whether it has stopped (its console closed for good).
     gone: bool,
     log: PathBuf,
     qmp: PathBuf,
+    board: Board,
     /// The next command's number, for its markers.
     next: u32,
 }
 
 impl Vm {
-    fn start(mut command: Command, log: &Path, qmp: PathBuf) -> Result<Vm, String> {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| format!("qemu-system-x86_64: {e}"))?;
-        let stdin = child.stdin.take().expect("piped");
-        let mut stdout = child.stdout.take().expect("piped");
-        let mut file = fs::File::create(log).map_err(|e| format!("{}: {e}", log.display()))?;
+    fn start(machine: Machine, log: &Path, qmp: PathBuf, board: Board) -> Result<Vm, String> {
+        let file = fs::File::create(log).map_err(|e| format!("{}: {e}", log.display()))?;
         let (send, output) = mpsc::channel();
-        thread::spawn(move || {
-            let mut chunk = [0u8; 8192];
-            while let Ok(n) = stdout.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                let _ = file.write_all(&chunk[..n]);
-                if send.send(chunk[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
+        let qemu = Arc::new(AtomicU32::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stdin = Arc::new(Mutex::new(None));
+        let console = Console { file, send, qemu: qemu.clone(), stop: stop.clone(), stdin: stdin.clone() };
+        let machine = thread::spawn(move || match machine {
+            Machine::Qemu(command) => console.run(command).map(drop),
+            Machine::Pi(spec) => console.firmware(&spec),
         });
-        let mut vm =
-            Vm { child, stdin, output, seen: String::new(), gone: false, log: log.to_path_buf(), qmp, next: 0 };
+        let mut vm = Vm {
+            machine: Some(machine),
+            qemu,
+            stop,
+            stdin,
+            output,
+            seen: String::new(),
+            gone: false,
+            log: log.to_path_buf(),
+            qmp,
+            board,
+            next: 0,
+        };
         vm.prompt()?;
         Ok(vm)
     }
@@ -529,6 +640,7 @@ impl Vm {
         within: Duration,
         mut found: impl FnMut(&str) -> Option<usize>,
     ) -> Result<(), String> {
+        let within = within * self.board.patience();
         let deadline = Instant::now() + within;
         loop {
             if let Some(end) = found(&self.seen) {
@@ -562,7 +674,9 @@ impl Vm {
     }
 
     fn send(&mut self, line: &str) -> Result<(), String> {
-        writeln!(self.stdin, "{line}").and_then(|()| self.stdin.flush()).map_err(|e| format!("the console: {e}"))
+        let mut stdin = self.stdin.lock().expect("the console");
+        let stdin = stdin.as_mut().ok_or("the machine isn't running")?;
+        writeln!(stdin, "{line}").and_then(|()| stdin.flush()).map_err(|e| format!("the console: {e}"))
     }
 
     /// Runs `command` in the root shell and gives what it printed, trimmed.
@@ -590,7 +704,7 @@ impl Vm {
         within: Duration,
         what: &str,
     ) -> Result<String, String> {
-        let deadline = Instant::now() + within;
+        let deadline = Instant::now() + within * self.board.patience();
         loop {
             let out = self.run(command, ANSWER)?;
             if done(&out) {
@@ -648,7 +762,17 @@ impl Vm {
                 self.log.display()
             ));
         }
-        say(&format!("runs {} from slot {slot:?}, entries {:?}", image.name, self.entries()?));
+        match self.board {
+            Board::X86 => say(&format!("runs {} from slot {slot:?}, entries {:?}", image.name, self.entries()?)),
+            Board::Pi => {
+                let (normal, trial) = self.selector()?;
+                say(&format!(
+                    "runs {} from slot {slot:?}, partition {}; the selector starts {normal}, and {trial:?} on trial",
+                    image.name,
+                    self.partition()?
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -656,6 +780,57 @@ impl Vm {
     fn entries(&mut self) -> Result<Vec<String>, String> {
         let out = self.run("ls /boot/EFI/Linux", Duration::from_secs(20))?;
         Ok(out.split_whitespace().map(str::to_owned).collect())
+    }
+
+    /// The Pi's boot partition the firmware started, as the device tree says.
+    fn partition(&mut self) -> Result<u32, String> {
+        let out = self.run("od -An -tu1 /proc/device-tree/chosen/bootloader/partition", Duration::from_secs(10))?;
+        out.split_whitespace().last().and_then(|n| n.parse().ok()).ok_or_else(|| format!("no partition in {out:?}"))
+    }
+
+    /// The boot partitions the Pi's selector names: the normal one, and the one tried.
+    fn selector(&mut self) -> Result<(u32, Option<u32>), String> {
+        let text = self.run(
+            "MTOOLS_SKIP_CHECK=1 mtype -i /dev/disk/by-partlabel/wrenway-select ::/autoboot.txt",
+            Duration::from_secs(20),
+        )?;
+        let (mut normal, mut trial, mut tryboot) = (None, None, false);
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                tryboot = line == "[tryboot]";
+            } else if let Some(n) = line.strip_prefix("boot_partition=").and_then(|n| n.parse().ok()) {
+                if tryboot { trial = Some(n) } else { normal = Some(n) }
+            }
+        }
+        Ok((normal.ok_or_else(|| format!("autoboot.txt names no partition: {text:?}"))?, trial))
+    }
+
+    /// That the box starts the version it runs, when it restarts: by the boot loader's entry on
+    /// x86-64 (no counter left), by the selector on the Pi.
+    fn starts_this(&mut self, image: &Image) -> Result<(), String> {
+        match self.board {
+            Board::X86 => {
+                let entries = self.entries()?;
+                if !entries.iter().any(|e| e.ends_with(&format!("-{}.efi", image.hash))) {
+                    return Err(format!(
+                        "{}'s entry kept its counter: {entries:?} (see {})",
+                        image.name,
+                        self.log.display()
+                    ));
+                }
+            }
+            Board::Pi => {
+                let (partition, (normal, _)) = (self.partition()?, self.selector()?);
+                if normal != partition {
+                    return Err(format!(
+                        "the selector starts partition {normal}, not {}'s {partition} (see {})",
+                        image.name,
+                        self.log.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// That this boot is a trial: its check runs, and the API says so.
@@ -684,10 +859,7 @@ impl Vm {
         self.on_trial()?;
         say(&format!("{}: waiting out the trial", image.name));
         self.until("systemctl show -p SubState --value wrenway-trial", |s| s == "exited", TRIAL, "the trial to pass")?;
-        let entries = self.entries()?;
-        if !entries.iter().any(|e| e.ends_with(&format!("-{}.efi", image.hash))) {
-            return Err(format!("{}'s entry kept its counter: {entries:?} (see {})", image.name, self.log.display()));
-        }
+        self.starts_this(image)?;
         if self.firmware()?["status"]["trial"] != false {
             return Err(format!("the API says {} is still on trial (see {})", image.name, self.log.display()));
         }
@@ -697,9 +869,11 @@ impl Vm {
 
     /// That the boot before this one tried `trial` and its core failed: its spent entry is left.
     fn fell_back_from(&mut self, trial: &Image) -> Result<(), String> {
-        let entries = self.entries()?;
-        if !entries.iter().any(|e| e.contains(&trial.hash) && e.ends_with("+0-1.efi")) {
-            return Err(format!("no spent entry for {} in {entries:?} (see {})", trial.name, self.log.display()));
+        if self.board == Board::X86 {
+            let entries = self.entries()?;
+            if !entries.iter().any(|e| e.contains(&trial.hash) && e.ends_with("+0-1.efi")) {
+                return Err(format!("no spent entry for {} in {entries:?} (see {})", trial.name, self.log.display()));
+            }
         }
         let core = self.run("journalctl -b -1 -u wrenway-core -o cat | grep -c 'Failed with result'", ANSWER)?;
         if core.trim() == "0" {
@@ -813,6 +987,10 @@ impl Vm {
             return Err(format!("the upgrade wasn't accepted: {code} {answer} (see {})", self.log.display()));
         }
         self.restarted()?;
+        if self.board == Board::Pi {
+            // The Pi's QEMU ended at the restart, and the stick with it.
+            return Ok(());
+        }
         qmp::execute_with(&self.qmp, "device_del", json!({"id": "stick"}))?;
         // The device goes once the guest lets it go; its drive after it.
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -901,17 +1079,10 @@ impl Vm {
     }
 
     fn exited(&mut self, within: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + within;
-        loop {
-            if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(format!("QEMU exited with {status} (see {})", self.log.display()))
-                };
-            }
+        let deadline = Instant::now() + within * self.board.patience();
+        while self.machine.as_ref().is_some_and(|m| !m.is_finished()) {
             if Instant::now() >= deadline {
-                let _ = self.child.kill();
+                self.kill();
                 return Err(format!(
                     "the machine didn't stop within {}s (see {})",
                     within.as_secs(),
@@ -920,15 +1091,95 @@ impl Vm {
             }
             thread::sleep(Duration::from_millis(250));
         }
+        match self.machine.take().map(JoinHandle::join) {
+            Some(Ok(Err(e))) => Err(format!("{e} (see {})", self.log.display())),
+            Some(Err(_)) => Err("the machine's thread panicked".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Stops the machine: QEMU, and no other started after it.
+    fn kill(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(machine) = self.machine.take() {
+            let pid = self.qemu.load(Ordering::SeqCst);
+            if pid != 0 && !machine.is_finished() {
+                let _ = Command::new("kill").arg(pid.to_string()).status();
+            }
+            let _ = machine.join();
+        }
     }
 }
 
 impl Drop for Vm {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        self.kill();
+    }
+}
+
+/// The machine's side of its serial console: QEMU's standard input and output, wherever QEMU is.
+struct Console {
+    /// Everything the machine printed.
+    file: fs::File,
+    send: Sender<Vec<u8>>,
+    qemu: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+}
+
+impl Console {
+    /// Runs `command`, a QEMU on the console, until it quits: what it printed, or why it failed.
+    fn run(&self, mut command: Command) -> Result<Vec<u8>, String> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Ok(Vec::new());
         }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("QEMU: {e}"))?;
+        self.qemu.store(child.id(), Ordering::SeqCst);
+        *self.stdin.lock().expect("the console") = child.stdin.take();
+        let mut stdout = child.stdout.take().expect("piped");
+        let mut printed = Vec::new();
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            let _ = (&self.file).write_all(&chunk[..n]);
+            printed.extend_from_slice(&chunk[..n]);
+            let _ = self.send.send(chunk[..n].to_vec());
+        }
+        *self.stdin.lock().expect("the console") = None;
+        let status = child.wait().map_err(|e| format!("QEMU: {e}"))?;
+        self.qemu.store(0, Ordering::SeqCst);
+        if status.success() || self.stop.load(Ordering::SeqCst) {
+            Ok(printed)
+        } else {
+            Err(format!("QEMU exited with {status}"))
+        }
+    }
+
+    /// Plays the Pi's firmware ([`firmware`]): starts QEMU from what the card's selector chooses,
+    /// again at each restart, a trial when the box asked for one, until the box is off.
+    fn firmware(&self, spec: &firmware::Spec) -> Result<(), String> {
+        let mut tryboot = false;
+        while !self.stop.load(Ordering::SeqCst) {
+            let start = firmware::chosen(&spec.card, tryboot)?;
+            let _ = writeln!(&self.file, "\n[firmware: {}]", start.said());
+            let argv = firmware::files(spec, &start)?;
+            let mut command = Command::new(&argv[0]);
+            command.args(&argv[1..]);
+            let printed = self.run(command)?;
+            match firmware::restart(&String::from_utf8_lossy(&printed)) {
+                Restart::Trial => tryboot = true,
+                Restart::Normal => tryboot = false,
+                Restart::None => break,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1007,10 +1258,10 @@ mod tests {
             part(Kind::UsrVerity, "184EA977-8644-6315-0089-185A2C8AF859"),
         ];
         assert_eq!(
-            usrhash(&partitions, 1).as_deref(),
+            usrhash(&partitions, 1, 2).as_deref(),
             Some("db68c4d742d79ce4c41f67b7681343fa184ea977864463150089185a2c8af859")
         );
-        assert_eq!(usrhash(&partitions, 0), None);
+        assert_eq!(usrhash(&partitions, 0, 1), None);
     }
 
     #[test]

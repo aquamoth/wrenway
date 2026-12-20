@@ -253,6 +253,10 @@ pub fn writing_status(percent: u32) -> String {
 }
 
 /// The share written, from the unit's status text; `Err` with why when it says it failed.
+/// The program's status once it is done and about to restart the box: what the HAL waits for, so
+/// that the core can answer before the box goes down.
+pub const RESTARTING: &str = "restarting";
+
 pub fn seen_status(status: &str) -> Option<Result<u32, String>> {
     if let Some(why) = status.strip_prefix("failed: ") {
         return Some(Err(why.to_owned()));
@@ -311,6 +315,7 @@ pub enum Seen {
 pub fn seen_unit(active_state: &str, status_text: &str) -> Seen {
     match (active_state, seen_status(status_text)) {
         (_, Some(Err(why))) => Seen::Failed(why),
+        (_, _) if status_text == RESTARTING => Seen::Done,
         ("failed", _) => Seen::Failed(format!("it stopped at {:?}", status_text)),
         ("inactive", _) => Seen::Done,
         (_, Some(Ok(percent))) => Seen::Writing(percent),
@@ -1016,6 +1021,7 @@ mod reporting {
         assert_eq!(seen_unit("failed", "failed: the file isn't there"), Seen::Failed("the file isn't there".into()));
         assert!(matches!(seen_unit("failed", "writing 3"), Seen::Failed(_)));
         assert_eq!(seen_unit("inactive", "writing 100"), Seen::Done);
+        assert_eq!(seen_unit("active", RESTARTING), Seen::Done);
     }
 }
 

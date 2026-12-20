@@ -102,12 +102,70 @@ pub struct PiBox {
 /// new copy for a new build), the lab's initrd, made from the initrd the card starts with now, and
 /// the device tree; and writes what the firmware needs to start it ([`firmware::Spec`]).
 pub fn prepare(lab: &Lab, profile: &str, image: &Path) -> Result<PiBox, String> {
+    let name = format!("box-pi-{profile}");
+    let card = card(lab, &name, image)?;
+    let serial_log = lab.state.join("box-serial.log");
+    let qemu = qemu_argv(lab, &card, &serial_log);
+    let spec = spec(lab, &name, card, qemu, serial_log)?;
+    let file = spec.work.join("firmware.json");
+    fs::write(&file, serde_json::to_string_pretty(&spec.to_json()).expect("JSON"))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(PiBox { spec: file })
+}
+
+/// A Pi box of its own, outside the lab, for `upgrade-test`: its card a fresh copy of `image` in
+/// `work`, no network (its NICs have no backend), a USB controller for the sticks the test plugs in,
+/// its serial console on QEMU's standard input and output, and its QMP socket `qmp`. Whoever starts
+/// it plays the firmware with [`firmware::chosen`] and [`firmware::files`].
+pub(crate) fn standalone(root: &Path, work: &Path, image: &Path, qmp: &Path) -> Result<firmware::Spec, String> {
+    let lab = Lab { root: root.to_path_buf(), state: work.to_path_buf(), run: work.to_path_buf() };
+    let card = work.join("card.raw");
+    fs::copy(image, &card).map_err(|e| format!("{}: {e}", card.display()))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&card)
+        .and_then(|file| file.set_len(CARD_SIZE))
+        .map_err(|e| format!("{}: {e}", card.display()))?;
+    let mut qemu: Vec<String> =
+        ["qemu-system-aarch64", "-accel", "tcg,thread=multi", "-no-reboot"].map(String::from).into();
+    qemu.extend(machine(""));
+    qemu.extend([
+        "-drive".into(),
+        format!("if=none,id=card,format=raw,file={}", card.display()),
+        "-device".into(),
+        "virtio-blk-device,drive=card".into(),
+        "-device".into(),
+        "virtio-rng-device".into(),
+        "-device".into(),
+        "virtio-net-device".into(),
+        "-device".into(),
+        "virtio-net-device".into(),
+        "-device".into(),
+        "qemu-xhci,id=xhci".into(),
+        "-serial".into(),
+        "stdio".into(),
+        "-monitor".into(),
+        "none".into(),
+        "-qmp".into(),
+        format!("unix:{},server=on,wait=off", qmp.display()),
+    ]);
+    spec(&lab, "box-pi", card, qemu, work.join("serial.log"))
+}
+
+/// What the firmware needs to start the box from `card` ([`firmware::Spec`]): the virtio modules
+/// (built the first time), the lab's initrd, made from the initrd the card starts with now, and the
+/// device tree.
+fn spec(
+    lab: &Lab,
+    name: &str,
+    card: PathBuf,
+    qemu: Vec<String>,
+    serial_log: PathBuf,
+) -> Result<firmware::Spec, String> {
     let cache = image::cache_dir()?;
     let mkosi = image::mkosi(&cache)?;
     let tools = image::tools_tree(&cache, &mkosi)?;
     let modules = virtio_modules(lab, &cache)?;
-    let name = format!("box-pi-{profile}");
-    let card = card(lab, &name, image)?;
 
     let boot = lab.state.join(format!("{name}.boot"));
     image::remove(&boot)?;
@@ -152,20 +210,15 @@ pub fn prepare(lab: &Lab, profile: &str, image: &Path) -> Result<PiBox, String> 
     let device_tree = boot.join("device-tree.dtb");
     fs::write(&device_tree, dtb).map_err(|e| format!("{}: {e}", device_tree.display()))?;
 
-    let serial_log = lab.state.join("box-serial.log");
-    let spec = firmware::Spec {
-        qemu: qemu_argv(lab, &card, &serial_log),
+    Ok(firmware::Spec {
+        qemu,
         card,
         lab_initrd,
         device_tree,
-        work: boot.clone(),
+        work: boot,
         serial_log,
         lab: Lab { root: lab.root.clone(), state: lab.state.clone(), run: lab.run.clone() },
-    };
-    let file = boot.join("firmware.json");
-    fs::write(&file, serde_json::to_string_pretty(&spec.to_json()).expect("JSON"))
-        .map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(PiBox { spec: file })
+    })
 }
 
 /// The Pi box's machine, as the lab's namespace runs it: the lab's firmware ([`firmware`]), which
@@ -253,7 +306,7 @@ fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
 fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
     let here = lab.root.join("lab/pi/virtio-modules");
     let mut inputs = Vec::new();
-    for file in ["Kbuild", "build", "virtio_anchor_mod.c"] {
+    for file in ["Kbuild", "build", "virtio_anchor_mod.c", "pci_host_lab.c"] {
         inputs.extend(fs::read(here.join(file)).map_err(|e| format!("{}: {e}", here.join(file).display()))?);
     }
     let digest = ring::digest::digest(&ring::digest::SHA256, &inputs);

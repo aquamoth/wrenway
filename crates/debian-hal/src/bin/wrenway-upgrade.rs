@@ -461,12 +461,18 @@ mod linux {
     fn try_slot(disk: &Disk) -> Result<(), String> {
         match disk.layout {
             // The new entry has one try, and is the newest.
-            Layout::Installed => execute(Command::new("systemctl").args(["reboot", "--no-block"])),
+            Layout::Installed => restart(&[]),
             // The firmware tries the selector's [tryboot] partition once.
-            Layout::Card => {
-                execute(Command::new("systemctl").args(["reboot", "--no-block", "--reboot-argument=0 tryboot"]))
-            }
+            Layout::Card => restart(&["--reboot-argument=0 tryboot"]),
         }
+    }
+
+    /// Says it is done, gives the HAL and the core a moment to answer whoever asked, and restarts
+    /// the box.
+    fn restart(how: &[&str]) -> Result<(), String> {
+        let _ = sd_notify::notify(&[sd_notify::NotifyState::Status(firmware::RESTARTING)]);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        execute(Command::new("systemctl").args(["reboot", "--no-block"]).args(how))
     }
 
     struct Progress {
@@ -698,7 +704,7 @@ mod linux {
     fn back(disk: &Disk) -> Result<(), String> {
         if disk.booted.trial {
             tracing::info!("going back from a trial: restarting");
-            return execute(Command::new("systemctl").args(["reboot", "--no-block"]));
+            return restart(&[]);
         }
         let mut record = read_record();
         let other = disk.booted.slot.other();

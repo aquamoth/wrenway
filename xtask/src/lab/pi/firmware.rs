@@ -140,13 +140,20 @@ fn firmware(spec: &Path) -> Result<(), String> {
 
 /// What one start boots: the partition, whether on trial, and the files it loads.
 #[derive(Debug)]
-struct Start {
+pub(crate) struct Start {
     partition: u32,
     tryboot: bool,
     kernel: Vec<u8>,
     initrd: Vec<u8>,
     cmdline: String,
     said: String,
+}
+
+impl Start {
+    /// What the firmware says of this start.
+    pub(crate) fn said(&self) -> &str {
+        &self.said
+    }
 }
 
 /// The initrd `card` starts with when not on trial, as it is now.
@@ -156,7 +163,7 @@ pub fn initrd_now(card: &Path) -> Result<Vec<u8>, String> {
 
 /// What starts now from `card`: the trial partition when `tryboot` asks and it has a kernel to
 /// start, else the normal one.
-fn chosen(card: &Path, tryboot: bool) -> Result<Start, String> {
+pub(crate) fn chosen(card: &Path, tryboot: bool) -> Result<Start, String> {
     let partitions = partitions(card)?;
     let selector = partitions.iter().find(|p| p.number == 1).ok_or("the card has no first partition")?;
     let autoboot = open(card, selector)
@@ -236,7 +243,7 @@ fn open(card: &Path, partition: &layout::Partition) -> Result<Fat<fs::File>, Str
 
 /// Writes what `start` loads where QEMU takes it, with the lab's initrd appended and the device
 /// tree saying how the box started, and gives QEMU's command line.
-fn files(spec: &Spec, start: &Start) -> Result<Vec<String>, String> {
+pub(crate) fn files(spec: &Spec, start: &Start) -> Result<Vec<String>, String> {
     let write = |name: &str, bytes: &[u8]| -> Result<PathBuf, String> {
         let path = spec.work.join(name);
         fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -299,7 +306,7 @@ fn console_since(log: &Path, from: u64) -> String {
 
 /// How a run of the box ended, by what its kernel said last on the console.
 #[derive(Debug, PartialEq, Eq)]
-enum Restart {
+pub(crate) enum Restart {
     /// It restarted asking for a trial boot.
     Trial,
     /// It restarted.
@@ -308,7 +315,7 @@ enum Restart {
     None,
 }
 
-fn restart(console: &str) -> Restart {
+pub(crate) fn restart(console: &str) -> Restart {
     let last = console.lines().rfind(|line| {
         line.contains("reboot: Restarting system")
             || line.contains("reboot: Power down")

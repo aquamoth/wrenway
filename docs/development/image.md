@@ -97,11 +97,14 @@ A kernel panic restarts the box, which falls back. If the machine freezes before
 ```sh
 cargo xtask upgrade-test            # builds the four images and their upgrade files first
 cargo xtask upgrade-test --reuse    # keeps those already built
+cargo xtask upgrade-test --pi       # the same on an emulated Raspberry Pi 5
 ```
 
 It builds the debug image and three variants of it, each a build with a verity hash of its own: `second`, `third`, and `broken`, whose core starts only when the box runs live, so it runs from its stick but never once installed. In QEMU/KVM, on an empty disk, it installs the debug image from its stick, saves the admin password, then plugs in sticks holding the variants' upgrade files, through QMP, and upgrades through the API, as the Settings tab does: `broken` into slot B, which fails its trial, and the box starts the first image again by itself; `second`, kept; going back to the first image, kept, with its own configuration as before; `third`, kept; and `second` into slot A, restarted during its trial, which falls back to `third`. Each boot checks the running image, the boot entries, the slot's store and what `GET /system/firmware` says; at the end SQLite checks both stores, read from the disk's `/var`. The box isn't activated, so its trials pass on health alone; the hands-on lab shows a trial waiting for a routed connection.
 
-It needs KVM, QEMU x86-64, OVMF and e2fsprogs' `debugfs`. The box has no network: both its NICs have no backend. The work directory it prints, under `target/`, keeps a log of the box's console; remove it after a look.
+With `--pi` the box is the hands-on lab's emulated Raspberry Pi 5 (QEMU `virt`, no KVM, several times slower), its card flashed with the debug image in place of the install, and the test plays the firmware as the lab does: a QEMU per start, the selector read before each, a trial when the box restarted asking for one. The selector stands in for the boot entries. Its sticks plug into a USB controller on `virt`'s PCIe host, a module the lab builds with its virtio modules.
+
+It needs KVM, QEMU x86-64, OVMF and e2fsprogs' `debugfs` (with `--pi`, QEMU aarch64 in place of KVM and OVMF). The box has no network: both its NICs have no backend. The work directory it prints, under `target/`, keeps a log of the box's console; remove it after a look.
 
 ## The upgrade file
 
