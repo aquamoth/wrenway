@@ -13,7 +13,11 @@
 //! browser's connections on to the core from its device's address, so the core tells devices apart
 //! the same way, with nothing of the simulator's in the core.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     extract::{ConnectInfo, Request, State},
@@ -23,7 +27,7 @@ use axum::{
 
 use super::{error::Rejection, events::ServerMessage};
 use crate::{
-    engine::Engine,
+    engine::{Engine, Error},
     resources::{Device, Difference, Preview, Setup},
     state::DeviceId,
 };
@@ -39,6 +43,8 @@ pub struct Caller {
     /// owner merged into it. The rules judge a change by this one, since it tells which of a
     /// machine's hardware addresses the request comes from.
     pub by_address: Option<DeviceId>,
+    /// The address the request comes from, when the server handed it on.
+    pub address: Option<IpAddr>,
 }
 
 /// Tells which device each request comes from and puts it on the request, as a [`Caller`]. A
@@ -53,8 +59,46 @@ pub(super) async fn resolve(
         Some(address) => (engine.device_at(address)?, engine.device_by_address(address)?),
         None => (None, None),
     };
-    request.extensions_mut().insert(Caller { device, by_address });
+    request.extensions_mut().insert(Caller { device, by_address, address });
     Ok(next.run(request).await)
+}
+
+/// How long a request that takes setup waits for the core to hear the lease of the address it comes
+/// from ([`Caller::known_soon`]).
+const LEASE_WITHIN: Duration = Duration::from_secs(10);
+
+impl Caller {
+    /// The caller, once the core knows the device at its address, for a request that takes setup
+    /// (#299): saving the admin password, or a takeover. A client may ask a moment after it got its
+    /// lease, before the core heard of it, as the core may hear it seconds late while it hands the
+    /// HAL its areas; taken by no device, setup would be driven by nobody. So a request from an
+    /// address the core knows no device at waits for one, for up to [`LEASE_WITHIN`], then goes on
+    /// as it is. One from the computer itself (`127.0.0.1`, `::1`), where no device ever is, doesn't
+    /// wait.
+    pub(super) async fn known_soon(self, engine: &Engine) -> Result<Caller, Error> {
+        let Some(address) = self.address.filter(|a| self.device.is_none() && !is_this_computer(*a)) else {
+            return Ok(self);
+        };
+        let until = tokio::time::Instant::now() + LEASE_WITHIN;
+        while tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Some(device) = engine.device_at(address)? {
+                tracing::info!("device {device} at {address} is known now: it takes setup");
+                return Ok(Caller { device: Some(device), by_address: engine.device_by_address(address)?, ..self });
+            }
+        }
+        tracing::info!(
+            "no device is known at {address} after {} s: it takes setup as no device",
+            LEASE_WITHIN.as_secs()
+        );
+        Ok(self)
+    }
+}
+
+/// The computer the core runs on, as a developer's browser calls from it: `127.0.0.1` or `::1`.
+fn is_this_computer(address: IpAddr) -> bool {
+    let address = address.to_canonical();
+    address == IpAddr::from([127, 0, 0, 1]) || address == IpAddr::from(std::net::Ipv6Addr::LOCALHOST)
 }
 
 /// Every place a device or setup goes out to a client marks it for that client, with these: whether

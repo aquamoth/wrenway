@@ -62,7 +62,8 @@ async fn update_setup(
 /// back to Untrusted, loses its internet and is signed out, and its live sockets close; this one is
 /// placed in Home and, once the password is saved, alone has the internet until Activate. After a
 /// takeover from another device the wizard starts again at its first step, with everything saved
-/// kept. Asked from the device driving setup already, nothing changes.
+/// kept. Asked from the device driving setup already, nothing changes. Asked from an address the
+/// appliance knows no device at yet, it waits up to 10 seconds for that device's lease (#299).
 #[utoipa::path(
     post,
     path = "/setup/takeover",
@@ -76,6 +77,7 @@ async fn take_over(
     State(engine): State<Arc<Engine>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Json<Setup>, Rejection> {
+    let caller = caller.known_soon(&engine).await?;
     Ok(Json(caller.mark_setup(engine.take_over(caller.device.as_ref()).await?)))
 }
 
