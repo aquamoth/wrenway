@@ -3587,6 +3587,11 @@ export interface components {
              */
             name: string;
             /**
+             * @description Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name. On until
+             *     the owner turns it off. The access points the router adopted have nothing of it.
+             */
+            on_screen?: boolean;
+            /**
              * @description The password every device joins with: 8 to 63 characters, each a letter without an accent, a
              *     digit, a space or a punctuation mark (printable ASCII), as WPA2 and WPA3 take it.
              * @example otter-maple-canyon-ember-4172
@@ -3606,6 +3611,8 @@ export interface components {
              * @example Copper Den
              */
             name?: string | null;
+            /** @description Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name. */
+            on_screen?: boolean | null;
             /** @description A new password: 8 to 63 printable ASCII characters, kept exactly as written. */
             password?: string | null;
         };

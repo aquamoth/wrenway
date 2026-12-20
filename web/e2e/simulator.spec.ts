@@ -102,7 +102,7 @@ test('a box started with one port and a radio of its own: the modem in its port 
   await expect(testbed.sim('upstream', '2')).rejects.toThrow(/InvalidPort/)
   await expect(testbed.sim('lease', '02:00:00:00:00:0A', '--port', '2')).rejects.toThrow(/InvalidPort/)
   // Before Activate its radio is handed the setup Wi-Fi: no name yet.
-  await expect.poll(async () => (await shown()).wifi).toEqual({ name: null, country: null })
+  await expect.poll(async () => (await shown()).wifi).toEqual({ name: null, country: null, on_screen: true })
 
   await testbed.sim('upstream', '1', '--internet')
   await expect.poll(async () => (await wan()).spec.port).toBe(1)
@@ -112,7 +112,7 @@ test('a box started with one port and a radio of its own: the modem in its port 
   // From Activate on, the household's.
   const { name } = ((await testbed.get('/api/v1/wifi')).body as { spec: { name: string } }).spec
   await testbed.activate()
-  await expect.poll(async () => (await shown()).wifi).toEqual({ name, country: null })
+  await expect.poll(async () => (await shown()).wifi).toEqual({ name, country: null, on_screen: true })
 })
 
 test('the simulator refuses the internet on a port with nothing upstream', async ({ testbed }) => {

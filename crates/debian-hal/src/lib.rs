@@ -47,6 +47,8 @@
 //!   the box's address in the device's own subnet.
 //! - [`install`]: what the HAL and the install program (`wrenway-install`) agree on, and their
 //!   decisions: the request, the tools' arguments, the phases as the unit's status, the staging tree.
+//! - [`screen`]: what the box's screen shows of its Wi-Fi: the QR code that joins it, with its name,
+//!   drawn into a PNG, and written where the screen finds it, or taken away.
 //!
 //! Edges, kept thin:
 //!
