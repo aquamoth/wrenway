@@ -1,17 +1,17 @@
 //! The doorway: the one page served over plain HTTP.
 //!
 //! A device that opens any web address on a fresh appliance lands here (the captive portal), and
-//! so does anyone who types `http://router.home.arpa` or `http://router.local` later. Its one button
-//! moves the browser on to the appliance over HTTPS, by the name it came by: `router.local` for a
-//! browser that came by it, and `router.home.arpa` for every other, since the appliance's own DNS
-//! answers that name on every system, where `.local` needs mDNS, which sandboxed browsers and
-//! Android may not have (#202). What it says follows the appliance: until Activate it is the way
+//! so does anyone who types `http://router.home.arpa` or `http://router.local` later (or
+//! `wrenway.home.arpa` or `wrenway.local`, #317). Its one button moves the browser on to the
+//! appliance over HTTPS, by the name it came by: any of the appliance's names for a browser that
+//! came by it, and `router.home.arpa` for every other, since the appliance's own DNS answers that
+//! name on every system, where `.local` needs mDNS, which sandboxed browsers and Android may not
+//! have (#202). What it says follows the appliance: until Activate it is the way
 //! into setup, and warns that the next page needs a certificate warning accepted, so the warning
 //! doesn't look like an attack; from Activate on it is the way in to manage the router, and
 //! mentions the warning only in case the browser shows one.
 //!
-//! A request for one of the appliance's own names (`router.home.arpa`, `router.local`, its LAN
-//! address, an address it holds in another DHCP server's range (#318), or this computer's) gets the
+//! A request for one of the appliance's own names (its four names, its LAN address, an address it holds in another DHCP server's range (#318), or this computer's) gets the
 //! page, whatever its path or method. A browser that came by an address held in another server's
 //! range is on that server's network, whose DNS knows nothing of `router.home.arpa`: its button
 //! stays on that address. A request for any other
@@ -36,7 +36,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::certificate::{MDNS_NAME, NAME, NAMES};
+use super::certificate::{APPLIANCE_NAMES, NAME, NAMES};
 use crate::engine::Engine;
 
 /// The page, with `{{title}}`, `{{note}}`, `{{action}}` and `{{continue}}` (the HTTPS address) to
@@ -113,14 +113,15 @@ fn is_own(host: &str, lan: Option<IpAddr>, held: &[IpAddr]) -> bool {
     NAMES.contains(&name.as_str()) || address.is_some_and(|a| lan == Some(a) || held.contains(&a))
 }
 
-/// The name the button sends a browser that asked for `host` on to: `router.local` when it came by
-/// that name, which it resolves then; an address the appliance holds in another DHCP server's range
-/// (`held`) when it came by that address, since its DNS is that server's (#318); `router.home.arpa`
-/// for any other, an address or none included, since the appliance's own DNS answers it whatever
-/// the browser's system. The certificate covers both names.
+/// The name the button sends a browser that asked for `host` on to: the appliance's name it came
+/// by (`router.local`, `wrenway.local`, `wrenway.home.arpa`), which it resolves then; an address
+/// the appliance holds in another DHCP server's range (`held`) when it came by that address, since
+/// its DNS is that server's (#318); `router.home.arpa` for any other, an address or none included,
+/// since the appliance's own DNS answers it whatever the browser's system. The certificate covers
+/// every name.
 fn name_to_open(host: Option<&str>, held: &[IpAddr]) -> String {
     match host.and_then(name_in) {
-        Some(name) if name == MDNS_NAME => MDNS_NAME.into(),
+        Some(name) if APPLIANCE_NAMES.contains(&name.as_str()) => name,
         Some(name) if name.parse::<IpAddr>().is_ok_and(|a| held.contains(&a)) => name,
         _ => NAME.into(),
     }
@@ -172,7 +173,7 @@ mod tests {
         assert!(page(false, NAME, 443).contains(r#"<a href="https://router.home.arpa/">Continue</a>"#));
         assert!(page(false, NAME, 8443).contains(r#"<a href="https://router.home.arpa:8443/">Continue</a>"#));
         assert!(page(true, NAME, 443).contains(r#"<a href="https://router.home.arpa/">Open</a>"#));
-        assert!(page(true, MDNS_NAME, 8443).contains(r#"<a href="https://router.local:8443/">Open</a>"#));
+        assert!(page(true, "router.local", 8443).contains(r#"<a href="https://router.local:8443/">Open</a>"#));
     }
 
     #[test]
@@ -183,6 +184,19 @@ mod tests {
         for host in [Some("router.home.arpa"), Some("192.168.37.1:8080"), Some("localhost"), Some("[::1]"), None] {
             assert_eq!(name_to_open(host, &[]), "router.home.arpa", "{host:?}");
         }
+    }
+
+    #[test]
+    fn the_button_keeps_a_wrenway_name_for_a_browser_that_came_by_it() {
+        for (host, name) in [
+            ("wrenway.local", "wrenway.local"),
+            ("WRENWAY.local.:80", "wrenway.local"),
+            ("wrenway.home.arpa", "wrenway.home.arpa"),
+            ("Wrenway.Home.Arpa:8080", "wrenway.home.arpa"),
+        ] {
+            assert_eq!(name_to_open(Some(host), &[]), name, "{host}");
+        }
+        assert_eq!(name_to_open(Some("wrenway.example.com"), &[]), "router.home.arpa");
     }
 
     #[test]
@@ -204,6 +218,8 @@ mod tests {
             "ROUTER.local:80",
             "router.local.",
             "router.home.arpa",
+            "wrenway.local",
+            "WRENWAY.home.arpa.:80",
             "192.168.37.1",
             "192.168.37.1:8080",
             "localhost:8080",
@@ -215,6 +231,7 @@ mod tests {
             "connectivitycheck.gstatic.com",
             "captive.apple.com",
             "router.local.example.com",
+            "wrenway.local.example.com",
             "192.168.37.2",
             "203.0.113.10:80",
             "[2001:db8::1]",
