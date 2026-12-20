@@ -43,6 +43,10 @@ const PROFILE: &str = super::DEBUG;
 /// times that leaves room for a busy computer. `WRENWAY_PI_BOOT_LIMIT` sets another, in seconds.
 const BOOT: Duration = Duration::from_secs(600);
 
+/// How long the core may take to know the client as a device, once it answers it: it hears the
+/// lease from the HAL.
+const CLAIM: Duration = Duration::from_secs(120);
+
 /// How long the client may take after Activate to get its lease and reach the internet.
 const SETTLE: Duration = Duration::from_secs(180);
 
@@ -130,10 +134,22 @@ fn smoke() -> Result<(), String> {
         booted.elapsed().as_secs()
     ));
 
-    // Claim, the wizard and Activate, as a phone's browser does.
-    expect(client.api(&router, "POST", "setup/takeover", None)?, 200, "taking setup")?;
-    let (code, setup) = client.api(&router, "GET", "setup", None)?;
-    expect((code, setup.clone()), 200, "reading setup")?;
+    // Claim, the wizard and Activate, as a phone's browser does. The client takes setup, and drives
+    // it once the core has heard its lease and knows it as a device: until then the core can't tell
+    // who drives setup, and a client that activated then would be a newcomer after Activate, in
+    // Untrusted, with no way to the management. A person is never that quick; the suite waits.
+    let claiming = Instant::now();
+    let setup = until(&lab, CLAIM, "the box didn't take the client for the device driving setup", || {
+        expect(client.api(&router, "POST", "setup/takeover", None)?, 200, "taking setup")?;
+        match client.api(&router, "GET", "setup", None)? {
+            (200, setup) if setup["status"]["driven_by_this_device"] == true => Ok(setup),
+            (200, setup) => Err(format!("the core knows no device driving setup ({})", setup["status"])),
+            (code, body) => Err(format!("reading setup answered {code}: {body}")),
+        }
+    })?;
+    if claiming.elapsed() > Duration::from_secs(2) {
+        say(&format!("the core knew the client as a device {} s after it answered", claiming.elapsed().as_secs()));
+    }
     let password = super::wifi::password()?;
     let steps: Vec<String> = setup["status"]["steps"]
         .as_array()
