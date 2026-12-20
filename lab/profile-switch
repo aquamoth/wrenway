@@ -33,4 +33,4 @@ fi
 pasta=$(cat "$XDG_RUNTIME_DIR/wrenway-lab/lab.pid")
 read -r inside _ < <(cat "/proc/$pasta/task/$pasta/children"; echo)
 cargo build -p wrenway-behaviour --bin profile-switch
-exec nsenter --target "$inside" --user --net bash lab/profile-switch inside
+exec nsenter --target "$inside" --user --net --preserve-credentials bash lab/profile-switch inside
