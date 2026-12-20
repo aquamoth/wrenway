@@ -254,6 +254,22 @@ impl Testbed {
         .await;
     }
 
+    /// `client`, which has `hardware_address`, says it is an IPv6 router, as an OpenWrt router at its
+    /// factory settings does: a router advertisement every second, untagged, from its link-local
+    /// address to every node (`ff02::1`), with nothing else in it.
+    pub async fn advertise_ipv6_router(&self, client: &Client, hardware_address: &str) {
+        let octal: String = router_advertisement(hardware_address).iter().map(|b| format!("\\{b:03o}")).collect();
+        let name = &client.name;
+        self.run(&format!(
+            "set -e\n\
+             printf '{octal}' > {TESTBED}/ra-{name}\n\
+             systemd-run --quiet --unit=wrenway-testbed-ra-{name} \
+               nsenter --net=/run/netns/{name} sh -c \
+               'while :; do socat -u OPEN:{TESTBED}/ra-{name} INTERFACE:eth0; sleep 1; done'\n"
+        ))
+        .await;
+    }
+
     /// `client` ([`Testbed::plug_unreachable_switch`]) asks for an address by DHCP on `vlan`, tagged,
     /// again and again, as a switch whose management is on that VLAN does: from `eth0.<vlan>`, which
     /// has its hardware address. Nothing answers where the box's port doesn't carry `vlan`.
@@ -521,39 +537,58 @@ impl Testbed {
     }
 
     async fn record_answers(&self, port: u32, namespace: &str, interface: &str) {
+        self.record(&format!("answers-{port}"), namespace, interface, "udp src port 67").await;
+    }
+
+    /// Starts recording what comes in on `interface` in the namespace `namespace` that `filter`
+    /// (tcpdump's) lets through, by a unit of its own, into a file of its own, so a recording of the
+    /// same can start again once read ([`read_recording`]): the host's AppArmor profile for tcpdump
+    /// confines the container's too, so tcpdump takes no signal from the container's systemd, and a
+    /// recording stopped goes on writing to its file.
+    async fn record(&self, what: &str, namespace: &str, interface: &str, filter: &str) {
         self.run(&format!(
             "set -e\n\
              mkdir -p {TESTBED}\n\
-             systemd-run --quiet --unit=wrenway-answers-{port} nsenter --net=/run/netns/{namespace} \
-               tcpdump -Z root -U -n -Q in -i {interface} -w {TESTBED}/answers-{port}.pcap 'udp src port 67'\n\
+             unit=wrenway-{what}-$(date +%s%N)\n\
+             echo $unit > {TESTBED}/{what}.unit\n\
+             systemd-run --quiet --unit=$unit nsenter --net=/run/netns/{namespace} \
+               tcpdump -Z root -U -n -Q in -i {interface} -w {TESTBED}/$unit.pcap '{filter}'\n\
              for i in $(seq 50); do \
-               journalctl -q -o cat -u wrenway-answers-{port} | grep -q 'listening on' && exit 0; sleep 0.1; \
+               journalctl -q -o cat -u $unit | grep -q 'listening on' && exit 0; sleep 0.1; \
              done\n\
              echo the recording never started; exit 1\n"
         ))
         .await;
     }
 
+    /// Starts recording every DHCP answer (a datagram from port 67) and every IPv6 router
+    /// advertisement that reaches `client`, from the box or from anyone else.
+    /// [`Self::what_reached`] says what it recorded.
+    pub async fn record_what_reaches(&self, client: &Client) {
+        let name = &client.name;
+        self.record(&format!("reaching-{name}"), name, "eth0", "udp src port 67 or (icmp6 and ip6[40] == 134)").await;
+    }
+
+    /// The DHCP answers and router advertisements that reached `client` since
+    /// [`Self::record_what_reaches`] started, one line each, as `tcpdump` prints them: such as
+    /// `192.0.2.1.67 > 192.0.2.100.68: BOOTP/DHCP, Reply, length 300` and `fe80::ff:fe00:101 >
+    /// ff02::1: ICMP6, router advertisement, length 16`.
+    pub async fn what_reached(&self, client: &Client) -> String {
+        let name = &client.name;
+        self.run(&read_recording(&format!("reaching-{name}"), "")).await
+    }
+
     /// The DHCP answers the box sent out of `port` since [`Self::record_dhcp_answers_from`] started,
     /// one line each, as `tcpdump` prints them: none, when it sent none.
     pub async fn dhcp_answers_from(&self, port: u32) -> String {
-        self.run(&format!(
-            "systemctl stop wrenway-answers-{port}\n\
-             tcpdump -n -r {TESTBED}/answers-{port}.pcap 2>/dev/null\n"
-        ))
-        .await
+        self.run(&read_recording(&format!("answers-{port}"), "")).await
     }
 
     /// The refusals (DHCPNAKs) among the DHCP answers the box sent out of `port` since
     /// [`Self::record_dhcp_answers_from`] started, in order: for each, the address it came from and
     /// the server it names.
     pub async fn dhcp_refusals_from(&self, port: u32) -> Vec<Refusal> {
-        let printed = self
-            .run(&format!(
-                "systemctl stop wrenway-answers-{port}\n\
-                 tcpdump -n -v -r {TESTBED}/answers-{port}.pcap 2>/dev/null\n"
-            ))
-            .await;
+        let printed = self.run(&read_recording(&format!("answers-{port}"), "-v")).await;
         refusals(&printed)
     }
 
@@ -690,6 +725,16 @@ fn refusals(printed: &str) -> Vec<Refusal> {
         .collect()
 }
 
+/// Shell lines that stop the latest recording of `what` ([`Testbed::record`]) and print what it
+/// recorded, as `tcpdump -n` with `options` prints it.
+fn read_recording(what: &str, options: &str) -> String {
+    format!(
+        "unit=$(cat {TESTBED}/{what}.unit)\n\
+         systemctl stop $unit\n\
+         tcpdump -n {options} -r {TESTBED}/$unit.pcap 2>/dev/null\n"
+    )
+}
+
 /// Shell lines that start a unit of its own following `interface` in the namespace `namespace`,
 /// adding a line to `file` each time its link goes down.
 fn watch_link(namespace: &str, interface: &str, file: &str) -> String {
@@ -736,6 +781,29 @@ fn lldp_frame(
     frame.extend(tlv(127, &[0x00, 0x12, 0x0f, 0x01, 0x03, 0x6c, 0x00, 0x00, 0x1e]));
     frame.extend(tlv(0, &[]));
     frame
+}
+
+/// An IPv6 router advertisement from `hardware_address`, as [`Testbed::advertise_ipv6_router`]
+/// sends it: from its link-local address (EUI-64) to every node, a router lifetime of 30 minutes,
+/// and no options.
+fn router_advertisement(hardware_address: &str) -> Vec<u8> {
+    let mac: Vec<u8> =
+        hardware_address.split(':').map(|o| u8::from_str_radix(o, 16).expect("a hardware address")).collect();
+    let source =
+        [&[0xfe, 0x80, 0, 0, 0, 0, 0, 0][..], &[mac[0] ^ 0x02, mac[1], mac[2], 0xff, 0xfe, mac[3], mac[4], mac[5]]]
+            .concat();
+    let destination = [&[0xff, 0x02][..], &[0; 13], &[1]].concat();
+    // Type 134, code 0, the checksum, a hop limit of 64, no flags, the router lifetime, and the
+    // reachable time and the retransmission timer left unspecified.
+    let mut message = vec![134, 0, 0, 0, 64, 0, 0x07, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
+    let pseudo = [&source[..], &destination, &(message.len() as u32).to_be_bytes(), &[0, 0, 0, 58], &message].concat();
+    let sum = pseudo.chunks(2).fold(0u32, |sum, pair| sum + u32::from(u16::from_be_bytes([pair[0], pair[1]])));
+    let folded = (sum & 0xffff) + (sum >> 16);
+    let checksum = !(((folded & 0xffff) + (folded >> 16)) as u16);
+    message[2..4].copy_from_slice(&checksum.to_be_bytes());
+    let ipv6 =
+        [&[0x60, 0, 0, 0][..], &(message.len() as u16).to_be_bytes(), &[58, 255], &source, &destination].concat();
+    [&[0x33, 0x33, 0, 0, 0, 1][..], &mac, &[0x86, 0xdd], &ipv6, &message].concat()
 }
 
 /// A shell line that waits, for up to two seconds, until `interface` (in the namespace `namespace`,
