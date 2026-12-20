@@ -594,30 +594,17 @@ async fn a_device_on_the_boxs_own_wifi_is_attached_to_the_router_with_no_port_an
     assert_eq!(list["items"].as_array().unwrap().len(), 1, "several on the radio are no inferred switch: {list}");
 }
 
-/// A desktop with two network cards, each plugged into a port of the box: one device with two
-/// hardware addresses, which the store knows as one (the appliance has no way to learn that yet,
-/// #287), so the test puts it there.
+/// A desktop with two network cards, each plugged into a port of the box, which the owner said are one
+/// machine (#287): one device with two hardware addresses.
 #[tokio::test]
 async fn a_device_on_the_network_in_several_places_at_once_lists_each_and_is_no_anomaly() {
     const FIRST_CARD: &str = "02:00:00:00:00:31";
     const SECOND_CARD: &str = "02:00:00:00:00:32";
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("store.sqlite");
-    {
-        let core = TestCore::start_on(&db).await;
-        core.report_lease(FIRST_CARD, "desktop").await;
-        core.report_lease(SECOND_CARD, "desktop").await;
-    }
-    let one = rusqlite::Connection::open(&db).unwrap();
-    one.execute_batch(&format!(
-        "UPDATE seen_hardware_addresses SET device_id =
-             (SELECT device_id FROM seen_hardware_addresses WHERE hardware_address = '{FIRST_CARD}')
-         WHERE hardware_address = '{SECOND_CARD}';
-         DELETE FROM seen_devices WHERE id NOT IN (SELECT device_id FROM seen_hardware_addresses);"
-    ))
-    .unwrap();
-    drop(one);
-    let core = TestCore::start_on(&db).await;
+    let core = TestCore::start().await;
+    let first = core.report_lease(FIRST_CARD, "desktop").await;
+    let second = core.report_lease_at(SECOND_CARD, "desktop", "192.0.2.11").await;
+    let merge = format!("/api/v1/devices/{}/merge", first["id"].as_str().unwrap());
+    assert_eq!(core.post(&merge, json!({ "with": second["id"] })).await.0, 200);
     core.mock.report(running(2, 1000, 1000));
     core.mock.report(running(3, 100, 100));
     for address in [FIRST_CARD, SECOND_CARD] {
