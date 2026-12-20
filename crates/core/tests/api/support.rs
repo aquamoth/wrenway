@@ -927,6 +927,16 @@ pub async fn eventually(what: &str, f: impl Fn() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+/// What the store at `db` holds on the disk, as text: its file and its write-ahead log, where what it
+/// wrote last is until the log is moved into the file.
+pub fn store_on_disk(db: &Path) -> String {
+    let mut log = db.as_os_str().to_owned();
+    log.push("-wal");
+    let mut bytes = std::fs::read(db).unwrap();
+    bytes.extend(std::fs::read(log).unwrap_or_default());
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// A hardware address written `02:00:00:00:00:21`, as its six bytes.
 pub fn bytes(mac: &str) -> [u8; 6] {
     let bytes: Vec<u8> = mac.split(':').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();

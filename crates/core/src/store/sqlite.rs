@@ -38,6 +38,15 @@ const MIGRATIONS: &[&str] = &[
 pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
 
 /// The store on SQLite. One connection; the engine serialises the calls.
+///
+/// **What the owner did is on the disk before it is answered; what the box heard by itself costs no
+/// sync of its own** (#280). A file is kept with a write-ahead log (WAL), and every write syncs it
+/// as it commits (`synchronous = FULL`), as before, but for the observations: leases, devices and
+/// switches heard or found, and what they did ([`SqliteStore::unsynced`]). Those commit without a
+/// sync (`NORMAL`), so a lease renewed every minute or two doesn't cost a synced write each on a
+/// box that runs from a card. A power cut may lose the last of them, which the box hears again;
+/// never one that came before a synced write, which syncs the log up to itself, nor the database,
+/// which the log keeps whole.
 pub struct SqliteStore {
     db: Connection,
 }
@@ -49,7 +58,35 @@ impl SqliteStore {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| StoreError(format!("{}: {e}", dir.display())))?;
         }
-        Self::migrated(Connection::open(path)?)
+        Self::logged(Connection::open(path)?)
+    }
+
+    /// The database file `path` on the test disk `disk`, whose power can be cut, opened as
+    /// [`SqliteStore::open`] opens one.
+    #[cfg(test)]
+    pub(crate) fn open_on(disk: &super::power_cut::Disk, path: &str) -> Result<Self, StoreError> {
+        let flags = rusqlite::OpenFlags::default();
+        Self::logged(Connection::open_with_flags_and_vfs(path, flags, disk.vfs())?)
+    }
+
+    /// A file's database, kept with a write-ahead log, each commit synced unless
+    /// [`SqliteStore::unsynced`], and brought up to date.
+    fn logged(db: Connection) -> Result<Self, StoreError> {
+        let mode: String = db.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(StoreError(format!("the database keeps no write-ahead log (journal mode {mode})")));
+        }
+        db.pragma_update(None, "synchronous", "FULL")?;
+        Self::migrated(db)
+    }
+
+    /// Does `write`, what the box heard by itself, without a sync of its own: it reaches the disk
+    /// with the next synced write, or when the log is next moved into the database.
+    fn unsynced<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        self.db.pragma_update(None, "synchronous", "NORMAL")?;
+        let written = write(self);
+        self.db.pragma_update(None, "synchronous", "FULL")?;
+        written
     }
 
     /// A database in memory, gone when dropped. For tests.
@@ -328,7 +365,14 @@ impl Store for SqliteStore {
     }
 
     fn image(&mut self) -> Result<Vec<u8>, StoreError> {
-        Ok(self.db.serialize(rusqlite::MAIN_DB)?.to_vec())
+        let mut image = self.db.serialize(rusqlite::MAIN_DB)?.to_vec();
+        // As a database with a rollback journal, as a configuration file always held: one with a
+        // write-ahead log can't be opened in memory (sqlite3_deserialize). The file versions are
+        // bytes 18 and 19 of its header; opened as a file, it takes the log again.
+        if let Some(versions) = image.get_mut(18..20) {
+            versions.fill(1);
+        }
+        Ok(image)
     }
 
     fn save_revision(
@@ -492,11 +536,13 @@ impl Store for SqliteStore {
     }
 
     fn record_browser(&mut self, device: &DeviceId, user_agent: &str) -> Result<bool, StoreError> {
-        let changed = self.db.execute(
-            "UPDATE seen_devices SET user_agent = ?2 WHERE id = ?1 AND user_agent IS NOT ?2",
-            params![device.0, user_agent],
-        )?;
-        Ok(changed > 0)
+        self.unsynced(|store| {
+            let changed = store.db.execute(
+                "UPDATE seen_devices SET user_agent = ?2 WHERE id = ?1 AND user_agent IS NOT ?2",
+                params![device.0, user_agent],
+            )?;
+            Ok(changed > 0)
+        })
     }
 
     fn end_sessions_on(&mut self, device: &DeviceId) -> Result<(), StoreError> {
@@ -537,37 +583,39 @@ impl Store for SqliteStore {
     }
 
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
-        let address = lease.hardware_address.to_ascii_lowercase();
-        let at = at.to_string();
-        let tx = self.db.transaction()?;
-        let id = match device_with(&tx, &address)? {
-            Some(id) => {
+        self.unsynced(|store| {
+            let address = lease.hardware_address.to_ascii_lowercase();
+            let at = at.to_string();
+            let tx = store.db.transaction()?;
+            let id = match device_with(&tx, &address)? {
+                Some(id) => {
+                    tx.execute(
+                        "UPDATE seen_devices
+                         SET ip_address = ?2, hostname = coalesce(?3, hostname), last_seen = ?4
+                         WHERE id = ?1",
+                        params![id, lease.ip_address, lease.hostname, at],
+                    )?;
+                    id
+                }
+                None => insert_device(&tx, &address, Some(&lease.ip_address), lease.hostname.as_deref(), &at)?,
+            };
+            // What its DHCP client sent, when the HAL heard it ask (#224); a lease without it keeps what
+            // was heard before.
+            if let Some(client) = &lease.client {
+                let list: Vec<String> = client.parameter_request_list.iter().map(u8::to_string).collect();
                 tx.execute(
-                    "UPDATE seen_devices
-                     SET ip_address = ?2, hostname = coalesce(?3, hostname), last_seen = ?4
-                     WHERE id = ?1",
-                    params![id, lease.ip_address, lease.hostname, at],
+                    "UPDATE seen_devices SET vendor_class = ?2, parameter_request_list = ?3 WHERE id = ?1",
+                    params![id, client.vendor_class, list.join(",")],
                 )?;
-                id
             }
-            None => insert_device(&tx, &address, Some(&lease.ip_address), lease.hostname.as_deref(), &at)?,
-        };
-        // What its DHCP client sent, when the HAL heard it ask (#224); a lease without it keeps what
-        // was heard before.
-        if let Some(client) = &lease.client {
-            let list: Vec<String> = client.parameter_request_list.iter().map(u8::to_string).collect();
+            // A switch or an access point that asks for an address is where its lease is now.
             tx.execute(
-                "UPDATE seen_devices SET vendor_class = ?2, parameter_request_list = ?3 WHERE id = ?1",
-                params![id, client.vendor_class, list.join(",")],
+                "UPDATE seen_infrastructure SET ip_address = ?2 WHERE hardware_address = ?1",
+                params![address, lease.ip_address],
             )?;
-        }
-        // A switch or an access point that asks for an address is where its lease is now.
-        tx.execute(
-            "UPDATE seen_infrastructure SET ip_address = ?2 WHERE hardware_address = ?1",
-            params![address, lease.ip_address],
-        )?;
-        tx.commit()?;
-        self.recorded_device(id)
+            tx.commit()?;
+            store.recorded_device(id)
+        })
     }
 
     fn record_heard_device(
@@ -576,40 +624,44 @@ impl Store for SqliteStore {
         ip_address: Option<&str>,
         at: jiff::Timestamp,
     ) -> Result<Option<SeenDevice>, StoreError> {
-        let address = hardware_address.to_ascii_lowercase();
-        let tx = self.db.transaction()?;
-        let infrastructure: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM seen_infrastructure WHERE hardware_address = ?1)",
-            [&address],
-            |r| r.get(0),
-        )?;
-        if infrastructure || device_with(&tx, &address)?.is_some() {
-            return Ok(None);
-        }
-        let id = insert_device(&tx, &address, ip_address, None, &at.to_string())?;
-        tx.commit()?;
-        self.recorded_device(id).map(Some)
+        self.unsynced(|store| {
+            let address = hardware_address.to_ascii_lowercase();
+            let tx = store.db.transaction()?;
+            let infrastructure: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM seen_infrastructure WHERE hardware_address = ?1)",
+                [&address],
+                |r| r.get(0),
+            )?;
+            if infrastructure || device_with(&tx, &address)?.is_some() {
+                return Ok(None);
+            }
+            let id = insert_device(&tx, &address, ip_address, None, &at.to_string())?;
+            tx.commit()?;
+            store.recorded_device(id).map(Some)
+        })
     }
 
     fn record_found_device(&mut self, found: &Found, at: jiff::Timestamp) -> Result<(SeenDevice, bool), StoreError> {
-        let address = found.hardware_address.to_ascii_lowercase();
-        let tx = self.db.transaction()?;
-        let (id, new) = match device_with(&tx, &address)? {
-            Some(id) => {
-                tx.execute(
-                    "UPDATE seen_devices SET hostname = coalesce(hostname, ?2) WHERE id = ?1",
-                    params![id, found.name],
-                )?;
-                (id, false)
-            }
-            None => {
-                let ip_address = found.ip_address.to_string();
-                (insert_device(&tx, &address, Some(&ip_address), found.name.as_deref(), &at.to_string())?, true)
-            }
-        };
-        tx.commit()?;
-        let seen = self.recorded_device(id)?;
-        Ok((seen, new))
+        self.unsynced(|store| {
+            let address = found.hardware_address.to_ascii_lowercase();
+            let tx = store.db.transaction()?;
+            let (id, new) = match device_with(&tx, &address)? {
+                Some(id) => {
+                    tx.execute(
+                        "UPDATE seen_devices SET hostname = coalesce(hostname, ?2) WHERE id = ?1",
+                        params![id, found.name],
+                    )?;
+                    (id, false)
+                }
+                None => {
+                    let ip_address = found.ip_address.to_string();
+                    (insert_device(&tx, &address, Some(&ip_address), found.name.as_deref(), &at.to_string())?, true)
+                }
+            };
+            tx.commit()?;
+            let seen = store.recorded_device(id)?;
+            Ok((seen, new))
+        })
     }
 
     fn record_device_anew(&mut self, id: &DeviceId, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
@@ -657,22 +709,24 @@ impl Store for SqliteStore {
         kind: InfrastructureKind,
         at: jiff::Timestamp,
     ) -> Result<SeenInfrastructure, StoreError> {
-        let address = found.hardware_address.to_ascii_lowercase();
-        self.db.execute(
-            "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-             ON CONFLICT (hardware_address) DO UPDATE SET
-                 kind = excluded.kind,
-                 ip_address = excluded.ip_address,
-                 name = coalesce(excluded.name, name),
-                 model = coalesce(excluded.model, model),
-                 last_seen = excluded.last_seen",
-            params![address, kind.as_str(), found.ip_address.to_string(), found.name, found.model, at.to_string()],
-        )?;
-        self.select_infrastructure("WHERE hardware_address = ?1", [&address])?
-            .into_iter()
-            .next()
-            .ok_or_else(|| StoreError(format!("infrastructure {address} vanished")))
+        self.unsynced(|store| {
+            let address = found.hardware_address.to_ascii_lowercase();
+            store.db.execute(
+                "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                 ON CONFLICT (hardware_address) DO UPDATE SET
+                     kind = excluded.kind,
+                     ip_address = excluded.ip_address,
+                     name = coalesce(excluded.name, name),
+                     model = coalesce(excluded.model, model),
+                     last_seen = excluded.last_seen",
+                params![address, kind.as_str(), found.ip_address.to_string(), found.name, found.model, at.to_string()],
+            )?;
+            store.select_infrastructure("WHERE hardware_address = ?1", [&address])?
+                .into_iter()
+                .next()
+                .ok_or_else(|| StoreError(format!("infrastructure {address} vanished")))
+        })
     }
 
     fn record_heard_infrastructure(
@@ -682,22 +736,24 @@ impl Store for SqliteStore {
         heard: &HeardItem<'_>,
         at: jiff::Timestamp,
     ) -> Result<Option<SeenInfrastructure>, StoreError> {
-        let address = hardware_address.to_ascii_lowercase();
-        let inserted = self.db.execute(
-            "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-             ON CONFLICT (hardware_address) DO NOTHING",
-            params![address, kind.as_str(), heard.ip_address, heard.name, heard.model, at.to_string()],
-        )?;
-        if inserted == 0 {
-            self.db.execute(
-                "UPDATE seen_infrastructure SET name = coalesce(name, ?2), model = coalesce(model, ?3)
-                 WHERE hardware_address = ?1",
-                params![address, heard.name, heard.model],
+        self.unsynced(|store| {
+            let address = hardware_address.to_ascii_lowercase();
+            let inserted = store.db.execute(
+                "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                 ON CONFLICT (hardware_address) DO NOTHING",
+                params![address, kind.as_str(), heard.ip_address, heard.name, heard.model, at.to_string()],
             )?;
-            return Ok(None);
-        }
-        Ok(self.select_infrastructure("WHERE hardware_address = ?1", [&address])?.into_iter().next())
+            if inserted == 0 {
+                store.db.execute(
+                    "UPDATE seen_infrastructure SET name = coalesce(name, ?2), model = coalesce(model, ?3)
+                     WHERE hardware_address = ?1",
+                    params![address, heard.name, heard.model],
+                )?;
+                return Ok(None);
+            }
+            Ok(store.select_infrastructure("WHERE hardware_address = ?1", [&address])?.into_iter().next())
+        })
     }
 
     fn record_radius_request(
@@ -705,26 +761,32 @@ impl Store for SqliteStore {
         ip_address: &str,
         at: jiff::Timestamp,
     ) -> Result<Vec<SeenInfrastructure>, StoreError> {
-        self.db.execute(
-            "UPDATE seen_infrastructure SET radius_asked = ?2 WHERE ip_address = ?1",
-            params![ip_address, at.to_string()],
-        )?;
-        self.select_infrastructure("WHERE ip_address = ?1 ORDER BY id", [ip_address])
+        self.unsynced(|store| {
+            store.db.execute(
+                "UPDATE seen_infrastructure SET radius_asked = ?2 WHERE ip_address = ?1",
+                params![ip_address, at.to_string()],
+            )?;
+            store.select_infrastructure("WHERE ip_address = ?1 ORDER BY id", [ip_address])
+        })
     }
 
     fn record_connected_unasked(&mut self, id: &InfrastructureId, at: jiff::Timestamp) -> Result<(), StoreError> {
-        let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
-        self.db.execute(
-            "UPDATE seen_infrastructure SET connected_unasked = coalesce(connected_unasked, ?2) WHERE id = ?1",
-            params![rowid, at.to_string()],
-        )?;
-        Ok(())
+        self.unsynced(|store| {
+            let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
+            store.db.execute(
+                "UPDATE seen_infrastructure SET connected_unasked = coalesce(connected_unasked, ?2) WHERE id = ?1",
+                params![rowid, at.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError> {
-        let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
-        self.db.execute("UPDATE seen_infrastructure SET over_wifi = 1 WHERE id = ?1", [rowid])?;
-        Ok(())
+        self.unsynced(|store| {
+            let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
+            store.db.execute("UPDATE seen_infrastructure SET over_wifi = 1 WHERE id = ?1", [rowid])?;
+            Ok(())
+        })
     }
 
     fn held_links(&self) -> Result<BTreeMap<InfrastructureId, crate::wiring::Link>, StoreError> {
@@ -739,16 +801,18 @@ impl Store for SqliteStore {
     }
 
     fn save_held_links(&mut self, held: &BTreeMap<InfrastructureId, crate::wiring::Link>) -> Result<(), StoreError> {
-        let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM held_links", [])?;
-        for (item, link) in held {
-            tx.execute(
-                "INSERT INTO held_links (item, link) VALUES (?1, ?2)",
-                params![item.0, serde_json::to_string(link)?],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.unsynced(|store| {
+            let tx = store.db.transaction()?;
+            tx.execute("DELETE FROM held_links", [])?;
+            for (item, link) in held {
+                tx.execute(
+                    "INSERT INTO held_links (item, link) VALUES (?1, ?2)",
+                    params![item.0, serde_json::to_string(link)?],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn keep_icon(&mut self, hash: &str, png: &[u8], at: Option<jiff::Timestamp>) -> Result<bool, StoreError> {
