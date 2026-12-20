@@ -17,7 +17,9 @@
 // The appliance sends a heartbeat on the socket every 2 seconds, so the socket is never silent while
 // the link works. A link that dies without closing it, as when a cable is pulled, goes silent: after
 // 5 seconds without a word (`SILENT_FOR`) the page gives that socket up, counts the appliance lost
-// since it last heard it (`lostSince()`), and opens a new one.
+// since it last heard it (`lostSince()`), and opens a new one. While it isn't open, a page that
+// shows again, or a browser that has a network again, tries again at once: the phone may have joined
+// another Wi-Fi.
 //
 // Each heartbeat also says what the core's clock reads: the page keeps the difference to its own, so
 // it can give each write a deadline in the core's time (`coreClock()`, api/client.ts).
@@ -81,8 +83,16 @@ export class LiveSocket {
 
   constructor(private readonly url: () => string = eventsUrl) {
     // A page that was hidden may have been frozen, and heard nothing meanwhile: the socket gets a
-    // fresh while to prove itself once it shows again.
-    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => void (this.heard = Date.now()))
+    // fresh while to prove itself once it shows again. One that isn't open tries again at once, as
+    // when the browser has a network again: the phone may be on another Wi-Fi now (`tryNow`).
+    if (typeof document !== 'undefined')
+      document.addEventListener('visibilitychange', () => {
+        this.heard = Date.now()
+        if (document.visibilityState === 'visible') this.tryNow()
+      })
+    if (typeof window !== 'undefined') window.addEventListener('online', () => this.tryNow())
+    // Where the browser says so (Chrome), another network, as another Wi-Fi.
+    if (typeof navigator !== 'undefined') (navigator as { connection?: EventTarget }).connection?.addEventListener('change', () => this.tryNow())
   }
 
   onOpenChanged(listener: () => void): () => void {
@@ -179,6 +189,23 @@ export class LiveSocket {
       this.receive(JSON.parse(event.data) as Message)
     }
     socket.onclose = (event) => this.closed(socket, Date.now(), event.code)
+  }
+
+  /**
+   * While the socket isn't open: gives up the attempt under way, which may hang on a network the
+   * device has left (as when a phone has joined another Wi-Fi meanwhile), and tries again now, rather
+   * than once that attempt has been silent for `SILENT_FOR` and the next try is due.
+   */
+  private tryNow() {
+    if (this.opened || this.listeners.size === 0) return
+    if (this.retry) clearTimeout(this.retry)
+    const socket = this.socket
+    if (socket) {
+      this.forget(socket)
+      socket.close()
+    }
+    this.failures = 0
+    this.connect()
   }
 
   /** Gives `socket` up once it has been silent for `SILENT_FOR`, opening or open. */
