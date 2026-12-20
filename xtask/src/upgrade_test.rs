@@ -875,7 +875,7 @@ impl Vm {
         let answer = self.run("curl -ksS https://127.0.0.1/api/v1/system", Duration::from_secs(30))?;
         let system: Value = serde_json::from_str(&answer).map_err(|e| format!("GET /system: {e}: {answer}"))?;
         let disks = system["status"]["disks"].as_array().cloned().unwrap_or_default();
-        let fit: Vec<&Value> = disks.iter().filter(|d| d["boot"] != true).collect();
+        let fit: Vec<&Value> = disks.iter().collect();
         match fit.as_slice() {
             [disk] => disk["id"].as_str().map(str::to_owned).ok_or_else(|| format!("a disk with no id: {answer}")),
             _ => Err(format!("expected one disk, the router offers {answer} (see {})", self.log.display())),

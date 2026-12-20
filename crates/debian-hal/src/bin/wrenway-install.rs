@@ -27,7 +27,7 @@ mod linux {
         install::{self, Request, Status},
         live,
         staging::{copy_tree, make_like},
-        tools, upgrade,
+        tools,
     };
     use wrenway_hal::InstallPhase;
 
@@ -88,19 +88,8 @@ mod linux {
         if stick.is_empty() {
             return Err("the disk the box runs from can't be found".into());
         }
-        let Some(carry) = request.carry else {
-            if !disk.upgradeable || stick.len() != 1 {
-                return Err("Cannot identify the installation and its upgrade stick.".into());
-            }
-            phase(InstallPhase::Copying);
-            let source = disks.iter().find(|d| d.boot).expect("one boot disk");
-            upgrade::stage(&source.device_path, &disk.device_path).await?;
-            phase(InstallPhase::Finishing);
-            rustix::fs::sync();
-            return Ok(stick);
-        };
         phase(InstallPhase::Erasing);
-        stage(&carry)?;
+        stage(&request.carry)?;
         // Looking into the stick's ESP mounts it, read-only: /boot is an automount.
         let loader = Path::new(install::STICK_ESP).join("loader");
         if !loader.is_dir() {

@@ -521,7 +521,7 @@ impl Hal for DebianHal {
         if !disks.iter().any(|d| d.id == disk && d.can_take_an_install()) {
             return Err(failed(format!("no_such_disk: no disk {disk:?} can take an install")));
         }
-        let request = install::Request { disk: disk.to_owned(), carry: Some(carry.to_owned()) };
+        let request = install::Request { disk: disk.to_owned(), carry: carry.to_owned() };
         let json = serde_json::to_string(&request).map_err(|e| failed(e.to_string()))?;
         std::fs::write(install::REQUEST, json).map_err(|e| failed(format!("{}: {e}", install::REQUEST)))?;
         let (before, _, _) = tools::unit_state(install::UNIT).await.map_err(failed)?;
