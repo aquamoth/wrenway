@@ -291,8 +291,17 @@ pub struct AdoptionRetry {
     /// address), and where it answered on the Infrastructure network, once it did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<RetryPlace>,
-    /// The admin password the last adoption set on it, or was setting when it failed.
+    /// The admin password the last adoption set on it, or was setting when it failed. Kept before
+    /// any step that changes the device runs (#309), so no password set on it is ever forgotten.
     pub admin_password: String,
+    /// The password on its label the last adoption signed in with, for a model that asks for one:
+    /// the one it has should the router's never have reached it, until it is adopted (#309).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_password: Option<String>,
+    /// The last adoption sent it `admin_password`, and its driver didn't put it back at its factory
+    /// settings since: it has that password, or still its factory one, and the owner is shown it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_have_password: bool,
     /// The identity key (TLS certificate or SSH host key) it showed, pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<String>,

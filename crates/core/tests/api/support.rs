@@ -498,8 +498,21 @@ impl TestCore {
         port: u32,
         label: &str,
     ) -> wrenway_fakes::zyxel_nwa::ZyxelNwa {
-        use wrenway_core::adoption::{Timing, WebPorts};
         let unit = wrenway_fakes::zyxel_nwa::ZyxelNwa::factory(label, 3);
+        self.plug_zyxel_nwa(&unit, ip_address, mac, port).await;
+        unit
+    }
+
+    /// The Zyxel NWA `unit`, as it is, cabled to the box's port `port` at `ip_address`, as
+    /// [`TestCore::zyxel_nwa`] cables a new one: to a core started again on its store.
+    pub async fn plug_zyxel_nwa(
+        &mut self,
+        unit: &wrenway_fakes::zyxel_nwa::ZyxelNwa,
+        ip_address: &str,
+        mac: &str,
+        port: u32,
+    ) {
+        use wrenway_core::adoption::{Timing, WebPorts};
         let ssh = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
         let ssh_port = ssh.local_addr().unwrap().port();
         self.agents.push(tokio::spawn(unit.clone().serve(ssh)));
@@ -520,7 +533,6 @@ impl TestCore {
             asked_again: false,
             client: None,
         }));
-        unit
     }
 
     /// The device at `ip_address` is cabled to port `port` of the fake OpenWrt `switch` (#221): a

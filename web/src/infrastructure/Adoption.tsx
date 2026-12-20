@@ -76,7 +76,7 @@ export function Adoption({ item }: { item: Infrastructure }) {
   )
   const recovery = adoption.recovery_password_available && (
     <div className="my-3">
-      <p className="text-sm text-slate-600">This password was saved before adoption stopped. Copy it before restarting the router.</p>
+      <p className="text-sm text-slate-600">Sign in to it with this password, or with its factory one.</p>
       <AdminPassword id={item.id} />
     </div>
   )

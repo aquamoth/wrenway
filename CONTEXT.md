@@ -27,7 +27,7 @@ _Avoid_: admin, parent
 ## Devices and groups
 
 **Device**:
-A phone, computer, TV or other thing of the household's that uses the network, as opposed to the infrastructure it connects through. The appliance knows a device by the hardware addresses it has used and, later, by its own Wi-Fi key. A new address counts as the same device only on proof: the owner saying so (Same machine as…), and later the device's own Wi-Fi key; never its name alone. Otherwise it is a new device: in Home before Activate, in Untrusted from Activate on. The access group belongs to the machine, so every hardware address of a device gets its group. When the owner says two devices are one machine, the one the appliance knew first keeps its name, group, icon and settings, and the other's go; saying an address is not this machine makes it a device of its own again, with nothing set for it. Both are changes like any other, so a rollback undoes them.
+A phone, computer, TV or other thing of the household's that uses the network, as opposed to the infrastructure it connects through. The appliance knows a device by the hardware addresses it has used and, later, by its own Wi-Fi key. A new address counts as the same device only on proof: the owner saying so (Same machine as…), the session that drove setup signed in from it while Activate's confirm window is open, and later the device's own Wi-Fi key; never its name alone. Otherwise it is a new device: in Home before Activate, in Untrusted from Activate on. The access group belongs to the machine, so every hardware address of a device gets its group. When the owner says two devices are one machine, the one the appliance knew first keeps its name, group, icon and settings, and the other's go; saying an address is not this machine makes it a device of its own again, with nothing set for it. Both are changes like any other, so a rollback undoes them.
 _Avoid_: client, host, station, endpoint
 
 **Access group**:
@@ -35,7 +35,7 @@ A named set of devices that share the same network rules: which other groups the
 _Avoid_: zone, profile, network (as a synonym)
 
 **Untrusted**:
-The access group a device lands in when the appliance doesn't recognise it, from Activate on (before Activate a new device lands in Home). A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device and from the appliance's management, and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it. The web UI shows a device there only while it is online: offline, it is hidden, not forgotten, and shows again as it was once it is back. A switch or an access point not trusted yet (one reached over Wi-Fi the owner hasn't trusted, or one the owner untrusted) is in no access group, but its own traffic gets Untrusted's rules (isolated, throttled, logged), while the traffic of the devices behind it passes as through an unmanaged switch, each device in its own group.
+The access group a device lands in when the appliance doesn't recognise it, from Activate on (before Activate a new device lands in Home). A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device and from the appliance's management (but while Activate's confirm window is open, so a phone back under another hardware address can confirm it), and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it. The web UI shows a device there only while it is online: offline, it is hidden, not forgotten, and shows again as it was once it is back. A switch or an access point not trusted yet (one reached over Wi-Fi the owner hasn't trusted, or one the owner untrusted) is in no access group, but its own traffic gets Untrusted's rules (isolated, throttled, logged), while the traffic of the devices behind it passes as through an unmanaged switch, each device in its own group.
 _Avoid_: guest, quarantine, blocked, "untrusted switch" for a switch in this group (a switch is never in an access group: say a switch not trusted yet)
 
 **Forget**:
@@ -43,7 +43,7 @@ What the owner does to a device the household no longer has: everything set for 
 _Avoid_: delete, remove (the thing itself is still out there; the appliance just no longer knows it)
 
 **Management access**:
-The access-group rule that lets a group's devices reach the appliance's management (the web UI, the API, the MCP server). The first device attached at install lands in a group that has it; Untrusted never has it.
+The access-group rule that lets a group's devices reach the appliance's management (the web UI, the API, the MCP server). The first device attached at install lands in a group that has it; Untrusted has it only while Activate's confirm window is open.
 _Avoid_: admin network, role (a role belongs to a person)
 
 **Visitors**:

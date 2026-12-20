@@ -21,6 +21,13 @@ macro_rules! transcript {
     };
 }
 
+/// The captured session `$file` of a unit on `V7.12(ACGE.1)` (#255).
+macro_rules! transcript_v712 {
+    ($file:literal) => {
+        include_str!(concat!("../transcripts/v7.12-acge.1/", $file))
+    };
+}
+
 /// What `command` printed in `transcript`: the lines after it up to the next prompt.
 fn answer(transcript: &str, command: &str) -> String {
     let mut lines = transcript.lines().skip_while(|l| l.trim() != command);
@@ -854,4 +861,30 @@ async fn tried_again_a_locked_unit_is_tried_later_and_a_reset_one_starts_over_wi
     assert_eq!(found, Ok(Resumed::Reset));
     run(session.as_mut(), &CONFIGURE[..3], &plan()).await.unwrap();
     assert_eq!(fake.password().as_deref(), Some(PASSWORD));
+}
+
+#[test]
+fn on_v7_12_its_factory_settings_and_an_adopted_unit_read_as_on_v7_10() {
+    let adopted = transcript_v712!("adopted.txt");
+    let version = cli::version(&answer(adopted, "show version")).unwrap();
+    assert_eq!((version.model.as_str(), version.firmware.as_str()), (MODEL, "V7.12(ACGE.1)"));
+    let manifest = ZyxelNwa::new(22, Timing::REAL).manifest();
+    let spec = manifest.models.iter().find(|m| m.matches(&version.model)).unwrap();
+    assert_eq!(spec.support(Some(&version.firmware), false), ModelSupport::Confirmed);
+
+    // Its factory configuration is V7.10's, line for line.
+    let factory = answer(transcript_v712!("factory-running.txt"), "show running-config");
+    assert_eq!(factory, answer(transcript!("factory-running.txt"), "show running-config"));
+    let management = cli::Management { vlan: 1, tagged: false, dhcp: true };
+    assert_eq!(crate::factory(&Config::parse(&factory), Some("default"), &management), Ok(()));
+
+    // Adopted by the router: cloud management off, managed on the LAN untagged, the household
+    // Wi-Fi secured and bridged on both radios, and no login address.
+    assert_eq!(cli::fields(&answer(adopted, "show hybrid-mode"))["mode"], "standalone");
+    assert_eq!(cli::fields(&answer(adopted, "show netconf status"))["active"], "no");
+    assert_eq!(cli::management(&answer(adopted, "show manager vlan")), Some(management));
+    let running = Config::parse(&answer(adopted, "show running-config"));
+    assert_eq!(crate::settled(&running), Ok(()));
+    assert_eq!(running.block("wlan-ssid-profile wrenway").unwrap().value("data-forward"), Some("localbridge"));
+    assert!(running.slots().iter().all(|(_, slot)| slot.has("activate") && slot.has("ssid profile 1 wrenway")));
 }

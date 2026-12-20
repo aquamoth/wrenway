@@ -526,7 +526,7 @@ impl Engine {
         let handed = self.handed_over().clone();
         let store = self.store();
         let ports = self.ports().clone();
-        let deadline = store.window()?.map(|w| w.deadline);
+        let window = store.window()?;
         let (state, devices, infrastructure) = (store.state()?, store.seen_devices()?, store.seen_infrastructure()?);
         let mut desired = derive::desired(
             &state,
@@ -536,7 +536,7 @@ impl Engine {
             &readings,
             self.now().as_ref(),
             self.since_boot(),
-            deadline,
+            window.as_ref(),
             &handed,
         );
         desired.onboard = self.onboard();
