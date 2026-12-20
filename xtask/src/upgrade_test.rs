@@ -205,39 +205,30 @@ fn expect_other(firmware: &Value, state: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds the four images and their upgrade files, or with `reuse`, keeps those already built. Each
-/// build writes its upgrade file beside its image under the same name, which a variant's would
-/// overwrite: each is moved to a name of its own here.
+/// Builds the four images and their upgrade files (each beside its image, a variant's named after
+/// it), or with `reuse`, keeps those already built.
 fn images(root: &Path, reuse: bool) -> Result<[Image; 4], String> {
     let out = root.join("target/image");
-    let files = out.join("upgrade-test");
-    fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
-    let built_file = out.join(wrenway_upgrade_file::file_name(
+    let stem = wrenway_upgrade_file::file_name(
         env!("CARGO_PKG_VERSION"),
         wrenway_upgrade_file::X86_64,
         wrenway_upgrade_file::DEBUG,
-    ));
-    let keep = |name: &str| -> Result<PathBuf, String> {
-        let to = files.join(format!("{name}.wwupdate"));
-        fs::rename(&built_file, &to).map_err(|e| format!("{}: {e}", built_file.display()))?;
-        Ok(to)
-    };
+    );
+    let stem = stem.strip_suffix(".wwupdate").unwrap_or(&stem).to_owned();
     let base_path = out.join("wrenway-debug.raw");
-    let base_file = files.join("base.wwupdate");
+    let base_file = out.join(format!("{stem}.wwupdate"));
     if !(reuse && base_path.exists() && base_file.exists()) {
         image::build(Platform::X86_64, true)?;
-        keep("base")?;
     }
     let mut built = vec![image_of("base", base_path, base_file)?];
     for name in VARIANTS {
         let path = out.join(format!("wrenway-debug-{name}.raw"));
-        let file = files.join(format!("{name}.wwupdate"));
+        let file = out.join(format!("{stem}-{name}.wwupdate"));
         if !(reuse && path.exists() && file.exists()) {
             let tree = root.join("target/image-build/variants").join(name);
             image::remove(&tree)?;
             variant_tree(&tree, name)?;
             image::build_variant(Platform::X86_64, true, Some(Variant { name, tree: &tree }))?;
-            keep(name)?;
         }
         built.push(image_of(name, path, file)?);
     }
@@ -1003,6 +994,7 @@ mod tests {
     #[test]
     fn the_usrhash_is_both_uuids_without_dashes() {
         let part = |kind, uuid: &str| layout::Partition {
+            number: 0,
             kind,
             label: "wrenway_0.1.0".into(),
             uuid: uuid.into(),

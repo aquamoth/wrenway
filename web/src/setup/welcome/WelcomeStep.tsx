@@ -46,7 +46,7 @@ export function WelcomeStep(props: StepProps) {
 
 /** What the welcome says when the card the box runs from couldn't take its layout. */
 const CARD_PROBLEM: Record<CardProblem, string> = {
-  too_small: 'This card is too small: nothing is kept after power off. Write Wrenway to a card of 4 GB or more.',
+  too_small: 'This card is too small: nothing is kept after power off. Write Wrenway to a card of 8 GB or more.',
   failed: "This card couldn't be set up: nothing is kept after power off. Write Wrenway to the card again, or to another one.",
 }
 

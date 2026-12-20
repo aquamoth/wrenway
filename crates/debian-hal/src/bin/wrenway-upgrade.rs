@@ -463,7 +463,9 @@ mod linux {
             // The new entry has one try, and is the newest.
             Layout::Installed => execute(Command::new("systemctl").args(["reboot", "--no-block"])),
             // The firmware tries the selector's [tryboot] partition once.
-            Layout::Card => execute(Command::new("systemctl").args(["reboot", "--no-block", "0 tryboot"])),
+            Layout::Card => {
+                execute(Command::new("systemctl").args(["reboot", "--no-block", "--reboot-argument=0 tryboot"]))
+            }
         }
     }
 

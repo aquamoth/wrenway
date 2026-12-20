@@ -198,6 +198,8 @@ pub fn run(args: &[String]) -> ExitCode {
         ["up", flags @ ..] if BoxImage::named(flags).is_some() => up(BoxImage::named(flags).expect("checked")),
         // Run by `lab up`, inside the lab's namespace.
         ["namespace", plan] => return namespace::run(Path::new(plan)),
+        // Run by the lab's namespace as the Raspberry Pi box's machine.
+        ["pi-firmware", spec] => return pi::firmware::run(Path::new(spec)),
         ["down"] => down(),
         ["stick", "out" | "in"] if pi_box_runs() => {
             Err("the Raspberry Pi box runs from its card: it has no USB stick".into())
@@ -428,7 +430,7 @@ fn up(the_box: BoxImage) -> Result<(), String> {
     let (box_argv, booting) = if the_box.pi {
         let card = pi::prepare(&lab, profile, &image)?;
         (
-            pi::qemu_argv(&lab, &card),
+            pi::box_argv(&card)?,
             format!("booting the Raspberry Pi box under emulation from its card ({profile} image), and the client"),
         )
     } else {
@@ -656,7 +658,7 @@ fn reset(named: Option<BoxImage>) -> Result<(), String> {
         pi::wipe(&lab, profile);
         let card = pi::prepare(&lab, profile, &image)?;
         say(&format!("the box's card is written with {} again", image.display()));
-        pi::qemu_argv(&lab, &card)
+        pi::box_argv(&card)?
     } else {
         wipe(&lab, &name);
         let disks = box_disks(&lab, profile, &image)?;

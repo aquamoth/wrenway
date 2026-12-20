@@ -23,7 +23,7 @@ async function firstPage(testbed: Testbed, args: string[]): Promise<Page> {
 test('a card too small for its partitions says so on the first page, which offers no install', async ({ testbed }) => {
   const page = await firstPage(testbed, ['--card', 'too-small'])
 
-  await expect(page.getByText('This card is too small: nothing is kept after power off. Write Wrenway to a card of 4 GB or more.')).toBeVisible()
+  await expect(page.getByText('This card is too small: nothing is kept after power off. Write Wrenway to a card of 8 GB or more.')).toBeVisible()
   await expect(page.getByText('USB stick')).toHaveCount(0)
   await expect(page.getByText('Install on this box')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Set up' })).toBeVisible()

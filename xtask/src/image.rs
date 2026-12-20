@@ -9,9 +9,11 @@
 //! 3. mkosi builds the image from `image/` (or `image/raspberry-pi/`), with the programs passed in
 //!    as an extra tree.
 //! 4. On the Pi, the initrd and the command line, with the verity root hash of `/usr`, are written
-//!    to the boot partition, which mkosi has made.
+//!    to boot A, which mkosi has made.
 //! 5. The partition table is checked: the install stick's layout, on a 1 GB stick; and on the Pi,
-//!    the boot partition's files.
+//!    the card's layout as flashed, and the files of its selector and boot partitions.
+//! 6. The upgrade file is written beside the image, signed with the developer's key, whose public
+//!    half the image carries (`upgrade_file.rs`).
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -20,7 +22,9 @@ use std::{
 
 use crate::{
     PNPM,
+    fat::Fat,
     layout::{self, Arch},
+    upgrade_file,
 };
 
 /// mkosi's release, and the commit its tag names, checked after cloning.
@@ -77,6 +81,14 @@ impl Platform {
         match self {
             Platform::X86_64 => format!("wrenway-{profile}"),
             Platform::Pi => format!("wrenway-pi-{profile}"),
+        }
+    }
+
+    /// Its name in an upgrade file.
+    fn upgrade_platform(self) -> &'static str {
+        match self {
+            Platform::X86_64 => wrenway_upgrade_file::X86_64,
+            Platform::Pi => wrenway_upgrade_file::RPI5,
         }
     }
 
@@ -166,6 +178,9 @@ pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Var
     if debug {
         authorized_keys(&tree)?;
     }
+    let (key_file, key) = upgrade_file::signing_key()?;
+    upgrade_file::install_public_key(&tree, &key)?;
+    step(&format!("the image takes upgrade files signed with {}", key_file.display()));
     programs(&root, &cache, &tree, platform)?;
     web_ui(&root, &tree)?;
 
@@ -180,7 +195,7 @@ pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Var
             .arg(format!("--tools-tree={}", tools.display()))
             .arg(format!("--output-directory={}", out.display()))
             .arg(format!("--output={name}"))
-            .arg(format!("--image-version={}", env!("CARGO_PKG_VERSION")))
+            .arg(format!("--image-version={VERSION}"))
             .arg(format!("--package-cache-dir={}", cache.join("mkosi-packages").display()))
             .arg(format!("--extra-tree={}", tree.display()));
         if let Some(variant) = &variant {
@@ -208,9 +223,27 @@ pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Var
             &root.join("target/image-build").join(format!("{}.boot", name.trim_start_matches("wrenway-"))),
         )?;
     }
-    check_layout(&raw, platform, &mkosi, &tools)?;
+    let partitions = check_layout(&raw, platform)?;
+
+    let roothash_file = out.join(format!("{name}.roothash"));
+    let roothash = std::fs::read_to_string(&roothash_file).map_err(|e| format!("{}: {e}", roothash_file.display()))?;
+    let upgrade_profile = if debug { wrenway_upgrade_file::DEBUG } else { wrenway_upgrade_file::SHIPPED };
+    let mut file_name = wrenway_upgrade_file::file_name(VERSION, platform.upgrade_platform(), upgrade_profile);
+    if let Some(variant) = &variant {
+        // Beside the image it was built from, by another name.
+        let stem = file_name.trim_end_matches(&format!(".{}", wrenway_upgrade_file::EXTENSION)).to_string();
+        file_name = format!("{stem}-{}.{}", variant.name, wrenway_upgrade_file::EXTENSION);
+    }
+    step(&format!("writing the upgrade file, {file_name}"));
+    let about =
+        upgrade_file::About { platform: platform.upgrade_platform(), profile: upgrade_profile, version: VERSION };
+    upgrade_file::write(&raw, &partitions, &roothash, &about, &key, &out.join(&file_name))?;
     Ok(raw)
 }
+
+/// The system version the image is built as (`IMAGE_VERSION`, and slot A's label, `wrenway_<it>`):
+/// the workspace's.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The kernel's command line, as the Raspberry Pi's mkosi configuration has it with its profile
 /// (`KernelCommandLine=`), from mkosi's summary of it in JSON: the last image's, the one built.
@@ -228,8 +261,8 @@ fn kernel_command_line(summary: &str) -> Result<String, String> {
     Ok(words.join(" "))
 }
 
-/// The Raspberry Pi image's boot partition, which mkosi made with what the packages give it
-/// (`image/raspberry-pi/mkosi.repart/00-boot.conf`), gets what is known only once the image is
+/// The Raspberry Pi image's boot A, which mkosi made with what the packages give it
+/// (`image/raspberry-pi/mkosi.repart/01-boot-a.conf`), gets what is known only once the image is
 /// built: the initrd, as `initramfs8`, and `cmdline.txt`, the kernel's command line with the
 /// verity root hash of `/usr` first. mtools, from mkosi's tools tree, writes them into the FAT
 /// file system where it lies in the image, without root. `staging` is a directory for them.
@@ -241,7 +274,7 @@ fn boot_partition(
     cmdline: &str,
     staging: &Path,
 ) -> Result<(), String> {
-    step("writing the initrd and the command line to the boot partition");
+    step("writing the initrd and the command line to boot A");
     let raw = out.join(format!("{name}.raw"));
     let read = |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
     let roothash = read(&out.join(format!("{name}.roothash")))?;
@@ -263,14 +296,14 @@ fn boot_partition(
     )
 }
 
-/// Where the Raspberry Pi image's boot partition, its first, starts, in bytes.
-pub(crate) fn boot_offset(raw: &Path) -> Result<u64, String> {
+/// Where the Raspberry Pi image's boot A, its second partition, starts, in bytes.
+fn boot_offset(raw: &Path) -> Result<u64, String> {
     let partitions = partitions(raw, Arch::Arm64)?.0;
     partitions
-        .first()
-        .filter(|p| p.kind == layout::Kind::Esp)
+        .get(1)
+        .filter(|p| p.kind == layout::Kind::Esp && p.label == layout::CARD_LABELS[1])
         .map(|p| p.start)
-        .ok_or_else(|| format!("{} has no boot partition first", raw.display()))
+        .ok_or_else(|| format!("{} has no boot A second", raw.display()))
 }
 
 /// A command run in mkosi's tools tree (`mkosi sandbox`), which has mtools, cpio, zstd and kmod:
@@ -583,30 +616,46 @@ fn partitions(raw: &Path, arch: Arch) -> Result<(Vec<layout::Partition>, u64), S
 }
 
 /// Reads the image's partition table, prints it, and checks it is laid out as the install stick, on
-/// a 1 GB stick; on the Raspberry Pi, the boot partition's files too, read with mtools from mkosi's
-/// tools tree.
-fn check_layout(raw: &Path, platform: Platform, mkosi: &Path, tools: &Path) -> Result<(), String> {
+/// a 1 GB stick; on the Raspberry Pi, as the card as flashed, with boot A's files, the selector's
+/// `autoboot.txt` as the image carries it, and boot B empty. Gives the partitions.
+fn check_layout(raw: &Path, platform: Platform) -> Result<Vec<layout::Partition>, String> {
     let (partitions, size) = partitions(raw, platform.arch())?;
     for p in &partitions {
         println!("xtask: image:   {:<11} {:<14} {:>6} MiB  {}", p.kind.to_string(), p.label, p.size >> 20, p.uuid);
     }
     println!("xtask: image:   {} MiB in all", size >> 20);
-    layout::check(&partitions, size).map_err(|e| format!("{}: {e}", raw.display()))?;
-    if platform == Platform::Pi {
-        let boot = format!("{}@@{}", raw.display(), boot_offset(raw)?);
-        let listing = output(sandbox(mkosi, tools).args(["mdir", "-/", "-b", "-i", &boot, "::"]))?;
-        let files: Vec<String> = listing
-            .lines()
-            .filter_map(|line| line.strip_prefix("::/"))
-            .filter(|f| !f.ends_with('/'))
-            .map(String::from)
-            .collect();
-        let cmdline = output(sandbox(mkosi, tools).args(["mtype", "-i", &boot, "::cmdline.txt"]))?;
-        println!("xtask: image:   the boot partition: {}", files.join(", "));
-        println!("xtask: image:   cmdline.txt: {}", cmdline.trim_end());
-        layout::check_boot(&partitions, &files, &cmdline).map_err(|e| format!("{}: {e}", raw.display()))?;
+    let failed = |e: String| format!("{}: {e}", raw.display());
+    if platform == Platform::X86_64 {
+        layout::check(&partitions, size).map_err(failed)?;
+        return Ok(partitions);
     }
-    Ok(())
+    layout::check_card(&partitions).map_err(failed)?;
+    let open = |p: &layout::Partition| {
+        let file = std::fs::File::open(raw).map_err(|e| e.to_string())?;
+        Fat::open(file, p.start).map_err(|e| format!("{}: {e}", p.label))
+    };
+    let mut boot = open(&partitions[1]).map_err(failed)?;
+    let files = boot.files().map_err(failed)?;
+    let cmdline = boot.read("cmdline.txt").map_err(failed)?.unwrap_or_default();
+    let cmdline = String::from_utf8_lossy(&cmdline);
+    println!("xtask: image:   boot A: {}", files.join(", "));
+    println!("xtask: image:   cmdline.txt: {}", cmdline.trim_end());
+    layout::check_boot(&partitions, &files, &cmdline).map_err(failed)?;
+
+    let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../image/raspberry-pi/mkosi.extra/usr/lib/wrenway/selector/autoboot.txt");
+    let template = std::fs::read(&template).map_err(|e| format!("{}: {e}", template.display()))?;
+    let mut selector = open(&partitions[0]).map_err(failed)?;
+    if selector.files().map_err(failed)? != ["autoboot.txt"]
+        || selector.read("autoboot.txt").map_err(failed)? != Some(template)
+    {
+        return Err(failed("the selector doesn't hold autoboot.txt alone, as the image carries it".into()));
+    }
+    if !open(&partitions[2]).map_err(failed)?.files().map_err(failed)?.is_empty() {
+        return Err(failed("boot B isn't empty".into()));
+    }
+    println!("xtask: image:   the selector holds autoboot.txt, boot B is empty");
+    Ok(partitions)
 }
 
 /// `$XDG_CACHE_HOME/wrenway`, or `~/.cache/wrenway`.
@@ -679,14 +728,27 @@ mod tests {
         out
     }
 
+    /// A repart definition's settings, its comments left out, but for `except`.
+    fn settings(dir: &str, file: &str, except: &[&str]) -> Vec<String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        std::fs::read_to_string(root.join(dir).join("mkosi.repart").join(file))
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#') && !except.iter().any(|e| line.starts_with(e)))
+            .map(String::from)
+            .collect()
+    }
+
+    /// Slot A's `/usr` is the first platform's. Its verity hashes are too, but for their size: on the
+    /// card they come before `/usr`, so that `/usr` is last and the first boot can grow it, and so are
+    /// reserved at the slot's full size in the image, where the stick's are minimized.
     #[test]
     fn the_raspberry_pi_images_slot_a_is_the_first_platforms() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        for file in ["10-usr.conf", "11-usr-verity.conf"] {
-            let read = |dir: &str| std::fs::read_to_string(root.join(dir).join("mkosi.repart").join(file)).unwrap();
+        let (pi, x86) = (Platform::Pi.config(), Platform::X86_64.config());
 
-            assert_eq!(read(Platform::Pi.config()), read(Platform::X86_64.config()), "{file}");
-        }
+        assert_eq!(settings(pi, "11-usr.conf", &[]), settings(x86, "10-usr.conf", &[]));
+        let size = ["Minimize=", "SizeMinBytes=", "SizeMaxBytes="];
+        assert_eq!(settings(pi, "10-usr-verity.conf", &size), settings(x86, "11-usr-verity.conf", &size));
     }
 
     #[test]
