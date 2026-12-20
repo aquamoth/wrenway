@@ -23,7 +23,13 @@ use std::{
     time::Duration,
 };
 
-use wrenway_snmp::{Access, Agent, Kind, Oid, PUBLIC, Port, Quirks, SwitchConfig, Value, mib};
+use wrenway_snmp::{Access, Agent, Oid, PUBLIC, Port, Quirks, SwitchConfig, Value, mib};
+
+/// Replay the interface tables of the hand-configured ten-port switch with the
+/// supplied live wiring. The caller chooses which communities answer.
+pub fn configured_agent(management: [u8; 6], ports: &[Port; 10]) -> Agent {
+    crate::profile::gs1900(management, "GS1900-10HP", ports, true)
+}
 
 /// The admin password it comes with.
 pub const FACTORY_PASSWORD: &str = "1234";
@@ -102,7 +108,7 @@ impl Gs1900 {
     pub fn factory(hardware_address: [u8; 6], model: &str, firmware: &str, ports: u32, delay: Duration) -> Gs1900 {
         let wired: Vec<Port> =
             (1..=ports).map(|p| Port { speed_mbps: (p == ports).then_some(1000), ..Port::default() }).collect();
-        let agent = Agent::wired(Kind::Switch, hardware_address, "GS1900", model, &wired);
+        let agent = crate::profile::gs1900(hardware_address, model, &wired, false);
         let bridge_ports: Vec<u32> = (1..=ports).chain(1000..=1007).collect();
         let vlans = SwitchConfig::factory(&bridge_ports, 128);
         agent.switch_config(Some(vlans.clone()), Quirks::gs1900(delay));
@@ -174,7 +180,7 @@ impl Gs1900 {
     /// over LLDP), with the hardware address `hardware_address`, as [`Agent::wired`] does; its system
     /// group, private MIB and VLANs stay its own.
     pub fn wire(&self, hardware_address: [u8; 6], model: &str, ports: &[Port]) {
-        self.agent.replace(&Agent::wired(Kind::Switch, hardware_address, "GS1900", model, ports));
+        self.agent.replace(&crate::profile::gs1900(hardware_address, model, ports, false));
     }
 
     /// Its SNMP agent, to serve on a socket.

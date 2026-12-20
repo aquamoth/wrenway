@@ -4952,6 +4952,7 @@ dependencies = [
  "rcgen",
  "russh",
  "rustls",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-rustls",
