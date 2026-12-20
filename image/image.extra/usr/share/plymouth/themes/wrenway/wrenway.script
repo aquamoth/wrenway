@@ -10,7 +10,9 @@
 #   address says so: "Running from the USB stick: nothing is kept after power off". On a box that
 #   runs from its card (a Raspberry Pi), when the card couldn't take its /var and its second slot,
 #   a line there says why instead: "This card is too small: nothing is kept after power off", or
-#   "This card couldn't be set up: nothing is kept after power off".
+#   "This card couldn't be set up: nothing is kept after power off". To the right of the message,
+#   while the owner lets it, the Wi-Fi the box serves as a QR code that joins it, with "Scan to join"
+#   and its name under it: the setup Wi-Fi's before Activate, the household's after.
 # - While the box installs itself onto its disk, from the stick: "Installing…" in place of the
 #   message, then "Remove the USB stick to finish", until the box restarts. Nothing else on the
 #   screen changes it then.
@@ -19,7 +21,10 @@
 # `plymouth display-message --text=wrenway:192.0.2.1` (or `wrenway:` alone, with no address yet),
 # with `live:` after `wrenway:` while the box runs live (`wrenway:live:192.0.2.1`), or
 # `card-too-small:` or `card-failed:` when its card couldn't take its layout, and `plymouth
-# hide-message` with the same text when it stops, as at shutdown. The install program
+# hide-message` with the same text when it stops, as at shutdown. Right after `wrenway:`,
+# `wifi-<checksum>:` says that the Wi-Fi's picture is there (`wrenway:wifi-1234:192.0.2.1`), and a
+# new checksum that it changed: the HAL draws it, with the name, which is the owner's text, into
+# /run/wrenway-hal/screen-wifi.png, which this theme's wifi.png links to. The install program
 # (wrenway-install) says `wrenway-install:installing`, then `wrenway-install:remove-stick`. Messages
 # that start with neither "wrenway:" nor "wrenway-install:" aren't for this screen.
 #
@@ -69,6 +74,10 @@ global.ADDRESS_Y = 835.58;
 global.LIVE_Y = 916;
 global.FOOTER_FROM_BOTTOM = 80;
 global.DOTS_Y = 559;
+# The Wi-Fi's picture, 480 wide, to the right of the message: its left edge, and its top, level with
+# the headline's.
+global.WIFI_X = 1410;
+global.WIFI_Y = 520;
 
 # Whether the box is up, its LAN address ("" while it has none), whether it runs live, and why its
 # card couldn't take its layout (0 it could, 1 too small, 2 it failed).
@@ -76,6 +85,9 @@ global.running = 0;
 global.address = "";
 global.live = 0;
 global.card = 0;
+# Whether the Wi-Fi's picture is to show, and the picture, loaded afresh at each message that has it.
+global.wifi = 0;
+global.wifi_png = NULL;
 # Where an install stands: 0 none, 1 installing, 2 the stick to remove.
 global.install = 0;
 
@@ -165,6 +177,14 @@ fun show_address() {
     }
 }
 
+# The Wi-Fi's picture, scaled with the screen, while the message shows and the picture is there.
+fun show_wifi() {
+    global.wifi_sprite = NULL;
+    if (!global.running || !global.wifi || global.install || !global.wifi_png) return;
+    global.wifi_sprite = Sprite(scale_image(global.wifi_png));
+    global.wifi_sprite.SetPosition(Math.Int(global.origin_x + global.WIFI_X * global.scale), Math.Int(global.origin_y + global.WIFI_Y * global.scale), 2);
+}
+
 # The message while the box is up, the dots while it isn't.
 fun show() {
     up_message = global.running;
@@ -188,6 +208,7 @@ fun show() {
         global.dot[i].SetOpacity(0);
     }
     show_address();
+    show_wifi();
 }
 
 fun on_display_message(text) {
@@ -206,6 +227,15 @@ fun on_display_message(text) {
         global.address = text.SubString(8, text.Length());
         global.live = 0;
         global.card = 0;
+        global.wifi = 0;
+        if (global.address.SubString(0, 5) == "wifi-") {
+            # Up to and with the colon after the checksum.
+            i = 5;
+            while (i < global.address.Length() && global.address.CharAt(i) != ":") i++;
+            global.address = global.address.SubString(i + 1, global.address.Length());
+            global.wifi_png = Image("wifi.png");
+            global.wifi = 1;
+        }
         if (global.address.SubString(0, 5) == "live:") {
             global.live = 1;
             global.address = global.address.SubString(5, global.address.Length());

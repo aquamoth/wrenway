@@ -68,13 +68,14 @@ impl Hal for SimHal {
         name: Option<String>,
         _password: Option<String>,
         country: Option<String>,
+        on_screen: bool,
     ) -> Result<(), HalError> {
         match (&name, self.world.radio()) {
             (Some(name), _) => println!("core handed Wi-Fi: the household's, {name:?}, country {country:?}"),
             (None, Radio::Pair) => println!("core handed Wi-Fi: the setup Wi-Fi, the Enhanced Open pair"),
             (None, _) => println!("core handed Wi-Fi: the setup Wi-Fi, one open network"),
         }
-        self.world.handed_wifi(name, country);
+        self.world.handed_wifi(name, country, on_screen);
         Ok(())
     }
 
@@ -255,15 +256,16 @@ mod tests {
         hal.world.set_radio(Radio::OneNetwork);
         assert_eq!(hal.world.areas().wifi, None);
 
-        hal.apply_wifi(None, None, None).await.unwrap();
-        let setup = crate::world::HandedWifi { name: None, country: None };
+        hal.apply_wifi(None, None, None, true).await.unwrap();
+        let setup = crate::world::HandedWifi { name: None, country: None, on_screen: true };
         assert_eq!(hal.world.areas().wifi, Some(setup), "the setup Wi-Fi");
 
-        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), None).await.unwrap();
+        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), None, true).await.unwrap();
         assert_eq!(hal.world.areas().wifi.unwrap().name.as_deref(), Some("Attic Loft"));
 
-        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), Some("CA".into())).await.unwrap();
+        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), Some("CA".into()), false).await.unwrap();
         assert_eq!(hal.world.areas().wifi.unwrap().country.as_deref(), Some("CA"), "the country it follows");
+        assert!(!hal.world.areas().wifi.unwrap().on_screen, "off the screen");
 
         hal.world.booted();
         assert_eq!(hal.world.areas().wifi, None, "a fresh HAL has been handed nothing");

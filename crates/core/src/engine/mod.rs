@@ -825,7 +825,18 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     let was = conn.handed.take();
     let was = was.as_ref();
     // Every area by name, so that an area added to `Desired` doesn't compile until it is handed over.
-    let Desired { onboard, wifi, alarm, networks, reachability, rate_limits, internet_off, radius, dhcp } = &desired;
+    let Desired {
+        onboard,
+        wifi,
+        wifi_on_screen,
+        alarm,
+        networks,
+        reachability,
+        rate_limits,
+        internet_off,
+        radius,
+        dhcp,
+    } = &desired;
     if was.map(|was| &was.alarm) != Some(alarm) {
         hal.apply_alarm(alarm.clone()).await?;
     }
@@ -848,13 +859,15 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;
     }
-    if *onboard && was.is_none_or(|old| !old.onboard || old.wifi != *wifi) {
+    let screen_changed = |old: &Desired| old.wifi_on_screen != *wifi_on_screen;
+    if *onboard && was.is_none_or(|old| !old.onboard || old.wifi != *wifi || screen_changed(old)) {
         // The household's Wi-Fi with the country the owner said the box is in; the setup Wi-Fi with none.
+        // Either with whether the box's screen shows it.
         let (name, password, country) = match wifi {
             Some(w) => (Some(w.name.clone()), Some(w.password.clone()), w.country.clone()),
             None => (None, None, None),
         };
-        let applied = hal.apply_wifi(name, password, country).await;
+        let applied = hal.apply_wifi(name, password, country, *wifi_on_screen).await;
         engine.wifi_applied(applied.as_ref().map(|_| ()));
         applied?;
     }

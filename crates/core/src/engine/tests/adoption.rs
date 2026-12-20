@@ -650,7 +650,12 @@ pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_chec
         let mut store = engine.store();
         let mut state = store.state().unwrap();
         state.activated = true;
-        state.wifi = Some(WifiSpec { name: "Home".into(), password: "long enough password".into(), country: None });
+        state.wifi = Some(WifiSpec {
+            name: "Home".into(),
+            password: "long enough password".into(),
+            country: None,
+            on_screen: true,
+        });
         store.save_state(&state).unwrap();
     }
     let radio = adoption_of(&engine, &id).unwrap().radio.expect("radio status after activate");

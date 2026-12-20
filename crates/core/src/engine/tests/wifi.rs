@@ -39,7 +39,7 @@ async fn on_a_one_network_radio() -> (Arc<Engine>, Arc<MockHal>) {
 }
 
 pub(super) fn wifi_patch(name: Option<&str>, password: Option<&str>) -> WifiSpecPatch {
-    WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into), country: None }
+    WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into), country: None, on_screen: None }
 }
 
 #[tokio::test]
@@ -122,7 +122,12 @@ pub(super) async fn the_wifi_is_renamed_and_given_a_new_password_and_clients_hea
 
     assert_eq!(
         changed.spec,
-        state::WifiSpec { name: "Attic Loft".into(), password: "my own words here".into(), country: None }
+        state::WifiSpec {
+            name: "Attic Loft".into(),
+            password: "my own words here".into(),
+            country: None,
+            on_screen: true
+        }
     );
     assert_eq!(engine.wifi().unwrap(), Some(changed.clone()));
     assert_eq!(live.try_recv().unwrap(), Changed::Wifi(Some(changed.clone())));
@@ -374,4 +379,34 @@ async fn a_box_with_one_port_and_a_radio_has_the_wifi_step_and_no_your_network_s
     };
     assert_eq!(refusal.code(), "no_lan_ports");
     assert_eq!(engine.update_setup(&SetupSpecPatch { step: Some(Step::Wifi) }).unwrap().spec.step, Step::Wifi);
+}
+
+/// Whether the box's screen shows the Wi-Fi, as a client sends it.
+fn on_screen(on: bool) -> WifiSpecPatch {
+    WifiSpecPatch { on_screen: Some(on), ..WifiSpecPatch::default() }
+}
+
+#[tokio::test]
+async fn the_screen_shows_the_setup_wifi_then_the_households_and_the_owner_takes_it_off_and_back_at_once() {
+    let (engine, mock) = on_a_one_network_radio().await;
+    assert_eq!((mock.wifi(), mock.wifi_on_screen()), (Some(None), Some(true)), "the setup Wi-Fi, on the screen");
+    let activated = engine.activate(root()).await.unwrap();
+    engine.confirm(activated.id, activated.id, root()).await.unwrap();
+    assert_eq!(mock.wifi_on_screen(), Some(true), "the household's, on the screen");
+    clock_at(&engine, &mock, "2030-01-01T00:05:00Z").await;
+    let calls = mock.calls().len();
+
+    let off = engine.update_wifi(&on_screen(false), root()).await.unwrap();
+
+    assert!(!off.spec.on_screen);
+    assert_eq!(summaries(&engine).last().map(String::as_str), Some("Took the Wi-Fi off the screen"));
+    assert_eq!(mock.wifi_on_screen(), Some(false), "handed to the HAL at once");
+    let handed: Vec<Call> =
+        mock.calls().split_off(calls).into_iter().filter(|c| !matches!(c, Call::Now | Call::ApplyAlarm(_))).collect();
+    assert!(matches!(handed.as_slice(), [Call::ApplyWifi(..)]), "no area but the radio's: {handed:?}");
+    assert!(engine.confirm_window().unwrap().is_none(), "nothing on the radio changes");
+
+    assert!(engine.update_wifi(&on_screen(true), root()).await.unwrap().spec.on_screen);
+    assert_eq!(mock.wifi_on_screen(), Some(true));
+    assert_eq!(summaries(&engine).last().map(String::as_str), Some("Showed the Wi-Fi on the screen"));
 }

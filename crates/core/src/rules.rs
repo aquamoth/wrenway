@@ -187,7 +187,9 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
         return vec![];
     }
     let mut warnings = Vec::new();
-    if before.wifi.is_some() && before.wifi != after.wifi {
+    // The screen alone changes nothing on the radio.
+    let radio = |wifi: &Option<WifiSpec>| wifi.as_ref().map(|w| WifiSpec { on_screen: true, ..w.clone() });
+    if before.wifi.is_some() && radio(&before.wifi) != radio(&after.wifi) {
         // The country alone changes nothing a device joins with, though the box's own radio restarts.
         let same_details = before.wifi.as_ref().map(WifiSpec::for_access_points)
             == after.wifi.as_ref().map(WifiSpec::for_access_points);

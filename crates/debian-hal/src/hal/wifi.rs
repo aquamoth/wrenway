@@ -305,13 +305,13 @@ fn configuration(
     );
     match (name, password) {
         (None, None) if radio.pair => {
-            let suffix = &radio.address[6..];
-            let owe = format!("wwowe{suffix}");
+            let ssid = setup_name(radio);
+            let owe = format!("wwowe{}", &radio.address[6..]);
             Ok(format!(
-                "{base}ssid=wrenway-{suffix}\nowe_transition_ifname={owe}\nbss={owe}\nbridge=lan\n{APART}ssid=wrenway-{suffix}-owe\nignore_broadcast_ssid=1\nwpa=2\nwpa_key_mgmt=OWE\nrsn_pairwise=CCMP\nieee80211w=2\nowe_transition_ifname={interface}\n"
+                "{base}ssid={ssid}\nowe_transition_ifname={owe}\nbss={owe}\nbridge=lan\n{APART}ssid={ssid}-owe\nignore_broadcast_ssid=1\nwpa=2\nwpa_key_mgmt=OWE\nrsn_pairwise=CCMP\nieee80211w=2\nowe_transition_ifname={interface}\n"
             ))
         }
-        (None, None) => Ok(format!("{base}ssid=wrenway-{}\n", &radio.address[6..])),
+        (None, None) => Ok(format!("{base}ssid={}\n", setup_name(radio))),
         (Some(ssid), Some(key))
             if (1..=32).contains(&ssid.len())
                 && (8..=63).contains(&key.len())
@@ -336,6 +336,12 @@ fn configuration(
     }
 }
 
+/// The setup Wi-Fi's name on `radio`, its open network's: `wrenway-` and the last eight hex digits
+/// of its hardware address.
+fn setup_name(radio: &Radio) -> String {
+    format!("wrenway-{}", &radio.address[6..])
+}
+
 /// What hostapd said since `since` (seconds since the epoch), from the journal: its own lines, not
 /// systemd's about its unit.
 async fn hostapd_said(since: u64) -> String {
@@ -347,12 +353,36 @@ async fn hostapd_said(since: u64) -> String {
     }
 }
 
+/// Serves the Wi-Fi asked ([`serve`]), and shows the one that came up on the box's screen where
+/// `on_screen` ([`crate::screen`]): the setup Wi-Fi as an open network, the household's with its
+/// password. None while none came up.
 pub(super) async fn apply(
     sys: &Path,
     name: Option<&str>,
     password: Option<&str>,
     country: Option<&str>,
+    on_screen: bool,
 ) -> Result<(), String> {
+    let served = serve(sys, name, password, country).await;
+    let shown = match (&served, on_screen) {
+        (Ok(Some(ssid)), true) => Some((ssid.as_str(), crate::screen::join_code(ssid, password))),
+        _ => None,
+    };
+    let shown = shown.as_ref().map(|(ssid, code)| (*ssid, code.as_str()));
+    if let Err(e) = crate::screen::show(Path::new(crate::screen::PICTURE), shown) {
+        tracing::warn!("The screen doesn't show the Wi-Fi as asked: {e}");
+    }
+    served.map(|_| ())
+}
+
+/// Brings the box's own radios to the Wi-Fi asked, and tells which network they serve now, by its
+/// name: none where the setup Wi-Fi didn't come up, which is no failure.
+async fn serve(
+    sys: &Path,
+    name: Option<&str>,
+    password: Option<&str>,
+    country: Option<&str>,
+) -> Result<Option<String>, String> {
     if let Some(country) = country.filter(|c| !country_code(c)) {
         return Err(format!("{country:?} is not a country code"));
     }
@@ -370,14 +400,14 @@ pub(super) async fn apply(
             return Err("no usable local radio".into());
         }
         tracing::warn!("No radio of its own serves the setup Wi-Fi. Use a cable for setup.");
-        return Ok(());
+        return Ok(None);
     }
     if let Some(radio) = radios.iter().find(|r| r.blocked) {
         let _ = stop().await;
         let refused = format!("{} is switched off (rfkill)", radio.interface);
         if name.is_none() {
             tracing::warn!("Setup Wi-Fi did not start: {refused}. Use a cable for setup.");
-            return Ok(());
+            return Ok(None);
         }
         return Err(refused);
     }
@@ -386,6 +416,8 @@ pub(super) async fn apply(
         Some(country) if radios.iter().any(|r| r.five.is_some()) => five_ghz(country).await,
         _ => false,
     };
+    // The household's by its name; the setup Wi-Fi by its open network's, its one radio's.
+    let ssid = name.map_or_else(|| setup_name(&radios[0]), str::to_string);
     let mut expected = Vec::new();
     let mut configs = Vec::new();
     let mut changed = false;
@@ -439,13 +471,13 @@ pub(super) async fn apply(
         for iface in &expected {
             set_hairpin(iface).await;
         }
-        return Ok(());
+        return Ok(Some(ssid));
     }
     let refused = refused(&hostapd_said(since).await).unwrap_or_else(|| "it did not come up".into());
     if name.is_none() {
         let _ = stop().await;
         tracing::warn!("Setup Wi-Fi did not start: {refused}. Use a cable for setup.");
-        return Ok(());
+        return Ok(None);
     }
     Err(refused)
 }
