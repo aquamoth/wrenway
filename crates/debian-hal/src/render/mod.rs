@@ -12,8 +12,8 @@
 //!   its own table for sockets bound to it, which the internet check uses;
 //! - **the nftables ruleset** ([`nftables`]): who reaches what, the pause, and NAT out of the WAN
 //!   port, once the reachability area has been handed, with the black hole ([`black_hole`]) on
-//!   the served ports and the box's own radio, and the groups whose internet is off
-//!   ([`internet_off`]);
+//!   the served ports and the box's own radio, other DHCP servers blocked there from Activate on
+//!   ([`other_servers`]), and the groups whose internet is off ([`internet_off`]);
 //! - **the sysctls** the HAL relies on, each set, never assumed;
 //!
 //! the DHCP area's server:
@@ -38,6 +38,7 @@ pub mod internet_off;
 pub mod mdns;
 pub mod networkd;
 pub mod nftables;
+pub mod other_servers;
 pub mod radius;
 pub mod rate_limits;
 pub mod unbound;
@@ -339,7 +340,12 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
                 .collect();
             // A device on the box's own Wi-Fi comes in on the radio's interface, not on a port.
             let hooked: BTreeSet<String> = members.union(&desired.radio).cloned().collect();
-            ruleset.tables.push(black_hole::table(&hooked, &reachability.black_hole, &cut)?);
+            let mut netdev = black_hole::table(&hooked, &reachability.black_hole, &cut)?;
+            // From Activate on, no other DHCP server gets in on the LAN side (#312).
+            if desired.dhcp.block_other_servers {
+                other_servers::block(&mut netdev, &hooked.difference(&cut).cloned().collect());
+            }
+            ruleset.tables.push(netdev);
             if let Some(throttled) = &throttled {
                 rate_limits::firewall(&mut ruleset, throttled, &lan_side);
             }

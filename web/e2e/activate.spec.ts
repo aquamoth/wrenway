@@ -148,7 +148,7 @@ test('devices placed on the Devices step are routed by their groups once Activat
   )
 })
 
-test('after Activate a lease on another port does not move the WAN, and that port gets no DHCP', async ({ testbed }) => {
+test('after Activate a lease on another port does not move the WAN, and that port is still served, the other router blocked', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1')
   await expect.poll(async () => (await areas(testbed)).networks).toEqual(networksArea(1))
@@ -156,8 +156,10 @@ test('after Activate a lease on another port does not move the WAN, and that por
   await testbed.activate()
   await testbed.sim('upstream', '2', '--internet')
 
-  // Port 2 is another router now, which the core has heard once DHCP leaves it out.
-  await expect.poll(async () => (await areas(testbed)).dhcp).toEqual(dhcpArea([3, 4], {}))
+  // Port 2 is another router now, which the core names (#312).
+  const otherRouters = async () => ((await testbed.get('/api/v1/wans/1')).body as { status: { other_routers: number[] } }).status.other_routers
+  await expect.poll(otherRouters).toEqual([2])
+  expect((await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4], {}))
   expect((await areas(testbed)).networks).toEqual(networksArea(1, true))
 })
 
