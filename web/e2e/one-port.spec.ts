@@ -125,14 +125,22 @@ test('after Activate the phone that lost the router is told to join the househol
   await expect(page.getByRole('navigation', { name: 'Tabs' })).toBeVisible()
   await expect(page.getByText(/Take over/)).toHaveCount(0)
   await expect(page.getByText(/Reverts at .* unless confirmed: Activated/)).toBeVisible()
-  // The setup Wi-Fi is gone: the page has lost the router, and says what to do, with the time left.
-  testbed.freezeCore()
-  await expect(page.getByText(`Join the Wi-Fi ${name}, then come back to this page`)).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByText(/· [01]:\d\d left/)).toBeVisible()
-  // On a phone's width too, where the line wraps rather than hide the time left.
+  // The setup Wi-Fi is gone: the page has lost the router, and the whole screen says what to do: the
+  // household Wi-Fi with its password to copy, and the time left, on a phone's width.
+  const { password } = ((await testbed.get('/api/v1/wifi')).body as { spec: { password: string } }).spec
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin })
   await page.setViewportSize({ width: 360, height: 780 })
-  const left = await page.getByText(/· [01]:\d\d left/).boundingBox()
-  expect(left && left.x + left.width).toBeLessThanOrEqual(360)
+  testbed.freezeCore()
+  await expect(page.getByRole('heading', { name: `Join ${name}` })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(password, { exact: true })).toBeVisible()
+  await expect(page.getByText('Then come back to this page')).toBeVisible()
+  const left = page.getByText(/^[01]:\d\d left$/)
+  await expect(left).toBeInViewport({ ratio: 1 })
+  // It covers the page: the tabs at the bottom are under it.
+  expect(await page.evaluate(() => document.elementFromPoint(180, 760)?.closest('nav'))).toBeNull()
+  await button(page, 'Copy password').click()
+  await expect(button(page, 'Copied')).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(password)
   await expect(page.getByText(/reconnecting/)).toHaveCount(0)
   testbed.thawCore()
 
