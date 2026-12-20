@@ -8,7 +8,7 @@
 //! | The HAL says | The API answers |
 //! | --- | --- |
 //! | `not_upgradeable:` | 409 `not_upgradeable` |
-//! | `trial:` | 409 `on_trial` |
+//! | `trial:` or `on_trial:` | 409 `on_trial` |
 //! | `upgrading:` | 409 `upgrading` |
 //! | `no_previous:` | 409 `no_previous` |
 //! | `no_such_file:` | 422 `no_such_file` |
@@ -274,6 +274,11 @@ mod tests {
             code("org.wrenway.hal.Install.Failed: the HAL failed: trial: on trial"),
             (RefusalKind::Conflict, "on_trial"),
             "as it comes over the socket"
+        );
+        assert_eq!(
+            code("on_trial: a version is on trial"),
+            (RefusalKind::Conflict, "on_trial"),
+            "as the Debian HAL says it"
         );
         assert_eq!(code("upgrading: one runs"), (RefusalKind::Conflict, "upgrading"));
         assert_eq!(code("no_previous: none"), (RefusalKind::Conflict, "no_previous"));
