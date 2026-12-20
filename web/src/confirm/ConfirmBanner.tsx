@@ -41,12 +41,13 @@
 //
 // After Activate from a device on the router's own Wi-Fi, the setup Wi-Fi (#301), the page loses the
 // router as the household Wi-Fi takes the setup Wi-Fi's place. While Activate's window is still open
-// (it reverts to revision 0, the state setup left), the strip says what to do instead, with the time
-// left before the box reverts, counted by the page's own clock as the overdue notice counts it
-// (./OverdueNotice.tsx): "Join the Wi-Fi Copper Den, then come back to this page · 1:12 left". Once
-// that time is up, or for any other loss, it says what it says above. There is no confirm window before Activate, so
-// there it only ever says whether the page reaches the appliance. It fits above the wizard's row of
-// Back and the progress bars too, so it covers nothing there either.
+// (it reverts to revision 0, the state setup left), the whole screen says what to do instead
+// (./JoinScreen.tsx): join the household Wi-Fi, with its password to copy, and the time left
+// before the box reverts, counted by the page's own clock as the overdue notice counts it
+// (./OverdueNotice.tsx). Once that time is up, or for any other loss, the strip says what it says
+// above. There is no confirm window before Activate, so there it only ever says whether the page
+// reaches the appliance. It fits above the wizard's row of Back and the progress bars too, so it
+// covers nothing there either.
 import { useEffect, useRef, useState } from 'react'
 import { useLive } from '../api/live'
 import { useOnRouterWifi } from '../setup/onePort'
@@ -54,6 +55,7 @@ import type { Lost } from '../api/reach'
 import type { Schemas } from '../api/client'
 import { Lingering } from '../ui/Lingering'
 import { Spinner } from '../ui/Spinner'
+import { JoinScreen } from './JoinScreen'
 
 type Window = Schemas['ConfirmWindow']
 
@@ -64,8 +66,6 @@ const BACK_FOR = 3_000
 
 const STRIP = 'pt-safe border-b text-sm'
 const LINE = 'mx-auto block max-w-3xl truncate px-4 py-0.5'
-/** A line that wraps rather than cut off: the join line, whose time left a phone's width would hide. */
-const WRAP = 'mx-auto block max-w-3xl px-4 py-0.5'
 const AMBER = 'border-amber-300 bg-amber-100 text-amber-950'
 const GREEN = 'border-green-300 bg-green-100 text-green-950'
 /**
@@ -107,14 +107,11 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
   return (
     <>
       {pending && !lost && <Open window={pending} />}
+      {lost && join && <JoinScreen {...join} />}
       <div role="status" className="pointer-events-none fixed inset-x-0 top-0 z-50">
-        {lost && (
+        {lost && !join && (
           <div className={`${STRIP} ${GRAY}`}>
-            {join ? (
-              <p className={WRAP}>
-                <span className="font-semibold">Join the Wi-Fi {join.name}, then come back to this page</span> <span className="whitespace-nowrap text-slate-300">· {join.left} left</span>
-              </p>
-            ) : reach.long ? (
+            {reach.long ? (
               <p className="mx-auto flex max-w-3xl items-baseline justify-between gap-4 px-4 py-0.5">
                 <span className="truncate font-semibold">Can't reach the router</span>{' '}
                 <button type="button" onClick={() => location.reload()} className="pointer-events-auto shrink-0 font-semibold text-sky-300">
@@ -152,11 +149,13 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
 
 /**
  * While Activate's window is open and the page has lost the router from a device on its own Wi-Fi
- * (#301): the household Wi-Fi's name, and the time left before the box reverts, as "1:12". Counted
- * from when the page first heard the window's deadline; `undefined` once it is up, and at any other time.
+ * (#301): the household Wi-Fi's name and password, and the time left before the box reverts, as
+ * "1:12". Counted from when the page first heard the window's deadline; `undefined` once it is up,
+ * and at any other time.
  */
-function useJoinHousehold(open: Window | undefined, lost: boolean): { name: string; left: string } | undefined {
-  const name = useLive('wifi')?.[0]?.spec.name
+function useJoinHousehold(open: Window | undefined, lost: boolean): { name: string; password: string; left: string } | undefined {
+  const spec = useLive('wifi')?.[0]?.spec
+  const name = spec?.name
   const onRouterWifi = useOnRouterWifi()
   const activating = open?.status.reverts_to === '0'
   const deadline = open?.status.deadline
@@ -176,7 +175,7 @@ function useJoinHousehold(open: Window | undefined, lost: boolean): { name: stri
   if (!showing || !deadline || !latest) return undefined
   const seconds = Math.ceil((Date.parse(deadline) - Date.parse(latest) - (now - heard.at)) / 1000)
   if (seconds <= 0) return undefined
-  return { name, left: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` }
+  return { name, password: spec?.password ?? '', left: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` }
 }
 
 /** The banner while the window is open. */
