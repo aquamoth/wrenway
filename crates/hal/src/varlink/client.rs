@@ -172,8 +172,9 @@ impl Hal for VarlinkHal {
         name: Option<String>,
         password: Option<String>,
         country: Option<String>,
+        on_screen: bool,
     ) -> Result<(), HalError> {
-        let args = json!({"name": name, "password": password, "country": country});
+        let args = json!({"name": name, "password": password, "country": country, "on_screen": on_screen});
         let _: Value = self.call(&format!("{}.ApplyWifi", names::NETWORKS), args).await?;
         Ok(())
     }

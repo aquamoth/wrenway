@@ -48,8 +48,8 @@ pub enum Call {
     HeardNow,
     ApplyNetworks(Networks),
     /// The Wi-Fi handed to the box's own radio: the household's name (none for the setup Wi-Fi), and
-    /// the country it was handed with.
-    ApplyWifi(Option<String>, Option<String>),
+    /// the country it was handed with, and whether the screen shows it.
+    ApplyWifi(Option<String>, Option<String>, bool),
     ApplyReachability(Reachability),
     ApplyRateLimits(RateLimits),
     ApplyDhcp(Dhcp),
@@ -318,7 +318,7 @@ impl MockHal {
     /// none for the setup Wi-Fi.
     pub fn wifi(&self) -> Option<Option<String>> {
         self.lock().calls.iter().rev().find_map(|c| match c {
-            Call::ApplyWifi(name, _) => Some(name.clone()),
+            Call::ApplyWifi(name, ..) => Some(name.clone()),
             _ => None,
         })
     }
@@ -327,7 +327,16 @@ impl MockHal {
     /// none for the setup Wi-Fi, and for the household's before the owner answered it.
     pub fn wifi_country(&self) -> Option<Option<String>> {
         self.lock().calls.iter().rev().find_map(|c| match c {
-            Call::ApplyWifi(_, country) => Some(country.clone()),
+            Call::ApplyWifi(_, country, _) => Some(country.clone()),
+            _ => None,
+        })
+    }
+
+    /// Whether the box's screen shows the Wi-Fi the core last handed the box's own radio, if it
+    /// handed any.
+    pub fn wifi_on_screen(&self) -> Option<bool> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyWifi(.., on_screen) => Some(*on_screen),
             _ => None,
         })
     }
@@ -449,9 +458,10 @@ impl Hal for MockHal {
         name: Option<String>,
         _password: Option<String>,
         country: Option<String>,
+        on_screen: bool,
     ) -> Result<(), HalError> {
         let refused = name.as_ref().and_then(|_| self.lock().refusing_wifi.clone());
-        self.applied(Call::ApplyWifi(name, country))?;
+        self.applied(Call::ApplyWifi(name, country, on_screen))?;
         refused.map_or(Ok(()), |refused| Err(HalError::Failed(refused)))
     }
 

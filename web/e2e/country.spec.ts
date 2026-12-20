@@ -28,10 +28,10 @@ test('the Wi-Fi step asks for the country with the time zone’s preselected, an
 
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   expect((await wifi()).spec.country).toBe('NZ')
-  await expect.poll(shown, 'the setup Wi-Fi follows no country').toEqual({ name: null, country: null })
+  await expect.poll(shown, 'the setup Wi-Fi follows no country').toEqual({ name: null, country: null, on_screen: true })
   const { name } = (await wifi()).spec
   await testbed.activate()
-  await expect.poll(shown).toEqual({ name, country: 'NZ' })
+  await expect.poll(shown).toEqual({ name, country: 'NZ', on_screen: true })
 
   const daily = await testbed.phone({ signedIn: true })
   await daily.goto('/#settings')
@@ -44,7 +44,7 @@ test('the Wi-Fi step asks for the country with the time zone’s preselected, an
   await sheet.getByRole('button', { name: 'Change country' }).click()
 
   await expect(sheet).toHaveCount(0)
-  await expect.poll(shown).toEqual({ name, country: 'CL' })
+  await expect.poll(shown).toEqual({ name, country: 'CL', on_screen: true })
   // The page that changed it confirms it, so it stays.
   await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
   expect((await wifi()).spec.country).toBe('CL')

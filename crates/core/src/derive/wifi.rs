@@ -77,8 +77,12 @@ mod tests {
         set(&mut state, "1", false, true);
         assert_eq!(wifi(&state, &found), None);
 
-        let spec =
-            WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into(), country: None };
+        let spec = WifiSpec {
+            name: "Copper Den".into(),
+            password: "otter-maple-canyon-ember-4172".into(),
+            country: None,
+            on_screen: true,
+        };
         state.wifi = Some(spec.clone());
 
         let status =
@@ -88,8 +92,12 @@ mod tests {
 
     #[test]
     fn the_saved_time_zone_suggests_the_country_the_box_is_in() {
-        let spec =
-            WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into(), country: None };
+        let spec = WifiSpec {
+            name: "Copper Den".into(),
+            password: "otter-maple-canyon-ember-4172".into(),
+            country: None,
+            on_screen: true,
+        };
         let mut state = State { wifi: Some(spec), ..State::default() };
         let suggested = |state: &State| wifi(state, &[]).unwrap().status.suggested_country;
         assert_eq!(suggested(&state), None, "no time zone saved");
