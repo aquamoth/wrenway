@@ -3,6 +3,7 @@
 resolver = "3"
 members = [
     "crates/hal",
+    "crates/upgrade-file",
     "crates/snmp",
     "crates/adoption",
     "crates/drivers/gs108t",
@@ -20,6 +21,7 @@ members = [
 # behaviour suite (which needs podman: `cargo xtask test behaviour`).
 default-members = [
     "crates/hal",
+    "crates/upgrade-file",
     "crates/snmp",
     "crates/adoption",
     "crates/drivers/gs108t",
@@ -39,6 +41,7 @@ publish = false
 
 [workspace.dependencies]
 wrenway-hal = { path = "crates/hal" }
+wrenway-upgrade-file = { path = "crates/upgrade-file" }
 wrenway-adoption = { path = "crates/adoption" }
 wrenway-driver-gs108t = { path = "crates/drivers/gs108t" }
 wrenway-driver-gs1900 = { path = "crates/drivers/gs1900" }
