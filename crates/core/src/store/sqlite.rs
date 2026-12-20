@@ -498,6 +498,18 @@ impl Store for SqliteStore {
         Ok(state)
     }
 
+    fn setup_snapshot(&self) -> Result<Option<State>, StoreError> {
+        let document: Option<String> = self
+            .db
+            .query_row(
+                "SELECT document FROM revisions JOIN confirm_window ON revisions.id = confirm_window.reverts_to WHERE revisions.id = 0",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(document.map(|d| serde_json::from_str(&d)).transpose()?)
+    }
+
     fn move_deadline(&mut self, deadline: jiff::Timestamp) -> Result<(), StoreError> {
         self.db.execute("UPDATE confirm_window SET deadline = ?1", [deadline.to_string()])?;
         Ok(())
@@ -562,6 +574,15 @@ impl Store for SqliteStore {
             .query_row([token_hash], |r| r.get(0))
             .optional()?;
         Ok(account.map(AccountId))
+    }
+
+    fn session_device(&self, token_hash: &str) -> Result<Option<DeviceId>, StoreError> {
+        let device: Option<Option<String>> = self
+            .db
+            .prepare_cached("SELECT device FROM sessions WHERE token_hash = ?1")?
+            .query_row([token_hash], |r| r.get(0))
+            .optional()?;
+        Ok(device.flatten().map(DeviceId))
     }
 
     fn seen_devices(&self) -> Result<Vec<SeenDevice>, StoreError> {

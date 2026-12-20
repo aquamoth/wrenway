@@ -54,6 +54,14 @@ pub struct Window {
     pub deadline: jiff::Timestamp,
 }
 
+impl Window {
+    /// Whether it is Activate's: it reverts to the state setup left ([`WindowAfter::Activation`]),
+    /// the private revision 0.
+    pub fn activates(&self) -> bool {
+        self.reverts_to == RevisionId(0)
+    }
+}
+
 /// What the box heard of a switch or an access point it never read over SNMP (#207): the name and
 /// the model its LLDP gave, and the address the device it was heard as before had, if any.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -129,6 +137,9 @@ pub trait Store: Send {
     fn close_window(&mut self) -> Result<(), StoreError>;
     /// Restore the private pre-activation snapshot and drop only unconfirmed history.
     fn undo_activation(&mut self) -> Result<State, StoreError>;
+    /// While Activate's confirm window is open, the state as setup left it, which a revert restores
+    /// ([`Store::undo_activation`]); `None` at any other time.
+    fn setup_snapshot(&self) -> Result<Option<State>, StoreError>;
     /// Moves the open window's deadline.
     fn move_deadline(&mut self, deadline: jiff::Timestamp) -> Result<(), StoreError>;
 
@@ -157,6 +168,9 @@ pub trait Store: Send {
     fn end_sessions_of(&mut self, account: &AccountId) -> Result<(), StoreError>;
     /// The account whose session has this token hash, if there is one.
     fn session_account(&self, token_hash: &str) -> Result<Option<AccountId>, StoreError>;
+    /// The device the session with this token hash was started on: `None` when there is no such
+    /// session, or the appliance couldn't tell its device.
+    fn session_device(&self, token_hash: &str) -> Result<Option<DeviceId>, StoreError>;
 
     // ---- observations: devices ----
 

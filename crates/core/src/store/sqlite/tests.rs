@@ -981,6 +981,39 @@ fn a_session_is_found_by_its_token_hash_and_only_by_it() {
 }
 
 #[test]
+fn a_session_tells_the_device_it_was_started_on_if_any() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.add_session("on-the-phone", &AccountId::root(), Some(&DeviceId("1".into()))).unwrap();
+    store.add_session("on-no-device", &AccountId::root(), None).unwrap();
+
+    assert_eq!(store.session_device("on-the-phone").unwrap(), Some(DeviceId("1".into())));
+    assert_eq!(store.session_device("on-no-device").unwrap(), None);
+    assert_eq!(store.session_device("no-session").unwrap(), None);
+}
+
+#[test]
+fn the_state_setup_left_is_there_while_activates_window_is_open_and_not_once_it_is_confirmed() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let setup = State { driving_setup: Some(DeviceId("1".into())), ..State::default() };
+    store.save_state(&setup).unwrap();
+    assert_eq!(store.setup_snapshot().unwrap(), None, "before Activate");
+    let activated = State { activated: true, driving_setup: None, ..setup.clone() };
+
+    store
+        .save_revision(
+            &activated,
+            &made("2030-01-01T11:00:00Z", "Activated"),
+            WindowAfter::Activation { deadline: at("2030-01-01T11:01:30Z") },
+        )
+        .unwrap();
+
+    assert_eq!(store.setup_snapshot().unwrap(), Some(setup));
+    assert!(store.window().unwrap().unwrap().activates());
+    store.close_window().unwrap();
+    assert_eq!(store.setup_snapshot().unwrap(), None, "confirmed");
+}
+
+#[test]
 fn ending_the_sessions_started_on_a_device_ends_those_alone() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let (tablet, laptop) = (DeviceId("1".into()), DeviceId("2".into()));

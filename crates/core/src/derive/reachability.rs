@@ -148,6 +148,22 @@ pub fn admitting(mut reach: Reachability, state: &State, admitted: Option<&str>)
     reach
 }
 
+/// The reachability area while Activate's confirm window is open (`activating`, #300): Untrusted
+/// reaches the appliance's management too, as Home does. A phone that drove setup on the setup
+/// Wi-Fi and joins the household's under another hardware address is a new device there, in
+/// Untrusted: so its page reaches the router, where its session proves it is the device that drove
+/// setup ([`crate::engine::Engine::join_setup_device`]). The API still needs a session, so this
+/// opens nothing without the admin password. Once the window closes, confirmed or reverted, the next
+/// area handed has Untrusted back to its own rules.
+pub fn activating(mut reach: Reachability, activating: bool) -> Reachability {
+    if activating {
+        for group in reach.groups.iter_mut().filter(|g| g.id == GroupId::untrusted().0) {
+            group.management = true;
+        }
+    }
+    reach
+}
+
 /// The Infrastructure network's rules: the internet from Activate on, no management, reaching no
 /// group, itself included.
 fn infrastructure_network(state: &State) -> AccessGroup {
@@ -392,6 +408,19 @@ mod tests {
                 paused: vec![],
             }
         );
+    }
+
+    #[test]
+    fn while_activates_window_is_open_untrusted_alone_gains_the_management_and_reaches_nothing_more() {
+        let state = State { activated: true, ..State::default() };
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[], &Wiring::default());
+
+        let activating = activating(reach.clone(), true);
+
+        let mut expected = groups(&[], &[], &["02:00:00:00:00:01"]);
+        expected[2].management = true;
+        assert_eq!(activating, Reachability { groups: expected, ..reach.clone() });
+        assert_eq!(super::activating(reach.clone(), false), reach, "any other time");
     }
 
     #[test]
