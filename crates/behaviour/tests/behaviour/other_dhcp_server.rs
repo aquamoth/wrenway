@@ -35,7 +35,7 @@ const LAPTOP: &str = "02:00:00:00:00:03";
 const LEASE_SECONDS: u32 = 120;
 
 /// Before Activate: everyone in the setup group, captive, with management, the default group.
-fn before_activate() -> Reachability {
+pub(crate) fn before_activate() -> Reachability {
     let setup = AccessGroup {
         id: "setup".into(),
         devices: vec![],

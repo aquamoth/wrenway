@@ -660,6 +660,16 @@ impl Testbed {
         router
     }
 
+    /// Plugs another router into an access port of `vlan` on `switch` ([`Self::plug_vlan_switch`]), as
+    /// someone else's network that runs that VLAN already (#319): [`Self::plug_foreign_router_into`]'s
+    /// old router, its DHCP server at [`FOREIGN_ROUTER`] answering only on `vlan`, tagged towards the
+    /// box. It goes as the old router does ([`Self::unplug_foreign_router`]).
+    pub async fn plug_foreign_router_on_vlan(&self, switch: &Switch, vlan: u16) -> Client {
+        let router = self.plug_dhcp_client_on_vlan(switch, "old-router", FOREIGN_ROUTER_HARDWARE, vlan).await;
+        self.serve_as_foreign_router(FOREIGN_ROUTER, 600, None).await;
+        router
+    }
+
     /// Takes the foreign router away, cable and all: devices that hold its leases keep them, and
     /// nothing answers at its address any more.
     pub async fn unplug_foreign_router(&self) {

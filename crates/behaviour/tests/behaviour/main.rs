@@ -35,3 +35,4 @@ mod reachability;
 mod replug;
 mod resolver;
 mod system;
+mod vlan_dhcp_server;
