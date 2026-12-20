@@ -521,6 +521,8 @@ async fn the_hal_gets_the_whole_dhcp_area_its_ports_each_groups_devices_and_whet
         block_other_servers: true,
         hold_addresses: vec![],
         quiet_untagged: false,
+        listen_vlans: vec![10, 99],
+        quiet_everywhere: true,
     };
 
     served.client().apply_dhcp(desired.clone()).await.unwrap();

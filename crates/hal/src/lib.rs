@@ -87,7 +87,7 @@ pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Tran
 pub use observation::{
     DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, HeldAddress, HeldAddresses, Lease,
     LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortSpeed, Presence, RadiusRequest, Upstream,
-    UpstreamLease, live_until_behind,
+    UpstreamLease, VlanServer, VlanServers, live_until_behind,
 };
 pub use time::{ClockReading, Time};
 
@@ -96,7 +96,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 46;
+pub const CONTRACT_VERSION: u32 = 47;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

@@ -3503,6 +3503,21 @@ export interface components {
          * @enum {string}
          */
         Via: "web" | "agent" | "cli";
+        /** @description A DHCP server heard on one VLAN behind one port. */
+        VlanServer: {
+            /**
+             * Format: int32
+             * @description The port it is behind.
+             * @example 3
+             */
+            port: number;
+            /**
+             * Format: int32
+             * @description The VLAN ID it answers on.
+             * @example 20
+             */
+            vlan: number;
+        };
         /**
          * @description A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`
          *     is a collection so that a second isn't ruled out.
@@ -3596,6 +3611,13 @@ export interface components {
              *     ]
              */
             ports: number[];
+            /**
+             * @description Each DHCP server heard on a VLAN the appliance uses, tagged, on a port that isn't the WAN,
+             *     before Activate (#319): the box is likely plugged into someone else's network. Meanwhile the
+             *     appliance's own DHCP server serves nobody at all, and Activate waits until none has been heard
+             *     for a while. Empty from Activate on.
+             */
+            vlan_servers: components["schemas"]["VlanServer"][];
         };
         /** @description A change to a WAN: the fields of its `spec` to change. Fields left out stay as they are. */
         WanUpdate: {

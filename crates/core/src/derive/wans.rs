@@ -1,15 +1,15 @@
 use crate::{
     observations::Ports,
-    resources::{HeldAddress, Wan, WanId, WanLease, WanSpec, WanStatus},
+    resources::{HeldAddress, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus},
     state::State,
 };
 
-use super::{other_routers, wan_port};
+use super::{other_routers, servers_on_vlans, wan_port};
 
 /// The WANs as clients see them: one, on the port set by hand or else the one the WAN pick chose,
 /// with that port's lease and whether the internet comes through it now, the box's ports, every
-/// other port where another router hands out addresses, and the appliance's addresses in such a
-/// router's range (#318).
+/// other port where another router hands out addresses, the appliance's addresses in such a
+/// router's range (#318), and each DHCP server heard on a VLAN the appliance uses (#319).
 ///
 /// `ports` is `None` while no HAL is connected: then nobody can tell what the ports see, and the
 /// WAN says it is being checked rather than that there is no cable.
@@ -34,6 +34,10 @@ pub fn wans(state: &State, ports: Option<&Ports>) -> Vec<Wan> {
                         .collect()
                 })
                 .unwrap_or_default(),
+            vlan_servers: servers_on_vlans(state, ports)
+                .into_iter()
+                .map(|s| VlanServer { port: s.port, vlan: s.vlan })
+                .collect(),
         },
     }]
 }
@@ -62,7 +66,15 @@ mod tests {
     }
 
     fn status(checking: bool, ports: Vec<u32>) -> WanStatus {
-        WanStatus { checking, lease: None, internet: false, ports, other_routers: vec![], held_addresses: vec![] }
+        WanStatus {
+            checking,
+            lease: None,
+            internet: false,
+            ports,
+            other_routers: vec![],
+            held_addresses: vec![],
+            vlan_servers: vec![],
+        }
     }
 
     #[test]
@@ -100,6 +112,7 @@ mod tests {
                 ports: vec![1, 2, 3, 4],
                 other_routers: vec![1],
                 held_addresses: vec![],
+                vlan_servers: vec![],
             }
         );
     }

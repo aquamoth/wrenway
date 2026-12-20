@@ -239,22 +239,38 @@ impl Engine {
         held.iter().filter_map(|h| h.address.parse().ok()).collect()
     }
 
-    /// Refuses Activate while another DHCP server hands out addresses on the LAN (#318), naming it:
-    /// the switch or access point, or the device, its offers come from, or else its port.
+    /// Refuses Activate while another DHCP server hands out addresses on a VLAN the appliance uses
+    /// (#319), or on the LAN (#318), naming it: the switch or access point, or the device, its offers
+    /// come from, or else its port. One on a VLAN comes first: the box is likely plugged into someone
+    /// else's network.
     fn check_no_server_on_the_lan(&self) -> Result<(), Error> {
-        let servers = {
+        let (on_vlans, on_the_lan) = {
             let state = self.store().state()?;
             let ports = self.ports();
-            derive::servers_on_the_lan(&state, ports.as_ref().map(|p| &p.leases))
+            let on_the_lan = derive::servers_on_the_lan(&state, ports.as_ref().map(|p| &p.leases));
+            (derive::servers_on_vlans(&state, ports.as_ref()), on_the_lan)
         };
-        let Some((port, _)) = servers.first() else { return Ok(()) };
-        let shown = self.shown()?;
-        let item = shown.infrastructure.iter().find(|i| i.status.dhcp_server).map(|i| i.spec.name.clone());
-        let device = || shown.devices.iter().find(|d| d.status.dhcp_server).map(|d| d.spec.name.clone());
-        let named = item
-            .or_else(device)
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| format!("The router on port {port}"));
+        let named = |hardware_address: Option<&str>| -> Result<Option<String>, Error> {
+            let Some(address) = hardware_address else { return Ok(None) };
+            let shown = self.shown()?;
+            let is = |a: &String| a.eq_ignore_ascii_case(address);
+            let item = shown.infrastructure.iter().find(|i| i.status.hardware_address.as_ref().is_some_and(is));
+            let device = || shown.devices.iter().find(|d| d.status.hardware_addresses.iter().any(is));
+            let name = item.map(|i| i.spec.name.clone()).or_else(|| device().map(|d| d.spec.name.clone()));
+            Ok(name.filter(|name| !name.is_empty()))
+        };
+        if let Some(server) = on_vlans.first() {
+            let (port, vlan) = (server.port, server.vlan);
+            let named =
+                named(Some(&server.hardware_address))?.unwrap_or_else(|| format!("A router behind port {port}"));
+            return Err(Refusal::invalid(
+                "dhcp_server_on_a_vlan",
+                format!("{named} hands out addresses on VLAN {vlan}. Turn its DHCP off, or unplug port {port}, before Activate."),
+            )
+            .into());
+        }
+        let Some((port, server)) = on_the_lan.first() else { return Ok(()) };
+        let named = named(server.as_deref())?.unwrap_or_else(|| format!("The router on port {port}"));
         Err(Refusal::invalid(
             "dhcp_server_on_the_lan",
             format!("{named} hands out addresses on the LAN. Turn its DHCP off, or adopt it, before Activate."),

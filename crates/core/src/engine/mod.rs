@@ -739,10 +739,11 @@ impl Shown {
         let plan = derive::plan(state, infrastructure, &wiring, catalog, &adoptions.failed_switches(), wifi_refused);
         adoption::annotate(&mut items, state, adoptions, &tagged, &wiring, &plan, catalog);
         let mut devices = derive::devices(state, seen, online, &wiring, handed, now);
-        // Another DHCP server on the LAN before Activate carries the warning itself (#318).
-        let servers: BTreeSet<String> = ports
-            .map(|p| derive::servers_on_the_lan(state, Some(&p.leases)).into_iter().filter_map(|(_, a)| a).collect())
-            .unwrap_or_default();
+        // Another DHCP server on the LAN (#318), or on a VLAN the appliance uses (#319), before
+        // Activate carries the warning itself.
+        let on_vlans = derive::servers_on_vlans(state, ports).into_iter().map(|s| s.hardware_address);
+        let on_the_lan = derive::servers_on_the_lan(state, ports.map(|p| &p.leases));
+        let servers: BTreeSet<String> = on_the_lan.into_iter().filter_map(|(_, a)| a).chain(on_vlans).collect();
         let serves = |address: &String| servers.contains(&address.to_ascii_lowercase());
         for item in &mut items {
             item.status.dhcp_server = item.status.hardware_address.as_ref().is_some_and(serves);

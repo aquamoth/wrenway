@@ -178,6 +178,34 @@ pub fn servers_on_the_lan(state: &State, leases: Option<&PortLeases>) -> Vec<(u3
     other_routers(state, leases).into_iter().map(|port| (port, server(&port))).collect()
 }
 
+/// The VLANs the appliance uses itself, lowest first: each access group's group VLAN and the
+/// Infrastructure network's, as the state has them, before Activate too (#319).
+pub fn own_vlans(state: &State) -> Vec<u16> {
+    let groups = groups(state, None).into_iter().filter_map(|group| group.spec.vlan);
+    let mut vlans: Vec<u16> = groups.chain(state.infrastructure_network.map(|i| i.vlan)).collect();
+    vlans.sort();
+    vlans.dedup();
+    vlans
+}
+
+/// Another DHCP server on a VLAN the appliance uses ([`own_vlans`]), before Activate (#319): one the
+/// HAL hears tagged on a port that isn't the WAN. The box is likely cabled into someone else's
+/// network, which runs that VLAN already, so while one is there the appliance serves nobody at all
+/// ([`dhcp`]), warns on the device its offers come from, and refuses Activate. It is gone once the HAL
+/// hears no offer from it for a while (35 seconds on the Debian HAL). One on a VLAN the appliance
+/// doesn't use is no business of its own. From Activate on there is none: #312 blocks every other
+/// server instead.
+pub fn servers_on_vlans(state: &State, ports: Option<&Ports>) -> Vec<wrenway_hal::VlanServer> {
+    let Some(ports) = ports.filter(|_| !state.activated) else { return Vec::new() };
+    let (wan, vlans) = (wan_port(state, Some(&ports.leases)), own_vlans(state));
+    let ours = |server: &&wrenway_hal::VlanServer| Some(server.port) != wan && vlans.contains(&server.vlan);
+    let lowercase = |server: &wrenway_hal::VlanServer| wrenway_hal::VlanServer {
+        hardware_address: server.hardware_address.to_ascii_lowercase(),
+        ..server.clone()
+    };
+    ports.vlan_servers.iter().filter(ours).map(lowercase).collect()
+}
+
 /// Whether `state` forgot device `seen` ([`State::forgotten_devices`]): someone forgot this
 /// generation of it. One heard again since is the next generation, a new device under the same id
 /// (#165), which `state` doesn't forget.

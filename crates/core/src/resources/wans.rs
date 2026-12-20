@@ -59,6 +59,22 @@ pub struct WanStatus {
     /// space only, so that a device on its network reaches setup there; and once it is silenced,
     /// until the appliance's lease there ends.
     pub held_addresses: Vec<HeldAddress>,
+    /// Each DHCP server heard on a VLAN the appliance uses, tagged, on a port that isn't the WAN,
+    /// before Activate (#319): the box is likely plugged into someone else's network. Meanwhile the
+    /// appliance's own DHCP server serves nobody at all, and Activate waits until none has been heard
+    /// for a while. Empty from Activate on.
+    pub vlan_servers: Vec<VlanServer>,
+}
+
+/// A DHCP server heard on one VLAN behind one port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct VlanServer {
+    /// The port it is behind.
+    #[schema(example = 3)]
+    pub port: u32,
+    /// The VLAN ID it answers on.
+    #[schema(example = 20)]
+    pub vlan: u16,
 }
 
 /// An address the appliance holds in another DHCP server's range.

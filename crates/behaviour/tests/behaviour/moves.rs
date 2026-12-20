@@ -57,6 +57,8 @@ fn dhcp(home: &[&str], visitors: &[&str]) -> Dhcp {
         block_other_servers: false,
         hold_addresses: vec![],
         quiet_untagged: false,
+        listen_vlans: vec![],
+        quiet_everywhere: false,
     }
 }
 

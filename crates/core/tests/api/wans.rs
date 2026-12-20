@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use wrenway_hal::{Observation, Upstream};
+use wrenway_hal::{Observation, Upstream, VlanServer, VlanServers};
 
 use crate::support::{TestCore, eventually};
 
@@ -15,7 +15,7 @@ async fn with_no_lease_on_any_port_the_one_wan_is_on_no_port() {
             json!({ "items": [{
                 "id": "1",
                 "spec": { "port": null },
-                "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [] },
+                "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [], "vlan_servers": [] },
             }]})
         )
     );
@@ -40,6 +40,7 @@ async fn the_port_with_a_lease_is_the_wan_with_its_lease_and_internet_in_status(
                 "ports": [1, 2, 3, 4],
                 "other_routers": [],
                 "held_addresses": [],
+                "vlan_servers": [],
             },
         }]})
     );
@@ -88,7 +89,7 @@ async fn the_owner_sets_the_wan_by_hand_on_a_port_with_no_lease_and_a_later_leas
         json!({
             "id": "1",
             "spec": { "port": 4 },
-            "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [] },
+            "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [], "vlan_servers": [] },
         })
     );
     assert_eq!(core.get("/api/v1/wans/1").await, (200, wan));
@@ -215,4 +216,29 @@ async fn activate_is_refused_while_another_dhcp_server_hands_out_addresses_on_th
         error["message"],
         "The router on port 3 hands out addresses on the LAN. Turn its DHCP off, or adopt it, before Activate."
     );
+}
+
+#[tokio::test]
+async fn activate_is_refused_while_a_dhcp_server_answers_on_a_vlan_the_appliance_uses_and_all_its_dhcp_stops() {
+    let core = TestCore::signed_in().await;
+    core.report_quiet_ports();
+    core.report_upstream(2, true);
+    let server = |vlan| VlanServer { port: 3, vlan, hardware_address: "02:00:00:00:01:01".into() };
+    core.mock.report(Observation::vlan_servers(VlanServers { servers: vec![server(20)] }));
+    let wans = core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["vlan_servers"] != json!([])).await;
+
+    assert_eq!(wans["items"][0]["status"]["vlan_servers"], json!([{ "port": 3, "vlan": 20 }]));
+    assert!(core.mock.dhcp().unwrap().quiet_everywhere);
+    let (status, error) = core.post("/api/v1/setup/activate", json!({})).await;
+    assert_eq!((status, error["code"].as_str()), (422, Some("dhcp_server_on_a_vlan")));
+    assert_eq!(
+        error["message"],
+        "A router behind port 3 hands out addresses on VLAN 20. Turn its DHCP off, or unplug port 3, before Activate."
+    );
+
+    // None heard for a while: the appliance serves again, and Activate goes through.
+    core.mock.report(Observation::vlan_servers(VlanServers::default()));
+    core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["vlan_servers"] == json!([])).await;
+    assert!(!core.mock.dhcp().unwrap().quiet_everywhere);
+    assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
 }

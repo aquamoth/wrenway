@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::{DroppedVlan, HeardAddress, HeldAddress, LldpNeighbour, PortSpeed, UpstreamLease};
+use wrenway_hal::{DroppedVlan, HeardAddress, HeldAddress, LldpNeighbour, PortSpeed, UpstreamLease, VlanServer};
 
 use crate::{
     recovery::Hearing,
@@ -172,6 +172,9 @@ pub struct Ports {
     /// the HAL last reported them: before Activate, while that server hands out addresses on a
     /// LAN port, and after it is silenced until the lease there ends.
     pub held: Vec<HeldAddress>,
+    /// The DHCP servers the HAL hears tagged, on a VLAN the DHCP area has it listen on, on a served
+    /// port (#319), as it last reported them.
+    pub vlan_servers: Vec<VlanServer>,
 }
 
 impl Ports {
