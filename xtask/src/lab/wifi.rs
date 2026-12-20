@@ -71,7 +71,11 @@ pub fn join_setup(lab: &Lab) -> Result<(), String> {
 /// household Wi-Fi takes the setup Wi-Fi's place, under the confirm window; the station joins it
 /// with its password and, when `confirm`, confirms. Unconfirmed, it waits for the setup Wi-Fi to come
 /// back.
-pub fn activate(lab: &Lab, confirm: bool) -> Result<(), String> {
+///
+/// With `other_address` it joins the household Wi-Fi under another hardware address
+/// ([`OTHER_ADDRESS`]), as an Android phone does by default (#300), and asks the router at the address
+/// the setup Wi-Fi gave it, as the phone's page does.
+pub fn activate(lab: &Lab, confirm: bool, other_address: bool) -> Result<(), String> {
     let mut console = station(lab)?;
     let (_, status) = run(&mut console, "test -s /tmp/router", None, Duration::from_secs(10))?;
     if status != "0" {
@@ -105,30 +109,48 @@ pub fn activate(lab: &Lab, confirm: bool) -> Result<(), String> {
     }
     say(&format!("the household Wi-Fi takes the setup Wi-Fi's place: {name}, password {key}"));
 
+    if other_address {
+        let change = format!(
+            "cp /tmp/router /tmp/setup-router\nkillall wpa_cli wpa_supplicant udhcpc 2>/dev/null || true\n\
+             ip link set wlan0 down\nip link set dev wlan0 address {OTHER_ADDRESS}\ncat /sys/class/net/wlan0/address"
+        );
+        let (output, status) = run(&mut console, &change, None, Duration::from_secs(10))?;
+        if status != "0" {
+            return Err(format!("the station couldn't take another hardware address: {}", output.trim()));
+        }
+        say(&format!("the station joins the household Wi-Fi as {OTHER_ADDRESS}"));
+    }
     let result = associate(&mut console, &network(name, key))?;
     println!("{result}");
     if !result.contains("inet ") {
         return Err("the station got no lease on the household Wi-Fi; unconfirmed, the setup Wi-Fi comes back".into());
     }
+    if other_address {
+        // The page stays at the address it was opened at.
+        run(&mut console, "cp /tmp/setup-router /tmp/router", None, Duration::from_secs(10))?;
+    }
     if confirm {
-        let (output, _) = run(&mut console, &format!("{API}{PENDING}"), None, Duration::from_secs(30))?;
-        let (code, pending) = answer(&output, "PENDING-");
-        let id =
-            pending["id"].as_str().filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)));
-        let Some(id) = id else { return Err(format!("nothing waits to be confirmed (it answered {code})")) };
-        let confirmed = format!(
-            "echo \"CONFIRM-$(api -X POST -H 'content-type: application/json' -d '{{\"id\":\"{id}\"}}' \"https://$r/api/v1/changesets/pending/confirm\")\"\n{PENDING}"
-        );
-        let (output, _) = run(&mut console, &format!("{API}{confirmed}"), None, Duration::from_secs(30))?;
-        let after = answer(&output, "PENDING-").0;
-        if line(&output, "CONFIRM-").as_deref() != Some("204") || after != "404" {
-            return Err(format!("confirming answered {:?}; the box still waits ({after})", line(&output, "CONFIRM-")));
+        // As the page does, it tries again while it doesn't reach the router: the router may take it off
+        // the Wi-Fi to move it to another group subnet, as when it joins it to the device that drove
+        // setup (#300), and it then joins the household Wi-Fi again.
+        for attempt in 1..=3 {
+            if confirm_once(&mut console)? {
+                say(&format!(
+                    "the station confirmed over the household Wi-Fi, {} s after Activate: nothing waits any more",
+                    activated.elapsed().as_secs()
+                ));
+                return Ok(());
+            }
+            if attempt == 3 {
+                break;
+            }
+            say("the station doesn't reach the router: it joins the household Wi-Fi again");
+            println!("{}", associate(&mut console, &network(name, key))?);
+            if other_address {
+                run(&mut console, "cp /tmp/setup-router /tmp/router", None, Duration::from_secs(10))?;
+            }
         }
-        say(&format!(
-            "the station confirmed over the household Wi-Fi, {} s after Activate: nothing waits any more",
-            activated.elapsed().as_secs()
-        ));
-        return Ok(());
+        return Err("the station never reached the router to confirm".into());
     }
     say("not confirmed: the box puts the setup Wi-Fi back 90 s after Activate");
     let back = format!(
@@ -149,6 +171,37 @@ pub fn activate(lab: &Lab, confirm: bool) -> Result<(), String> {
     ));
     Ok(())
 }
+
+/// Confirms what waits to be confirmed, from the station: `false` while it doesn't reach the router.
+fn confirm_once(console: &mut Console) -> Result<bool, String> {
+    let (output, _) = run(console, &format!("{API}{PENDING}"), None, Duration::from_secs(30))?;
+    let (code, pending) = answer(&output, "PENDING-");
+    if code == "000" {
+        return Ok(false);
+    }
+    let id = pending["id"].as_str().filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)));
+    let Some(id) = id else { return Err(format!("nothing waits to be confirmed (it answered {code})")) };
+    // The latest change in it: with another hardware address, the station's joining it to the one that
+    // drove setup joined the window too (#300).
+    let revisions = pending["status"]["revisions"].as_array().cloned().unwrap_or_default();
+    let revision =
+        revisions.last().and_then(|r| r["id"].as_str()).filter(|r| r.bytes().all(|b| b.is_ascii_digit())).unwrap_or(id);
+    let summaries: Vec<&str> = revisions.iter().filter_map(|r| r["status"]["summary"].as_str()).collect();
+    say(&format!("waiting to be confirmed: {}", summaries.join(", ")));
+    let confirmed = format!(
+        "echo \"CONFIRM-$(api -X POST -H 'content-type: application/json' -d '{{\"id\":\"{id}\",\"revision\":\"{revision}\"}}' \"https://$r/api/v1/changesets/pending/confirm\")\"\n{PENDING}"
+    );
+    let (output, _) = run(console, &format!("{API}{confirmed}"), None, Duration::from_secs(30))?;
+    let (confirm, after) = (line(&output, "CONFIRM-"), answer(&output, "PENDING-").0);
+    match (confirm.as_deref(), after.as_str()) {
+        (Some("204"), "404") => Ok(true),
+        (Some("000"), _) | (_, "000") => Ok(false),
+        _ => Err(format!("confirming answered {confirm:?}; the box still waits ({after})")),
+    }
+}
+
+/// The hardware address the station takes on the household Wi-Fi with `activate --other-address`.
+const OTHER_ADDRESS: &str = "02:00:00:00:30:62";
 
 /// What every script that asks the box starts with: the router's address the station got its lease
 /// from, and `api`, which asks it over HTTPS as a browser would (its session kept in a cookie jar, the
