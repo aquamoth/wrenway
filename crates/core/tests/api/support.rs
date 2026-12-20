@@ -72,6 +72,9 @@ pub struct TestCore {
     snmp_port: std::net::UdpSocket,
     /// The port the core's adoption driver reaches an OpenWrt's ubus on, once `openwrt` set one.
     openwrt_https: u16,
+    /// The port the core's adoption driver reaches a Zyxel NWA's SSH on, once `serve_zyxel_nwa` set
+    /// one before `openwrt`.
+    nwa_ssh: u16,
     /// Where each burst's datagrams go (#221): the fake OpenWrt each device is behind, and its port.
     bursts: Arc<Bursts>,
     engine: Arc<Engine>,
@@ -205,6 +208,7 @@ impl TestCore {
             answering: vec![],
             snmp_port,
             openwrt_https: 0,
+            nwa_ssh: 0,
             bursts: Arc::new(Bursts::default()),
             engine,
         };
@@ -481,7 +485,7 @@ impl TestCore {
         };
         let web = WebPorts { http: 0, https: served.port() };
         let snmp_port = self.snmp_port.local_addr().unwrap().port();
-        self.engine.adopts_with(real_drivers(snmp_port, web, timing));
+        self.engine.adopts_with(real_drivers_with_ssh(snmp_port, web, timing, self.nwa_ssh));
         self.engine.sends_bursts_with(self.bursts.clone());
         self.openwrt_https = served.port();
         switch
@@ -513,9 +517,7 @@ impl TestCore {
         port: u32,
     ) {
         use wrenway_core::adoption::{Timing, WebPorts};
-        let ssh = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
-        let ssh_port = ssh.local_addr().unwrap().port();
-        self.agents.push(tokio::spawn(unit.clone().serve(ssh)));
+        let ssh_port = self.serve_zyxel_nwa(unit, ip_address).await;
         let timing = Timing {
             answer: Duration::from_secs(2),
             read_back: Duration::from_millis(300),
@@ -523,6 +525,22 @@ impl TestCore {
         };
         let snmp_port = self.snmp_port.local_addr().unwrap().port();
         self.engine.adopts_with(real_drivers_with_ssh(snmp_port, WebPorts { http: 0, https: 0 }, timing, ssh_port));
+        self.cable_zyxel_nwa(ip_address, mac, port);
+    }
+
+    /// The SSH of the Zyxel NWA `unit` served at `ip_address`, on a port of its own, which it gives,
+    /// and which an `openwrt` plugged in after it tells the core's adoption driver of; nothing heard.
+    pub async fn serve_zyxel_nwa(&mut self, unit: &wrenway_fakes::zyxel_nwa::ZyxelNwa, ip_address: &str) -> u16 {
+        let ssh = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
+        let ssh_port = ssh.local_addr().unwrap().port();
+        self.agents.push(tokio::spawn(unit.clone().serve(ssh)));
+        self.nwa_ssh = ssh_port;
+        ssh_port
+    }
+
+    /// A Zyxel NWA served at `ip_address` is cabled to the box's port `port`, as `mac`: heard there,
+    /// online, and asking for an address as `NWA50AX-PRO`, which it gets.
+    pub fn cable_zyxel_nwa(&self, ip_address: &str, mac: &str, port: u32) {
         self.mock.report(crate::links::heard(&[(mac, port)]));
         self.mock.report(Observation::presence(Presence::online(mac, Some(ip_address.into()))));
         self.mock.report(Observation::lease(Lease {

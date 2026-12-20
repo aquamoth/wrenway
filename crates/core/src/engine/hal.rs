@@ -160,8 +160,9 @@ impl Engine {
                 .find(|i| i.hardware_address == address)
                 .map(|i| i.ip_address);
             let recorded = self.store().record_lease(lease, now)?;
-            // A model a driver knows by the hostname it asked for, which is asked nothing (#244).
-            if item_at.is_none()
+            // A model a driver knows by the hostname it asked for, which is asked nothing (#244): a new
+            // one, or one read as never adopted (#314), whose firmware may be another now.
+            if (item_at.is_none() || self.adoptions().shut_out.contains_key(&address))
                 && let Some(hostname) = lease.hostname.as_deref()
                 && let Ok(ip_address) = lease.ip_address.parse()
             {

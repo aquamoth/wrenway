@@ -181,23 +181,71 @@ impl Engine {
         hostname: &str,
         at: jiff::Timestamp,
     ) {
-        let Some(recognised) = self.drivers.get().and_then(|drivers| drivers.recognise_hostname(hostname)) else {
-            return;
-        };
+        let Some(found) = self.by_hostname(address, ip_address, hostname) else { return };
         let Some(engine) = self.me.upgrade() else { return };
-        tracing::info!("{address} asked for an address as {hostname}: a {}, by its hostname", recognised.model);
-        let found = Found {
-            ip_address,
-            hardware_address: address.into(),
-            kind: Some(crate::adoption::from_device_kind(recognised.kind)),
-            name: recognised.name_prefix.as_deref().map(|prefix| crate::adoption::default_name_with(prefix, address)),
-            model: Some(recognised.model),
-        };
         let asking = Asking::start(&self.asking);
         tokio::spawn(async move {
             let _asking = asking;
             if let Err(e) = engine.found(&found, at).await {
                 tracing::error!("what asked for {ip_address} wasn't kept: {e}");
+            }
+        });
+    }
+
+    /// What `address`, leased `ip_address` under `hostname`, is found as, by the registered driver
+    /// that takes that hostname for a model of its own (#244); `None` for a hostname no driver knows.
+    fn by_hostname(&self, address: &str, ip_address: Ipv4Addr, hostname: &str) -> Option<Found> {
+        let recognised = self.drivers.get()?.recognise_hostname(hostname)?;
+        tracing::info!("{address} asked for an address as {hostname}: a {}, by its hostname", recognised.model);
+        Some(Found {
+            ip_address,
+            hardware_address: address.into(),
+            kind: Some(crate::adoption::from_device_kind(recognised.kind)),
+            name: recognised.name_prefix.as_deref().map(|prefix| crate::adoption::default_name_with(prefix, address)),
+            model: Some(recognised.model),
+        })
+    }
+
+    /// Asks again what the switch or access point `id`, heard by `address`, is, now that it is read
+    /// as one never adopted (#314), in a task of its own: by the hostname it last asked for an
+    /// address with, when a driver knows it, or else at its address as one heard there anew
+    /// ([`Engine::ask`]). Its model, and its driver with it, follow what it runs now: the same
+    /// hardware on other firmware is another model. Nothing for one at no address.
+    pub(super) fn recognise_again(&self, id: &InfrastructureId, address: &str) {
+        let (ip_address, hostname) = {
+            let store = self.store();
+            let ip_address = store.seen_infrastructure_item(id).ok().flatten().and_then(|seen| seen.ip_address);
+            let hostname = store.leased_hostname(address).ok().flatten();
+            (ip_address.and_then(|a| a.parse::<Ipv4Addr>().ok()), hostname)
+        };
+        let Some(ip_address) = ip_address else { return };
+        let Some(engine) = self.me.upgrade() else { return };
+        let address = address.to_string();
+        let asking = Asking::start(&self.asking);
+        tokio::spawn(async move {
+            let _asking = asking;
+            let hal = engine.connection.lock().await.hal.clone();
+            let at = match hal {
+                Some(hal) => hal.now().await.map(|reading| reading.now.0),
+                None => return,
+            };
+            let at = match at {
+                Ok(at) => at,
+                Err(e) => {
+                    tracing::warn!("what {address} is couldn't be asked again: {e}");
+                    return;
+                }
+            };
+            match hostname.and_then(|hostname| engine.by_hostname(&address, ip_address, &hostname)) {
+                Some(found) => {
+                    if let Err(e) = engine.found(&found, at).await {
+                        tracing::error!("what asked for {ip_address} wasn't kept: {e}");
+                    }
+                }
+                None => {
+                    engine.asked.lock().unwrap_or_else(|p| p.into_inner()).insert(address.clone(), ip_address);
+                    engine.ask(&address, ip_address, at).await;
+                }
             }
         });
     }
@@ -261,8 +309,12 @@ impl Engine {
         }
         // If a driver already recognised this trusted device with a more specific model than a
         // later generic SNMP description (which doesn't match that driver), keep the recognised
-        // model and kind.
+        // model and kind. One read as never adopted (#314) takes the model another driver knows it for
+        // now: the same hardware on other firmware.
+        let shut_out = self.adoptions().shut_out.contains_key(&address.to_ascii_lowercase());
+        let anew = shut_out && self.catalog().lookup(found.model.as_deref()).is_some();
         if communities.trusted()
+            && !anew
             && let Some(existing) = self
                 .store()
                 .seen_infrastructure()

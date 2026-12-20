@@ -541,3 +541,65 @@ async fn one_reset_after_an_adoption_was_cut_off_is_tried_again_with_the_label_p
     let state = wrenway_core::store::SqliteStore::open(&db).unwrap().state().unwrap();
     assert!(state.retries.is_empty(), "the label's password with the rest, forgotten once adopted");
 }
+
+/// An NWA adopted by the OpenWrt driver, switched back to its own firmware and factory reset (#314):
+/// at the same hardware address and lease, its web pages show another identity key than the one
+/// pinned for the OpenWrt, and it asks for its address as an NWA again. The router signs in to it no
+/// more, reads it as one never adopted, which makes it an NWA, and offers it, to be adopted again by
+/// the NWA driver with the password on its label.
+#[tokio::test]
+async fn an_adopted_openwrt_access_point_back_on_its_zyxel_firmware_is_offered_and_adopted_as_an_nwa() {
+    let mut core = TestCore::signed_in().await;
+    // Its firmware once it is back on it, which answers nothing until then.
+    let unit = wrenway_fakes::zyxel_nwa::ZyxelNwa::factory(LABEL, 3);
+    core.serve_zyxel_nwa(&unit, "127.0.5.61").await;
+    let openwrt = core.openwrt("127.0.5.61", NWA, 2).await;
+    openwrt.lay_out_as_an_access_point();
+    core.mock.report(crate::links::heard(&[(NWA, 2)]));
+    core.mock.report(Observation::presence(Presence::online(NWA, None)));
+    let list = until(&core, "/api/v1/infrastructure", |l| {
+        l["items"].as_array().unwrap().iter().any(|i| {
+            i["status"]["hardware_address"] == NWA
+                && i["status"]["model"] == "OpenWrt access point"
+                && i["status"]["adoption"]["state"] == "offered"
+        })
+    })
+    .await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == NWA).unwrap();
+    let id = item["id"].as_str().unwrap().to_string();
+    let path = format!("/api/v1/infrastructure/{id}");
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(status, 202, "{job}");
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    let kept = openwrt.password();
+
+    // Back on its own firmware, reset: another identity key where the OpenWrt's was, and its
+    // hostname as an NWA.
+    openwrt.new_certificate();
+    core.cable_zyxel_nwa("127.0.5.61", NWA, 2);
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, &checked["status"]["check_failure"]["reason"]), (200, &json!("pin")), "{checked}");
+
+    let item =
+        until(&core, &path, |i| i["status"]["model"] == "NWA50AX PRO" && i["status"]["adoption"]["state"] == "offered")
+            .await;
+    let adoption = &item["status"]["adoption"];
+    assert_eq!(adoption["why"], "Adopt it again with the password on its label.", "{item}");
+    assert_eq!(adoption["asks_label_password"], true);
+    assert_eq!(unit.sign_ins(), 0, "nothing sent before Adopt");
+    assert_eq!(openwrt.password(), kept);
+
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(
+        (&item["status"]["adoption"]["state"], &item["status"]["model"]),
+        (&json!("adopted"), &json!("NWA50AX PRO"))
+    );
+    let (_, kept) = core.get(&format!("{path}/admin-password")).await;
+    assert_eq!(Some(kept["admin_password"].clone()), unit.password().map(Value::from), "the NWA's, kept");
+}

@@ -536,7 +536,25 @@ impl Engine {
         };
         let fail = |reason, why: &str| Ok(Err(CheckFailure::new(reason, why.to_string())));
         let mac = seen.hardware_address.to_ascii_lowercase();
-        // Not with the password it refused (#296): as one never adopted.
+        // Not with the password it refused (#296), nor to another identity key (#314): it fails as it
+        // did then, without being reached, until it is adopted again, as even its own reading for the
+        // check may have just told it.
+        let shut_out = self.adoptions().shut_out.get(&mac).copied();
+        match shut_out.filter(|_| state.adopted.contains_key(&mac)) {
+            Some(crate::adoption::ShutOut::Refused) => {
+                return fail(
+                    CheckReason::Password,
+                    "It refuses the password the router gave it: factory reset it, and adopt it again.",
+                );
+            }
+            Some(crate::adoption::ShutOut::OtherKey) => {
+                return fail(
+                    CheckReason::Pin,
+                    "It shows a different identity key than the device that was adopted: replaced or reset?",
+                );
+            }
+            None => {}
+        }
         let kept = crate::adoption::kept(state, &self.adoptions(), &mac);
         if let Some(kept) = kept
             && manifest.requires_pin
@@ -558,8 +576,15 @@ impl Engine {
         match driver.check(&reach, &creds).await {
             Ok(()) => Ok(Ok(())),
             Err(failed) => {
-                if failed.reason == DriverCheckReason::Password && kept.is_some() {
-                    self.shut_out(&seen.id, &mac);
+                // Refused (#296), or another identity key than the one pinned (#314): as one never
+                // adopted from now on.
+                let shut_out = match failed.reason {
+                    DriverCheckReason::Password if kept.is_some() => Some(ShutOut::Refused),
+                    DriverCheckReason::Pin if kept.is_some_and(|k| k.pin.is_some()) => Some(ShutOut::OtherKey),
+                    _ => None,
+                };
+                if let Some(why) = shut_out {
+                    self.shut_out(&seen.id, &mac, why);
                 }
                 let reason = match failed.reason {
                     DriverCheckReason::NoAnswer => CheckReason::NoAnswer,

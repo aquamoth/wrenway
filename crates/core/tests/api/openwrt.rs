@@ -154,7 +154,7 @@ async fn one_that_shows_another_certificate_after_its_adoption_fails_its_check_a
     switch.new_certificate();
     // A reading that reached it before then may still sign in, under the key it had.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    let before = switch.log();
+    let before = switch.log().len();
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("failed")), "{checked}");
     assert_eq!(checked["status"]["check_failure"]["reason"], "pin");
@@ -162,7 +162,13 @@ async fn one_that_shows_another_certificate_after_its_adoption_fails_its_check_a
         checked["status"]["check_failure"]["why"],
         "It shows a different identity key than the device that was adopted: replaced or reset?"
     );
-    assert_eq!(switch.log(), before, "no sign-in reached it");
+
+    // Read as one never adopted from then on (#314), with OpenWrt's first-boot password alone: set up
+    // by someone, it is to be reset first.
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
+    assert_eq!(item["status"]["adoption"]["why"], "It isn't at its first-boot settings: root has a password.");
+    let after = &switch.log()[before..];
+    assert!(!after.iter().any(|l| l == "login taken"), "the password kept for it never reached it: {after:?}");
 }
 
 /// An OpenWrt adopted, and checked: gives the core, the switch and its path.

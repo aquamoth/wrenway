@@ -184,6 +184,9 @@ pub trait Store: Send {
     /// several still have it (a device left, and its address went to another), the one that got it
     /// last; `None` when no device's latest lease has it.
     fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError>;
+    /// The latest hostname the device or the switch or access point with the hardware address
+    /// `hardware_address` (any case) asked for an address with, if it gave one (#314).
+    fn leased_hostname(&self, hardware_address: &str) -> Result<Option<String>, StoreError>;
     /// Records a lease seen at `at`, which is also where a switch or an access point with that
     /// hardware address is now. A hardware address the store doesn't know is a new device, first
     /// seen then; a known one is the same device, seen again. Answers the device as recorded, even

@@ -902,19 +902,28 @@ impl Engine {
     }
 
     /// Stops signing in to the adopted device `id`, at `hardware_address`, with the admin password
-    /// the router kept for it, which it refused, or locked the router out for (#296): until it is
-    /// adopted again, it is offered as if never adopted. It is read again at once, without that
-    /// password, for what it tells then. Nothing more once it is so already.
-    pub(super) fn shut_out(&self, id: &InfrastructureId, hardware_address: &str) {
+    /// the router kept for it, which it refused, or locked the router out for (#296), or as it shows
+    /// another identity key than the one pinned for it (#314): until it is adopted again, it is
+    /// offered as if never adopted. What was kept for it stays until then. It is read again at once,
+    /// without that password, for what it tells then, and asked again what it is
+    /// ([`Engine::recognise_again`]), since other firmware on it is another model. Nothing more once
+    /// it is so already.
+    pub(super) fn shut_out(&self, id: &InfrastructureId, hardware_address: &str, why: ShutOut) {
         let hardware_address = hardware_address.to_ascii_lowercase();
         {
             let mut adoptions = self.adoptions();
-            if !adoptions.shut_out.insert(hardware_address) {
+            if adoptions.shut_out.contains_key(&hardware_address) {
                 return;
             }
+            adoptions.shut_out.insert(hardware_address.clone(), why);
             adoptions.own.remove(id);
         }
-        tracing::warn!("device {id} refuses the admin password the router gave it: it is offered for adoption again");
+        let what = match why {
+            ShutOut::Refused => "refuses the admin password the router gave it",
+            ShutOut::OtherKey => "shows another identity key than the one pinned for it",
+        };
+        tracing::warn!("device {id} {what}: it is offered for adoption again");
+        self.recognise_again(id, &hardware_address);
         self.read_soon();
     }
 
