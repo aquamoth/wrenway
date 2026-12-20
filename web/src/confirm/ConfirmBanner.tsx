@@ -64,6 +64,8 @@ const BACK_FOR = 3_000
 
 const STRIP = 'pt-safe border-b text-sm'
 const LINE = 'mx-auto block max-w-3xl truncate px-4 py-0.5'
+/** A line that wraps rather than cut off: the join line, whose time left a phone's width would hide. */
+const WRAP = 'mx-auto block max-w-3xl px-4 py-0.5'
 const AMBER = 'border-amber-300 bg-amber-100 text-amber-950'
 const GREEN = 'border-green-300 bg-green-100 text-green-950'
 /**
@@ -109,8 +111,8 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
         {lost && (
           <div className={`${STRIP} ${GRAY}`}>
             {join ? (
-              <p className={LINE}>
-                <span className="font-semibold">Join the Wi-Fi {join.name}, then come back to this page</span> <span className="text-slate-300">· {join.left} left</span>
+              <p className={WRAP}>
+                <span className="font-semibold">Join the Wi-Fi {join.name}, then come back to this page</span> <span className="whitespace-nowrap text-slate-300">· {join.left} left</span>
               </p>
             ) : reach.long ? (
               <p className="mx-auto flex max-w-3xl items-baseline justify-between gap-4 px-4 py-0.5">

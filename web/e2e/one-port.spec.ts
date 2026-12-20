@@ -129,6 +129,10 @@ test('after Activate the phone that lost the router is told to join the househol
   testbed.freezeCore()
   await expect(page.getByText(`Join the Wi-Fi ${name}, then come back to this page`)).toBeVisible({ timeout: 15_000 })
   await expect(page.getByText(/· [01]:\d\d left/)).toBeVisible()
+  // On a phone's width too, where the line wraps rather than hide the time left.
+  await page.setViewportSize({ width: 360, height: 780 })
+  const left = await page.getByText(/· [01]:\d\d left/).boundingBox()
+  expect(left && left.x + left.width).toBeLessThanOrEqual(360)
   await expect(page.getByText(/reconnecting/)).toHaveCount(0)
   testbed.thawCore()
 
