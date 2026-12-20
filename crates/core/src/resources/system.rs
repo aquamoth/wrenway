@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use super::Job;
+
 /// The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
 /// `spec`: only its `status`, at its own path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -10,9 +12,9 @@ pub struct System {
 /// What the appliance knows about itself. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SystemStatus {
-    /// The installed firmware's version, such as `0.1.0`. Until there are firmware images, the
-    /// core's own. Nothing says yet whether an update exists: that needs signed release metadata,
-    /// which comes later.
+    /// The version the box runs, such as `0.1.0`: its image's, as the HAL tells it, and the core's
+    /// own while the HAL tells none. Nothing says yet whether an update exists: that needs signed
+    /// release metadata, which comes later; `GET /system/firmware` says what the USB sticks hold.
     #[schema(example = "0.1.0")]
     pub version: String,
     /// Whether the box runs live: from the install stick, its state in memory, so nothing is kept
@@ -51,10 +53,6 @@ impl From<wrenway_hal::CardProblem> for CardProblem {
 /// A disk an install may use, named.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct InstallDisk {
-    /// An existing installation that can be upgraded without erasing its setup.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    #[schema(required = false)]
-    pub upgradeable: bool,
     /// Which disk it is, as `POST /system/install` takes it, while the box runs.
     #[schema(example = "nvme0n1")]
     pub id: String,
@@ -68,10 +66,142 @@ pub struct InstallDisk {
 }
 
 impl System {
-    /// The appliance as it runs now: live from the install stick, or not, the disks it may be
-    /// installed onto, and why its card couldn't take its layout.
-    pub fn now(live: bool, disks: Vec<InstallDisk>, card: Option<CardProblem>) -> Self {
-        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned(), live, disks, card } }
+    /// The appliance as it runs now: the version it runs (the core's own when `version` is none),
+    /// live from the install stick or not, the disks it may be installed onto, and why its card
+    /// couldn't take its layout.
+    pub fn now(version: Option<String>, live: bool, disks: Vec<InstallDisk>, card: Option<CardProblem>) -> Self {
+        let version = version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        Self { status: SystemStatus { version, live, disks, card } }
+    }
+}
+
+/// The box's system version and its upgrades (`docs/design/upgrades.md`): what each of its two
+/// slots holds, and the upgrade files on the USB sticks plugged in. There is one and nobody sets
+/// anything on it, so it has only its `status`, at its own path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Firmware {
+    pub status: FirmwareStatus,
+}
+
+/// What the box runs and could run, as its HAL tells it now. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct FirmwareStatus {
+    /// Whether the box takes upgrade files: it is installed, with two slots. `false` on a box that
+    /// runs live, and on one laid out before it could.
+    pub upgradeable: bool,
+    /// The version the box runs; empty when it can't tell.
+    #[schema(example = "1.1.0")]
+    pub version: String,
+    /// Whether the running version is on trial: the box falls back to the other slot's version when
+    /// it restarts before the trial keeps it.
+    pub trial: bool,
+    /// What the other slot holds: null while it holds no version.
+    pub other: Option<OtherSlot>,
+    /// The upgrade files on the USB sticks plugged in now, each taken or with why not.
+    pub files: Vec<UpgradeFile>,
+    /// The versions the box fell back from, or went back from: automatic upgrades will skip them
+    /// until a newer one exists.
+    pub withheld: Vec<String>,
+    /// The upgrade running now, as its job: null while none runs.
+    pub upgrade: Option<Job>,
+}
+
+/// The other slot: the version it holds and what it is to the box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct OtherSlot {
+    #[schema(example = "1.1.0")]
+    pub version: String,
+    pub state: OtherState,
+}
+
+/// What the other slot's version is to the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OtherState {
+    /// The version the box ran before: `POST /system/firmware/back` goes back to it.
+    Previous,
+    /// A version that didn't pass its trial: the box fell back from it.
+    Failed,
+    /// A version the owner went back from.
+    Left,
+}
+
+/// An upgrade file on a USB stick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct UpgradeFile {
+    /// Which file it is, as `POST /system/firmware/upgrade` takes it, for as long as its stick is in.
+    #[schema(example = "1")]
+    pub id: String,
+    /// Its name on the stick.
+    #[schema(example = "wrenway-1.2.0-rpi5.wwupdate")]
+    pub name: String,
+    /// The version it holds; empty when it can't be read.
+    #[schema(example = "1.2.0")]
+    pub version: String,
+    /// Why the box doesn't take it: null when it does.
+    pub refused: Option<FileRefusal>,
+}
+
+/// Why the box doesn't take an upgrade file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileRefusal {
+    /// It isn't an upgrade file, or it is broken.
+    Unreadable,
+    /// It isn't signed by a key the box carries.
+    NotSigned,
+    /// It is for another platform: another router.
+    AnotherPlatform,
+    /// It is of the other build, debug or shipped.
+    AnotherProfile,
+    /// It needs the card or disk written again, in another layout.
+    AnotherLayout,
+    /// It is older than the version running.
+    Older,
+    /// It is the very build running.
+    Running,
+}
+
+impl FirmwareStatus {
+    /// What the HAL told, with the upgrade running now.
+    pub fn of(firmware: wrenway_hal::Firmware, upgrade: Option<Job>) -> Self {
+        FirmwareStatus {
+            upgradeable: firmware.upgradeable,
+            version: firmware.version,
+            trial: firmware.trial,
+            other: firmware.other.map(|o| OtherSlot { version: o.version, state: o.state.into() }),
+            files: firmware
+                .files
+                .into_iter()
+                .map(|f| UpgradeFile { id: f.id, name: f.name, version: f.version, refused: f.refused.map(Into::into) })
+                .collect(),
+            withheld: firmware.withheld,
+            upgrade,
+        }
+    }
+}
+
+impl From<wrenway_hal::OtherState> for OtherState {
+    fn from(state: wrenway_hal::OtherState) -> Self {
+        match state {
+            wrenway_hal::OtherState::Previous => OtherState::Previous,
+            wrenway_hal::OtherState::Failed => OtherState::Failed,
+            wrenway_hal::OtherState::Left => OtherState::Left,
+        }
+    }
+}
+
+impl From<wrenway_hal::FileRefusal> for FileRefusal {
+    fn from(refusal: wrenway_hal::FileRefusal) -> Self {
+        match refusal {
+            wrenway_hal::FileRefusal::Unreadable => FileRefusal::Unreadable,
+            wrenway_hal::FileRefusal::NotSigned => FileRefusal::NotSigned,
+            wrenway_hal::FileRefusal::AnotherPlatform => FileRefusal::AnotherPlatform,
+            wrenway_hal::FileRefusal::AnotherProfile => FileRefusal::AnotherProfile,
+            wrenway_hal::FileRefusal::AnotherLayout => FileRefusal::AnotherLayout,
+            wrenway_hal::FileRefusal::Older => FileRefusal::Older,
+            wrenway_hal::FileRefusal::Running => FileRefusal::Running,
+        }
     }
 }
 

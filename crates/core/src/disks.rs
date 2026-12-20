@@ -32,7 +32,7 @@ pub fn offered(disks: &[Disk]) -> Vec<InstallDisk> {
             } else {
                 names[i].clone()
             };
-            InstallDisk { upgradeable: disk.upgradeable, id: disk.id.clone(), name, technical: technical(disk) }
+            InstallDisk { id: disk.id.clone(), name, technical: technical(disk) }
         })
         .collect()
 }

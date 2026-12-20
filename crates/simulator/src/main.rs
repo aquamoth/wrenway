@@ -381,9 +381,6 @@ enum Command {
         /// Its serial number; one of the simulator's own unless given.
         #[arg(long)]
         serial: Option<String>,
-        /// The disk already holds an installed Wrenway system.
-        #[arg(long)]
-        installed: bool,
     },
     /// The install stick is pulled, once an install made a disk ready: the box restarts from that
     /// disk, installed, no longer live.
@@ -755,10 +752,10 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&set).expect("JSON"));
             Ok(())
         }
-        Command::Disk { model, size, serial, installed } => {
+        Command::Disk { model, size, serial } => {
             let mut conn = control::connect(&cli.control).await?;
             let added = conn
-                .add_disk(&model, &size, serial.as_deref(), installed)
+                .add_disk(&model, &size, serial.as_deref())
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;

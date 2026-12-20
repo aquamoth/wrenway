@@ -119,10 +119,7 @@ async fn an_install_is_a_job_that_follows_the_phases_to_remove_the_stick_and_car
     assert_eq!(job["status"]["kind"], "install");
     assert_eq!(job["status"]["state"], "running");
     let carry = dir.path().join("snapshot");
-    assert_eq!(
-        installs(&core),
-        vec![Call::Install { disk: "nvme0n1".into(), carry: Some(carry.to_string_lossy().into()) }]
-    );
+    assert_eq!(installs(&core), vec![Call::Install { disk: "nvme0n1".into(), carry: carry.to_string_lossy().into() }]);
     let ready = job_until(&core, &job, |job| job["status"]["phase"] == "remove_stick").await;
     assert_eq!(ready["status"]["state"], "running", "until the stick is out");
     assert_eq!(ready["status"]["progress"], json!({ "done": 4, "total": 4 }));
@@ -325,19 +322,4 @@ async fn an_install_refuses_a_file_whose_store_doesnt_open_and_installs_nothing(
 
     assert_eq!((status, refused["code"].as_str()), (422, Some("not_a_configuration")));
     assert_eq!(installs(&core), vec![], "the HAL was asked nothing");
-}
-
-#[tokio::test]
-async fn upgrade_requires_an_installation_and_never_carries_the_sticks_setup() {
-    let core = TestCore::running_live().await;
-    core.mock.set_disks(vec![stick(), nvme()]);
-    let upgrade = "/api/v1/system/upgrade";
-    let (status, error) = core.post(upgrade, json!({"disk":"nvme0n1"})).await;
-    assert_eq!((status, error["code"].as_str()), (422, Some("not_upgradeable")));
-    assert!(installs(&core).is_empty());
-    core.mock.set_disks(vec![stick(), Disk { upgradeable: true, ..nvme() }]);
-    let (status, job) = core.post(upgrade, json!({"disk":"nvme0n1"})).await;
-    assert_eq!(status, 202);
-    job_until(&core, &job, |job| job["status"]["phase"] == "remove_stick").await;
-    assert_eq!(installs(&core), vec![Call::Install { disk: "nvme0n1".into(), carry: None }]);
 }

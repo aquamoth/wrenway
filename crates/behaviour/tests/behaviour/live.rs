@@ -53,7 +53,7 @@ async fn a_live_box_whose_usr_is_on_no_disk_lists_no_disk_and_installs_nowhere()
     core.connect().await.expect("the HAL answers");
 
     let disks = core.disks().await;
-    let refused = refusal(core.install("sda", Some("/var/lib/wrenway/snapshot")).await).await;
+    let refused = refusal(core.install("sda", "/var/lib/wrenway/snapshot").await).await;
 
     assert_eq!(disks, Ok(vec![]), "the container's /usr is on no disk: the HAL never guesses");
     assert!(refused.is_some_and(|e| e.to_string().contains("no_such_disk")), "no disk can take an install");
@@ -66,7 +66,7 @@ async fn an_installed_box_lists_no_disk_and_refuses_to_install() {
     core.connect().await.expect("the HAL answers");
 
     let disks = core.disks().await;
-    let refused = refusal(core.install("sda", Some("/var/lib/wrenway/snapshot")).await).await;
+    let refused = refusal(core.install("sda", "/var/lib/wrenway/snapshot").await).await;
 
     assert_eq!(disks, Ok(vec![]));
     assert!(refused.is_some_and(|e| e.to_string().contains("not_live")));

@@ -278,7 +278,7 @@ impl Hal for VarlinkHal {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         let stream = self
             .streamed::<InstallProgress>(

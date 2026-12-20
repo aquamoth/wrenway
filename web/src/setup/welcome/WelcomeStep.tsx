@@ -9,7 +9,7 @@
 //   says so first when the card couldn't take its /var and its second slot at this boot: nothing is
 //   kept after power off, and what to do.
 // - **Live, from the install stick** (the stick's first page): "You're running Wrenway from a USB
-//   stick.", with Upgrade existing installation first for a compatible disk, then:
+//   stick.", with three choices, each said in a line, in this order (the owner's, #125):
 //   - **Install on this box**, first, only when a disk can take it (left out entirely when none can:
 //     the page offers only what the box can do): it confirms in place, in a danger zone card that
 //     names the disk, or lists them to pick one (system/DiskChoice.tsx), and the bar turns into a red
@@ -22,7 +22,7 @@
 //   - **Run from live USB with a saved configuration** restores a file for this session only,
 //     confirmed in place as the installed router's restore is.
 //   The action bar holds them in that order too, though Try it first moves on: they are the page's
-//   choices, read as the lines above them name them.
+//   three choices, read as the lines above them name them.
 //
 // A restore the router accepts makes it start again on the file, the banner covers the gap, and the
 // page signs in with that password and reloads onto the restored router (system/useRestore.tsx). To a
@@ -32,7 +32,7 @@ import { useState, type FormEvent } from 'react'
 import { write } from '../../api/write'
 import { AccountName, PasswordField } from '../../ui/PasswordField'
 import { DiskChoice } from '../../system/DiskChoice'
-import { install, upgrade, setInstalling, useSystem, type CardProblem, type InstallDisk } from '../../system/install'
+import { install, setInstalling, useSystem, type CardProblem, type InstallDisk } from '../../system/install'
 import { RESTORE_REFUSALS, useRestore } from '../../system/useRestore'
 import { useOnRouterWifi } from '../onePort'
 import { StepActions, type StepProps } from '../step'
@@ -79,8 +79,8 @@ function InstalledWelcome({ card, ...props }: StepProps & { card: CardProblem | 
   )
 }
 
-/** What the stick's first page shows: the choices, or one of them being confirmed. */
-type Choosing = 'upgrade' | 'install' | 'restore' | null
+/** What the stick's first page shows: the three choices, or one of them being confirmed. */
+type Choosing = 'install' | 'restore' | null
 
 function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] }) {
   const saved = props.setup.status.password_saved
@@ -91,10 +91,7 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
   const [wrong, setWrong] = useState(false)
   const [busy, setBusy] = useState(false)
   // One disk needs no choice.
-  const eligible = disks.filter((d) => d.upgradeable)
-  const upgrading = choosing === 'upgrade'
-  const targets = upgrading ? eligible : disks
-  const disk = targets.length === 1 ? targets[0] : targets.find((d) => d.id === chosen)
+  const disk = disks.length === 1 ? disks[0] : disks.find((d) => d.id === chosen)
   const onWifi = useOnRouterWifi()
 
   const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: passwordLabel(props), action: 'Restore', onWifi })
@@ -119,36 +116,35 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
     setWrong(false)
   }
 
-  const submit = async (event: FormEvent) => {
+  const erase = async (event: FormEvent) => {
     event.preventDefault()
     if (!disk || (saved && !password) || busy) return
     setBusy(true)
     try {
       // Every refusal shows over the screen; a wrong password outlines its field red as well.
-      const { data, refusal } = await write(upgrading ? upgrade(disk.id, password) : install(disk.id, password))
-      if (data) return setInstalling({ job: data.id, disk: disk.name, upgrading })
+      const { data, refusal } = await write(install(disk.id, password))
+      if (data) return setInstalling({ job: data.id, disk: disk.name })
       if (refusal?.code === 'wrong_password') setWrong(true)
     } finally {
       setBusy(false)
     }
   }
 
-  if (choosing === 'install' || upgrading) {
+  if (choosing === 'install') {
     let label = 'Erase and install'
     if (!disk) label = 'Erase and install · choose a disk'
     else if (bringing) label = brought.label
     else if (saved && !password) label = 'Erase and install · needs the password'
-    if (upgrading) label = disk ? 'Upgrade Wrenway' : 'Upgrade · choose a disk'
     const ready = !!disk && (bringing ? brought.ready : !saved || !!password)
     return (
       <div className="py-3">
-        <section aria-label={upgrading ? 'Upgrade' : 'Danger zone'} className={upgrading ? 'rounded-2xl bg-white p-4 shadow-sm' : 'rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500'}>
-          {!upgrading && <h2 className="mb-3 text-xs font-bold tracking-wide text-red-700 uppercase">Danger zone</h2>}
-          <DiskChoice upgrading={upgrading} disks={targets} chosen={chosen} onChoose={setChosen} />
+        <section aria-label="Danger zone" className="rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500">
+          <h2 className="mb-3 text-xs font-bold tracking-wide text-red-700 uppercase">Danger zone</h2>
+          <DiskChoice disks={disks} chosen={chosen} onChoose={setChosen} />
           {bringing ? (
             <div className="mt-4">{brought.fields}</div>
           ) : (
-            <form id="install" onSubmit={submit} aria-label={upgrading ? 'Upgrade existing installation' : 'Install on this box'} className="mt-4">
+            <form id="install" onSubmit={erase} aria-label="Install on this box" className="mt-4">
               {saved && (
                 <>
                   <AccountName />
@@ -165,15 +161,15 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
                   />
                 </>
               )}
-              {!upgrading && <button type="button" onClick={() => setBringing(true)} className="mt-2 min-h-11 w-full rounded-xl font-semibold text-blue-600 active:bg-blue-50">
+              <button type="button" onClick={() => setBringing(true)} className="mt-2 min-h-11 w-full rounded-xl font-semibold text-blue-600 active:bg-blue-50">
                 Bring a saved configuration
-              </button>}
+              </button>
             </form>
           )}
         </section>
         <StepActions
           actions={[
-            { label, primary: true, tone: upgrading ? undefined : 'danger', disabled: !ready, pending: bringing ? brought.pending : busy, form: bringing ? 'install-brought' : 'install' },
+            { label, primary: true, tone: 'danger', disabled: !ready, pending: bringing ? brought.pending : busy, form: bringing ? 'install-brought' : 'install' },
             { label: 'Cancel', local: true, onClick: cancel },
           ]}
         />
@@ -201,12 +197,6 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
     <div className="py-3">
       <p className="text-slate-700">You're running Wrenway from a USB stick.</p>
       <dl className="mt-6 flex flex-col gap-5">
-        {eligible.length > 0 && (
-          <div>
-            <dt className="font-semibold">Upgrade existing installation</dt>
-            <dd className="mt-1 text-slate-700">Use the version on this stick and keep your router’s settings.</dd>
-          </div>
-        )}
         {installable && (
           <div>
             <dt className="font-semibold">Install on this box</dt>
@@ -224,8 +214,7 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
       </dl>
       <StepActions
         actions={[
-          ...(eligible.length ? [{ label: 'Upgrade existing installation', primary: true, local: true, onClick: () => setChoosing('upgrade') }] : []),
-          ...(installable ? [{ label: 'Install on this box', primary: !eligible.length, local: true, onClick: () => setChoosing('install') }] : []),
+          ...(installable ? [{ label: 'Install on this box', primary: true, local: true, onClick: () => setChoosing('install') }] : []),
           // Not marked as leaving, so the bar keeps the order of the lines.
           { label: 'Try it first', primary: !installable, onClick: props.next },
           { label: 'Run from live USB with a saved configuration', local: true, onClick: () => setChoosing('restore') },

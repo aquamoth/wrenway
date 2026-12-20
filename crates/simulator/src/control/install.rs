@@ -27,15 +27,9 @@ impl InstallInterface {
     /// A disk is put in the box: an NVMe disk of `model` and `size`, in bytes or with GB or TB as
     /// printed on disks (`500GB`, `1TB`), in the next slot on the board. The HAL lists it while the
     /// box runs live, after the stick it runs from.
-    async fn add_disk(
-        &self,
-        model: String,
-        size: String,
-        serial: Option<String>,
-        installed: bool,
-    ) -> Result<Added, InstallError> {
+    async fn add_disk(&self, model: String, size: String, serial: Option<String>) -> Result<Added, InstallError> {
         let size_bytes = bytes(&size).ok_or(InstallError::InvalidSize { size })?;
-        let disk = self.0.add_disk(model, size_bytes, serial, installed);
+        let disk = self.0.add_disk(model, size_bytes, serial);
         println!("a disk is in the box: {}", serde_json::to_string(&disk).unwrap_or_default());
         Ok(Added { disk })
     }
@@ -73,7 +67,6 @@ pub trait InstallProxy {
         model: &str,
         size: &str,
         serial: Option<&str>,
-        installed: bool,
     ) -> zlink::Result<Result<Added, InstallError>>;
     async fn stick_out(&mut self) -> zlink::Result<Result<Pulled, InstallError>>;
 }

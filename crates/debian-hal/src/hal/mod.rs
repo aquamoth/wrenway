@@ -500,16 +500,16 @@ impl Hal for DebianHal {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         if !self.live {
             return Err(failed("not_live: the box doesn't run live from the install stick".into()));
         }
         let disks = tools::disks().await.map_err(failed)?;
-        if !disks.iter().any(|d| d.id == disk && d.can_take_an_install() && (carry.is_some() || d.upgradeable)) {
+        if !disks.iter().any(|d| d.id == disk && d.can_take_an_install()) {
             return Err(failed(format!("no_such_disk: no disk {disk:?} can take an install")));
         }
-        let request = install::Request { disk: disk.to_owned(), carry: carry.map(str::to_owned) };
+        let request = install::Request { disk: disk.to_owned(), carry: Some(carry.to_owned()) };
         let json = serde_json::to_string(&request).map_err(|e| failed(e.to_string()))?;
         std::fs::write(install::REQUEST, json).map_err(|e| failed(format!("{}: {e}", install::REQUEST)))?;
         let (before, _, _) = tools::unit_state(install::UNIT).await.map_err(failed)?;
