@@ -299,6 +299,51 @@ export interface paths {
         patch: operations["update_device"];
         trace?: never;
     };
+    "/api/v1/devices/{id}/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say this device and another are one machine (#287): the one the appliance knew first keeps its
+         *     name, access group, icon and everything else set for it, whichever is named in the path, and the
+         *     other's hardware addresses become its own, each placed in its access group. What was set for the
+         *     other goes, and it is listed nowhere of its own. It is a revision like any change, so a rollback to
+         *     before it has both back as they were. Nothing merges two devices by itself, not even by their
+         *     names.
+         */
+        post: operations["merge_device"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say a hardware address of this device is not this machine (#287): the device it came with when
+         *     it was merged into this one is a device of its own again, with nothing set for it, in Home before
+         *     Activate and in Untrusted from Activate on. It is a revision like any change.
+         */
+        post: operations["split_device"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events": {
         parameters: {
             query?: never;
@@ -1847,6 +1892,14 @@ export interface components {
         DeviceList: {
             items: components["schemas"]["Device"][];
         };
+        /** @description Which device is one machine with this one (#287). */
+        DeviceMerge: {
+            /**
+             * @description The other device, by its id.
+             * @example 2
+             */
+            with: string;
+        };
         /** @description What people set for a device. */
         DeviceSpec: {
             /** @description The access group it is in, by its id: `untrusted` until someone moves it. */
@@ -1895,6 +1948,14 @@ export interface components {
             name?: string | null;
             /** @description `true` pauses the device, `false` resumes it. Its access group is untouched. */
             paused?: boolean | null;
+        };
+        /** @description Which hardware address of a device is not this machine (#287). */
+        DeviceSplit: {
+            /**
+             * @description One of the device's hardware addresses that came with a device merged into it.
+             * @example 02:00:00:00:00:05
+             */
+            hardware_address: string;
         };
         /** @description What the appliance observes about a device. Only the appliance writes it. */
         DeviceStatus: {
@@ -2736,6 +2797,20 @@ export interface components {
             id: string;
             /** @enum {string} */
             op: "forget_device";
+        } | {
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "merge_devices";
+            /** @example 2 */
+            with: string;
+        } | {
+            /** @example 02:00:00:00:00:05 */
+            hardware_address: string;
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "split_device";
         } | {
             /** @enum {string} */
             op: "create_group";
@@ -4229,6 +4304,95 @@ export interface operations {
                 };
             };
             /** @description The change can't be made, such as an empty name, an icon not named as one (`invalid_icon`), or it would pause or move the device the request comes from (`cuts_your_own_access`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    merge_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceMerge"];
+            };
+        };
+        responses: {
+            /** @description The machine: the device the appliance knew first, with every hardware address of both */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Device"];
+                };
+            };
+            /** @description Either device doesn't exist, or was merged into another already */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It names the device itself (`same_device`), or the machine's access group would cut off the device the request comes from (`cuts_your_own_access`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    split_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceSplit"];
+            };
+        };
+        responses: {
+            /** @description The device split off */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Device"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The device has no such hardware address (`no_such_hardware_address`), it is the one the appliance first knew the device by (`own_hardware_address`), or splitting it off would cut off the device the request comes from (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;

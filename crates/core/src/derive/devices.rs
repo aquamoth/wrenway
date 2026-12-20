@@ -77,9 +77,19 @@ fn describe(
 
 /// A device's spec: the one someone set, or else the default one: in Home before Activate, as every
 /// device found during setup is (#203), and in Untrusted from Activate on; named after the name it
-/// gave for itself, or after the end of its hardware address when it gave none.
+/// gave for itself, or after the end of its hardware address when it gave none. A device merged
+/// into another has the other's (#287), since it is part of that machine.
 pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
-    state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(state, seen))
+    let id = super::machine(state, &seen.id);
+    state.devices.get(id).cloned().unwrap_or_else(|| default_spec(state, seen))
+}
+
+/// Which of two devices the appliance knew first: the one first seen earlier, or with the same
+/// time, the one with the lower id. When the owner says two devices are one machine, this one keeps
+/// what was set for it (#287).
+pub fn knew_first<'a>(a: &'a SeenDevice, b: &'a SeenDevice) -> &'a SeenDevice {
+    let order = |s: &SeenDevice| (s.first_seen, s.id.0.parse::<u64>().unwrap_or(u64::MAX), s.id.0.clone());
+    if order(b) < order(a) { b } else { a }
 }
 
 /// `state`, not activated yet, as Activate leaves its devices: each of `seen` that nobody placed is

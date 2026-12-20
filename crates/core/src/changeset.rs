@@ -51,6 +51,25 @@ pub enum Operation {
         #[schema(value_type = String, example = "1")]
         id: DeviceId,
     },
+    /// Say device `id` and device `with` are one machine, as `POST /devices/{id}/merge` does (#287):
+    /// the one the appliance knew first keeps its name, access group, icon and everything else set
+    /// for it, and takes the other's hardware addresses; what was set for the other goes, and it is
+    /// listed nowhere of its own.
+    MergeDevices {
+        #[schema(value_type = String, example = "1")]
+        id: DeviceId,
+        #[schema(value_type = String, example = "2")]
+        with: DeviceId,
+    },
+    /// Split a hardware address off device `id`, as `POST /devices/{id}/split` does (#287): it is
+    /// not part of this machine, so it is a device of its own again, with nothing set for it: in
+    /// Home before Activate, in Untrusted from Activate on.
+    SplitDevice {
+        #[schema(value_type = String, example = "1")]
+        id: DeviceId,
+        #[schema(example = "02:00:00:00:00:05")]
+        hardware_address: String,
+    },
     /// Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and
     /// may set anything else a change to a group may. It gets the next id of the appliance's own (a
     /// number never used before), and a group subnet and VLAN picked for it unless `spec` gives them.
@@ -342,7 +361,65 @@ impl Operation {
                 if after.driving_setup.as_ref() == Some(id) {
                     after.driving_setup = None;
                 }
+                // The devices merged into it are the machine too (#287): each is forgotten with it, so
+                // heard again, each is a new device of its own.
+                for part in parts_of(state, id) {
+                    after.merged_devices.remove(&part);
+                    if let Some(seen) = context.seen.iter().find(|seen| seen.id == part) {
+                        after.forgotten_devices.insert(part, seen.generation);
+                    }
+                }
                 format!("Forgot device \"{name}\"")
+            }
+            Operation::MergeDevices { id, with } => {
+                if id == with {
+                    return Err(Refusal::invalid("same_device", format!("Device {id} is one machine already.")));
+                }
+                let (one, other) = (known_device(state, context, id)?, known_device(state, context, with)?);
+                // The one the appliance knew first keeps what was set for it, whichever sheet it came from.
+                let kept = derive::knew_first(one, other);
+                let merged = if kept.id == one.id { other } else { one };
+                let (kept_name, merged_name) =
+                    (derive::device_spec(state, kept).name, derive::device_spec(state, merged).name);
+                after.devices.remove(&merged.id);
+                // One step: what was merged into it is merged into the one it is merged into.
+                for machine in after.merged_devices.values_mut().filter(|machine| **machine == merged.id) {
+                    *machine = kept.id.clone();
+                }
+                after.merged_devices.insert(merged.id.clone(), kept.id.clone());
+                if after.driving_setup.as_ref() == Some(&merged.id) {
+                    after.driving_setup = Some(kept.id.clone());
+                }
+                format!("Merged device \"{merged_name}\" into device \"{kept_name}\"")
+            }
+            Operation::SplitDevice { id, hardware_address } => {
+                let machine = known_device(state, context, id)?;
+                let name = derive::device_spec(state, machine).name;
+                let address = hardware_address.trim().to_ascii_lowercase();
+                let holds =
+                    |seen: &&SeenDevice| seen.hardware_addresses.iter().any(|a| a.eq_ignore_ascii_case(&address));
+                let part = context.seen.iter().filter(|seen| !derive::forgot_device(state, seen)).find(holds);
+                let part = match part {
+                    Some(part) if state.merged_devices.get(&part.id) == Some(id) => part,
+                    Some(part) if part.id == *id => {
+                        return Err(Refusal::invalid(
+                            "own_hardware_address",
+                            format!(
+                                "{address} is the hardware address the router first knew \"{name}\" by: it can't be split off."
+                            ),
+                        ));
+                    }
+                    _ => {
+                        return Err(Refusal::invalid(
+                            "no_such_hardware_address",
+                            format!("\"{name}\" has no hardware address {address}."),
+                        ));
+                    }
+                };
+                after.merged_devices.remove(&part.id);
+                // Nothing set for it: a device of its own, as one heard for the first time.
+                after.devices.remove(&part.id);
+                format!("Split {address} off device \"{name}\"")
             }
             Operation::UpdateInfrastructure { id, spec: patch } => {
                 if let Some(refusal) = not_set_up_by_hand(id) {
@@ -548,7 +625,7 @@ pub fn check_unchanged(
     current: &State,
 ) -> Result<(), Refusal> {
     let mut changed: Vec<Touched> = Vec::new();
-    for item in operations.iter().map(Operation::touches) {
+    for item in operations.iter().flat_map(Operation::touches) {
         if !item.same_in(previewed, current) && !changed.contains(&item) {
             changed.push(item);
         }
@@ -584,9 +661,14 @@ enum Touched {
 }
 
 impl Operation {
-    fn touches(&self) -> Touched {
-        match self {
-            Operation::UpdateDevice { id, .. } | Operation::ForgetDevice { id } => Touched::Device(id.clone()),
+    fn touches(&self) -> Vec<Touched> {
+        let touched = match self {
+            Operation::UpdateDevice { id, .. } | Operation::ForgetDevice { id } | Operation::SplitDevice { id, .. } => {
+                Touched::Device(id.clone())
+            }
+            Operation::MergeDevices { id, with } => {
+                return vec![Touched::Device(id.clone()), Touched::Device(with.clone())];
+            }
             Operation::UpdateGroup { id, .. } | Operation::DeleteGroup { id, .. } => Touched::Group(id.clone()),
             Operation::CreateGroup { .. } => Touched::GroupIds,
             Operation::UpdateWan { .. } => Touched::Wan,
@@ -597,7 +679,8 @@ impl Operation {
             Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
             Operation::UpdateWifi { .. } => Touched::Wifi,
             Operation::UpdateAnomaly { .. } => Touched::Anomalies,
-        }
+        };
+        vec![touched]
     }
 }
 
@@ -609,7 +692,10 @@ impl Touched {
         };
         match self {
             Touched::Device(id) => {
-                a.devices.get(id) == b.devices.get(id) && a.forgotten_devices.get(id) == b.forgotten_devices.get(id)
+                a.devices.get(id) == b.devices.get(id)
+                    && a.forgotten_devices.get(id) == b.forgotten_devices.get(id)
+                    && a.merged_devices.get(id) == b.merged_devices.get(id)
+                    && parts_of(a, id) == parts_of(b, id)
             }
             Touched::Group(id) => a.groups.get(id) == b.groups.get(id),
             Touched::GroupIds => a.next_own_group(0) == b.next_own_group(0),
@@ -674,9 +760,16 @@ pub(crate) fn find_wan(wans: Vec<Wan>, id: &WanId) -> Result<Wan, Refusal> {
 }
 
 /// Device `id` as the appliance has seen it, unless someone forgot it in `state`.
+/// Device `id` as it was seen, unless someone forgot it in `state`, or merged it into another
+/// (#287): then it is part of that one, and nothing is done to it by its own id.
 fn known_device<'a>(state: &State, context: &Context<'a>, id: &DeviceId) -> Result<&'a SeenDevice, Refusal> {
     let seen = context.seen.iter().find(|seen| seen.id == *id && !derive::forgot_device(state, seen));
-    seen.ok_or_else(|| no_device(id))
+    seen.filter(|_| !state.merged_devices.contains_key(id)).ok_or_else(|| no_device(id))
+}
+
+/// The devices merged into device `id` in `state` (#287), in the order of their ids.
+fn parts_of(state: &State, id: &DeviceId) -> Vec<DeviceId> {
+    state.merged_devices.iter().filter(|(_, machine)| *machine == id).map(|(part, _)| part.clone()).collect()
 }
 
 /// Switch or access point `id` as it was found, unless someone forgot it in `state`.

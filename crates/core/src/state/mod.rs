@@ -158,6 +158,16 @@ pub struct State {
     /// heard again, or found again, is a new one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forgotten_infrastructure: BTreeMap<InfrastructureId, u32>,
+    /// The devices the owner said are one machine with another (#287): each one merged, by its id,
+    /// with the id of the device it was merged into, the one the appliance knew first, which keeps
+    /// what was set for it. What was set for the merged one is gone, and it is listed nowhere of its
+    /// own: its hardware addresses are the other's (see [`crate::derive::known_devices`]). The store
+    /// keeps what it observed of it, so a rollback to before the merge has both as they were, and
+    /// splitting its hardware address off has it back as a device with nothing set for it. Always
+    /// one step: a device merged into is never merged into another itself. Left out of the
+    /// document while there are none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub merged_devices: BTreeMap<DeviceId, DeviceId>,
 }
 
 impl State {

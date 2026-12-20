@@ -20,6 +20,7 @@ mod install;
 mod jobs;
 mod likely_os;
 mod links;
+mod merge;
 mod openapi;
 mod openwrt;
 mod recovery;

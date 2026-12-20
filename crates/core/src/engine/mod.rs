@@ -544,6 +544,8 @@ impl Engine {
         let radius = derive::doing_radius(&state, &infrastructure);
         let placed = (log::placed(&state, &devices), state.activated);
         let holding = log::holding(&state, &devices);
+        // What follows a move goes by each machine's places, so each with every address of it (#287).
+        let devices = derive::known_devices(&state, &devices).into_owned();
         Ok(Handing { desired, devices, wiring, radius, placed, holding, handed_over: &self.handed_over, engine: self })
     }
 

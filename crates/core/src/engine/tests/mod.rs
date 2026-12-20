@@ -22,6 +22,7 @@ mod infrastructure;
 mod kept_password;
 mod lan;
 mod logging;
+mod merge;
 mod moves;
 mod pauses;
 mod promote;

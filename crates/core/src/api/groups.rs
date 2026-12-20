@@ -125,7 +125,7 @@ async fn update_group(
     Json(update): Json<GroupUpdate>,
 ) -> Result<Json<Group>, Rejection> {
     let by = by.map(|Extension(author)| author);
-    Ok(Json(engine.update_group(&GroupId(id), &update.spec, by, caller.device.as_ref()).await?))
+    Ok(Json(engine.update_group(&GroupId(id), &update.spec, by, caller.by_address.as_ref()).await?))
 }
 
 /// Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless
@@ -152,6 +152,6 @@ async fn delete_group(
 ) -> Result<StatusCode, Rejection> {
     let devices_to = query.devices_to.map_or_else(GroupId::untrusted, GroupId);
     let by = by.map(|Extension(author)| author);
-    engine.delete_group(&GroupId(id), &devices_to, by, caller.device.as_ref()).await?;
+    engine.delete_group(&GroupId(id), &devices_to, by, caller.by_address.as_ref()).await?;
     Ok(StatusCode::NO_CONTENT)
 }

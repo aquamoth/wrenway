@@ -35,6 +35,10 @@ pub struct Caller {
     /// The device the request comes from; `None` when the appliance can't tell, as for a request
     /// from an address no device's latest lease has.
     pub device: Option<DeviceId>,
+    /// The device the appliance first knew the request's address by (#287): `device`, or a device the
+    /// owner merged into it. The rules judge a change by this one, since it tells which of a
+    /// machine's hardware addresses the request comes from.
+    pub by_address: Option<DeviceId>,
 }
 
 /// Tells which device each request comes from and puts it on the request, as a [`Caller`]. A
@@ -45,11 +49,11 @@ pub(super) async fn resolve(
     next: Next,
 ) -> Result<Response, Rejection> {
     let address = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(a)| a.ip());
-    let device = match address {
-        Some(address) => engine.device_at(address)?,
-        None => None,
+    let (device, by_address) = match address {
+        Some(address) => (engine.device_at(address)?, engine.device_by_address(address)?),
+        None => (None, None),
     };
-    request.extensions_mut().insert(Caller { device });
+    request.extensions_mut().insert(Caller { device, by_address });
     Ok(next.run(request).await)
 }
 

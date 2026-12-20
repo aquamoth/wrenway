@@ -31,7 +31,7 @@ pub use addresses::{
 };
 pub use alarm::alarm;
 pub use confirm_window::confirm_window;
-pub use devices::{device, devices, kept_where_found, spec as device_spec};
+pub use devices::{device, devices, kept_where_found, knew_first, spec as device_spec};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
 pub use infrastructure::{
@@ -56,7 +56,7 @@ use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, Radius, RateLimits, Reacha
 use crate::{
     observations::{PortLeases, Ports, Readings, SeenDevice, SeenInfrastructure},
     recovery,
-    state::State,
+    state::{DeviceId, State},
     wan_pick,
 };
 
@@ -163,14 +163,65 @@ pub fn forgot_infrastructure(state: &State, seen: &SeenInfrastructure) -> bool {
     state.forgotten_infrastructure.get(&seen.id) == Some(&seen.generation)
 }
 
+/// The device `id` is part of: the one it was merged into when the owner said the two are one
+/// machine ([`State::merged_devices`], #287), or else `id` itself.
+pub fn machine<'a>(state: &'a State, id: &'a DeviceId) -> &'a DeviceId {
+    state.merged_devices.get(id).unwrap_or(id)
+}
+
 /// The devices of `seen` that `state` knows: every one but those someone forgot
 /// ([`forgot_device`]), whose observations the store keeps for a rollback. Every derivation from the
 /// devices seen reads them through this, so a forgotten device is listed nowhere and placed
 /// nowhere: the HAL treats it as any hardware address it isn't handed, in Untrusted.
+///
+/// **A device merged into another is part of it** (#287): it is listed nowhere of its own, and its
+/// hardware addresses are the other's too, after the other's own, so every derivation places each
+/// of them as the machine's: its access group, its DHCP, its rules and its places on the network.
+/// The machine is seen as long as any part of it was, and its latest address is the one leased
+/// last, by any part of it. The store keeps what it observed of each part, so a rollback to before
+/// the merge, or splitting a part off, has them apart again as they were.
 pub fn known_devices<'a>(state: &State, seen: &'a [SeenDevice]) -> Cow<'a, [SeenDevice]> {
-    match state.forgotten_devices.is_empty() {
-        true => Cow::Borrowed(seen),
-        false => Cow::Owned(seen.iter().filter(|s| !forgot_device(state, s)).cloned().collect()),
+    if state.forgotten_devices.is_empty() && state.merged_devices.is_empty() {
+        return Cow::Borrowed(seen);
+    }
+    let known: Vec<&SeenDevice> = seen.iter().filter(|s| !forgot_device(state, s)).collect();
+    let is_known = |id: &DeviceId| known.iter().any(|s| s.id == *id);
+    // A part whose machine isn't known (forgotten apart, which nothing does) stands on its own.
+    let part_of = |s: &SeenDevice| state.merged_devices.get(&s.id).filter(|m| is_known(m));
+    let mut machines: Vec<SeenDevice> = known.iter().filter(|s| part_of(s).is_none()).map(|s| (*s).clone()).collect();
+    let mut parts: Vec<&SeenDevice> = known.iter().copied().filter(|s| part_of(s).is_some()).collect();
+    parts.sort_by_key(|s| s.first_seen);
+    for part in parts {
+        let Some(machine) = machines.iter_mut().find(|m| Some(&m.id) == part_of(part)) else { continue };
+        fold(machine, part);
+    }
+    Cow::Owned(machines)
+}
+
+/// Device `id` as `state` knows it ([`known_devices`]): `None` when it was forgotten, merged into
+/// another, or never seen.
+pub fn known_device(state: &State, seen: &[SeenDevice], id: &DeviceId) -> Option<SeenDevice> {
+    known_devices(state, seen).iter().find(|s| s.id == *id).cloned()
+}
+
+/// `machine` with `part`, a device merged into it, as part of it.
+fn fold(machine: &mut SeenDevice, part: &SeenDevice) {
+    for address in &part.hardware_addresses {
+        if !machine.hardware_addresses.contains(address) {
+            machine.hardware_addresses.push(address.clone());
+        }
+    }
+    if part.last_seen > machine.last_seen {
+        machine.last_seen = part.last_seen;
+        if part.ip_address.is_some() {
+            machine.ip_address = part.ip_address.clone();
+        }
+    }
+    if machine.ip_address.is_none() {
+        machine.ip_address = part.ip_address.clone();
+    }
+    if machine.hostname.is_none() {
+        machine.hostname = part.hostname.clone();
     }
 }
 
