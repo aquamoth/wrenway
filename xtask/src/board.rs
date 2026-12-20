@@ -1,9 +1,10 @@
 //! `cargo xtask board`: a Raspberry Pi 5 on the physical lab, running the debug Pi image, reached
-//! from the dev host (`docs/development/lab.md`, "A board on the physical lab").
+//! from the dev host, or a PC there running the debug image (`docs/development/lab.md`, "A board on the physical lab").
 //!
 //! - `board deploy <host>` puts the core, the HAL and the web UI as they are in the checkout onto
 //!   the running board, as `lab deploy` does for the lab's box ([`deploy::build`] builds and packs
-//!   them for both), but over SSH straight from the dev host: as root, with the developer's key,
+//!   them for both, for the machine the board runs on, as its `uname -m` says), but over SSH
+//!   straight from the dev host: as root, with the developer's key,
 //!   which `cargo xtask image --debug` lets into the debug image. `<host>` is the board's LAN side
 //!   as the dev host reaches it, such as `router.local` on the board's served port: the debug
 //!   image's sshd listens on the LAN bridge only.
@@ -134,14 +135,15 @@ fn url(host: &str) -> String {
 fn deploy(root: &Path, host: &str) -> Result<(), String> {
     let began = Instant::now();
     say(&format!("checking that root@{host} takes SSH and runs a debug image"));
-    let reached = deploy::limited(
-        "SSH to the board",
-        ssh(host, &format!("test -x {ON_BOX}")).stdin(Stdio::null()),
-        Duration::from_secs(30),
-    )?;
-    ready(host, reached.code())?;
+    // SSH's own limits (ConnectTimeout, ServerAlive…) bound this: it answers in a second or fails.
+    let reached = ssh(host, &format!("test -x {ON_BOX} && uname -m"))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("can't run ssh: {e}"))?;
+    ready(host, reached.status.code())?;
+    let arm64 = arm64(host, &String::from_utf8_lossy(&reached.stdout))?;
 
-    let tar = deploy::build(root, true)?;
+    let tar = deploy::build(root, arm64)?;
     let built = began.elapsed();
 
     say(&format!("handing them to root@{host}, which restarts the HAL and the core on them"));
@@ -161,6 +163,16 @@ fn deploy(root: &Path, host: &str) -> Result<(), String> {
         seconds(answered - restarted),
     ));
     Ok(())
+}
+
+/// Whether the board is arm64, from its `uname -m`: the deploy builds for what it runs, a Pi
+/// (`aarch64`) or a PC on the physical lab (`x86_64`), the first platform.
+fn arm64(host: &str, machine: &str) -> Result<bool, String> {
+    match machine.trim() {
+        "aarch64" => Ok(true),
+        "x86_64" => Ok(false),
+        other => Err(format!("root@{host} runs on {other:?}, which no image is built for")),
+    }
 }
 
 /// Whether the board can take a deploy, from how `test -x` on it ended over SSH.
@@ -622,5 +634,12 @@ mod tests {
         assert_eq!(Entry::parse(quote), None);
         let boot = r#"{"__CURSOR":"s=1","_BOOT_ID":"$(reboot)","__MONOTONIC_TIMESTAMP":"0","MESSAGE":"x"}"#;
         assert_eq!(Entry::parse(boot), None);
+    }
+
+    #[test]
+    fn a_deploy_builds_for_the_machine_the_board_runs_on() {
+        assert_eq!(arm64("router.local", "aarch64\n"), Ok(true));
+        assert_eq!(arm64("router.local", "x86_64\n"), Ok(false));
+        assert!(arm64("router.local", "riscv64\n").unwrap_err().contains("riscv64"));
     }
 }
