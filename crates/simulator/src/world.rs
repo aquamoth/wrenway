@@ -458,6 +458,17 @@ impl World {
         Ok(lease)
     }
 
+    /// A device is on the network at `address`, which it didn't get from the box: another DHCP server
+    /// handed it out (#321), or it was set by hand. It is plugged in as [`World::lease_from`] plugs one
+    /// in, and heard online at that address, as a HAL hears any address on the network, with no lease
+    /// from the box. It asks the box for an address with a lease, and is heard at that one from then on.
+    pub fn online_at(&self, hardware_address: String, address: Ipv4Addr, box_port: Option<u32>, on: Option<Behind>) {
+        let mut inner = self.lock();
+        self.plug(&mut inner, &hardware_address, box_port, on);
+        self.heard_at(&mut inner, hardware_address, address.to_string());
+        self.settle(&mut inner);
+    }
+
     /// The device, switch, access point or printer with this hardware address left the network: it is
     /// offline. A device keeps its lease, as a real device does for hours, and comes back by asking
     /// for an address again; something that answered SNMP stops answering, as when it is unplugged,
@@ -466,7 +477,8 @@ impl World {
     pub async fn leave(&self, hardware_address: String) -> Option<Presence> {
         let (presence, stopped) = {
             let mut inner = self.lock();
-            let leased = inner.leases.iter().any(|l| l.hardware_address == hardware_address);
+            let leased = inner.leases.iter().any(|l| l.hardware_address == hardware_address)
+                || inner.online.contains_key(&hardware_address);
             let (stopped, answering) = std::mem::take(&mut inner.snmp)
                 .into_iter()
                 .partition::<Vec<_>, _>(|answer| answer.answering.hardware_address == hardware_address);
@@ -2034,6 +2046,24 @@ mod tests {
         world.lease(TABLET.into(), None, Some(2), None);
         assert_eq!(place(TABLET), Some(Some(2)), "plugged in again");
         assert!(world.drop_from_wifi(TABLET.into()).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_device_online_at_an_address_another_server_handed_out_is_heard_there_until_it_asks_the_box() {
+        let world = world();
+        let mut live = world.live.subscribe();
+
+        world.online_at(TABLET.into(), "192.168.1.50".parse().unwrap(), Some(3), None);
+
+        let presence = Observation::presence(Presence::online(TABLET, Some("192.168.1.50".into())));
+        let observed: Vec<Observation> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(observed.contains(&presence), "{observed:?}");
+        assert!(!observed.iter().any(|o| o.lease.is_some()), "no lease from the box");
+        assert_eq!(heard_on(&world, TABLET), Some(3));
+        let leased = world.lease(TABLET.into(), None, None, None);
+        assert_eq!(world.lock().online.get(TABLET), Some(&Some(leased.ip_address)), "heard at the box's address");
+        world.online_at(LAPTOP.into(), "192.168.1.51".parse().unwrap(), None, None);
+        assert!(world.leave(LAPTOP.into()).await.is_some(), "it leaves with no lease too");
     }
 
     #[test]

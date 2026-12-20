@@ -129,6 +129,21 @@ enum Command {
         #[arg(long, value_name = "CODES", value_delimiter = ',')]
         asks_for: Option<Vec<u8>>,
     },
+    /// A device is on the network at an address it didn't get from the box: another DHCP server handed
+    /// it out (#321), or it was set by hand. The simulator reports it online there, with no lease. It
+    /// asks the box for an address with `lease`.
+    Online {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// Its IPv4 address, such as 192.168.1.50.
+        ip_address: String,
+        /// The port of the box it is plugged into, as with `lease`.
+        #[arg(long)]
+        port: Option<u32>,
+        /// The switch or access point it is plugged into instead, as with `lease`.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+    },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
     /// answering SNMP too, until `snmp` starts it again.
@@ -682,6 +697,22 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&leased.lease).expect("JSON"));
+            Ok(())
+        }
+        Command::Online { hardware_address, ip_address, port, on } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let present = conn
+                .online(
+                    &hardware_address,
+                    &ip_address,
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
             Ok(())
         }
         Command::Leave { hardware_address } => {
