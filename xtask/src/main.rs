@@ -14,7 +14,12 @@
 //! `cargo xtask lab up [--pi] [--shipped]`, `lab desktop [2]`, `lab screen`, `lab down`, `lab cable <port>
 //! up|down`, `lab isp <port>`, `lab stick out|in`, `lab switch [1|2] in|out|reset`, `lab client 2
 //! in|out`, `lab chain`, `lab reset [--pi] [--shipped]` and `lab deploy` run the hands-on lab (see `lab.rs`).
+//!
+//! `cargo xtask board deploy <host>` and `board console <host>` work with a Raspberry Pi 5 on the
+//! physical lab (see `board.rs`).
 
+#[cfg(unix)]
+mod board;
 mod image;
 #[cfg(unix)]
 mod lab;
@@ -184,12 +189,14 @@ fn main() -> ExitCode {
         Some("image") => image::run(&args[1..]),
         #[cfg(unix)]
         Some("lab") => lab::run(&args[1..]),
+        #[cfg(unix)]
+        Some("board") => board::run(&args[1..]),
         // Run by the `pi` suite.
         #[cfg(unix)]
         Some("pi-smoke") if args.len() == 1 => lab::smoke(),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi] [--debug]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi] [--debug]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask board deploy <host> | console <host>\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = match (s.heavy, s.alone) {

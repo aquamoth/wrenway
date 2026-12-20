@@ -1,10 +1,19 @@
 #!/bin/sh
 # The Raspberry Pi's own files in the initrd (initrd/): the machine ID from the board's serial
 # number. As an initrd of their own, which mkosi appends to its default one, as the boot screen's
-# (../mkosi.finalize).
+# (../mkosi.finalize). On the debug image, its netconsole rule too, from the image's own tree
+# (mkosi.profiles/debug/), so that netconsole loads in the initrd.
 set -e
 mkdir -p "$ARTIFACTDIR/io.mkosi.initrd"
 cd "$SRCDIR/initrd"
 find usr | sort |
     cpio --create --format=newc --reproducible --quiet --owner=0:0 \
         > "$ARTIFACTDIR/io.mkosi.initrd/wrenway-machine-id.cpio"
+
+cd "$BUILDROOT"
+netconsole=usr/lib/udev/rules.d/90-wrenway-netconsole.rules
+if [ -f "$netconsole" ]; then
+    printf '%s\n' usr usr/lib usr/lib/udev usr/lib/udev/rules.d "$netconsole" |
+        cpio --create --format=newc --reproducible --quiet --owner=0:0 \
+            > "$ARTIFACTDIR/io.mkosi.initrd/wrenway-netconsole.cpio"
+fi
