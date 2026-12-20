@@ -1418,7 +1418,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "The admin password the router verified on a switch. After a later failure on a switch\nthat saves each change, the recovery password is available until the core restarts.\nOnly an explicit request returns the password. It is never cached.",
+        "summary": "The admin password the router gave a switch or access point it adopted, or, while an adoption\nthat changed it hasn't finished (`recovery_password_available`), the one that adoption set or was\nsetting, kept from before it was sent (#309).\nOnly an explicit request returns the password. It is never cached.",
         "operationId": "admin_password",
         "parameters": [
           {
@@ -2990,7 +2990,7 @@
           },
           "recovery_password_available": {
             "type": "boolean",
-            "description": "The device saved its new password before a later step failed. The owner\ncan retrieve it from the admin-password endpoint until the core restarts."
+            "description": "An adoption that changed it didn't finish: it has the password the router set, or still its\nfactory one. The owner gets it from the admin-password endpoint, across restarts, until it is\nadopted or found back at its factory settings (#309)."
           },
           "retry": {
             "type": "boolean",

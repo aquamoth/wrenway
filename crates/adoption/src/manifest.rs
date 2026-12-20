@@ -79,11 +79,23 @@ pub struct StepSpec {
     /// a step that may have run and can't be read back only when it is; otherwise it stops there.
     #[serde(default)]
     pub repeats: bool,
+    /// Whether it sends the router's admin password to the device. From before it runs, the device
+    /// may have it, and the owner is shown it until it is adopted (#309).
+    #[serde(default)]
+    pub sets_password: bool,
 }
 
 impl StepSpec {
     fn new(id: impl Into<String>, label: impl Into<String>, mutates: bool, phase: StepPhase) -> Self {
-        Self { id: id.into(), label: label.into(), mutates, phase, reads_back: false, repeats: false }
+        Self {
+            id: id.into(),
+            label: label.into(),
+            mutates,
+            phase,
+            reads_back: false,
+            repeats: false,
+            sets_password: false,
+        }
     }
 
     /// A read-only inspection step before the first change.
@@ -110,6 +122,11 @@ impl StepSpec {
     /// This step, which is safe to run again ([`StepSpec::repeats`]).
     pub fn repeats(self) -> Self {
         Self { repeats: true, ..self }
+    }
+
+    /// This step, which sends the router's admin password ([`StepSpec::sets_password`]).
+    pub fn sets_password(self) -> Self {
+        Self { sets_password: true, ..self }
     }
 }
 

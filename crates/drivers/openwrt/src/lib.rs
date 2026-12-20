@@ -66,7 +66,7 @@ fn steps() -> Vec<StepSpec> {
         StepSpec::inspect("inspect", "Check settings").reads_back(),
         StepSpec::configure("vlans", "Configure networks").reads_back().repeats(),
         StepSpec::configure("ports", "Configure ports").reads_back().repeats(),
-        StepSpec::configure("password", "Set admin password").reads_back(),
+        StepSpec::configure("password", "Set admin password").reads_back().sets_password(),
         StepSpec::configure("management", "Move to management network").reads_back(),
         StepSpec::commit("save", "Save settings").reads_back(),
     ]

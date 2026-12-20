@@ -356,6 +356,8 @@ fn retry(password: &str) -> Retry {
         why: "Wait for device on management network failed.".into(),
         places: vec![crate::state::RetryPlace { address: std::net::Ipv4Addr::new(192, 0, 2, 40), factory: None }],
         admin_password: password.into(),
+        label_password: None,
+        may_have_password: true,
         pin: None,
         last_seen: None,
     }

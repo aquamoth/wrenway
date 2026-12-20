@@ -79,7 +79,7 @@ pub const ON_THE_LAN: cli::Management = cli::Management { vlan: 1, tagged: false
 fn steps() -> Vec<StepSpec> {
     vec![
         StepSpec::inspect("sign_in", "Sign in with the label password").reads_back(),
-        StepSpec::configure("password", "Set admin password").reads_back(),
+        StepSpec::configure("password", "Set admin password").reads_back().sets_password(),
         StepSpec::inspect("inspect", "Check settings").repeats(),
         StepSpec::configure("cloud", "Turn off cloud management").reads_back().repeats(),
         StepSpec::configure("radios", "Turn off the factory Wi-Fi").reads_back().repeats(),

@@ -511,8 +511,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The admin password the router verified on a switch. After a later failure on a switch
-         *     that saves each change, the recovery password is available until the core restarts.
+         * The admin password the router gave a switch or access point it adopted, or, while an adoption
+         *     that changed it hasn't finished (`recovery_password_available`), the one that adoption set or was
+         *     setting, kept from before it was sent (#309).
          *     Only an explicit request returns the password. It is never cached.
          */
         get: operations["admin_password"];
@@ -1261,8 +1262,9 @@ export interface components {
             ports?: components["schemas"]["PortsStatus"] | null;
             radio?: components["schemas"]["RadioStatus"] | null;
             /**
-             * @description The device saved its new password before a later step failed. The owner
-             *     can retrieve it from the admin-password endpoint until the core restarts.
+             * @description An adoption that changed it didn't finish: it has the password the router set, or still its
+             *     factory one. The owner gets it from the admin-password endpoint, across restarts, until it is
+             *     adopted or found back at its factory settings (#309).
              */
             recovery_password_available?: boolean;
             /**
