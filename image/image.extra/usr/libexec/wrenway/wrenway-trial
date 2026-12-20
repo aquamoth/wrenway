@@ -1,0 +1,22 @@
+#!/bin/sh
+# Allow startup, then require three uninterrupted minutes of health. The
+# unit's deadline also covers a stalled core or an unresponsive HAL.
+set -eu
+healthy() {
+    systemctl is-active --quiet wrenway-core.service &&
+    systemctl is-active --quiet wrenway-hal.service &&
+    nft list chain inet wrenway forward >/dev/null &&
+    nft list chain bridge wrenway forward >/dev/null &&
+    ip -4 -o address show dev lan scope global | grep -q ' inet ' &&
+    code=$(curl --noproxy '*' -ksS --max-time 3 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/v1/system/recovery) &&
+    [ "$code" = 200 ]
+}
+until healthy; do sleep 3; done
+read -r start rest </proc/uptime
+until [ "${now:-0}" -ge "$((${start%.*} + 180))" ]; do
+    sleep 5
+    healthy || exit 1
+    read -r uptime rest </proc/uptime
+    now=${uptime%.*}
+done
+sync -f /var

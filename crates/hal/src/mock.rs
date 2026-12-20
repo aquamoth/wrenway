@@ -74,7 +74,7 @@ pub enum Call {
     Disks,
     Install {
         disk: String,
-        carry: String,
+        carry: Option<String>,
     },
 }
 
@@ -554,14 +554,14 @@ impl Hal for MockHal {
     async fn install(
         &self,
         disk: &str,
-        carry: &str,
+        carry: Option<&str>,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         let mut inner = self.lock();
-        inner.calls.push(Call::Install { disk: disk.into(), carry: carry.into() });
+        inner.calls.push(Call::Install { disk: disk.into(), carry: carry.map(str::to_owned) });
         if !inner.live {
             return Err(HalError::Failed("not_live: the box doesn't run live".into()));
         }
-        if !inner.disks.iter().any(|d| d.id == disk && d.can_take_an_install()) {
+        if !inner.disks.iter().any(|d| d.id == disk && d.can_take_an_install() && (carry.is_some() || d.upgradeable)) {
             return Err(HalError::Failed(format!("no_such_disk: no disk {disk} can take an install")));
         }
         if inner.failing {
@@ -575,7 +575,9 @@ impl Hal for MockHal {
             let _ = media_out.wait_for(|out| *out).await;
         })
         .filter_map(|()| async { None });
-        Ok(futures_util::stream::iter(phases.map(Ok)).chain(restarts).boxed())
+        Ok(futures_util::stream::iter(phases.into_iter().skip(usize::from(carry.is_none())).map(Ok))
+            .chain(restarts)
+            .boxed())
     }
 }
 

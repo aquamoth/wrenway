@@ -51,6 +51,10 @@ impl From<wrenway_hal::CardProblem> for CardProblem {
 /// A disk an install may use, named.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct InstallDisk {
+    /// An existing installation that can be upgraded without erasing its setup.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub upgradeable: bool,
     /// Which disk it is, as `POST /system/install` takes it, while the box runs.
     #[schema(example = "nvme0n1")]
     pub id: String,

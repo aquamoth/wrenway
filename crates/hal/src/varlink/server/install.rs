@@ -22,7 +22,7 @@ impl InstallInterface {
         Ok(Disks { disks: self.0.disks().await? })
     }
 
-    /// Installs onto `disk`, carrying the directory `carry` onto the new /var. Call it with `more`:
+    /// With no carry, upgrade only the inactive slot. Otherwise install onto `disk`, carrying the directory `carry` onto the new /var. Call it with `more`:
     /// it streams each phase, up to remove_media, and ends as the box restarts from its disk, or
     /// with an error when the install fails.
     #[zlink(more)]
@@ -30,11 +30,11 @@ impl InstallInterface {
         &self,
         more: bool,
         disk: String,
-        carry: String,
+        carry: Option<String>,
     ) -> impl Stream<Item = Result<Reply<InstallProgress>, InstallError>> + Unpin + use<> {
         // Streamed either way: see `observe`.
         let _ = more;
-        match self.0.install(&disk, &carry).await {
+        match self.0.install(&disk, carry.as_deref()).await {
             Ok(stream) => stream
                 .map(|phase| match phase {
                     Ok(phase) => Ok(Reply::new(Some(InstallProgress { phase })).set_continues(Some(true))),

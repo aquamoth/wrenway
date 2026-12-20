@@ -5172,6 +5172,7 @@ dependencies = [
  "base64 0.22.1",
  "ring",
  "rpassword",
+ "rusqlite",
  "rustix",
  "serde_json",
 ]

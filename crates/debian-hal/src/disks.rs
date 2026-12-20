@@ -24,7 +24,7 @@ pub const LSBLK: [&str; 5] = [
     "--bytes",
     "--tree",
     "-o",
-    "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,MAJ:MIN,PARTUUID,PARTTYPE,MOUNTPOINTS",
+    "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,MAJ:MIN,PARTUUID,PARTTYPE,PARTLABEL,MOUNTPOINTS",
 ];
 
 /// What `lsblk --json` prints.
@@ -61,6 +61,8 @@ pub struct Device {
     #[serde(default)]
     pub parttype: Option<String>,
     #[serde(default)]
+    pub partlabel: Option<String>,
+    #[serde(default)]
     pub mountpoints: Vec<Option<String>>,
     #[serde(default)]
     pub children: Vec<Device>,
@@ -70,6 +72,22 @@ pub struct Device {
 pub const ESP_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 
 impl Device {
+    // Match the installer’s six partitions, including the two x86 /usr + verity
+    // pairs. The installer checks the actual GPT and kernel entries again.
+    fn installed(&self) -> bool {
+        const USR: &str = "8484680c-9521-48c6-9c11-b0720656f69e";
+        const VERITY: &str = "77ff5f63-e7b6-4633-acf4-1565b864c0e6";
+        const VAR: &str = "4d21b016-b534-45c2-a9fb-5c16e091fd2d";
+        let parts = &self.children;
+        parts.len() == 6
+            && parts[5].partlabel.as_deref() == Some("wrenway-var")
+            && parts.iter().zip([ESP_TYPE, USR, VERITY, USR, VERITY, VAR]).all(|(p, kind)| {
+                p.parttype.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(kind))
+                    && p.mountpoints.iter().all(Option::is_none)
+                    && p.children.is_empty()
+            })
+    }
+
     fn holds_partition(&self, partuuid: &str) -> bool {
         self.children.iter().any(|p| p.partuuid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(partuuid)))
     }
@@ -114,6 +132,7 @@ pub fn listed(
                 device_path: d.path.clone().unwrap_or_else(|| format!("/dev/{}", d.name)),
                 removable: d.rm,
                 has_partitions: !d.children.is_empty(),
+                upgradeable: !boot && d.installed(),
                 boot,
             }
         })
@@ -261,6 +280,7 @@ mod tests {
                 bus_position: "pci-0000:01:00.0-nvme-1".into(),
                 device_path: "/dev/nvme0n1".into(),
                 removable: false,
+                upgradeable: false,
                 has_partitions: true,
                 boot: false,
             }

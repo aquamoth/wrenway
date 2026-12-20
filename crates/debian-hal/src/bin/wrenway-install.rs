@@ -27,7 +27,7 @@ mod linux {
         install::{self, Request, Status},
         live,
         staging::{copy_tree, make_like},
-        tools,
+        tools, upgrade,
     };
     use wrenway_hal::InstallPhase;
 
@@ -73,7 +73,6 @@ mod linux {
     /// Everything up to the disk being ready: it gives the stick's disks, to wait for.
     async fn prepare() -> Result<Vec<String>, String> {
         let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
-        phase(InstallPhase::Erasing);
         screen("installing").await;
         let request = std::fs::read_to_string(install::REQUEST).map_err(|e| format!("{}: {e}", install::REQUEST))?;
         let request: Request = serde_json::from_str(&request).map_err(|e| format!("{}: {e}", install::REQUEST))?;
@@ -89,7 +88,19 @@ mod linux {
         if stick.is_empty() {
             return Err("the disk the box runs from can't be found".into());
         }
-        stage(&request.carry)?;
+        let Some(carry) = request.carry else {
+            if !disk.upgradeable || stick.len() != 1 {
+                return Err("Cannot identify the installation and its upgrade stick.".into());
+            }
+            phase(InstallPhase::Copying);
+            let source = disks.iter().find(|d| d.boot).expect("one boot disk");
+            upgrade::stage(&source.device_path, &disk.device_path).await?;
+            phase(InstallPhase::Finishing);
+            rustix::fs::sync();
+            return Ok(stick);
+        };
+        phase(InstallPhase::Erasing);
+        stage(&carry)?;
         // Looking into the stick's ESP mounts it, read-only: /boot is an automount.
         let loader = Path::new(install::STICK_ESP).join("loader");
         if !loader.is_dir() {

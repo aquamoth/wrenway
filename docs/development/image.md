@@ -77,6 +77,33 @@ The Raspberry Pi 5's image, the second platform's, is under "The Raspberry Pi im
 
   Put the stick and the USB NIC in separate USB ports, the NIC in a rear USB 3 port, with no hub.
 
+## USB upgrades on x86-64
+
+1. Write the new Wrenway image to a USB stick and boot the router from it. Use a trusted build of the same profile as the installed system. Release signature verification is still pending.
+2. Open the live router’s welcome page and choose **Upgrade existing installation**. Confirm the named disk with **Upgrade Wrenway**. If several installations are available, select one first. **Install on this box** erases the selected disk.
+3. Leave the router powered on until **Remove the USB stick to finish** appears. Pull the stick. The router restarts automatically. Reconnect to the usual network and open the router at its usual address.
+
+The live installer accepts only an internal disk with the six-partition Wrenway layout and 512-byte logical sectors. It leaves the installed configuration in place. The stick’s temporary setup is discarded. Leave firmware and systemd-boot selection on their automatic defaults.
+
+On a retry, the stick and a failed slot have identical partition UUIDs. The x86 initrd resolves both verity partitions on the disk that holds the boot loader’s EFI partition, so the stick still starts live.
+
+The updater checks the partition types, sizes, slot UUIDs and boot entries. The original factory image is generation zero. The highest generation without a boot counter is the last accepted image. The updater refuses a pending trial. It removes the inactive entry before overwriting its data and hashes, checks both by reading them back, updates the inactive partition UUIDs and verifies the partition table. The kernel image is copied under a temporary name and verified before the final rename publishes a single boot attempt. A failed trial can be replaced by repeating the USB upgrade. Use newer releases or another build of the same version. Custom boot entries, pinned defaults and downgrades are unsupported.
+
+The boot loader spends the attempt before starting the trial. Before the new core runs any migrations, the box copies the previous slot's private state directory, including its store and certificate. Slot A uses `wrenway` and B uses `wrenway-b` under `/var/lib/private`. The two slots share the journal and DHCP leases. A fallback returns to the configuration from before the trial, losing changes made during the trial.
+
+The trial checks the core and HAL, both firewall forwarding chains, a LAN address and a successful local HTTPS response from the recovery API for three minutes. A failure during that interval or the startup deadline reboots the box. A healthy trial removes the counter and stays selected. A kernel panic triggers a restart. The runtime watchdog needs hardware support. If the machine freezes before a watchdog is active, power-cycle it to let the boot loader fall back. These checks do not prove upstream internet access or client connectivity.
+
+### Testing an upgrade
+
+```sh
+cargo xtask upgrade-test            # builds the four images first
+cargo xtask upgrade-test --reuse    # keeps the images already built
+```
+
+It builds the debug image and three variants of it, each a build with a verity hash of its own: `second`, `third`, and `broken`, whose core starts only when the box runs live, so it runs from its stick but never once installed. In QEMU/KVM, on an empty disk, it installs the debug image from its stick through the install API, then upgrades it from sticks through the upgrade API, pulling each stick as an owner does: `broken` into slot B, which fails its trial, and the box starts the first image again by itself; `second` into slot B, which passes, and on which it saves the admin password; `broken` into slot A, which fails, and the box falls back to `second`; and `third` into slot A, which passes, with the admin password saved on `second`. Each boot checks the running image, the boot entries, the slot's store and the core; each upgrade, the slots' partition UUIDs on the disk; and at the end SQLite checks both stores, read from the disk's `/var`. It takes about a quarter of an hour, most of it the two passing trials' three minutes each: a broken core restarts the box within seconds (its unit's `FailureAction=reboot`).
+
+It needs KVM, QEMU x86-64, OVMF and e2fsprogs' `debugfs`. The box has no network: both its NICs have no backend. The work directory it prints, under `target/`, keeps a log of every boot's console; remove it after a look.
+
 ## The Raspberry Pi image
 
 The image for the Raspberry Pi 5, the second platform ([ADR 0013](../adr/0013-the-raspberry-pi-5-is-the-second-platform.md)): the first platform's, as above, built for arm64, on Raspberry Pi's own kernel, booted by the board's firmware from its card. Its mkosi configuration is `image/raspberry-pi/`, which takes the rest from `image/`: the shipped packages, `mkosi.extra/`, `image.extra/`, `mkosi.finalize`, slot A's partitions (copied: mkosi follows no links there, and a test keeps them the same) and the debug profile, whose files and packages it includes.

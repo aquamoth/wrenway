@@ -13,6 +13,8 @@ ring.workspace = true
 base64 = "0.22"
 # Signals for the hands-on lab's processes, and the heavy test runs' lock.
 rustix = { workspace = true, features = ["fs", "process"] }
+# The stores `upgrade-test` reads from the box's disk.
+rusqlite.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rpassword = "7"

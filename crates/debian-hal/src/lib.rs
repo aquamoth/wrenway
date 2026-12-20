@@ -130,4 +130,5 @@ pub mod systemd;
 #[cfg(target_os = "linux")]
 pub mod timerfd;
 pub mod tools;
+pub mod upgrade;
 pub mod upstream;

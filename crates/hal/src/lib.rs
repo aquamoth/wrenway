@@ -93,7 +93,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 44;
+pub const CONTRACT_VERSION: u32 = 45;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -300,7 +300,10 @@ pub trait Hal: Send + Sync {
     /// runs from: it never guesses.
     async fn disks(&self) -> Result<Vec<Disk>, HalError>;
 
-    /// Installs the system onto `disk` (a [`Disk::id`] from [`Hal::disks`]), erasing it whole, in the
+    /// With no carry, upgrade only the inactive slot of an upgradeable disk. Never erase
+    /// or repartition the disk in this mode. Skip the erasing phase.
+    ///
+    /// With a carry, install the system onto `disk` (a [`Disk::id`] from [`Hal::disks`]), erasing it whole, in the
     /// layout of ADR 0001: a fresh EFI system partition, slot A copied from the install media, an
     /// empty slot B and a fresh `/var`, every partition with a fresh id but slot A's. `carry` names
     /// the directory the core wrote its snapshot into: the HAL puts it at the same place on the new
@@ -313,7 +316,7 @@ pub trait Hal: Send + Sync {
     async fn install(
         &self,
         disk: &str,
-        carry: &str,
+        carry: Option<&str>,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError>;
 }
 

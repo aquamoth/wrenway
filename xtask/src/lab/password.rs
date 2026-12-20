@@ -12,7 +12,8 @@ use super::{Lab, console::Console, sealed};
 
 /// The core on the box, and its store, as its unit starts it.
 const CORE: &str = "/usr/libexec/wrenway/wrenway-core";
-const STORE: &str = "/var/lib/wrenway/store.sqlite";
+// The installed x86 image keeps a separate StateDirectory for each boot slot.
+const STORE: &str = "/var/lib/$(systemctl show -p StateDirectory --value wrenway-core.service)/store.sqlite";
 
 /// How long the box's console has to answer. The Raspberry Pi box, under emulation, answers within a
 /// second too.
@@ -114,7 +115,7 @@ mod tests {
         let line = command(41, false, "ab12");
         assert_eq!(
             line,
-            "echo WRENWAY-$((41+1))-BEGIN; /usr/libexec/wrenway/wrenway-core --db /var/lib/wrenway/store.sqlite debug-admin-password --sealed-to ab12 2>&1; echo WRENWAY-$((41+1))-END-$?"
+            "echo WRENWAY-$((41+1))-BEGIN; /usr/libexec/wrenway/wrenway-core --db /var/lib/$(systemctl show -p StateDirectory --value wrenway-core.service)/store.sqlite debug-admin-password --sealed-to ab12 2>&1; echo WRENWAY-$((41+1))-END-$?"
         );
         assert!(command(41, true, "ab12").contains(" debug-admin-password --reset --sealed-to ab12 "));
         assert_eq!(answer(&line, 41), None, "the console's echo of the line");

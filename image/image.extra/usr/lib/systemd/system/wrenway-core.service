@@ -11,8 +11,9 @@ FailureAction=reboot
 
 [Service]
 Type=exec
+Environment=WRENWAY_DB=%S/wrenway/store.sqlite
 ExecStart=/usr/libexec/wrenway/wrenway-core \
-    --db %S/wrenway/store.sqlite \
+    --db ${WRENWAY_DB} \
     --hal unix:/run/wrenway/hal.sock \
     --ui /usr/share/wrenway/web \
     --snmp-port 161 \

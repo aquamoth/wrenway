@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep the trial image only after Wrenway stays healthy
+Wants=wrenway-core.service
+After=wrenway-copy-state.service
+FailureAction=reboot
+JobTimeoutSec=5min
+JobTimeoutAction=reboot
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=270
+ExecStart=/usr/libexec/wrenway/wrenway-trial
+ExecStart=/usr/lib/systemd/systemd-bless-boot good

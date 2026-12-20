@@ -1073,6 +1073,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/upgrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stage the stick in the unused slot. Follow the job until remove_stick. */
+        post: operations["upgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/wans": {
         parameters: {
             query?: never;
@@ -2532,6 +2549,8 @@ export interface components {
              * @example /dev/nvme0n1 · pci-0000:01:00.0-nvme-1 · serial EX123
              */
             technical: string;
+            /** @description An existing installation that can be upgraded without erasing its setup. */
+            upgradeable?: boolean;
         };
         /**
          * @description How far an install has come, in order. It runs until the box restarts from its disk: the job
@@ -3422,6 +3441,11 @@ export interface components {
          * @enum {string}
          */
         UntestedKind: "untested_model" | "untested_firmware";
+        /** @description Upgrade an existing installation from the live stick, keeping its configuration. */
+        Upgrade: {
+            disk: string;
+            password?: string;
+        };
         /**
          * @description An image of one's own, uploaded to be a device's or an access group's icon (#225), as the router
          *     keeps it: a square PNG of at most 256 pixels a side that it encoded itself. Nobody sets it: it is
@@ -5749,6 +5773,53 @@ export interface operations {
                 };
             };
             /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Upgrade"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             422: {
                 headers: {
                     [name: string]: unknown;

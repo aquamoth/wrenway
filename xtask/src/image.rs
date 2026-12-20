@@ -132,9 +132,27 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 pub(crate) fn build(platform: Platform, debug: bool) -> Result<PathBuf, String> {
+    build_variant(platform, debug, None)
+}
+
+/// A variant of an image, for tests: its name, which goes after the profile's in the image's name
+/// (`wrenway-debug-second`), and a tree of files laid over the image's, so it is another build, with
+/// its own verity hash, or one broken on purpose (`cargo xtask upgrade-test`).
+pub(crate) struct Variant<'a> {
+    pub name: &'a str,
+    pub tree: &'a Path,
+}
+
+pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Variant>) -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
     let cache = cache_dir()?;
-    let profile = if debug { "debug" } else { "shipped" };
+    let profile = match (&variant, debug) {
+        (Some(v), true) => format!("debug-{}", v.name),
+        (Some(v), false) => format!("shipped-{}", v.name),
+        (None, true) => "debug".to_string(),
+        (None, false) => "shipped".to_string(),
+    };
+    let profile = profile.as_str();
     for tool in ["podman", "git", "curl", "tar", "python3"] {
         if Command::new(tool).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
             return Err(format!("{tool} is missing; see docs/development/image.md"));
@@ -164,6 +182,9 @@ pub(crate) fn build(platform: Platform, debug: bool) -> Result<PathBuf, String> 
             .arg(format!("--image-version={}", env!("CARGO_PKG_VERSION")))
             .arg(format!("--package-cache-dir={}", cache.join("mkosi-packages").display()))
             .arg(format!("--extra-tree={}", tree.display()));
+        if let Some(variant) = &variant {
+            command.arg(format!("--extra-tree={}", variant.tree.display()));
+        }
         if debug {
             command.arg("--profile=debug");
         }

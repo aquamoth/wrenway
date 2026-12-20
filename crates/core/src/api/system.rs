@@ -28,6 +28,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
     OpenApiRouter::new()
         .routes(routes!(get_system))
         .routes(routes!(restart))
+        .routes(routes!(upgrade))
         .routes(routes!(factory_reset))
         .routes(routes!(get_recovery))
         .routes(routes!(factory_reset_alone))
@@ -418,6 +419,30 @@ async fn install(
         Fields::read(multipart, "an install", true).await?;
     let disk = disk.ok_or_else(|| invalid("An install needs its disk, in the field `disk`.".into()))?;
     let brought = file.map(|file| Brought { file, file_password, another_box });
-    let job = engine.install(&disk, &password.unwrap_or_default(), brought, by.map(|Extension(author)| author)).await?;
+    let job = engine
+        .install(&disk, &password.unwrap_or_default(), brought, false, by.map(|Extension(author)| author))
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// Upgrade an existing installation from the live stick, keeping its configuration.
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Upgrade {
+    disk: String,
+    #[serde(default)]
+    password: String,
+}
+
+/// Stage the stick in the unused slot. Follow the job until remove_stick.
+#[utoipa::path(post, path = "/system/upgrade", tag = "system", request_body = Upgrade,
+    responses((status = 202, body = Job), (status = 401, body = ApiError),
+        (status = 409, body = ApiError), (status = 422, body = ApiError)))]
+async fn upgrade(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    Json(request): Json<Upgrade>,
+) -> Result<(StatusCode, Json<Job>), Rejection> {
+    let job = engine.install(&request.disk, &request.password, None, true, by.map(|Extension(author)| author)).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
