@@ -666,10 +666,11 @@ impl Vm {
         }
     }
 
-    /// Waits for the root shell's prompt, then quiets the kernel on the console and stops it echoing.
+    /// Waits for the root shell's prompt, then quiets the kernel on the console (the debug Pi image
+    /// prints every level, `ignore_loglevel`) and stops it echoing.
     fn prompt(&mut self) -> Result<(), String> {
         self.expect("the root shell", BOOT, prompt_end)?;
-        self.send("dmesg -n 1; stty -echo cols 512")?;
+        self.send("dmesg -n 1; echo N >/sys/module/printk/parameters/ignore_loglevel; stty -echo cols 512")?;
         Ok(())
     }
 

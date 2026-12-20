@@ -13,6 +13,9 @@ pub const ESP: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 pub const USR: &str = "8484680c-9521-48c6-9c11-b0720656f69e";
 pub const VERITY: &str = "77ff5f63-e7b6-4633-acf4-1565b864c0e6";
 pub const VAR: &str = "4d21b016-b534-45c2-a9fb-5c16e091fd2d";
+/// arm64's `/usr` and its verity hashes, a Raspberry Pi card's.
+pub const USR_ARM64: &str = "b0e01050-ee5f-4390-949a-9101b17104e9";
+pub const VERITY_ARM64: &str = "6e11a4e7-fbca-4ded-b9e9-e1a512bb664e";
 
 const MIB: u64 = 1024 * 1024;
 

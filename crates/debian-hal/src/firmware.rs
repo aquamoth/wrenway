@@ -343,7 +343,7 @@ pub fn layout(listing: &str) -> Result<(Layout, Vec<Partition>), String> {
     if let Ok(parts) = upgrade::installed(listing) {
         return Ok((Layout::Installed, parts));
     }
-    use upgrade::{ESP, USR, VAR, VERITY};
+    use upgrade::{ESP, USR_ARM64 as USR, VAR, VERITY_ARM64 as VERITY};
     let parts = upgrade::layout(listing, &[ESP, ESP, ESP, VERITY, USR, VERITY, USR, VAR], "the card")
         .map_err(|_| "the disk doesn't hold a Wrenway installation with two slots".to_string())?;
     let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
@@ -717,7 +717,7 @@ pub(crate) mod tests {
     }
 
     pub(super) fn card() -> String {
-        use upgrade::{ESP, USR, VAR, VERITY};
+        use upgrade::{ESP, USR_ARM64 as USR, VAR, VERITY_ARM64 as VERITY};
         [
             format!("1 2048 16384 10000000-0000-0000-0000-000000000001 {ESP} wrenway-select"),
             format!("2 18432 524288 10000000-0000-0000-0000-000000000002 {ESP} wrenway-boot-a"),
