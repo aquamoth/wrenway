@@ -105,6 +105,26 @@ test('while another router hands out addresses on the LAN, Activate is disabled 
   await expect(daily(page)).toBeVisible()
 })
 
+test('while a DHCP server answers on one of the router\'s VLANs, it serves nobody and Activate is disabled, until that server is gone', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1')
+  await expect.poll(async () => (await areas(testbed)).networks).toEqual(networksArea(1))
+  // Port 3 leads into someone else's network, whose DHCP server answers on VLAN 20.
+  await testbed.sim('upstream', '3', '--vlan', '20')
+  await expect.poll(async () => (await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4], undefined, [], undefined, true))
+  const page = await testbed.phone()
+  await toReady(page)
+
+  const activate = page.getByRole('button', { name: 'Activate', exact: true })
+  await expect(activate).toBeDisabled()
+  await expect(page.getByText('Unplug port 3, or turn off DHCP on VLAN 20 behind it.')).toBeVisible()
+
+  await testbed.sim('unplug', '3')
+  await expect(activate).toBeEnabled()
+  await expect(page.getByText('Unplug port 3, or turn off DHCP on VLAN 20 behind it.')).toHaveCount(0)
+  expect((await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4]))
+})
+
 test('a browser still on the wizard when another activates leaves it at its next move', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()

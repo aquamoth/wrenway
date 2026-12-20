@@ -8,7 +8,9 @@
 // Activate needs only the admin password: internet is not required, since a router may run in a
 // lab without it, and neither is a WAN. But while another router hands out addresses on the LAN, the
 // appliance refuses it (#318): the button is disabled, with one line under it naming that router,
-// by the name the map gives it, or by its port while the appliance knows it by nothing else. It is the one primary button filled green. Once the
+// by the name the map gives it, or by its port while the appliance knows it by nothing else. So it
+// does while a DHCP server answers on one of the router's own VLANs behind a port (#319), which
+// comes first: the line says to unplug that port, or turn that DHCP off. It is the one primary button filled green. Once the
 // appliance says it is activated, the wizard asks where setup is again, and the app leaves it for
 // the daily view.
 import { useState } from 'react'
@@ -28,7 +30,7 @@ export function ReadyStep({ setup, refresh }: StepProps) {
   const [failed, setFailed] = useState(false)
   // Activate needs only the admin password.
   const canActivate = setup.status.password_saved
-  const server = useServerOnTheLan()
+  const heldBack = useHeldBack()
 
   const activate = async () => {
     if (busy) return
@@ -56,18 +58,22 @@ export function ReadyStep({ setup, refresh }: StepProps) {
       {wifi && onePort && <p className="my-3 text-sm text-slate-600">After Activate, join the Wi-Fi {wifi.spec.name}, then come back to this page.</p>}
       {wifi && !onePort && <p className="my-3 text-sm text-slate-600">After activation, you can change your Wi-Fi in <strong>Home → Wi-Fi</strong>.</p>}
       {wifi?.status.access_points.includes(ROUTER) && !onePort && <p className="my-3 text-sm text-slate-600">If you joined the router’s setup Wi-Fi, switch to {wifi.spec.name} after Activate and reopen Wrenway. Unless a signed-in device reaches Wrenway within 90 seconds, setup Wi-Fi returns. A wired device can stay connected.</p>}
-      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || !!server, pending: busy, onClick: activate, note: server && `Turn off DHCP on ${server}, or adopt it.` }]} />
+      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || !!heldBack, pending: busy, onClick: activate, note: heldBack }]} />
     </>
   )
 }
 
-/** The router or access point that hands out addresses on the LAN, by name; `undefined` while none does. */
-function useServerOnTheLan(): string | undefined {
+/** What to do before Activate, while another DHCP server holds it back: one on a VLAN of the router's (#319), or on the LAN (#318); `undefined` while none does. */
+function useHeldBack(): string | undefined {
   const infrastructure = useLive('infrastructure')
   const devices = useLive('devices')
-  const port = useLive('wans')?.[0]?.status.other_routers[0]
+  const wan = useLive('wans')?.[0]?.status
+  const onVlan = wan?.vlan_servers[0]
+  if (onVlan) return `Unplug port ${onVlan.port}, or turn off DHCP on VLAN ${onVlan.vlan} behind it.`
+  const port = wan?.other_routers[0]
   const named = infrastructure?.find((i) => i.status.dhcp_server)?.spec.name ?? devices?.find((d) => d.status.dhcp_server)?.spec.name
-  return named ?? (port === undefined ? undefined : `the router on port ${port}`)
+  const server = named ?? (port === undefined ? undefined : `the router on port ${port}`)
+  return server && `Turn off DHCP on ${server}, or adopt it.`
 }
 
 function Line({ done, children }: { done: boolean; children: string }) {

@@ -729,9 +729,11 @@ export function networksArea(wan: number | null, activated = false) {
  * subnet, before Activate too. From Activate on every other DHCP server is blocked (#312). Before
  * it, while another DHCP server hands out addresses on a LAN port (`other`), that server is blocked
  * too, the appliance serves nobody on the LAN untagged, and it holds an address on each port of
- * `other.hold`, where that server's range is private (#318).
+ * `other.hold`, where that server's range is private (#318). Before Activate the HAL listens for
+ * another DHCP server on each VLAN the appliance uses (10, 20, 30, 40 and 99), and while one answers
+ * there (`onVlan`) the appliance serves nobody at all (#319).
  */
-export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = [], other?: { hold: number[] }) {
+export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = [], other?: { hold: number[] }, onVlan = false) {
   const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
   return {
     ports,
@@ -742,6 +744,8 @@ export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS
     block_other_servers: served !== undefined || other !== undefined,
     quiet_untagged: other !== undefined,
     hold_addresses: other?.hold ?? [],
+    listen_vlans: served ? [] : [10, 20, 30, 40, 99],
+    quiet_everywhere: onVlan,
   }
 }
 
