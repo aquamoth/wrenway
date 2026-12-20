@@ -215,7 +215,7 @@ fn boot_limit(set: Option<&str>) -> Result<Duration, String> {
 fn expect((got, body): (u16, Value), code: u16, what: &str) -> Result<(), String> {
     match got {
         _ if got == code => Ok(()),
-        0 => Err(format!("{what}: the box didn't answer")),
+        0 => Err(format!("{what}: the box didn't answer: {}", body.as_str().unwrap_or_default())),
         _ => Err(format!("{what} answered {got}, not {code}: {body}")),
     }
 }
@@ -379,11 +379,8 @@ impl Client {
             .output()
             .map_err(|e| format!("can't run nsenter: {e}"))?;
         if !out.status.success() {
-            return Err(format!(
-                "{} failed in the client: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
+            // Its command line, which may carry the admin password, stays out of it.
+            return Err(format!("{} failed in the client: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -419,19 +416,22 @@ impl Client {
     }
 
     /// Asks the router's REST API over HTTPS, as the web UI does (its session in a cookie jar, the
-    /// anti-forgery header): its status, 0 when it didn't answer, and the JSON it answered.
+    /// anti-forgery header): its status and the JSON it answered, or 0 and why when it didn't answer.
     fn api(&self, router: &str, method: &str, path: &str, body: Option<Value>) -> Result<(u16, Value), String> {
         let jar = self.jar.to_string_lossy();
         let url = format!("https://{router}/api/v1/{path}");
-        let mut args = vec!["curl", "-sk", "--max-time", "15", "-b", &jar, "-c", &jar];
+        let mut args = vec!["curl", "-sSk", "--max-time", "15", "-b", &jar, "-c", &jar];
         args.extend(["-H", "wrenway-anti-forgery: 1", "-w", "\n%{http_code}", "-X", method]);
         let body = body.map(|b| b.to_string());
         if let Some(body) = &body {
             args.extend(["-H", "content-type: application/json", "-d", body]);
         }
         args.push(&url);
-        // curl fails when the router doesn't answer, and prints 000 then.
-        let out = self.run(&args).unwrap_or_else(|_| "\n000".into());
+        // curl fails when the router doesn't answer: then why, as curl says it.
+        let out = match self.run(&args) {
+            Ok(out) => out,
+            Err(why) => return Ok((0, Value::String(why))),
+        };
         let (answer, code) = out.rsplit_once('\n').unwrap_or(("", &out));
         Ok((code.trim().parse().unwrap_or(0), serde_json::from_str(answer).unwrap_or(Value::Null)))
     }
@@ -441,7 +441,7 @@ impl Client {
         let sign_in = json!({ "password": password });
         match self.api(router, "POST", "accounts/root/sessions", Some(sign_in))? {
             (204, _) => self.api(router, "GET", path, None),
-            (0, _) => Err(format!("the core at {router} didn't answer")),
+            (0, why) => Err(format!("the core at {router} didn't answer: {}", why.as_str().unwrap_or_default())),
             (code, body) => Err(format!("signing in at {router} answered {code}: {body}")),
         }
     }
@@ -490,7 +490,10 @@ mod tests {
     #[test]
     fn an_answer_other_than_the_one_expected_says_what_was_asked() {
         assert_eq!(expect((201, Value::Null), 201, "Activate"), Ok(()));
-        assert_eq!(expect((0, Value::Null), 201, "Activate"), Err("Activate: the box didn't answer".into()));
+        assert_eq!(
+            expect((0, json!("curl: (28) Connection timed out")), 201, "Activate"),
+            Err("Activate: the box didn't answer: curl: (28) Connection timed out".into())
+        );
         assert_eq!(
             expect((409, json!({ "code": "activated" })), 201, "Activate"),
             Err("Activate answered 409, not 201: {\"code\":\"activated\"}".into())
