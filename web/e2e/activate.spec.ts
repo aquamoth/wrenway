@@ -82,6 +82,29 @@ test('Activate on the Ready page needs no internet, leaves the wizard for the da
   expect(moved).toBe(422)
 })
 
+test('while another router hands out addresses on the LAN, Activate is disabled and names it, until that router is silenced', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1')
+  await expect.poll(async () => (await areas(testbed)).networks).toEqual(networksArea(1))
+  // An old router left on the LAN side hands out addresses from its factory range on port 3.
+  await testbed.sim('upstream', '3', '--address', '192.168.1.100', '--server', '02:00:00:00:01:01')
+  await expect.poll(async () => (await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4], undefined, [], { hold: [3] }))
+  const page = await testbed.phone()
+  await toReady(page)
+
+  const activate = page.getByRole('button', { name: 'Activate', exact: true })
+  await expect(activate).toBeDisabled()
+  await expect(page.getByText('Turn off DHCP on the router on port 3, or adopt it.')).toBeVisible()
+
+  // Its DHCP is turned off: once it is silent the appliance serves the LAN untagged again, and Activate is offered.
+  await testbed.sim('unplug', '3')
+  await expect(activate).toBeEnabled()
+  await expect(page.getByText('Turn off DHCP on the router on port 3, or adopt it.')).toHaveCount(0)
+  expect((await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4]))
+  await activate.click()
+  await expect(daily(page)).toBeVisible()
+})
+
 test('a browser still on the wizard when another activates leaves it at its next move', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()

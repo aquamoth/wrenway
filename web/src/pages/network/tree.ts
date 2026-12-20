@@ -68,7 +68,7 @@ export type Node = {
   dim?: boolean
   /** A switch or an access point the owner trusted, which waited for Trust since it was reached over Wi-Fi (#203); not one reached by cable, which is trusted from the moment it is found. */
   trusted?: boolean
-  /** Whether an anomaly the owner hasn't accepted is on it. */
+  /** Whether an anomaly the owner hasn't accepted is on it, or, before Activate, it hands out addresses on the LAN (#318). */
   attention?: boolean
   /** What hangs off it: by port, in port order, then what is on no port. */
   children: Attach[]
@@ -142,7 +142,7 @@ export function isDrawn(filter: Filter, item: Infrastructure): boolean {
   return isShown(item) && !(apart && filter.hidden.has(apart))
 }
 
-/** An item of infrastructure as the map draws it, with nothing hanging off it yet: its sheet's disc too. Marked by the anomalies the owner hasn't accepted. */
+/** An item of infrastructure as the map draws it, with nothing hanging off it yet: its sheet's disc too. Marked by the anomalies the owner hasn't accepted, and while it hands out addresses on the LAN before Activate (#318). */
 export function itemNode(item: Infrastructure, anomalies: Anomaly[] = []): Node {
   const open = anomalies.filter((a) => !a.spec.accepted && a.status.on.item === item.id)
   return {
@@ -155,7 +155,7 @@ export function itemNode(item: Infrastructure, anomalies: Anomaly[] = []): Node 
     apart: apartIn(item),
     trusted: (item.spec.trusted === true && item.status.over_wifi) || undefined,
     ports: item.status.ports.map(({ port, wan, wifi }) => ({ port, wan, wifi, attention: open.some(({ status: { on } }) => on.port === port) })),
-    attention: open.some(({ status: { on } }) => on.port == null),
+    attention: open.some(({ status: { on } }) => on.port == null) || item.status.dhcp_server,
     children: [],
   }
 }
@@ -204,7 +204,8 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       speed: device.status.link_speed_mbps ?? undefined,
       slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
-      attention: onPort(parent.id, port),
+      // A device that hands out addresses on the LAN before Activate marks its cable (#318).
+      attention: onPort(parent.id, port) || device.status.dhcp_server,
       item,
     })
     // Each other place it is on, where its item is drawn.

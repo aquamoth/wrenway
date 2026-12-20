@@ -4,7 +4,8 @@
 // group means for it where that matters, an anomaly on its own cable (a slow one, which clears once fixed), a
 // warning when it didn't take its new address after a move (#197, ./moving.ts), and what the appliance
 // knows about it, where "Right now" says it is moving to its group while it is, and its address is
-// marked old. Each part is a component of its own, in the order the sheet
+// marked old. Before Activate, one that hands out addresses on the LAN says to turn that off, under
+// its head (#318). Each part is a component of its own, in the order the sheet
 // shows them; a control for the device goes in under the head. With several hardware addresses, they
 // are listed, each but the first with Not this machine, which splits it off as a device of its own
 // (#287, ./HardwareAddresses.tsx). In its action bar, Same machine as…, which opens a sheet of the
@@ -54,6 +55,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
     return (
       <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={[{ label: 'Done', primary: true, leaves: true }]}>
         <DeviceHead device={device} firstBoot />
+        <ServerNotice device={device} />
         <GroupChooser device={device} />
       </BottomSheet>
     )
@@ -75,6 +77,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
   return (
     <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={actions}>
       <DeviceHead device={device} />
+      <ServerNotice device={device} />
       {!offNetwork && (
         <div className="mt-4">
           <DevicePause device={device} />
@@ -89,6 +92,12 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
       <ForgetDialog id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
     </BottomSheet>
   )
+}
+
+/** Before Activate, while the device hands out addresses on the LAN, what to do about it (#318). */
+function ServerNotice({ device }: { device: Device }) {
+  if (!device.status.dhcp_server) return null
+  return <p className="mt-4 rounded-2xl bg-amber-50 p-4 text-amber-900">Turn off its DHCP server.</p>
 }
 
 /** The device's icon, which opens the icon picker (not on first boot's Devices step), and its name, renamed in place. */

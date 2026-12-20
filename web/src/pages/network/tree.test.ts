@@ -11,7 +11,7 @@ import { EVERY_DEVICE, filtersOn, itemNode, ONLINE_ONLY, tree, type Attach, type
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
   id,
   spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null, ...extra },
-  status: { shown: true, adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
+  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
 })
 const link = (near: [string, number | null], far: [string, number | null], speed?: number): Link => ({
   id: `${near[0]}:${near[1]}`,
@@ -21,6 +21,7 @@ const device = (id: string, name: string, group: string, online: boolean, at?: [
   id,
   spec: { name, group, paused: false },
   status: {
+    dhcp_server: false,
     shown,
     online,
     first_seen: '2030-01-07T21:00:00Z',
@@ -170,6 +171,15 @@ describe('the map’s tree', () => {
     expect(all.get('item:1')?.node.ports.filter((p) => p.attention).map((p) => p.port)).toEqual([2])
     expect(all.get('device:4')?.up?.attach.attention, 'the printer’s cable, from the hall switch’s port 2').toBe(true)
     expect(all.get('device:1')?.up?.attach.attention).toBe(false)
+  })
+
+  it('marks what hands out addresses on the LAN before Activate: an item, or the cable to a device', () => {
+    const server = <T extends Infrastructure | Device>(t: T): T => ({ ...t, status: { ...t.status, dhcp_server: true } })
+    const all = index(tree(infrastructure.map((i) => (i.id === '2' ? server(i) : i)), links, devices.map((d) => (d.id === '1' ? server(d) : d)), EVERY_DEVICE)!)
+    expect(all.get('item:2')?.node.attention).toBe(true)
+    expect(all.get('item:1')?.node.attention).toBe(false)
+    expect(all.get('device:1')?.up?.attach.attention, 'the desktop’s cable, from the router’s port 2').toBe(true)
+    expect(all.get('device:4')?.up?.attach.attention).toBe(false)
   })
 
 

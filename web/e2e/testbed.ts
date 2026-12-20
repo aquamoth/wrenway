@@ -726,9 +726,12 @@ export function networksArea(wan: number | null, activated = false) {
  * it serves every device from the LAN subnet. A device it lists in no group, a newcomer, it serves
  * from Untrusted's subnet from Activate on (#206), from the LAN subnet before. The trusted switches
  * and access points (`trusted`, none unless given) it serves from the Infrastructure network's
- * subnet, before Activate too. From Activate on every other DHCP server is blocked (#312).
+ * subnet, before Activate too. From Activate on every other DHCP server is blocked (#312). Before
+ * it, while another DHCP server hands out addresses on a LAN port (`other`), that server is blocked
+ * too, the appliance serves nobody on the LAN untagged, and it holds an address on each port of
+ * `other.hold`, where that server's range is private (#318).
  */
-export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = []) {
+export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = [], other?: { hold: number[] }) {
   const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
   return {
     ports,
@@ -736,7 +739,9 @@ export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS
     lan_lease_seconds: 120,
     group_lease_seconds: 240,
     newcomers: served ? 'untrusted' : null,
-    block_other_servers: served !== undefined,
+    block_other_servers: served !== undefined || other !== undefined,
+    quiet_untagged: other !== undefined,
+    hold_addresses: other?.hold ?? [],
   }
 }
 
