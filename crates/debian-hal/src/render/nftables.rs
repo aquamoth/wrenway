@@ -17,7 +17,9 @@
 //!     bridge and each group VLAN's device), DNS, DHCP, mDNS, ping and RADIUS ([`RADIUS`]) always pass, and
 //!     management ([`MANAGEMENT`]) only for a group that has it, and sshd for every device in the debug profile only ([`Ruleset::admit_ssh`]). From
 //!     any other port nothing passes but the replies to the DHCP client there.
-//!   - `forward` (policy drop): replies pass; a connection from the LAN goes out of the WAN port
+//!   - `forward` (policy drop): first, with a WAN port, a counter of the replies forwarded in from
+//!     it ([`counted_from_the_wan`]), which a version on trial reads as proof that the box routes.
+//!     Then replies pass; a connection from the LAN goes out of the WAN port
 //!     only for a group that has the internet, and back out of the LAN bridge, routed from one of
 //!     the LAN's subnets to another (the group subnets), for any group: the bridge table's `output`
 //!     decides whether it reaches its destination. Nothing is opened from outside.
@@ -485,7 +487,11 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         is(payload("udp", "dport"), json!(DHCP_CLIENT)),
         accept(),
     ]);
-    let mut forward = vec![replies()];
+    let mut forward = Vec::new();
+    if let Some(wan) = wan {
+        forward.push(counted_from_the_wan(wan));
+    }
+    forward.push(replies());
     // Between the LAN's subnets: routed through the box, for a connection of any group. Whether its
     // destination's group may be reached is the bridge table's to say, as the box sends it on.
     let any_group = marks_of(&|_| true);
@@ -711,6 +717,14 @@ fn from_the_lan() -> Value {
     is(meta("iifname"), json!(BRIDGE))
 }
 
+/// Counts the packets forwarded in from the WAN port in a connection's reply direction: traffic
+/// that went out through the box and came back. A version on trial (`wrenway-trial`) is kept only
+/// once this has counted one, after Activate (docs/design/upgrades.md, "The trial"). It passes
+/// everything on to the next rule.
+fn counted_from_the_wan(wan: &str) -> Vec<Value> {
+    vec![is(meta("iifname"), json!(wan)), is(ct("direction"), json!("reply")), json!({"counter": null})]
+}
+
 /// Established traffic also includes requests on an open connection. Only the return
 /// direction may skip the current group's checks (#228).
 fn replies() -> Vec<Value> {
@@ -891,7 +905,7 @@ pub(crate) mod tests {
         let management = &chain(inet, "input").rules[6];
         assert_eq!(management[1], is(payload("tcp", "dport"), json!({"set": [80, 443]})));
         assert_eq!(management[2], is(ct("mark"), json!(mark("home"))));
-        let internet = &chain(inet, "forward").rules[2];
+        let internet = &chain(inet, "forward").rules[3];
         assert_eq!(internet[1], is(meta("oifname"), json!("wp1")));
         assert_eq!(internet[2], is(ct("mark"), json!(mark("home"))));
         assert_eq!(
@@ -915,6 +929,16 @@ pub(crate) mod tests {
         let routed = vec![from_the_lan(), is(meta("oifname"), json!("lan")), is(ct("mark"), any_group()), accept()];
         assert_eq!(chain(inet, "forward").rules, [replies(), routed]);
         assert!(chain(inet, "postrouting").rules.is_empty());
+    }
+
+    #[test]
+    fn replies_forwarded_in_from_the_wan_are_counted_first_and_pass_on() {
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
+        let first = &chain(table(&ruleset, Family::Inet), "forward").rules[0];
+        assert_eq!(
+            first,
+            &vec![is(meta("iifname"), json!("wp1")), is(ct("direction"), json!("reply")), json!({"counter": null})]
+        );
     }
 
     #[test]
@@ -1030,7 +1054,11 @@ pub(crate) mod tests {
 
         assert_eq!(chain(inet, "prerouting").rules.len(), 2, "the box's own, and no default group");
         assert!(!chain(inet, "input").rules.iter().flatten().any(|e| e.to_string().contains("443")));
-        assert_eq!(chain(inet, "forward").rules.len(), 1, "replies only");
+        assert_eq!(
+            chain(inet, "forward").rules,
+            [counted_from_the_wan("wp1"), replies()],
+            "the counter and replies only"
+        );
     }
 
     #[test]
@@ -1121,7 +1149,7 @@ pub(crate) mod tests {
         let inet = table(&ruleset, Family::Inet);
         let lan_side = json!({"set": ["lan", "lan.10", "lan.20", "lan.30"]});
         assert_eq!(chain(inet, "input").rules[2][0], is(meta("iifname"), lan_side.clone()), "DNS, DHCP and mDNS");
-        let routed = &chain(inet, "forward").rules[1];
+        let routed = &chain(inet, "forward").rules[2];
         assert_eq!(routed[..2], [is(meta("iifname"), lan_side.clone()), is(meta("oifname"), lan_side)]);
         let own = chain(inet, OWN_LISTENER);
         assert_eq!(own.rules.len(), 2);

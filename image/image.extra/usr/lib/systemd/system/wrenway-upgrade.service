@@ -1,0 +1,47 @@
+# Writes an upgrade file into the box's other slot and restarts the box into it on trial, or goes
+# back to the previous version (wrenway-upgrade run, crates/debian-hal/src/bin/). The HAL starts it
+# through PID 1, with its request in /run/wrenway-hal/upgrade.json, and follows its status: it says
+# how much it has written with sd_notify STATUS=. It is the HAL's own unit (ADR 0002), bounded to
+# what an upgrade needs, as the install's unit is.
+#
+# The upgrade file is read off the stick with mtools, in this process: no file system of the stick
+# is mounted. It writes only partitions of the disk the box runs from that nothing has open (the
+# other slot's), each opened exclusively, the boot entries on x86 (/boot), and the upgrade record.
+[Unit]
+Description=Wrenway upgrade of the other slot
+After=wrenway-upgrade-boot.service
+# A half-written slot is harmless, but nothing should stop it on the way.
+RefuseManualStop=yes
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/libexec/wrenway/wrenway-upgrade run
+StateDirectory=wrenway-upgrade
+RuntimeDirectory=wrenway-upgrade
+RuntimeDirectoryPreserve=yes
+
+# Root, with only these: CAP_SYS_ADMIN for the disk's partition table (sgdisk) and the block
+# devices' ioctls, CAP_DAC_OVERRIDE to read the HAL's request.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+ReadWritePaths=-/boot
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Only local sockets: systemd's, to restart the box.
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

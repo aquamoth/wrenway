@@ -12,4 +12,6 @@ enable wrenway-http.socket
 enable wrenway-core.service
 enable wrenway-screen.service
 enable wrenway-screen-log.service
+enable wrenway-upgrade-boot.service
+enable wrenway-upgrade-scan.service
 disable *

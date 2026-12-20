@@ -260,6 +260,64 @@ pub fn seen_status(status: &str) -> Option<Result<u32, String>> {
     status.strip_prefix("writing ")?.parse().ok().map(Ok)
 }
 
+/// What the HAL reports: the slots and the files the program left, without the files on a device
+/// that is gone (`present` says which are there).
+pub fn view(slots: Option<Slots>, files: Option<Files>, present: impl Fn(&str) -> bool) -> wrenway_hal::Firmware {
+    let slots = slots.unwrap_or_default();
+    let files = if slots.upgradeable { files.unwrap_or_default().files } else { vec![] };
+    wrenway_hal::Firmware {
+        upgradeable: slots.upgradeable,
+        version: slots.version,
+        trial: slots.trial,
+        other: slots.other,
+        files: files.into_iter().filter(|f| present(&f.device)).map(|f| f.file).collect(),
+        withheld: slots.withheld,
+    }
+}
+
+/// Why the HAL won't start an upgrade of `file` on a box in `firmware`'s state, as the contract's
+/// error (`code: why`).
+pub fn refuse_upgrade(firmware: &wrenway_hal::Firmware, file: &str) -> Option<String> {
+    if !firmware.upgradeable {
+        return Some("not_upgradeable: this box takes no upgrades".into());
+    }
+    if firmware.trial {
+        return Some("on_trial: a version is on trial".into());
+    }
+    match firmware.files.iter().find(|f| f.id == file) {
+        None => Some(format!("no_such_file: no upgrade file {file:?}")),
+        Some(f) if f.refused.is_some() => Some(format!("refused: the box doesn't take {}", f.name)),
+        Some(_) => None,
+    }
+}
+
+/// Why the HAL won't go back on a box in `firmware`'s state.
+pub fn refuse_going_back(firmware: &wrenway_hal::Firmware) -> Option<String> {
+    let previous = matches!(&firmware.other, Some(OtherSlot { state: wrenway_hal::OtherState::Previous, .. }));
+    (!firmware.upgradeable || !(firmware.trial || previous))
+        .then(|| "no_previous: there is no previous version".to_string())
+}
+
+/// What the upgrade unit's run shows, from its `ActiveState` and status text once it has started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    Nothing,
+    Writing(u32),
+    /// It ended well: the box is restarting.
+    Done,
+    Failed(String),
+}
+
+pub fn seen_unit(active_state: &str, status_text: &str) -> Seen {
+    match (active_state, seen_status(status_text)) {
+        (_, Some(Err(why))) => Seen::Failed(why),
+        ("failed", _) => Seen::Failed(format!("it stopped at {:?}", status_text)),
+        ("inactive", _) => Seen::Done,
+        (_, Some(Ok(percent))) => Seen::Writing(percent),
+        _ => Seen::Nothing,
+    }
+}
+
 /// The disk's layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
@@ -302,7 +360,9 @@ pub struct SlotPartitions {
 pub fn slot_partitions(layout: Layout, parts: &[Partition], slot: Slot) -> SlotPartitions {
     let i = slot.index();
     match layout {
-        Layout::Installed => SlotPartitions { boot: None, usr: parts[1 + 2 * i].clone(), verity: parts[2 + 2 * i].clone() },
+        Layout::Installed => {
+            SlotPartitions { boot: None, usr: parts[1 + 2 * i].clone(), verity: parts[2 + 2 * i].clone() }
+        }
         Layout::Card => SlotPartitions {
             boot: Some(parts[1 + i].clone()),
             verity: parts[3 + 2 * i].clone(),
@@ -403,7 +463,7 @@ pub fn fat_file(fs: &[u8], name: &[u8; 11]) -> Option<(u64, u32)> {
     let (dir_start, dir_bytes) =
         if root_entries == 0 { (cluster_at(u64::from(u32_at(44)?)), cluster_bytes) } else { (root_start, root_bytes) };
     let dir = fs.get(usize::try_from(dir_start).ok()?..usize::try_from(dir_start + dir_bytes).ok()?)?;
-    for entry in dir.chunks_exact(32) {
+    for entry in dir.as_chunks::<32>().0 {
         match entry[0] {
             0 => return None,
             0xe5 => continue,
@@ -423,8 +483,128 @@ pub fn fat_file(fs: &[u8], name: &[u8; 11]) -> Option<(u64, u32)> {
     None
 }
 
+/// Why a file is refused, as the contract says it.
+pub fn file_refusal(refusal: &wrenway_upgrade_file::Refusal) -> wrenway_hal::FileRefusal {
+    use wrenway_hal::FileRefusal as F;
+    use wrenway_upgrade_file::Refusal as R;
+    match refusal {
+        R::Unreadable => F::Unreadable,
+        R::NotSigned => F::NotSigned,
+        R::AnotherPlatform => F::AnotherPlatform,
+        R::AnotherProfile => F::AnotherProfile,
+        R::AnotherLayout => F::AnotherLayout,
+        R::Older => F::Older,
+        R::Running => F::Running,
+    }
+}
+
+/// The platform this program was built for, as upgrade files name it.
+pub fn platform() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => wrenway_upgrade_file::RPI5,
+        _ => wrenway_upgrade_file::X86_64,
+    }
+}
+
+/// The profile the kernel's command line shows: the debug profile's starts a getty.
+pub fn profile(cmdline: &str) -> &'static str {
+    if cmdline.split_whitespace().any(|o| o == "systemd.getty_auto=1") {
+        wrenway_upgrade_file::DEBUG
+    } else {
+        wrenway_upgrade_file::SHIPPED
+    }
+}
+
+/// The partition UUID of `/usr`, from the verity root hash it is named by: its first half.
+pub fn usr_partuuid(usrhash: &str) -> Option<String> {
+    let h = usrhash.get(..32)?;
+    h.bytes()
+        .all(|b| b.is_ascii_hexdigit())
+        .then(|| format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]).to_ascii_lowercase())
+}
+
+/// A partition's device: `sda` 5 is `sda5`, `mmcblk0` 5 is `mmcblk0p5`.
+pub fn partition_device(disk: &str, number: u32) -> String {
+    if disk.ends_with(|c: char| c.is_ascii_digit()) { format!("{disk}p{number}") } else { format!("{disk}{number}") }
+}
+
+/// One payload of a staging plan: where it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Destination {
+    /// Written onto partition `number`, from its start.
+    Partition { number: u32, size: u64 },
+    /// Published in the EFI system partition as the slot's boot entry.
+    Entry,
+}
+
+/// Checks the payloads a manifest lists against the slot they go into, before anything is written:
+/// the ones the layout needs, in the order that keeps the box bootable (`/usr`, its hashes, then
+/// the boot part), each fitting its partition, `/usr`'s and its hashes' partition UUIDs making up
+/// the verity root hash the manifest names, and sharing no UUID with a partition outside the slot.
+/// Gives each payload's destination, in order.
+pub fn plan(
+    manifest: &wrenway_upgrade_file::Manifest,
+    layout: Layout,
+    parts: &[Partition],
+    slot: &SlotPartitions,
+) -> Result<Vec<Destination>, String> {
+    use wrenway_upgrade_file::Target;
+    let last = match layout {
+        Layout::Installed => Target::Uki,
+        Layout::Card => Target::Boot,
+    };
+    let targets: Vec<Target> = manifest.payloads.iter().map(|p| p.target).collect();
+    if targets != [Target::Usr, Target::UsrVerity, last] {
+        return Err("the file's payloads aren't the ones this box takes".into());
+    }
+    let mut names: Vec<&str> = manifest.payloads.iter().map(|p| p.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    if names.len() != manifest.payloads.len()
+        || names.iter().any(|n| *n == wrenway_upgrade_file::MANIFEST || *n == wrenway_upgrade_file::SIGNATURE)
+    {
+        return Err("the file's payloads aren't the ones this box takes".into());
+    }
+    let uuid = |i: usize| -> Result<String, String> {
+        let p = &manifest.payloads[i];
+        let uuid = p.uuid.as_deref().unwrap_or_default().to_ascii_lowercase();
+        let ok = uuid.len() == 36 && uuid.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit());
+        let label = p.label.as_deref().unwrap_or_default();
+        if !ok || label.is_empty() || label.len() > 36 || !label.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err("the file doesn't name its partitions".into());
+        }
+        Ok(uuid)
+    };
+    let (usr, verity) = (uuid(0)?, uuid(1)?);
+    if format!("{}{}", usr.replace('-', ""), verity.replace('-', "")) != manifest.usrhash.to_ascii_lowercase() {
+        return Err("the file's partitions don't make up its root hash".into());
+    }
+    let in_slot = |p: &Partition| p == &slot.usr || p == &slot.verity;
+    if parts.iter().filter(|p| !in_slot(p)).any(|p| p.guid == usr || p.guid == verity) {
+        return Err("the file's image is already on the disk".into());
+    }
+    let fits = |i: usize, part: &Partition| {
+        if manifest.payloads[i].size > part.size || manifest.payloads[i].size == 0 {
+            Err("the new image is too large for the slot".to_string())
+        } else {
+            Ok(Destination::Partition { number: part.number, size: part.size })
+        }
+    };
+    let boot = match (&slot.boot, layout) {
+        (Some(boot), Layout::Card) => fits(2, boot)?,
+        (None, Layout::Installed) => Destination::Entry,
+        _ => return Err("the slot has no boot partition".into()),
+    };
+    Ok(vec![fits(0, &slot.usr)?, fits(1, &slot.verity)?, boot])
+}
+
+/// A boot entry's name for slot `hash`, generation `generation`, with one try.
+pub fn trial_entry(generation: u64, hash: &str) -> String {
+    format!("wrenway-{generation}-{hash}+1.efi")
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const AB: Booted = Booted { slot: Slot::B, trial: true };
@@ -531,7 +711,7 @@ mod tests {
         .join("\n")
     }
 
-    fn card() -> String {
+    pub(super) fn card() -> String {
         use upgrade::{ESP, USR, VAR, VERITY};
         [
             format!("1 2048 16384 10000000-0000-0000-0000-000000000001 {ESP} wrenway-select"),
@@ -552,7 +732,10 @@ mod tests {
         assert_eq!(layout, Layout::Installed);
         let b = slot_partitions(layout, &parts, Slot::B);
         assert_eq!((b.boot, b.usr.number, b.verity.number), (None, 4, 5));
-        assert_eq!((slot_of_usr(layout, 2), slot_of_usr(layout, 4), slot_of_usr(layout, 5)), (Some(Slot::A), Some(Slot::B), None));
+        assert_eq!(
+            (slot_of_usr(layout, 2), slot_of_usr(layout, 4), slot_of_usr(layout, 5)),
+            (Some(Slot::A), Some(Slot::B), None)
+        );
 
         let (layout, parts) = super::layout(&card()).unwrap();
         assert_eq!(layout, Layout::Card);
@@ -600,7 +783,10 @@ mod tests {
 
     #[test]
     fn running_facts_come_from_os_release_the_command_line_and_the_device_tree() {
-        assert_eq!(version_of_os_release("ID=debian\nIMAGE_ID=wrenway\nIMAGE_VERSION=0.2.0\n").as_deref(), Some("0.2.0"));
+        assert_eq!(
+            version_of_os_release("ID=debian\nIMAGE_ID=wrenway\nIMAGE_VERSION=0.2.0\n").as_deref(),
+            Some("0.2.0")
+        );
         assert_eq!(version_of_os_release("ID=debian\n"), None);
         assert_eq!(usrhash_of("root=tmpfs usrhash=abcd quiet").as_deref(), Some("abcd"));
         assert_eq!(device_tree_number(&[0, 0, 0, 1]), Some(1));
@@ -609,7 +795,10 @@ mod tests {
 
     #[test]
     fn file_ids_name_one_file_on_one_device() {
-        assert_eq!(parse_file_id(&file_id("sdb1", "wrenway-0.2.0-rpi5.wwupdate")), Some(("sdb1", "wrenway-0.2.0-rpi5.wwupdate")));
+        assert_eq!(
+            parse_file_id(&file_id("sdb1", "wrenway-0.2.0-rpi5.wwupdate")),
+            Some(("sdb1", "wrenway-0.2.0-rpi5.wwupdate"))
+        );
         assert_eq!(parse_file_id("sdb1/../etc"), None);
         assert_eq!(parse_file_id("sdb1/a/b"), None);
         assert_eq!(parse_file_id("../sdb1/x"), None);
@@ -657,6 +846,180 @@ mod tests {
 }
 
 #[cfg(test)]
+mod staging {
+    use wrenway_upgrade_file::{Manifest, Payload, Target};
+
+    use super::*;
+
+    const USR: &str = "a78c0b85-ec9a-b1e3-9484-eb23d8910292";
+    const VERITY: &str = "f46ae5c8-e078-de62-81ee-8e642a6b8dc8";
+
+    fn manifest(last: Target) -> Manifest {
+        let payload = |name: &str, target, size, uuid: Option<&str>| Payload {
+            name: name.into(),
+            target,
+            size,
+            sha256: "00".repeat(32),
+            uuid: uuid.map(Into::into),
+            label: uuid.map(|_| "wrenway_0.2.0".into()),
+        };
+        Manifest {
+            format: 1,
+            platform: "rpi5".into(),
+            profile: "debug".into(),
+            version: "0.2.0".into(),
+            usrhash: format!("{}{}", USR.replace('-', ""), VERITY.replace('-', "")),
+            layout: 1,
+            payloads: vec![
+                payload("usr.erofs", Target::Usr, 1 << 20, Some(USR)),
+                payload("usr.verity", Target::UsrVerity, 1 << 16, Some(VERITY)),
+                payload("boot.vfat", last, 1 << 20, None),
+            ],
+        }
+    }
+
+    fn card() -> (Vec<Partition>, SlotPartitions) {
+        let (_, parts) = layout(&tests::card()).unwrap();
+        let slot = slot_partitions(Layout::Card, &parts, Slot::B);
+        (parts, slot)
+    }
+
+    #[test]
+    fn a_cards_file_goes_usr_then_hashes_then_the_boot_partition() {
+        let (parts, slot) = card();
+        let plan = plan(&manifest(Target::Boot), Layout::Card, &parts, &slot).unwrap();
+        let numbers: Vec<u32> = plan
+            .iter()
+            .map(|d| match d {
+                Destination::Partition { number, .. } => *number,
+                Destination::Entry => 0,
+            })
+            .collect();
+        assert_eq!(numbers, [7, 6, 3]);
+    }
+
+    #[test]
+    fn a_file_with_other_payloads_or_order_is_refused() {
+        let (parts, slot) = card();
+        assert!(plan(&manifest(Target::Uki), Layout::Card, &parts, &slot).is_err());
+        let mut swapped = manifest(Target::Boot);
+        swapped.payloads.swap(0, 1);
+        assert!(plan(&swapped, Layout::Card, &parts, &slot).is_err());
+        let mut same_name = manifest(Target::Boot);
+        same_name.payloads[2].name = "usr.erofs".into();
+        assert!(plan(&same_name, Layout::Card, &parts, &slot).is_err());
+    }
+
+    #[test]
+    fn the_partitions_must_make_up_the_root_hash_and_be_new_to_the_disk() {
+        let (parts, slot) = card();
+        let mut other = manifest(Target::Boot);
+        other.usrhash = "ab".repeat(32);
+        assert!(plan(&other, Layout::Card, &parts, &slot).is_err());
+        let mut running = manifest(Target::Boot);
+        running.payloads[0].uuid = Some(parts[4].guid.clone());
+        running.usrhash = format!("{}{}", parts[4].guid.replace('-', ""), VERITY.replace('-', ""));
+        assert!(plan(&running, Layout::Card, &parts, &slot).is_err());
+        let mut unlabelled = manifest(Target::Boot);
+        unlabelled.payloads[1].label = None;
+        assert!(plan(&unlabelled, Layout::Card, &parts, &slot).is_err());
+    }
+
+    #[test]
+    fn a_payload_too_big_for_its_partition_is_refused() {
+        let (parts, slot) = card();
+        let mut big = manifest(Target::Boot);
+        big.payloads[2].size = slot.boot.as_ref().unwrap().size + 1;
+        assert!(plan(&big, Layout::Card, &parts, &slot).is_err());
+    }
+
+    #[test]
+    fn an_installed_disk_publishes_a_boot_entry_last() {
+        let (parts, _) = (upgrade::installed(&crate::upgrade::tests::listing()).unwrap(), ());
+        let slot = slot_partitions(Layout::Installed, &parts, Slot::B);
+        let plan = plan(&manifest(Target::Uki), Layout::Installed, &parts, &slot).unwrap();
+        assert_eq!(plan[2], Destination::Entry);
+        assert!(super::plan(&manifest(Target::Boot), Layout::Installed, &parts, &slot).is_err());
+    }
+
+    #[test]
+    fn small_helpers() {
+        assert_eq!(usr_partuuid(&format!("{}{}", USR.replace('-', ""), VERITY.replace('-', ""))).unwrap(), USR);
+        assert_eq!(partition_device("sda", 5), "sda5");
+        assert_eq!(partition_device("mmcblk0", 5), "mmcblk0p5");
+        assert_eq!(partition_device("nvme0n1", 2), "nvme0n1p2");
+        assert_eq!(profile("quiet systemd.getty_auto=0 systemd.getty_auto=1"), "debug");
+        assert_eq!(profile("quiet systemd.getty_auto=0"), "shipped");
+        assert_eq!(trial_entry(1_000_001, "ab"), "wrenway-1000001-ab+1.efi");
+    }
+}
+
+#[cfg(test)]
+mod reporting {
+    use wrenway_hal::{FileRefusal, Firmware, OtherState, UpgradeFile};
+
+    use super::*;
+
+    fn found(device: &str, name: &str, refused: Option<FileRefusal>) -> Found {
+        Found {
+            device: device.into(),
+            file: UpgradeFile { id: file_id(device, name), name: name.into(), version: "0.2.0".into(), refused },
+        }
+    }
+
+    #[test]
+    fn files_on_a_stick_pulled_out_are_dropped_and_a_box_without_slots_lists_none() {
+        let slots = Slots { upgradeable: true, version: "0.1.0".into(), ..Default::default() };
+        let files = Files { files: vec![found("sdb1", "a.wwupdate", None), found("sdc1", "b.wwupdate", None)] };
+        let view = view(Some(slots), Some(files.clone()), |d| d == "sdb1");
+        assert_eq!(view.files.len(), 1);
+        assert_eq!(view.files[0].id, "sdb1/a.wwupdate");
+        assert_eq!(super::view(None, Some(files), |_| true), Firmware::default());
+    }
+
+    #[test]
+    fn an_upgrade_needs_a_taken_file_and_no_trial() {
+        let mut firmware = Firmware {
+            upgradeable: true,
+            files: vec![
+                found("sdb1", "a.wwupdate", None).file,
+                found("sdb1", "b.wwupdate", Some(FileRefusal::Older)).file,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(refuse_upgrade(&firmware, "sdb1/a.wwupdate"), None);
+        assert!(refuse_upgrade(&firmware, "sdb1/b.wwupdate").unwrap().starts_with("refused:"));
+        assert!(refuse_upgrade(&firmware, "sdb1/c.wwupdate").unwrap().starts_with("no_such_file:"));
+        firmware.trial = true;
+        assert!(refuse_upgrade(&firmware, "sdb1/a.wwupdate").unwrap().starts_with("on_trial:"));
+        firmware.upgradeable = false;
+        assert!(refuse_upgrade(&firmware, "sdb1/a.wwupdate").unwrap().starts_with("not_upgradeable:"));
+    }
+
+    #[test]
+    fn going_back_needs_a_previous_version_or_a_trial() {
+        let mut firmware = Firmware { upgradeable: true, ..Default::default() };
+        assert!(refuse_going_back(&firmware).is_some());
+        firmware.other = Some(OtherSlot { version: "0.1.0".into(), state: OtherState::Failed });
+        assert!(refuse_going_back(&firmware).is_some());
+        firmware.other = Some(OtherSlot { version: "0.1.0".into(), state: OtherState::Previous });
+        assert_eq!(refuse_going_back(&firmware), None);
+        firmware.other = None;
+        firmware.trial = true;
+        assert_eq!(refuse_going_back(&firmware), None);
+    }
+
+    #[test]
+    fn the_units_status_says_how_far_it_got() {
+        assert_eq!(seen_unit("activating", "writing 40"), Seen::Writing(40));
+        assert_eq!(seen_unit("active", ""), Seen::Nothing);
+        assert_eq!(seen_unit("failed", "failed: the file isn't there"), Seen::Failed("the file isn't there".into()));
+        assert!(matches!(seen_unit("failed", "writing 3"), Seen::Failed(_)));
+        assert_eq!(seen_unit("inactive", "writing 100"), Seen::Done);
+    }
+}
+
+#[cfg(test)]
 mod on_a_real_fat {
     use super::*;
 
@@ -681,7 +1044,8 @@ mod on_a_real_fat {
         assert_eq!(&bytes[at as usize..at as usize + size as usize], selector(2, 3).as_bytes());
         bytes[at as usize..at as usize + size as usize].copy_from_slice(selector(3, 2).as_bytes());
         std::fs::write(&fs, &bytes).unwrap();
-        let read = std::process::Command::new("mtype").args(["-i", fs.to_str().unwrap(), "::/autoboot.txt"]).output().unwrap();
+        let read =
+            std::process::Command::new("mtype").args(["-i", fs.to_str().unwrap(), "::/autoboot.txt"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&read.stdout), selector(3, 2));
     }
 }

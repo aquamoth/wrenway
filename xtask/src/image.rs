@@ -100,8 +100,9 @@ impl Platform {
 const PACKAGES: [&str; 2] = ["wrenway-core", "wrenway-debian-hal"];
 
 /// The programs the image ships, installed in /usr/libexec/wrenway/: the core, the HAL, and the
-/// HAL's install program and mDNS responder.
-pub(crate) const PROGRAMS: [&str; 4] = ["wrenway-core", "wrenway-debian-hal", "wrenway-install", "wrenway-mdns"];
+/// HAL's install and upgrade programs and its mDNS responder.
+pub(crate) const PROGRAMS: [&str; 5] =
+    ["wrenway-core", "wrenway-debian-hal", "wrenway-install", "wrenway-mdns", "wrenway-upgrade"];
 
 pub fn run(args: &[String]) -> ExitCode {
     let flags: Vec<&str> = args.iter().map(String::as_str).collect();

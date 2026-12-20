@@ -405,13 +405,13 @@ fn path(path: &std::path::Path) -> Result<&str, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const A: &str = "db68c4d742d79ce4c41f67b7681343fa184ea977864463150089185a2c8af859";
     const B: &str = "a78c0b85ec9ab1e39484eb23d8910292f46ae5c8e078de6281ee8e642a6b8dc8";
 
-    fn listing() -> String {
+    pub(crate) fn listing() -> String {
         [
             format!("1 2048 1048576 af0bec96-a4ca-4d2d-b475-cb0e33387205 {ESP} esp"),
             format!("2 1050624 4194304 db68c4d7-42d7-9ce4-c41f-67b7681343fa {USR} wrenway_0.1.0"),
