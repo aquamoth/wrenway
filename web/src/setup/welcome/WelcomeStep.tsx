@@ -143,9 +143,7 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
     return (
       <div className="py-3">
         <section aria-label={upgrading ? 'Upgrade' : 'Danger zone'} className={upgrading ? 'rounded-2xl bg-white p-4 shadow-sm' : 'rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500'}>
-          {upgrading ? (
-            <p className="mb-3">Your settings stay on the disk. If the new version fails its startup checks, the router restarts with the previous version.</p>
-          ) : <h2 className="mb-3 text-xs font-bold tracking-wide text-red-700 uppercase">Danger zone</h2>}
+          {!upgrading && <h2 className="mb-3 text-xs font-bold tracking-wide text-red-700 uppercase">Danger zone</h2>}
           <DiskChoice upgrading={upgrading} disks={targets} chosen={chosen} onChoose={setChosen} />
           {bringing ? (
             <div className="mt-4">{brought.fields}</div>

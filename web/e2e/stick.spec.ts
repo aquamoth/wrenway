@@ -200,7 +200,7 @@ test('the stick upgrades only the existing installation and asks for removal', a
   await expect(page.getByText(/Blank|Erase and install|Bring a saved configuration/)).toHaveCount(0)
   await page.getByRole('button', { name: 'Upgrade Wrenway' }).click()
   await expect(page.getByRole('heading', { name: 'Remove the USB stick to finish' })).toBeVisible()
-  await expect(page.getByText(/The upgrade is ready on Existing 500 GB/)).toBeVisible()
+  await expect(page.getByText('Pull the USB stick out of the router. Once it has restarted, open the router at its usual address.')).toBeVisible()
   await testbed.sim('stick', 'out')
   expect(await shown(testbed)).toMatchObject({ live: false, installed_on: 'nvme1n1' })
 })

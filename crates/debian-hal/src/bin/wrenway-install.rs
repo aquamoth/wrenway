@@ -27,7 +27,7 @@ mod linux {
         install::{self, Request, Status},
         live,
         staging::{copy_tree, make_like},
-        tools,
+        tools, upgrade,
     };
     use wrenway_hal::InstallPhase;
 
@@ -94,7 +94,7 @@ mod linux {
             }
             phase(InstallPhase::Copying);
             let source = disks.iter().find(|d| d.boot).expect("one boot disk");
-            tools::run("/usr/libexec/wrenway/wrenway-upgrade", &[&source.device_path, &disk.device_path]).await?;
+            upgrade::stage(&source.device_path, &disk.device_path).await?;
             phase(InstallPhase::Finishing);
             rustix::fs::sync();
             return Ok(stick);

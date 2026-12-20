@@ -95,13 +95,14 @@ The trial checks the core and HAL, both firewall forwarding chains, a LAN addres
 
 ### Testing an upgrade
 
-Save an earlier debug install image before building a distinct second one with `cargo xtask image --debug`. The test needs KVM, QEMU x86-64, OVMF, pexpect, dosfstools e2fsprogs, util-linux, gdisk and mtools.
-
 ```sh
-python3 image/test-upgrade.py target/older-debug.raw target/image/wrenway-debug.raw
+cargo xtask upgrade-test            # builds the four images first
+cargo xtask upgrade-test --reuse    # keeps the images already built
 ```
 
-The test assembles a disposable disk, boots the original core, boots a virtual USB stick, calls the upgrade API, removes the stick and breaks its management check inside the guest. It verifies the reboot into the original image, retries the upgrade, waits for automatic confirmation and boots the accepted image again. It checks SQLite integrity and compares the saved state at each step. Both NICs are disconnected and there is no QEMU network backend. The private directory printed under `target/` contains serial logs and guest state. Remove it after inspection.
+It builds the debug image and three variants of it, each a build with a verity hash of its own: `second`, `third`, and `broken`, whose core starts only when the box runs live, so it runs from its stick but never once installed. In QEMU/KVM, on an empty disk, it installs the debug image from its stick through the install API, then upgrades it from sticks through the upgrade API, pulling each stick as an owner does: `broken` into slot B, which fails its trial, and the box starts the first image again by itself; `second` into slot B, which passes, and on which it saves the admin password; `broken` into slot A, which fails, and the box falls back to `second`; and `third` into slot A, which passes, with the admin password saved on `second`. Each boot checks the running image, the boot entries, the slot's store and the core; each upgrade, the slots' partition UUIDs on the disk; and at the end SQLite checks both stores, read from the disk's `/var`. It takes about a quarter of an hour, most of it the two passing trials' three minutes each: a broken core restarts the box within seconds (its unit's `FailureAction=reboot`).
+
+It needs KVM, QEMU x86-64, OVMF and e2fsprogs' `debugfs`. The box has no network: both its NICs have no backend. The work directory it prints, under `target/`, keeps a log of every boot's console; remove it after a look.
 
 ## The Raspberry Pi image
 

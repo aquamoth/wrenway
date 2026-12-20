@@ -86,10 +86,10 @@ export function InstallPage({ installing }: { installing: Installing }) {
             <div className="mt-8 text-center text-3xl text-slate-400">
               <Spinner />
             </div>
-            <p className="mt-8 text-slate-600">The router is starting from {installing.disk}. {installing.upgrading ? 'Reconnect to your usual network and open the router at its usual address.' : 'This page goes on by itself once it answers.'}</p>
+            <p className="mt-8 text-slate-600">{installing.upgrading ? 'Once it has started, open the router at its usual address.' : `The router is starting from ${installing.disk}. This page goes on by itself once it answers.`}</p>
           </>
         ) : ready && installing.upgrading ? (
-          <p className="mt-8 text-slate-600">The upgrade is ready on {installing.disk}. Pull the USB stick out of the router. It restarts automatically. Then reconnect to your usual network and open the router at its usual address.</p>
+          <p className="mt-8 text-slate-600">Pull the USB stick out of the router. Once it has restarted, open the router at its usual address.</p>
         ) : ready ? (
           <>
             <p className="mt-8 text-slate-600">Wrenway is installed on {installing.disk}, with {signIn ? 'your saved configuration' : 'your setup'}.</p>

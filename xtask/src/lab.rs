@@ -65,7 +65,7 @@ pub(crate) mod deploy;
 mod namespace;
 mod password;
 mod pi;
-mod qmp;
+pub(crate) mod qmp;
 mod radio;
 mod smoke;
 mod wifi;
@@ -115,8 +115,8 @@ const SHIPPED: &str = "shipped";
 const PORTS: [u8; 2] = [1, 2];
 
 /// The firmware: OVMF, where Debian and Ubuntu put it.
-const OVMF_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
-const OVMF_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
+pub(crate) const OVMF_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
+pub(crate) const OVMF_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
 
 /// The box's SMBIOS UUID, so its machine ID (`systemd.machine_id=firmware`) is the same on every
 /// boot. The clients' and the switches' are next to it (`lab/client.rs`, `lab/switch.rs`).
