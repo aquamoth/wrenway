@@ -75,6 +75,13 @@ cargo xtask board deploy router.local      # the core, the HAL and the web UI as
 - **SSH keeps no host keys** for the board (`StrictHostKeyChecking=no`, `UserKnownHostsFile=/dev/null`), as the lab's client keeps none: a card written again has new ones.
 - **The board's serial console,** from power on with the bootloader, comes with the Raspberry Pi Debug Probe on its debug connector, later: not built yet.
 
+## A console over a KVM's USB
+
+A KVM plugged into a box's USB can offer a serial port next to its keyboard: a console that works when the screen and the network don't, as when no display was plugged in at boot or the box is off the network ([#311](https://github.com/aquamoth/wrenway/issues/311)).
+
+- **The box's side.** The debug image, x86 and Pi, logs root in by itself on every USB serial port (`ttyACM0`, `ttyACM1`, …) as it appears: a udev rule has systemd start `serial-getty@` on it (`90-wrenway-debug-usb-serial.rules`), and the profile's drop-in for every `serial-getty@` logs root in ([`image.md`](image.md)). Unplugged, its getty stops; plugged in again, it starts again. Press Enter for a prompt. The shipped image starts no getty on it.
+- **The KVM's side** is the KVM's own setup: it adds a USB CDC-ACM function to its USB gadget, and its end of the port is the gadget's serial port (`/dev/ttyGS0` on a Linux KVM). On a JetKVM-based KVM the function fits only once another gives up its endpoints: with keyboard, mice, storage and MTP all on, binding fails (`can't bind, err -19`); without MTP it binds. Its app builds the gadget again from its own settings when it restarts, and may when the gadget is unbound: add the function again then.
+
 ## Household Wi-Fi lab
 
 Use a debug image built with this branch. The Wi-Fi commands use their own runtime sockets and the checkout’s usual lab disks. Shut down any ordinary lab using those disks before starting. The first run also needs Git, Podman, cpio and zstd, and downloads the guest build inputs.
