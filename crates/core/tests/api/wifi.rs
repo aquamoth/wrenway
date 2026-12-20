@@ -257,6 +257,58 @@ async fn a_radio_that_serves_one_network_serves_the_setup_wifi_to_the_wizard_and
     assert_eq!(on_the_phone.get("/api/v1/setup").await.1["status"]["activated"], true);
 }
 
+/// A phone that drove setup on the setup Wi-Fi joins the household Wi-Fi under another hardware
+/// address (#300): there it is a new device, in Untrusted, which reaches the management while
+/// Activate's confirm window is open. Its first request signed in with the session that drove setup
+/// makes both one machine, in Home, and its page confirms Activate as that machine.
+#[tokio::test]
+async fn a_phone_back_under_another_hardware_address_is_joined_to_the_one_that_drove_setup_by_its_session_and_confirms()
+{
+    const ON_SETUP: &str = "02:00:00:00:00:05";
+    const ON_HOUSEHOLD: &str = "02:00:00:00:00:06";
+    let mut core = TestCore::on_box(|hal| {
+        hal.set_ports(vec![1]);
+        hal.set_radio(true, false);
+    })
+    .await;
+    let (phone, mut on_the_setup_wifi) = core.device_browser(ON_SETUP, "phone", "127.0.2.5").await;
+    assert_eq!(on_the_setup_wifi.post("/api/v1/setup/takeover", json!({})).await.0, 200);
+    assert_eq!(on_the_setup_wifi.save_password(crate::support::PASSWORD).await.0, 201);
+    let (status, activated) = on_the_setup_wifi.post("/api/v1/setup/activate", json!({})).await;
+    assert_eq!(status, 201, "{activated}");
+    core.client.session = on_the_setup_wifi.session.clone();
+    let (other, _) = core.device_browser(ON_HOUSEHOLD, "phone", "127.0.2.6").await;
+    assert_eq!(other["spec"]["group"], "untrusted", "a new device: {other}");
+    let untrusted =
+        |core: &TestCore| core.mock.reachability().unwrap().groups.into_iter().find(|g| g.id == "untrusted").unwrap();
+    assert!(untrusted(&core).management, "Untrusted reaches the management while Activate's window is open");
+
+    let on_the_household_wifi = on_the_setup_wifi.from("127.0.2.6".parse().unwrap());
+    let (status, window) = on_the_household_wifi.get("/api/v1/changesets/pending").await;
+
+    assert_eq!(status, 200, "{window}");
+    let summaries: Vec<&str> = window["status"]["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["status"]["summary"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        summaries,
+        ["Activated", "Merged device \"phone\" into device \"phone\", signed in where it drove setup"]
+    );
+    let (_, devices) = on_the_household_wifi.get("/api/v1/devices").await;
+    let [machine] = devices["items"].as_array().unwrap().as_slice() else { panic!("one machine: {devices}") };
+    assert_eq!(machine["id"], phone["id"]);
+    assert_eq!(machine["spec"]["group"], "home");
+    assert_eq!(machine["status"]["hardware_addresses"], json!([ON_SETUP, ON_HOUSEHOLD]));
+    assert_eq!(machine["status"]["this_device"], true, "the request goes on as from the machine");
+    let confirm = json!({ "id": window["id"], "revision": window["status"]["revisions"][1]["id"] });
+    assert_eq!(on_the_household_wifi.post("/api/v1/changesets/pending/confirm", confirm).await.0, 204);
+    assert_eq!(on_the_household_wifi.get("/api/v1/changesets/pending").await.0, 404, "confirmed");
+    assert!(!untrusted(&core).management, "Untrusted is back to its own rules");
+}
+
 /// The owner says which country the box is in (#274): the time zone saved with the admin password
 /// suggests one, any country the appliance lists can be set, and the box's own radio follows it from
 /// Activate on.

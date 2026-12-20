@@ -123,6 +123,86 @@ impl Engine {
         Ok(revision)
     }
 
+    /// Activate's handover from the setup Wi-Fi (#300): a request signed in with the session token
+    /// `token`, from device `caller` (`by_address`: as the appliance first knew its address), while
+    /// Activate's confirm window is open. A phone may join the household Wi-Fi under another hardware
+    /// address than the one it drove setup under on the setup Wi-Fi: there it is a new device, in
+    /// Untrusted, which reaches the management while the window is open ([`derive::activating`]).
+    /// When the session was started on the device that drove setup and `caller` is another device,
+    /// in Untrusted, the session proves both are one machine: they are merged, as the owner merges two
+    /// devices (#287), so the phone is in the group the device that drove setup is in, Home unless
+    /// someone moved it, and its page confirms Activate. It is a revision by `by`, which joins the
+    /// window.
+    ///
+    /// Answers the machine `caller` is part of now, or `None` when nothing was merged: no such
+    /// window, the session started elsewhere, or `caller` is that device already or in another group.
+    /// A merge the lockout rules refuse (that group has no management access) is logged and left.
+    pub async fn join_setup_device(
+        &self,
+        token: &str,
+        caller: &DeviceId,
+        by_address: Option<&DeviceId>,
+        by: Author,
+    ) -> Result<Option<DeviceId>, Error> {
+        // Asked of every signed-in request: nothing more is read, nor waited for, outside the window.
+        if self.drove_setup(token, caller)?.is_none() {
+            return Ok(None);
+        }
+        let mut conn = self.connection.lock().await;
+        // Again under the lock: another request from it may have merged it meanwhile.
+        let Some(drove) = self.drove_setup(token, caller)? else { return Ok(None) };
+        let now = self.now();
+        let current = self.current()?;
+        let before = &current.state;
+        let context = current.context(now.as_ref());
+        let merge = Operation::MergeDevices { id: drove.clone(), with: caller.clone() };
+        let Some(Made { state: merged, summary }) = merge.apply(before, &context)? else { return Ok(None) };
+        // The one the appliance knew first keeps its group: the machine goes where the device that
+        // drove setup was, should that be the other.
+        let group = derive::device_spec(
+            before,
+            &derive::known_device(before, &current.seen, &drove).ok_or_else(|| no_device(&drove))?,
+        )
+        .group;
+        let machine = derive::machine(&merged, &drove).clone();
+        let patch = DeviceSpecPatch { group: Some(group), ..Default::default() };
+        let state = match (Operation::UpdateDevice { id: machine.clone(), spec: patch }).apply(&merged, &context)? {
+            Some(Made { state, .. }) => state,
+            None => merged,
+        };
+        let summary = format!("{summary}, signed in where it drove setup");
+        let change = Change { before, after: &state, summary, by: Some(by), caller: by_address, rollback: false };
+        match self.make(&mut conn, change, &[], None).await {
+            Err(Error::Refused(refusal)) => {
+                tracing::warn!("{caller} signed in where {drove} drove setup, but couldn't join it: {refusal}");
+                Ok(None)
+            }
+            made => {
+                made?;
+                tracing::info!("{caller} signed in where {drove} drove setup: they are one machine now, {machine}");
+                Ok(Some(machine))
+            }
+        }
+    }
+
+    /// The device that drove setup, when [`Engine::join_setup_device`] is to join `caller` to it:
+    /// Activate's confirm window is open, the session with `token` was started on that device, and
+    /// `caller`, another device, is in Untrusted.
+    fn drove_setup(&self, token: &str, caller: &DeviceId) -> Result<Option<DeviceId>, Error> {
+        let store = self.store();
+        let Some(drove) = store.setup_snapshot()?.and_then(|setup| setup.driving_setup) else { return Ok(None) };
+        let Some(started_on) = store.session_device(&credentials::token_hash(token))? else { return Ok(None) };
+        let state = store.state()?;
+        let (drove, caller) = (derive::machine(&state, &drove), derive::machine(&state, caller));
+        if derive::machine(&state, &started_on) != drove || caller == drove {
+            return Ok(None);
+        }
+        let seen = store.seen_devices()?;
+        let untrusted = derive::known_device(&state, &seen, caller)
+            .is_some_and(|seen| derive::device_spec(&state, &seen).group == GroupId::untrusted());
+        Ok(untrusted.then(|| drove.clone()))
+    }
+
     /// Every revision, oldest first. Empty until Activate.
     pub fn revisions(&self) -> Result<Vec<Revision>, Error> {
         Ok(self.store().revisions()?)

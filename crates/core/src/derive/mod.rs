@@ -42,7 +42,7 @@ pub use internet_off::internet_off;
 pub use networks::networks;
 pub use radius::{doing_radius, radius};
 pub use rate_limits::rate_limits;
-pub use reachability::{admitting, reachability};
+pub use reachability::{activating, admitting, reachability};
 pub use schedules::{blocks, lasting_overrides, runs_at, schedule, schedules, with_override};
 pub use setup::setup;
 pub use wans::wans;
@@ -78,9 +78,10 @@ pub struct Desired {
 /// What the HAL should have, from the state, what the HAL sees, the switches and access points a
 /// found (`infrastructure`) and what the appliance keeps of their wiring (`readings`), and `now`: the last reading of the HAL's clock, in the appliance's
 /// time zone (`None` while nobody can tell the time), which said the box booted `since_boot`
-/// before. `deadline` is the open confirm window's, which joins the alarm, as does the next moment
+/// before. `window` is the open confirm window: its deadline joins the alarm, as does the next moment
 /// the recovery may open or close ([`recovery::next_change`]), and the next moment a device is due to
-/// have followed to the subnet it is served from, by when it was handed over (`handed`).
+/// have followed to the subnet it is served from, by when it was handed over (`handed`); while it is
+/// Activate's, Untrusted reaches the management ([`activating`], #300).
 // Each argument is one thing the areas follow from: grouping them would only hide which.
 #[allow(clippy::too_many_arguments)]
 pub fn desired(
@@ -91,9 +92,10 @@ pub fn desired(
     readings: &Readings,
     now: Option<&Zoned>,
     since_boot: Option<SignedDuration>,
-    deadline: Option<jiff::Timestamp>,
+    window: Option<&crate::store::Window>,
     handed: &HandedOver,
 ) -> Desired {
+    let deadline = window.map(|w| w.deadline);
     let admitted = recovery::alone(state, ports, since_boot);
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     // A device due to have taken its new address by then is told as followed or not (#197).
@@ -113,11 +115,14 @@ pub fn desired(
         ),
         // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
         reachability: admitting(
-            reachability(
-                state,
-                seen,
-                infrastructure,
-                &wiring(state, seen, infrastructure, Some(ports), readings, &crate::adoption::Catalog::empty()),
+            activating(
+                reachability(
+                    state,
+                    seen,
+                    infrastructure,
+                    &wiring(state, seen, infrastructure, Some(ports), readings, &crate::adoption::Catalog::empty()),
+                ),
+                window.is_some_and(crate::store::Window::activates),
             ),
             state,
             admitted.as_deref(),

@@ -100,7 +100,7 @@ const USAGE: &str =
        cargo xtask lab wifi join --setup   join the simulated station to the box's own setup Wi-Fi, and reach the wizard
        cargo xtask lab wifi cable up|down  plug or pull both access points on the switches
        cargo xtask lab wifi radio          give the box its own radio, on the Wi-Fi lab's medium
-       cargo xtask lab wifi activate [--unconfirmed]  set the box up from the station, Activate, join the household Wi-Fi and confirm
+       cargo xtask lab wifi activate [--unconfirmed|--other-address]  set the box up from the station, Activate, join the household Wi-Fi and confirm
        cargo xtask lab reset [--shipped]   empty the box's disk and plug its stick in: it boots live, as a new box
        cargo xtask lab reset --pi [--shipped]  write the Raspberry Pi box's card again: it boots as a new box
        cargo xtask lab deploy              build the core, the HAL and the web UI, and run them on the debug box
@@ -228,8 +228,9 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         ["wifi", "cable", state @ ("up" | "down")] => Lab::here().and_then(|lab| wifi::cable(&lab, *state == "up")),
         ["wifi", "radio"] => Lab::here().and_then(|lab| radio::radio(&lab)),
-        ["wifi", "activate"] => Lab::here().and_then(|lab| wifi::activate(&lab, true)),
-        ["wifi", "activate", "--unconfirmed"] => Lab::here().and_then(|lab| wifi::activate(&lab, false)),
+        ["wifi", "activate"] => Lab::here().and_then(|lab| wifi::activate(&lab, true, false)),
+        ["wifi", "activate", "--unconfirmed"] => Lab::here().and_then(|lab| wifi::activate(&lab, false, false)),
+        ["wifi", "activate", "--other-address"] => Lab::here().and_then(|lab| wifi::activate(&lab, true, true)),
         ["reset"] => reset(None),
         ["reset", flags @ ..] if BoxImage::named(flags).is_some() => reset(BoxImage::named(flags)),
         ["deploy"] => Lab::here().and_then(|lab| deploy::deploy(&lab)),
