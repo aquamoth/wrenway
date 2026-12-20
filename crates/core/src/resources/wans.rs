@@ -49,9 +49,29 @@ pub struct WanStatus {
     #[schema(example = json!([1, 2, 3, 4]))]
     pub ports: Vec<u32>,
     /// The ports, other than the WAN's, where another router hands out addresses, such as an old
-    /// router left on the LAN side. The appliance's own DHCP server serves nothing there.
+    /// router left on the LAN side, or an access point at its factory settings. Until Activate the
+    /// appliance's own DHCP server serves nobody on the LAN untagged while one is there, and
+    /// Activate waits until it stops (#318); from Activate on it is blocked (#312).
     #[schema(example = json!([3]))]
     pub other_routers: Vec<u32>,
+    /// The appliance's own addresses on the LAN side in another DHCP server's range (#318): before
+    /// Activate, while that server hands out addresses on a port that isn't the WAN, from private
+    /// space only, so that a device on its network reaches setup there; and once it is silenced,
+    /// until the appliance's lease there ends.
+    pub held_addresses: Vec<HeldAddress>,
+}
+
+/// An address the appliance holds in another DHCP server's range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct HeldAddress {
+    /// The port that DHCP server is on.
+    #[schema(example = 3)]
+    pub port: u32,
+    /// The address.
+    #[schema(example = "192.168.1.152")]
+    pub address: String,
+    /// When the appliance drops it: when its lease there ends, unless it renews it first.
+    pub until: jiff::Timestamp,
 }
 
 /// A DHCPv4 lease from the upstream.

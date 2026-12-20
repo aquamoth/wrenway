@@ -132,6 +132,7 @@ impl Obtained {
                     obtained: first.obtained,
                     internet: first.internet,
                     reached_internet: first.reached_internet,
+                    server_hardware_address: None,
                 };
                 Upstream { port: port.number, lease: Some(lease), listened: false }
             })
@@ -216,6 +217,7 @@ mod tests {
             obtained: at(0),
             internet: false,
             reached_internet: None,
+            server_hardware_address: None,
         };
         assert_eq!(first[2], Upstream { port: 3, lease: Some(lease.clone()), listened: false });
         assert_eq!(again[2], Upstream { port: 3, lease: Some(lease), listened: false });
@@ -255,6 +257,7 @@ mod tests {
             obtained: at(0),
             internet: false,
             reached_internet: None,
+            server_hardware_address: None,
         };
         assert_eq!(
             upstreams,

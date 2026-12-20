@@ -4782,6 +4782,7 @@
         "required": [
           "shown",
           "online",
+          "dhcp_server",
           "hardware_addresses",
           "first_seen",
           "last_seen",
@@ -4806,6 +4807,10 @@
               "$ref": "#/components/schemas/AttachmentPoint"
             },
             "description": "Every place it is on the network now, `attachment_point`'s first (#256): a laptop with its\ncable and its Wi-Fi both up is on a port and on an access point's Wi-Fi. One for each of its\nhardware addresses online, by where that was last heard (two at one place are one); with none\nonline, where its newest was last heard. Empty with no attachment point."
+          },
+          "dhcp_server": {
+            "type": "boolean",
+            "description": "Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the\nhardware address its offers come from. Meanwhile the appliance serves nobody on the LAN\nuntagged, and Activate waits until its DHCP is off."
           },
           "first_seen": {
             "type": "string",
@@ -5608,6 +5613,34 @@
           }
         }
       },
+      "HeldAddress": {
+        "type": "object",
+        "description": "An address the appliance holds in another DHCP server's range.",
+        "required": [
+          "port",
+          "address",
+          "until"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address.",
+            "example": "192.168.1.152"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port that DHCP server is on.",
+            "example": 3,
+            "minimum": 0
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the appliance drops it: when its lease there ends, unless it renews it first."
+          }
+        }
+      },
       "Image": {
         "type": "string",
         "format": "binary",
@@ -5730,6 +5763,7 @@
         "required": [
           "shown",
           "online",
+          "dhcp_server",
           "over_wifi",
           "adoptable",
           "ports"
@@ -5771,6 +5805,10 @@
                 "type": "null"
               }
             ]
+          },
+          "dhcp_server": {
+            "type": "boolean",
+            "description": "Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the\nhardware address its offers come from. Meanwhile the appliance serves nobody on the LAN\nuntagged, and Activate waits until its DHCP is off: adopting it turns it off."
           },
           "first_seen": {
             "type": [
@@ -8200,12 +8238,20 @@
           "checking",
           "internet",
           "ports",
-          "other_routers"
+          "other_routers",
+          "held_addresses"
         ],
         "properties": {
           "checking": {
             "type": "boolean",
             "description": "True while the appliance can't tell yet what its ports see, such as while its HAL starts;\n`lease` and `internet` then say nothing."
+          },
+          "held_addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldAddress"
+            },
+            "description": "The appliance's own addresses on the LAN side in another DHCP server's range (#318): before\nActivate, while that server hands out addresses on a port that isn't the WAN, from private\nspace only, so that a device on its network reaches setup there; and once it is silenced,\nuntil the appliance's lease there ends."
           },
           "internet": {
             "type": "boolean",
@@ -8229,7 +8275,7 @@
               "format": "int32",
               "minimum": 0
             },
-            "description": "The ports, other than the WAN's, where another router hands out addresses, such as an old\nrouter left on the LAN side. The appliance's own DHCP server serves nothing there.",
+            "description": "The ports, other than the WAN's, where another router hands out addresses, such as an old\nrouter left on the LAN side, or an access point at its factory settings. Until Activate the\nappliance's own DHCP server serves nobody on the LAN untagged while one is there, and\nActivate waits until it stops (#318); from Activate on it is blocked (#312).",
             "example": [
               3
             ]

@@ -154,11 +154,28 @@ pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
 /// The ports, other than the WAN's, where another router hands out addresses: every port with a
 /// lease that isn't the WAN. The appliance can't tell an old router on the LAN side from a modem
 /// that isn't the WAN, and needn't: either hands out addresses there. Empty while nobody can tell
-/// what the ports see. Until Activate such a port isn't served; from Activate on it is, and the
-/// other router is blocked there ([`dhcp`], #312), but still named.
+/// what the ports see. Such a port is served all the same: until Activate the appliance serves
+/// nobody on the LAN untagged while the other router is there ([`servers_on_the_lan`], #318), and
+/// from Activate on the other router is blocked there ([`dhcp`], #312), but still named.
 pub fn other_routers(state: &State, leases: Option<&PortLeases>) -> Vec<u32> {
     let wan = wan_port(state, leases);
     leases.map(|l| l.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
+}
+
+/// Another DHCP server on the LAN, before Activate (#318): one on a port that isn't the WAN, once
+/// the WAN is decided ([`other_routers`]), which hands out addresses on the LAN untagged, where the
+/// HAL asks. Each with its port, and the hardware address its offers come from when the HAL heard
+/// one: the device that carries the warning, and that Activate waits for. Two DHCP servers on one
+/// network are never acceptable, so while one is there the appliance serves nobody on the LAN
+/// untagged ([`dhcp`]). It is gone, silenced, once the HAL hears no offer from it for a while (35
+/// seconds on the Debian HAL), however that came about: adopted, its DHCP turned off, unplugged.
+/// From Activate on there is none: #312 blocks every other server instead.
+pub fn servers_on_the_lan(state: &State, leases: Option<&PortLeases>) -> Vec<(u32, Option<String>)> {
+    if state.activated {
+        return Vec::new();
+    }
+    let server = |port: &u32| leases?.get(port)?.server_hardware_address.as_ref().map(|a| a.to_ascii_lowercase());
+    other_routers(state, leases).into_iter().map(|port| (port, server(&port))).collect()
 }
 
 /// Whether `state` forgot device `seen` ([`State::forgotten_devices`]): someone forgot this

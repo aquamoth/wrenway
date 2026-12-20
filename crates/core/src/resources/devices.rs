@@ -24,6 +24,10 @@ pub struct DeviceStatus {
     /// Whether it is on the network now, as the appliance sees it. False while the appliance can't
     /// reach its hardware, since then it sees nothing.
     pub online: bool,
+    /// Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+    /// hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+    /// untagged, and Activate waits until its DHCP is off.
+    pub dhcp_server: bool,
     /// Every hardware (MAC) address it has used, oldest first.
     #[schema(example = json!(["02:00:00:00:00:01"]))]
     pub hardware_addresses: Vec<String>,

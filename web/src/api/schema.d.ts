@@ -1990,6 +1990,12 @@ export interface components {
              */
             attachment_points: components["schemas"]["AttachmentPoint"][];
             /**
+             * @description Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+             *     hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+             *     untagged, and Activate waits until its DHCP is off.
+             */
+            dhcp_server: boolean;
+            /**
              * Format: date-time
              * @description When the appliance first saw it.
              */
@@ -2340,6 +2346,25 @@ export interface components {
             /** @example 6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d */
             token: string;
         };
+        /** @description An address the appliance holds in another DHCP server's range. */
+        HeldAddress: {
+            /**
+             * @description The address.
+             * @example 192.168.1.152
+             */
+            address: string;
+            /**
+             * Format: int32
+             * @description The port that DHCP server is on.
+             * @example 3
+             */
+            port: number;
+            /**
+             * Format: date-time
+             * @description When the appliance drops it: when its lease there ends, unless it renews it first.
+             */
+            until: string;
+        };
         /**
          * Format: binary
          * @description An image, as uploaded: its bytes alone, which say what it is, whatever the `Content-Type`.
@@ -2442,6 +2467,12 @@ export interface components {
             adoption?: components["schemas"]["Adoption"] | null;
             check?: components["schemas"]["Check"] | null;
             check_failure?: components["schemas"]["CheckFailure"] | null;
+            /**
+             * @description Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+             *     hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+             *     untagged, and Activate waits until its DHCP is off: adopting it turns it off.
+             */
+            dhcp_server: boolean;
             /**
              * Format: date-time
              * @description When a switch or an access point was first found.
@@ -3534,12 +3565,21 @@ export interface components {
              *     `lease` and `internet` then say nothing.
              */
             checking: boolean;
+            /**
+             * @description The appliance's own addresses on the LAN side in another DHCP server's range (#318): before
+             *     Activate, while that server hands out addresses on a port that isn't the WAN, from private
+             *     space only, so that a device on its network reaches setup there; and once it is silenced,
+             *     until the appliance's lease there ends.
+             */
+            held_addresses: components["schemas"]["HeldAddress"][];
             /** @description Whether the internet check passes over the WAN: DNS resolves and HTTPS opens. */
             internet: boolean;
             lease?: components["schemas"]["WanLease"] | null;
             /**
              * @description The ports, other than the WAN's, where another router hands out addresses, such as an old
-             *     router left on the LAN side. The appliance's own DHCP server serves nothing there.
+             *     router left on the LAN side, or an access point at its factory settings. Until Activate the
+             *     appliance's own DHCP server serves nobody on the LAN untagged while one is there, and
+             *     Activate waits until it stops (#318); from Activate on it is blocked (#312).
              * @example [
              *       3
              *     ]

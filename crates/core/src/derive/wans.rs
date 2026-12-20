@@ -1,14 +1,15 @@
 use crate::{
     observations::Ports,
-    resources::{Wan, WanId, WanLease, WanSpec, WanStatus},
+    resources::{HeldAddress, Wan, WanId, WanLease, WanSpec, WanStatus},
     state::State,
 };
 
 use super::{other_routers, wan_port};
 
 /// The WANs as clients see them: one, on the port set by hand or else the one the WAN pick chose,
-/// with that port's lease and whether the internet comes through it now, the box's ports, and
-/// every other port where another router hands out addresses.
+/// with that port's lease and whether the internet comes through it now, the box's ports, every
+/// other port where another router hands out addresses, and the appliance's addresses in such a
+/// router's range (#318).
 ///
 /// `ports` is `None` while no HAL is connected: then nobody can tell what the ports see, and the
 /// WAN says it is being checked rather than that there is no cable.
@@ -25,6 +26,14 @@ pub fn wans(state: &State, ports: Option<&Ports>) -> Vec<Wan> {
             internet: wan_lease.is_some_and(|l| l.internet),
             ports: ports.map(|p| p.all.clone()).unwrap_or_default(),
             other_routers: other_routers(state, leases),
+            held_addresses: ports
+                .map(|p| {
+                    p.held
+                        .iter()
+                        .map(|h| HeldAddress { port: h.port, address: h.address.clone(), until: h.until.0 })
+                        .collect()
+                })
+                .unwrap_or_default(),
         },
     }]
 }
@@ -42,6 +51,7 @@ mod tests {
             obtained: Time(obtained.parse().unwrap()),
             internet,
             reached_internet: reached.map(|t| Time(t.parse().unwrap())),
+            server_hardware_address: None,
         };
         (port, lease)
     }
@@ -52,7 +62,7 @@ mod tests {
     }
 
     fn status(checking: bool, ports: Vec<u32>) -> WanStatus {
-        WanStatus { checking, lease: None, internet: false, ports, other_routers: vec![] }
+        WanStatus { checking, lease: None, internet: false, ports, other_routers: vec![], held_addresses: vec![] }
     }
 
     #[test]
@@ -89,6 +99,7 @@ mod tests {
                 internet: false,
                 ports: vec![1, 2, 3, 4],
                 other_routers: vec![1],
+                held_addresses: vec![],
             }
         );
     }

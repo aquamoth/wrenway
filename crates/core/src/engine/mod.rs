@@ -738,12 +738,19 @@ impl Shown {
             .unwrap_or_default();
         let plan = derive::plan(state, infrastructure, &wiring, catalog, &adoptions.failed_switches(), wifi_refused);
         adoption::annotate(&mut items, state, adoptions, &tagged, &wiring, &plan, catalog);
-        Shown {
-            devices: derive::devices(state, seen, online, &wiring, handed, now),
-            infrastructure: items,
-            links: derive::links(&wiring),
-            anomalies: derive::anomalies(&plan),
+        let mut devices = derive::devices(state, seen, online, &wiring, handed, now);
+        // Another DHCP server on the LAN before Activate carries the warning itself (#318).
+        let servers: BTreeSet<String> = ports
+            .map(|p| derive::servers_on_the_lan(state, Some(&p.leases)).into_iter().filter_map(|(_, a)| a).collect())
+            .unwrap_or_default();
+        let serves = |address: &String| servers.contains(&address.to_ascii_lowercase());
+        for item in &mut items {
+            item.status.dhcp_server = item.status.hardware_address.as_ref().is_some_and(serves);
         }
+        for device in &mut devices {
+            device.status.dhcp_server = device.status.hardware_addresses.iter().any(serves);
+        }
+        Shown { devices, infrastructure: items, links: derive::links(&wiring), anomalies: derive::anomalies(&plan) }
     }
 
     /// What clients must hear for what changed from `self` to `now`: each device and item of

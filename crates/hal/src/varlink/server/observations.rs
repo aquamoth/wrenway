@@ -5,14 +5,14 @@ use serde::Serialize;
 use zlink::Reply;
 
 use crate::{
-    ClockReading, DhcpClient, Drift, DroppedVlan, DroppedVlans, Hal, HalError, Heard, HeardAddress, Lease,
-    LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortSpeed, Presence, RadiusRequest, Upstream,
-    UpstreamLease,
+    ClockReading, DhcpClient, Drift, DroppedVlan, DroppedVlans, Hal, HalError, Heard, HeardAddress, HeldAddress,
+    HeldAddresses, Lease, LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortSpeed, Presence,
+    RadiusRequest, Upstream, UpstreamLease,
 };
 
 pub(super) struct ObservationsInterface(pub(super) Arc<dyn Hal>);
 
-#[zlink::interface("org.wrenway.hal.Observations", types = [Observation, Lease, DhcpClient, Upstream, UpstreamLease, Presence, ClockReading, Drift, Heard, HeardAddress, PortSpeed, RadiusRequest, DroppedVlans, DroppedVlan, LldpNeighbours, LldpNeighbour, LldpCapability])]
+#[zlink::interface("org.wrenway.hal.Observations", types = [Observation, Lease, DhcpClient, Upstream, UpstreamLease, Presence, ClockReading, Drift, Heard, HeardAddress, PortSpeed, RadiusRequest, DroppedVlans, DroppedVlan, LldpNeighbours, LldpNeighbour, LldpCapability, HeldAddresses, HeldAddress])]
 impl ObservationsInterface {
     /// The observation stream: first what the HAL knows now, then each new thing as it happens.
     /// Call it with `more`. It ends when the HAL goes away, or with an error when the HAL ends it

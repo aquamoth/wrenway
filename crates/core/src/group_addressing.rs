@@ -279,6 +279,7 @@ mod tests {
             obtained: Time("2030-01-01T10:00:00Z".parse().unwrap()),
             internet: true,
             reached_internet: None,
+            server_hardware_address: None,
         };
         PortLeases::from([(port, lease)])
     }

@@ -11,7 +11,10 @@
 //! mentions the warning only in case the browser shows one.
 //!
 //! A request for one of the appliance's own names (`router.home.arpa`, `router.local`, its LAN
-//! address, or this computer's) gets the page, whatever its path or method. A request for any other
+//! address, an address it holds in another DHCP server's range (#318), or this computer's) gets the
+//! page, whatever its path or method. A browser that came by an address held in another server's
+//! range is on that server's network, whose DNS knows nothing of `router.home.arpa`: its button
+//! stays on that address. A request for any other
 //! host is a captive device's request for some other site, its system's captive-portal probe
 //! among them: it gets `302 Found` to `http://router.home.arpa/`, and so lands on the page. Windows,
 //! Android and Apple's systems report "sign in to this network" only when their probe is
@@ -102,18 +105,25 @@ fn name_in(host: &str) -> Option<String> {
 }
 
 /// Whether `host` (a `Host` header) is one of the appliance's own names: one its certificate
-/// covers, or its address on the LAN (`lan`). Case and a trailing dot don't matter.
-fn is_own(host: &str, lan: Option<IpAddr>) -> bool {
+/// covers, its address on the LAN (`lan`), or one it holds in another DHCP server's range (`held`,
+/// #318). Case and a trailing dot don't matter.
+fn is_own(host: &str, lan: Option<IpAddr>, held: &[IpAddr]) -> bool {
     let Some(name) = name_in(host) else { return false };
-    NAMES.contains(&name.as_str()) || lan.is_some_and(|lan| name.parse::<IpAddr>() == Ok(lan))
+    let address = name.parse::<IpAddr>().ok();
+    NAMES.contains(&name.as_str()) || address.is_some_and(|a| lan == Some(a) || held.contains(&a))
 }
 
 /// The name the button sends a browser that asked for `host` on to: `router.local` when it came by
-/// that name, which it resolves then; `router.home.arpa` for any other, an address or none
-/// included, since the appliance's own DNS answers it whatever the browser's system. The
-/// certificate covers both.
-fn name_to_open(host: Option<&str>) -> &'static str {
-    if host.and_then(name_in).as_deref() == Some(MDNS_NAME) { MDNS_NAME } else { NAME }
+/// that name, which it resolves then; an address the appliance holds in another DHCP server's range
+/// (`held`) when it came by that address, since its DNS is that server's (#318); `router.home.arpa`
+/// for any other, an address or none included, since the appliance's own DNS answers it whatever
+/// the browser's system. The certificate covers both names.
+fn name_to_open(host: Option<&str>, held: &[IpAddr]) -> String {
+    match host.and_then(name_in) {
+        Some(name) if name == MDNS_NAME => MDNS_NAME.into(),
+        Some(name) if name.parse::<IpAddr>().is_ok_and(|a| held.contains(&a)) => name,
+        _ => NAME.into(),
+    }
 }
 
 /// The host a request asks for: its `Host` header, or the host of an absolute URI. None for an
@@ -134,9 +144,10 @@ pub(super) fn router(engine: Arc<Engine>, http_port: u16, https_port: u16) -> Ro
     let headers = [(CONTENT_TYPE, "text/html; charset=utf-8"), (CACHE_CONTROL, "no-store")];
     Router::new().fallback(move |request: Request| {
         let lan = engine.lan_address().ok().flatten().map(IpAddr::V4);
+        let held: Vec<IpAddr> = engine.held_addresses().into_iter().map(IpAddr::V4).collect();
         let host = asked_for(&request);
         let response: Response = match host {
-            Some(host) if !is_own(&host, lan) => {
+            Some(host) if !is_own(&host, lan, &held) => {
                 let to = doorway_address(http_port);
                 let body = format!("<!doctype html><a href=\"{to}\">{to}</a>\n");
                 (StatusCode::FOUND, [(LOCATION, to.clone())], headers, body).into_response()
@@ -145,7 +156,7 @@ pub(super) fn router(engine: Arc<Engine>, http_port: u16, https_port: u16) -> Ro
                 // A store that can't be read leaves the setup page, whose button leads to HTTPS all
                 // the same.
                 let activated = engine.activated().unwrap_or(false);
-                (headers, page(activated, name_to_open(host.as_deref()), https_port)).into_response()
+                (headers, page(activated, &name_to_open(host.as_deref(), &held), https_port)).into_response()
             }
         };
         async move { response }
@@ -167,11 +178,22 @@ mod tests {
     #[test]
     fn the_button_keeps_router_local_for_a_browser_that_came_by_it_and_names_router_home_arpa_for_any_other() {
         for host in ["router.local", "ROUTER.local:80", "router.local."] {
-            assert_eq!(name_to_open(Some(host)), "router.local", "{host}");
+            assert_eq!(name_to_open(Some(host), &[]), "router.local", "{host}");
         }
         for host in [Some("router.home.arpa"), Some("192.168.37.1:8080"), Some("localhost"), Some("[::1]"), None] {
-            assert_eq!(name_to_open(host), "router.home.arpa", "{host:?}");
+            assert_eq!(name_to_open(host, &[]), "router.home.arpa", "{host:?}");
         }
+    }
+
+    #[test]
+    fn a_browser_that_came_by_an_address_held_in_another_dhcp_servers_range_stays_on_it() {
+        let held = ["192.168.1.152".parse().unwrap()];
+
+        assert_eq!(name_to_open(Some("192.168.1.152"), &held), "192.168.1.152");
+        assert_eq!(name_to_open(Some("192.168.1.152:8080"), &held), "192.168.1.152");
+        assert_eq!(name_to_open(Some("192.168.1.153"), &held), "router.home.arpa");
+        assert!(is_own("192.168.1.152", None, &held), "never sent to a name its DNS can't resolve");
+        assert!(!is_own("192.168.1.1", None, &held), "the other server's own address isn't the appliance");
     }
 
     #[test]
@@ -201,12 +223,12 @@ mod tests {
         ];
 
         for host in own {
-            assert!(is_own(host, lan), "{host} is the appliance");
+            assert!(is_own(host, lan, &[]), "{host} is the appliance");
         }
         for host in foreign {
-            assert!(!is_own(host, lan), "{host} is some other host");
+            assert!(!is_own(host, lan, &[]), "{host} is some other host");
         }
-        assert!(!is_own("192.168.37.1", None), "no LAN address before a LAN subnet is picked");
+        assert!(!is_own("192.168.37.1", None, &[]), "no LAN address before a LAN subnet is picked");
     }
 
     #[test]

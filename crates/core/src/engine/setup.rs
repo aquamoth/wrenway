@@ -81,6 +81,7 @@ impl Engine {
     pub async fn activate(&self, by: Option<Author>) -> Result<Revision, Error> {
         let mut conn = self.connection.lock().await;
         state::check_activate(&self.store().state()?)?;
+        self.check_no_server_on_the_lan()?;
         // While no HAL is connected nobody knows what the ports see either, so the WAN couldn't be
         // fixed.
         let Stamp { made_at, made_by } = stamp_revision(&conn, by, "it can't be activated").await?;
@@ -228,5 +229,36 @@ impl Engine {
     /// The appliance's own address on the LAN, once it has picked a LAN subnet.
     pub fn lan_address(&self) -> Result<Option<std::net::Ipv4Addr>, Error> {
         Ok(self.store().state()?.lan.map(|lan| lan.address()))
+    }
+
+    /// The appliance's addresses in another DHCP server's range, on the LAN side (#318): a browser
+    /// on that server's network reaches the appliance there.
+    pub fn held_addresses(&self) -> Vec<std::net::Ipv4Addr> {
+        let ports = self.ports();
+        let held = ports.as_ref().map(|p| p.held.as_slice()).unwrap_or_default();
+        held.iter().filter_map(|h| h.address.parse().ok()).collect()
+    }
+
+    /// Refuses Activate while another DHCP server hands out addresses on the LAN (#318), naming it:
+    /// the switch or access point, or the device, its offers come from, or else its port.
+    fn check_no_server_on_the_lan(&self) -> Result<(), Error> {
+        let servers = {
+            let state = self.store().state()?;
+            let ports = self.ports();
+            derive::servers_on_the_lan(&state, ports.as_ref().map(|p| &p.leases))
+        };
+        let Some((port, _)) = servers.first() else { return Ok(()) };
+        let shown = self.shown()?;
+        let item = shown.infrastructure.iter().find(|i| i.status.dhcp_server).map(|i| i.spec.name.clone());
+        let device = || shown.devices.iter().find(|d| d.status.dhcp_server).map(|d| d.spec.name.clone());
+        let named = item
+            .or_else(device)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("The router on port {port}"));
+        Err(Refusal::invalid(
+            "dhcp_server_on_the_lan",
+            format!("{named} hands out addresses on the LAN. Turn its DHCP off, or adopt it, before Activate."),
+        )
+        .into())
     }
 }

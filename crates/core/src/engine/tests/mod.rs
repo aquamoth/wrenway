@@ -11,6 +11,7 @@ mod changesets;
 mod check;
 mod community;
 mod devices;
+mod dhcp_servers;
 mod factory;
 mod following;
 mod forget;

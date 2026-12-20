@@ -15,7 +15,7 @@ async fn with_no_lease_on_any_port_the_one_wan_is_on_no_port() {
             json!({ "items": [{
                 "id": "1",
                 "spec": { "port": null },
-                "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [] },
+                "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [] },
             }]})
         )
     );
@@ -39,6 +39,7 @@ async fn the_port_with_a_lease_is_the_wan_with_its_lease_and_internet_in_status(
                 "internet": true,
                 "ports": [1, 2, 3, 4],
                 "other_routers": [],
+                "held_addresses": [],
             },
         }]})
     );
@@ -87,7 +88,7 @@ async fn the_owner_sets_the_wan_by_hand_on_a_port_with_no_lease_and_a_later_leas
         json!({
             "id": "1",
             "spec": { "port": 4 },
-            "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [] },
+            "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [] },
         })
     );
     assert_eq!(core.get("/api/v1/wans/1").await, (200, wan));
@@ -123,7 +124,7 @@ async fn setting_a_wan_that_does_not_exist_or_a_field_that_cannot_be_set_is_refu
 }
 
 #[tokio::test]
-async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_that_port_gets_no_dhcp() {
+async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_before_activate_nobody_untagged_gets_dhcp() {
     let core = TestCore::start().await;
     core.report_quiet_ports();
     let served = || core.mock.dhcp().is_some_and(|d| d.ports == [1, 2, 3, 4]);
@@ -141,7 +142,9 @@ async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_that_port_get
 
     let wans = core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["other_routers"] == json!([3])).await;
     assert_eq!(wans["items"][0]["spec"]["port"], 2);
-    assert_eq!(core.mock.dhcp().unwrap().ports, vec![1, 4]);
+    // Port 3 stays in the LAN, and the box answers nobody on the LAN untagged meanwhile (#318).
+    let dhcp = core.mock.dhcp().unwrap();
+    assert_eq!((dhcp.ports, dhcp.quiet_untagged), (vec![1, 3, 4], true));
 }
 
 #[tokio::test]
@@ -195,4 +198,21 @@ async fn on_a_one_port_box_with_no_modem_the_only_port_is_served() {
     eventually("the core to serve the only port", || core.mock.dhcp().is_some_and(|d| d.ports == [1])).await;
     assert_eq!(core.mock.networks().unwrap().wan, None);
     assert_eq!(core.get("/api/v1/wans/1").await.1["spec"]["port"], json!(null));
+}
+
+#[tokio::test]
+async fn activate_is_refused_while_another_dhcp_server_hands_out_addresses_on_the_lan() {
+    let core = TestCore::signed_in().await;
+    core.report_quiet_ports();
+    core.report_upstream(2, true);
+    core.report_upstream(3, false);
+    core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["other_routers"] == json!([3])).await;
+
+    let (status, error) = core.post("/api/v1/setup/activate", json!({})).await;
+
+    assert_eq!((status, error["code"].as_str()), (422, Some("dhcp_server_on_the_lan")));
+    assert_eq!(
+        error["message"],
+        "The router on port 3 hands out addresses on the LAN. Turn its DHCP off, or adopt it, before Activate."
+    );
 }

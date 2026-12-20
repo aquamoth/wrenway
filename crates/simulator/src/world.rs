@@ -1017,6 +1017,7 @@ impl World {
             obtained: Time(now),
             internet: false,
             reached_internet: None,
+            server_hardware_address: None,
         });
         set_internet(lease, internet, now);
         let upstream = Upstream { port, lease: Some(lease.clone()), listened: true };

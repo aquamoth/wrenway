@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::{DroppedVlan, HeardAddress, LldpNeighbour, PortSpeed, UpstreamLease};
+use wrenway_hal::{DroppedVlan, HeardAddress, HeldAddress, LldpNeighbour, PortSpeed, UpstreamLease};
 
 use crate::{
     recovery::Hearing,
@@ -168,6 +168,10 @@ pub struct Ports {
     /// that starts again, having heard nobody yet, moves nobody: a port keeps the switch behind it,
     /// and so its trunk, across either's restart (#204).
     pub heard_before: Vec<HeardAddress>,
+    /// The addresses the appliance holds on the LAN side in another DHCP server's range (#318), as
+    /// the HAL last reported them: before Activate, while that server hands out addresses on a
+    /// LAN port, and after it is silenced until the lease there ends.
+    pub held: Vec<HeldAddress>,
 }
 
 impl Ports {

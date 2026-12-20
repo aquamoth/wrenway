@@ -331,6 +331,7 @@ async fn what_a_port_sees_upstream_crosses_the_socket_whole() {
             obtained: Time("2030-01-01T10:00:00Z".parse().unwrap()),
             internet: true,
             reached_internet: Some(Time("2030-01-01T10:00:02.5Z".parse().unwrap())),
+            server_hardware_address: None,
         }),
         listened: true,
     });
@@ -518,6 +519,8 @@ async fn the_hal_gets_the_whole_dhcp_area_its_ports_each_groups_devices_and_whet
         group_lease_seconds: Some(600),
         newcomers: Some("untrusted".into()),
         block_other_servers: true,
+        hold_addresses: vec![],
+        quiet_untagged: false,
     };
 
     served.client().apply_dhcp(desired.clone()).await.unwrap();

@@ -71,6 +71,7 @@ fn describe(
             signal_dbm: attachment.and_then(|a| a.signal_dbm).filter(|_| online_now),
             moving: super::addresses::moving(state, seen, online, handed, now),
             likely_os: seen.likely_os(),
+            dhcp_server: false,
         },
     }
 }

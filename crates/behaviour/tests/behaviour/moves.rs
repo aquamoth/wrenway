@@ -55,6 +55,8 @@ fn dhcp(home: &[&str], visitors: &[&str]) -> Dhcp {
         group_lease_seconds: Some(GROUP_LEASE),
         newcomers: None,
         block_other_servers: false,
+        hold_addresses: vec![],
+        quiet_untagged: false,
     }
 }
 
