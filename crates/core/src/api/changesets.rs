@@ -60,7 +60,7 @@ async fn preview(
     Json(new): Json<NewChangeset>,
 ) -> Result<Json<Preview>, Rejection> {
     // The device the request comes from, so a change that cuts its own management access is risky.
-    let preview = engine.preview(&new.spec, caller.device.as_ref()).await?;
+    let preview = engine.preview(&new.spec, caller.by_address.as_ref()).await?;
     Ok(Json(caller.mark_preview(preview)))
 }
 
@@ -92,7 +92,7 @@ async fn apply(
     by: Option<Extension<Author>>,
     Json(new): Json<NewChangeset>,
 ) -> Result<(StatusCode, Json<AppliedChangeset>), Rejection> {
-    let applied = engine.apply(&new.spec, by.map(|Extension(author)| author), caller.device.as_ref()).await?;
+    let applied = engine.apply(&new.spec, by.map(|Extension(author)| author), caller.by_address.as_ref()).await?;
     let status = match applied.status.revision {
         Some(_) => StatusCode::CREATED,
         None => StatusCode::OK,

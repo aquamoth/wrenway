@@ -17,7 +17,11 @@ use crate::{
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(list_devices)).routes(routes!(get_device, update_device, forget_device))
+    OpenApiRouter::new()
+        .routes(routes!(list_devices))
+        .routes(routes!(get_device, update_device, forget_device))
+        .routes(routes!(merge_device))
+        .routes(routes!(split_device))
 }
 
 /// Every device the appliance has seen.
@@ -31,6 +35,24 @@ pub struct DeviceList {
 #[serde(deny_unknown_fields)]
 pub struct DeviceUpdate {
     pub spec: DeviceSpecPatch,
+}
+
+/// Which device is one machine with this one (#287).
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceMerge {
+    /// The other device, by its id.
+    #[schema(example = "2")]
+    pub with: String,
+}
+
+/// Which hardware address of a device is not this machine (#287).
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceSplit {
+    /// One of the device's hardware addresses that came with a device merged into it.
+    #[schema(example = "02:00:00:00:00:05")]
+    pub hardware_address: String,
 }
 
 /// List the devices, in the order the appliance first saw them.
@@ -81,7 +103,7 @@ async fn update_device(
     Json(update): Json<DeviceUpdate>,
 ) -> Result<Json<Device>, Rejection> {
     let by = by.map(|Extension(author)| author);
-    let device = engine.update_device(&DeviceId(id), &update.spec, by, caller.device.as_ref()).await?;
+    let device = engine.update_device(&DeviceId(id), &update.spec, by, caller.by_address.as_ref()).await?;
     Ok(Json(caller.mark(device)))
 }
 
@@ -107,6 +129,63 @@ async fn forget_device(
     by: Option<Extension<Author>>,
 ) -> Result<StatusCode, Rejection> {
     let by = by.map(|Extension(author)| author);
-    engine.forget_device(&DeviceId(id), by, caller.device.as_ref()).await?;
+    engine.forget_device(&DeviceId(id), by, caller.by_address.as_ref()).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Say this device and another are one machine (#287): the one the appliance knew first keeps its
+/// name, access group, icon and everything else set for it, whichever is named in the path, and the
+/// other's hardware addresses become its own, each placed in its access group. What was set for the
+/// other goes, and it is listed nowhere of its own. It is a revision like any change, so a rollback to
+/// before it has both back as they were. Nothing merges two devices by itself, not even by their
+/// names.
+#[utoipa::path(
+    post,
+    path = "/devices/{id}/merge",
+    tag = "devices",
+    params(("id" = String, Path, description = "The device's id")),
+    request_body = DeviceMerge,
+    responses(
+        (status = 200, description = "The machine: the device the appliance knew first, with every hardware address of both", body = Device),
+        (status = 404, description = "Either device doesn't exist, or was merged into another already", body = ApiError),
+        (status = 422, description = "It names the device itself (`same_device`), or the machine's access group would cut off the device the request comes from (`cuts_your_own_access`)", body = ApiError)
+    )
+)]
+async fn merge_device(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    by: Option<Extension<Author>>,
+    Json(merge): Json<DeviceMerge>,
+) -> Result<Json<Device>, Rejection> {
+    let by = by.map(|Extension(author)| author);
+    let device = engine.merge_devices(&DeviceId(id), &DeviceId(merge.with), by, caller.by_address.as_ref()).await?;
+    Ok(Json(caller.mark(device)))
+}
+
+/// Say a hardware address of this device is not this machine (#287): the device it came with when
+/// it was merged into this one is a device of its own again, with nothing set for it, in Home before
+/// Activate and in Untrusted from Activate on. It is a revision like any change.
+#[utoipa::path(
+    post,
+    path = "/devices/{id}/split",
+    tag = "devices",
+    params(("id" = String, Path, description = "The device's id")),
+    request_body = DeviceSplit,
+    responses(
+        (status = 201, description = "The device split off", body = Device),
+        (status = 404, body = ApiError),
+        (status = 422, description = "The device has no such hardware address (`no_such_hardware_address`), it is the one the appliance first knew the device by (`own_hardware_address`), or splitting it off would cut off the device the request comes from (`cuts_your_own_access`)", body = ApiError)
+    )
+)]
+async fn split_device(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    by: Option<Extension<Author>>,
+    Json(split): Json<DeviceSplit>,
+) -> Result<(StatusCode, Json<Device>), Rejection> {
+    let by = by.map(|Extension(author)| author);
+    let device = engine.split_device(&DeviceId(id), &split.hardware_address, by, caller.by_address.as_ref()).await?;
+    Ok((StatusCode::CREATED, Json(caller.mark(device))))
 }

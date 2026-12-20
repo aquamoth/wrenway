@@ -823,6 +823,129 @@
         }
       }
     },
+    "/api/v1/devices/{id}/merge": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Say this device and another are one machine (#287): the one the appliance knew first keeps its\nname, access group, icon and everything else set for it, whichever is named in the path, and the\nother's hardware addresses become its own, each placed in its access group. What was set for the\nother goes, and it is listed nowhere of its own. It is a revision like any change, so a rollback to\nbefore it has both back as they were. Nothing merges two devices by itself, not even by their\nnames.",
+        "operationId": "merge_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceMerge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The machine: the device the appliance knew first, with every hardware address of both",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Either device doesn't exist, or was merged into another already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It names the device itself (`same_device`), or the machine's access group would cut off the device the request comes from (`cuts_your_own_access`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}/split": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Say a hardware address of this device is not this machine (#287): the device it came with when\nit was merged into this one is a device of its own again, with nothing set for it, in Home before\nActivate and in Untrusted from Activate on. It is a revision like any change.",
+        "operationId": "split_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceSplit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The device split off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The device has no such hardware address (`no_such_hardware_address`), it is the one the appliance first knew the device by (`own_hardware_address`), or splitting it off would cut off the device the request comes from (`cuts_your_own_access`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/events": {
       "get": {
         "tags": [
@@ -4495,6 +4618,21 @@
           }
         }
       },
+      "DeviceMerge": {
+        "type": "object",
+        "description": "Which device is one machine with this one (#287).",
+        "required": [
+          "with"
+        ],
+        "properties": {
+          "with": {
+            "type": "string",
+            "description": "The other device, by its id.",
+            "example": "2"
+          }
+        },
+        "additionalProperties": false
+      },
       "DeviceSpec": {
         "type": "object",
         "description": "What people set for a device.",
@@ -4562,6 +4700,21 @@
               "null"
             ],
             "description": "`true` pauses the device, `false` resumes it. Its access group is untouched."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeviceSplit": {
+        "type": "object",
+        "description": "Which hardware address of a device is not this machine (#287).",
+        "required": [
+          "hardware_address"
+        ],
+        "properties": {
+          "hardware_address": {
+            "type": "string",
+            "description": "One of the device's hardware addresses that came with a device merged into it.",
+            "example": "02:00:00:00:00:05"
           }
         },
         "additionalProperties": false
@@ -6264,6 +6417,56 @@
                 "type": "string",
                 "enum": [
                   "forget_device"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Say device `id` and device `with` are one machine, as `POST /devices/{id}/merge` does (#287):\nthe one the appliance knew first keeps its name, access group, icon and everything else set\nfor it, and takes the other's hardware addresses; what was set for the other goes, and it is\nlisted nowhere of its own.",
+            "required": [
+              "id",
+              "with",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "merge_devices"
+                ]
+              },
+              "with": {
+                "type": "string",
+                "example": "2"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Split a hardware address off device `id`, as `POST /devices/{id}/split` does (#287): it is\nnot part of this machine, so it is a device of its own again, with nothing set for it: in\nHome before Activate, in Untrusted from Activate on.",
+            "required": [
+              "id",
+              "hardware_address",
+              "op"
+            ],
+            "properties": {
+              "hardware_address": {
+                "type": "string",
+                "example": "02:00:00:00:00:05"
+              },
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "split_device"
                 ]
               }
             }

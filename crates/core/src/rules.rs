@@ -74,8 +74,23 @@ fn lockout(change: &Change) -> Result<(), Refusal> {
     let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
     let group = |state: &State, id| derive::group(state, id, None).map(|g| g.spec);
     let forgotten = derive::forgot_device(after, device) && !derive::forgot_device(before, device);
+    // Merged into another machine, or split off the one it was part of (#287): it takes that one's
+    // spec, or a spec of its own.
+    let (machine_before, machine_after) = (derive::machine(before, &device.id), derive::machine(after, &device.id));
     let reason = if forgotten {
         forgetting(&was, group(after, &GroupId::untrusted()).as_ref())
+    } else if machine_before != machine_after && !management(group(after, &is.group).as_ref()) {
+        let to = group(after, &is.group).map_or(is.group.0.clone(), |g| g.name);
+        Some(match machine_after == &device.id {
+            true => format!(
+                "\"{}\" is the device you are using: split off, its hardware address would be in access group \"{to}\", which could cut you off, so you can't split it off.",
+                was.name
+            ),
+            false => format!(
+                "\"{}\" is the device you are using: as one machine with \"{}\" it would be in access group \"{to}\", which could cut you off, so you can't merge them.",
+                was.name, is.name
+            ),
+        })
     } else {
         moving(&was, &is.group, group(after, &is.group).as_ref(), is.paused)
             .or_else(|| if is.paused { pausing(&was) } else { None })

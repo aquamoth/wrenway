@@ -82,15 +82,22 @@ impl Engine {
         let state = store.state()?;
         let ports = self.ports().clone().unwrap_or_default();
         let Some(admitted) = recovery::alone(&state, &ports, Some(since_boot)) else { return Ok(false) };
-        Ok(store.seen_device(caller)?.is_some_and(|device| device.hardware_addresses.contains(&admitted)))
+        let device = derive::known_device(&state, &store.seen_devices()?, caller);
+        Ok(device.is_some_and(|device| device.hardware_addresses.contains(&admitted)))
     }
 
     /// Whether `caller`, the device a request comes from, was last heard on the box's own Wi-Fi, as
     /// far as the connected HAL told. `false` from no device the core can tell.
     pub fn on_own_wifi(&self, caller: Option<&DeviceId>) -> Result<bool, Error> {
-        let Some(device) = caller.map(|id| self.store().seen_device(id)).transpose()?.flatten() else {
-            return Ok(false);
+        let device = match caller {
+            Some(id) => {
+                let store = self.store();
+                derive::known_device(&store.state()?, &store.seen_devices()?, id)
+            }
+            None => None,
         };
+        // A machine is on it when any of its hardware addresses is (#287).
+        let Some(device) = device else { return Ok(false) };
         let ports = self.ports();
         let heard = ports.as_ref().and_then(|ports| ports.hearing.as_ref()).map(|h| h.addresses.as_slice());
         let mine = |address: &String| device.hardware_addresses.contains(address);

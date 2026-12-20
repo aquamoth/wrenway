@@ -17,7 +17,19 @@ impl Engine {
         // An IPv4 client of a listener on IPv6 shows as `::ffff:192.0.2.10`; leases are IPv4.
         let store = self.store();
         let seen = store.seen_device_at(&address.to_canonical().to_string())?;
-        // A forgotten device is nobody.
+        // A forgotten device is nobody; one merged into another is that machine (#287).
+        let state = store.state()?;
+        Ok(seen
+            .filter(|seen| !derive::forgot_device(&state, seen))
+            .map(|seen| derive::machine(&state, &seen.id).clone()))
+    }
+
+    /// The device the appliance first knew `address` by, before any merge (#287): the one
+    /// [`Engine::device_at`] tells, or a device merged into it. The rules judge a change by it, since
+    /// it tells which of a machine's hardware addresses a request comes from.
+    pub fn device_by_address(&self, address: IpAddr) -> Result<Option<DeviceId>, Error> {
+        let store = self.store();
+        let seen = store.seen_device_at(&address.to_canonical().to_string())?;
         let state = store.state()?;
         Ok(seen.filter(|seen| !derive::forgot_device(&state, seen)).map(|seen| seen.id))
     }
@@ -78,12 +90,53 @@ impl Engine {
         self.write(Operation::ForgetDevice { id: id.clone() }, by, caller, |_, _, _| Ok(())).await
     }
 
+    /// Makes devices `id` and `with` one machine (#287): the one the appliance knew first keeps what
+    /// was set for it, and takes the other's hardware addresses, which are placed as its own from
+    /// now on; what was set for the other goes. It is a revision like any change, and a rollback to
+    /// before it has both back as they were. Answers the machine. `caller` is the device the request
+    /// comes from: the lockout rules keep it from merging itself into a group that cuts it off.
+    pub async fn merge_devices(
+        &self,
+        id: &DeviceId,
+        with: &DeviceId,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<Device, Error> {
+        let operation = Operation::MergeDevices { id: id.clone(), with: with.clone() };
+        self.write(operation, by, caller, |engine, _, state| engine.device_in(state, derive::machine(state, id))).await
+    }
+
+    /// Splits `hardware_address` off device `id` (#287): the device merged into it that has it is a
+    /// device of its own again, with nothing set for it, in Untrusted from Activate on. It is a
+    /// revision like any change. Answers the device split off. `caller` is the device the request
+    /// comes from, as the appliance first knew its address: the lockout rules keep it from splitting
+    /// off the address it uses when that would cut it off.
+    pub async fn split_device(
+        &self,
+        id: &DeviceId,
+        hardware_address: &str,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<Device, Error> {
+        let operation = Operation::SplitDevice { id: id.clone(), hardware_address: hardware_address.to_string() };
+        self.write(operation, by, caller, |engine, _, state| {
+            let holds =
+                |seen: &SeenDevice| seen.hardware_addresses.iter().any(|a| a.eq_ignore_ascii_case(hardware_address));
+            let seen = engine.store().seen_devices()?;
+            let part = seen.iter().filter(|s| !derive::forgot_device(state, s)).find(|s| holds(s));
+            engine.device_in(state, &part.map_or_else(|| id.clone(), |p| p.id.clone()))
+        })
+        .await
+    }
+
     /// Device `id` as it is in `state`.
     pub(super) fn device_in(&self, state: &state::State, id: &DeviceId) -> Result<Device, Error> {
         let (seen, devices, infrastructure) = {
             let store = self.store();
-            let seen = store.seen_device(id)?.filter(|seen| !derive::forgot_device(state, seen));
-            (seen.ok_or_else(|| no_device(id))?, store.seen_devices()?, store.seen_infrastructure()?)
+            let devices = store.seen_devices()?;
+            // Forgotten, or merged into another (#287), it is nobody; a machine has its parts' addresses.
+            let seen = derive::known_device(state, &devices, id);
+            (seen.ok_or_else(|| no_device(id))?, devices, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(state, &devices, &infrastructure);
         let now = self.now();
