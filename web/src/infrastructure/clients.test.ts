@@ -7,6 +7,7 @@ const device = (id: string, name: string, online: boolean, at: [string, number |
   spec: { name, group: 'home', paused: false },
   status: {
     dhcp_server: false,
+    old_network: false,
     shown: true,
     online,
     first_seen: '2030-01-07T21:00:00Z',

@@ -28,6 +28,7 @@ async fn a_device_reported_after_activate_is_listed_in_untrusted() {
             "status": {
                 "online": false,
                 "dhcp_server": false,
+                "old_network": false,
                 "hardware_addresses": ["02:00:00:00:00:01"],
                 "ip_address": "192.0.2.10",
                 "hostname": "tablet",

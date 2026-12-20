@@ -4803,6 +4803,7 @@
           "shown",
           "online",
           "dhcp_server",
+          "old_network",
           "hardware_addresses",
           "first_seen",
           "last_seen",
@@ -4908,6 +4909,10 @@
                 "type": "null"
               }
             ]
+          },
+          "old_network": {
+            "type": "boolean",
+            "description": "Whether it is still on the old network (#321): online at an address in another DHCP server's\nrange, the subnet of an address the appliance holds there (the WAN's `held_addresses`, #318),\nwhile the appliance serves its own range on the LAN untagged: before Activate once that server\nis silenced, and from Activate on until the appliance's lease there ends. It got its address\nfrom that server, and gets one of the appliance's once it asks again, as it does when it is\nunplugged and plugged in again. False once it has, while it is offline, and while another DHCP\nserver still hands out addresses on the LAN."
           },
           "online": {
             "type": "boolean",

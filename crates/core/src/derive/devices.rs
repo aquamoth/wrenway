@@ -72,6 +72,7 @@ fn describe(
             moving: super::addresses::moving(state, seen, online, handed, now),
             likely_os: seen.likely_os(),
             dhcp_server: false,
+            old_network: false,
         },
     }
 }

@@ -2053,6 +2053,16 @@ export interface components {
             lockout?: components["schemas"]["Lockout"] | null;
             moving?: components["schemas"]["Moving"] | null;
             /**
+             * @description Whether it is still on the old network (#321): online at an address in another DHCP server's
+             *     range, the subnet of an address the appliance holds there (the WAN's `held_addresses`, #318),
+             *     while the appliance serves its own range on the LAN untagged: before Activate once that server
+             *     is silenced, and from Activate on until the appliance's lease there ends. It got its address
+             *     from that server, and gets one of the appliance's once it asks again, as it does when it is
+             *     unplugged and plugged in again. False once it has, while it is offline, and while another DHCP
+             *     server still hands out addresses on the LAN.
+             */
+            old_network: boolean;
+            /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
              *     reach its hardware, since then it sees nothing.
              */

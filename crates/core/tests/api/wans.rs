@@ -1,6 +1,8 @@
 use serde_json::json;
 
-use wrenway_hal::{HeldAddress, HeldAddresses, Observation, Time, Upstream, UpstreamLease, VlanServer, VlanServers};
+use wrenway_hal::{
+    HeldAddress, HeldAddresses, Observation, Presence, Time, Upstream, UpstreamLease, VlanServer, VlanServers,
+};
 
 use crate::support::{TestCore, eventually};
 
@@ -284,4 +286,58 @@ async fn a_browser_at_the_address_held_on_the_old_network_is_told_how_long_it_la
     for elsewhere in ["router.local", "router.home.arpa", "192.168.1.1", "127.0.0.1"] {
         assert_eq!(old_address(&core, elsewhere).await, json!(null), "{elsewhere}");
     }
+}
+
+/// The device with hardware address `mac`, as `GET /api/v1/devices` lists it.
+async fn device(core: &TestCore, mac: &str) -> serde_json::Value {
+    let (_, list) = core.get("/api/v1/devices").await;
+    let found = list["items"].as_array().unwrap().iter().find(|d| d["status"]["hardware_addresses"][0] == mac);
+    found.cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_device_still_at_an_address_in_the_old_range_is_on_the_old_network_until_it_renews_into_the_appliances() {
+    const LAPTOP: &str = "02:00:00:00:00:51";
+    let core = TestCore::signed_in().await;
+    core.report_quiet_ports();
+    core.report_upstream(2, true);
+    // An access point at its factory settings hands out 192.168.1.0/24 on port 3, where the box
+    // holds 192.168.1.100, and a laptop on its network is heard at an address it handed out.
+    let lease = UpstreamLease {
+        address: "192.168.1.100".into(),
+        gateway: Some("192.168.1.1".into()),
+        obtained: Time("2030-01-01T00:00:00Z".parse().unwrap()),
+        internet: false,
+        reached_internet: None,
+        server_hardware_address: Some("02:00:00:00:01:01".into()),
+    };
+    core.mock.report(Observation::upstream(Upstream { port: 3, lease: Some(lease), listened: true }));
+    let until = Time("2030-01-01T01:00:00Z".parse().unwrap());
+    let held = HeldAddress { port: 3, address: "192.168.1.100".into(), prefix: 24, until };
+    core.mock.report(Observation::held(HeldAddresses { addresses: vec![held] }));
+    core.mock.report(Observation::presence(Presence::online(LAPTOP, Some("192.168.1.50".into()))));
+    core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["held_addresses"] != json!([])).await;
+    let laptop = core.get_until("/api/v1/devices", |d| d["items"].as_array().is_some_and(|i| !i.is_empty())).await;
+    assert_eq!(laptop["items"][0]["status"]["ip_address"], "192.168.1.50");
+
+    // While that server still hands out addresses, the box serves nobody untagged: asking again
+    // would only get one of its own again.
+    assert_eq!(device(&core, LAPTOP).await["status"]["old_network"], false);
+
+    // Silenced: the box serves its own range again, and the laptop is still on the old network.
+    core.mock.report(Observation::upstream(Upstream { port: 3, lease: None, listened: true }));
+    core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["other_routers"] == json!([])).await;
+    assert_eq!(device(&core, LAPTOP).await["status"]["old_network"], true);
+
+    // Offline, it is on no network.
+    core.mock.report(Observation::presence(Presence::offline(LAPTOP)));
+    core.get_until("/api/v1/devices", |d| d["items"][0]["status"]["online"] == false).await;
+    assert_eq!(device(&core, LAPTOP).await["status"]["old_network"], false);
+    core.mock.report(Observation::presence(Presence::online(LAPTOP, Some("192.168.1.50".into()))));
+    core.get_until("/api/v1/devices", |d| d["items"][0]["status"]["old_network"] == true).await;
+
+    // Plugged in again, it asks the box, and gets an address in the box's own range.
+    let renewed = core.report_lease_at(LAPTOP, "laptop", "192.0.2.10").await;
+    assert_eq!(renewed["status"]["ip_address"], "192.0.2.10");
+    assert_eq!(device(&core, LAPTOP).await["status"]["old_network"], false);
 }

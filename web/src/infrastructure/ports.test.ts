@@ -23,6 +23,7 @@ const device = (id: string, name: string, at: [string, number | null], extra: { 
   spec: { name, group: extra.group ?? 'home', paused: false },
   status: {
     dhcp_server: false,
+    old_network: false,
     shown: extra.shown ?? true,
     online: extra.online ?? true,
     first_seen: '2030-01-07T21:00:00Z',
