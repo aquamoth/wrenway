@@ -339,6 +339,8 @@ pub struct HandedWifi {
     // The country the radio follows the rules of (ISO 3166-1): null for the setup Wi-Fi, and until the
     // owner answered it.
     pub country: Option<String>,
+    // Whether the box's screen shows it, as a QR code that joins it.
+    pub on_screen: bool,
 }
 
 /// The box has no radio of its own, so nothing joins its Wi-Fi.
@@ -1323,9 +1325,9 @@ impl World {
     }
 
     /// The core handed the box's own radio its Wi-Fi: the household's, by its name and with the
-    /// country it follows, or the setup Wi-Fi (no name).
-    pub fn handed_wifi(&self, name: Option<String>, country: Option<String>) {
-        self.lock().areas.wifi = Some(HandedWifi { name, country });
+    /// country it follows, or the setup Wi-Fi (no name), and whether the screen shows it.
+    pub fn handed_wifi(&self, name: Option<String>, country: Option<String>, on_screen: bool) {
+        self.lock().areas.wifi = Some(HandedWifi { name, country, on_screen });
     }
 
     // ---- the box itself: its ports and its radio ----

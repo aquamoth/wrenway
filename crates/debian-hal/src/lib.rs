@@ -120,6 +120,8 @@ pub mod readback;
 pub mod render;
 pub mod renewal;
 #[cfg(unix)]
+pub mod screen;
+#[cfg(unix)]
 pub mod staging;
 #[cfg(unix)]
 pub mod systemd;

@@ -30,6 +30,14 @@ pub struct WifiSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "NZ")]
     pub country: Option<String>,
+    /// Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name. On until
+    /// the owner turns it off. The access points the router adopted have nothing of it.
+    #[serde(default = "on")]
+    pub on_screen: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl std::fmt::Debug for WifiSpec {
@@ -38,6 +46,7 @@ impl std::fmt::Debug for WifiSpec {
             .field("name", &self.name)
             .field("password", &"…")
             .field("country", &self.country)
+            .field("on_screen", &self.on_screen)
             .finish()
     }
 }
@@ -65,13 +74,13 @@ impl WifiSpec {
         let name = format!("{} {}", pick(NAME_FIRST), pick(NAME_SECOND));
         let words: Vec<&str> = (0..4).map(|_| pick(WORDS)).collect();
         let password = format!("{}-{}", words.join("-"), 1000 + random::below(9000));
-        WifiSpec { name, password, country: None }
+        WifiSpec { name, password, country: None, on_screen: true }
     }
 
     /// What the access points the router adopted are set to of this Wi-Fi: its name and its password.
-    /// The country is the box's own radio's alone: a change of it changes nothing on them.
+    /// The country and the screen are the box's own alone: a change of either changes nothing on them.
     pub fn for_access_points(&self) -> WifiSpec {
-        WifiSpec { country: None, ..self.clone() }
+        WifiSpec { country: None, on_screen: true, ..self.clone() }
     }
 
     /// What changed from `before` to this spec, as a revision's summary says it. It never says the
@@ -91,6 +100,12 @@ impl WifiSpec {
             done.push(Done {
                 first: format!("Set the country to {country}"),
                 then: format!("set its country to {country}"),
+            });
+        }
+        if self.on_screen != before.on_screen {
+            done.push(match self.on_screen {
+                true => Done { first: "Showed the Wi-Fi on the screen".into(), then: "showed it on the screen".into() },
+                false => Done { first: "Took the Wi-Fi off the screen".into(), then: "took it off the screen".into() },
             });
         }
         Done::summary(&done).unwrap_or_else(|| "Changed nothing on the Wi-Fi".into())
@@ -114,6 +129,9 @@ pub struct WifiSpecPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "NZ")]
     pub country: Option<String>,
+    /// Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_screen: Option<bool>,
 }
 
 impl std::fmt::Debug for WifiSpecPatch {
@@ -123,6 +141,7 @@ impl std::fmt::Debug for WifiSpecPatch {
             .field("name", &self.name)
             .field("password", &password)
             .field("country", &self.country)
+            .field("on_screen", &self.on_screen)
             .finish()
     }
 }
@@ -165,6 +184,9 @@ impl WifiSpecPatch {
         if let Some(country) = &self.country {
             super::check_country(country)?;
             changed.country = Some(country.clone());
+        }
+        if let Some(on_screen) = self.on_screen {
+            changed.on_screen = on_screen;
         }
         Ok(changed)
     }
@@ -236,11 +258,16 @@ mod tests {
     use super::*;
 
     fn wifi() -> WifiSpec {
-        WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into(), country: None }
+        WifiSpec {
+            name: "Copper Den".into(),
+            password: "otter-maple-canyon-ember-4172".into(),
+            country: None,
+            on_screen: true,
+        }
     }
 
     fn patch(name: Option<&str>, password: Option<&str>) -> WifiSpecPatch {
-        WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into), country: None }
+        WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into), country: None, on_screen: None }
     }
 
     #[test]
@@ -353,6 +380,7 @@ mod tests {
     fn the_access_points_are_set_to_the_name_and_the_password_alone() {
         let set = WifiSpec { country: Some("NZ".into()), ..wifi() };
         assert_eq!(set.for_access_points(), wifi());
+        assert_eq!(WifiSpec { on_screen: false, ..set }.for_access_points(), wifi(), "nor the screen");
         assert_eq!(wifi().for_access_points(), wifi());
     }
 
@@ -360,7 +388,20 @@ mod tests {
     fn a_document_saved_before_the_country_reads_with_none_and_none_is_left_out() {
         let saved: WifiSpec = serde_json::from_str(r#"{"name":"Copper Den","password":"long enough words"}"#).unwrap();
         assert_eq!(saved.country, None);
+        assert!(saved.on_screen, "on the screen until the owner turns it off");
         assert!(!serde_json::to_string(&saved).unwrap().contains("country"));
+    }
+
+    #[test]
+    fn the_screen_is_turned_off_and_on_alone_and_a_revision_says_so() {
+        let screen = |on: bool| WifiSpecPatch { on_screen: Some(on), ..WifiSpecPatch::default() };
+        let off = screen(false).apply_to(&wifi()).unwrap();
+        assert_eq!(off, WifiSpec { on_screen: false, ..wifi() });
+        assert!(!patch(Some("Attic Loft"), None).apply_to(&off).unwrap().on_screen, "kept");
+        assert!(screen(true).apply_to(&off).unwrap().on_screen);
+
+        assert_eq!(off.summary_since(&wifi()), "Took the Wi-Fi off the screen");
+        assert_eq!(wifi().summary_since(&off), "Showed the Wi-Fi on the screen");
     }
 
     #[test]

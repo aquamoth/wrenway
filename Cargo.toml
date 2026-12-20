@@ -78,6 +78,13 @@ libc = "0.2"
 sd-notify = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The box's screen shows its Wi-Fi as a QR code with its name (the Debian HAL's `screen.rs`): the code,
+# the name's glyphs from an OpenType font, and the PNG they are drawn into.
+qrcode = { version = "0.15", default-features = false }
+ab_glyph = "0.2"
+png = "0.18"
+# Test-only: reads a QR code back from a picture.
+rqrr = "0.11"
 # The files inside the configuration file, as a tar, without extended attributes.
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
