@@ -6,7 +6,7 @@
 //! declares its confirmed and untested models and its capabilities in a [`DriverManifest`], and is
 //! registered in a [`Registry`] at startup. This module holds only what every adoption shares:
 //!
-//! - **Live state** ([`Adoptions`]): surveys, running/ended jobs, recovery credentials, factory
+//! - **Live state** ([`Adoptions`]): surveys, running/ended jobs, factory
 //!   probes, certificate/host-key pins, and radio reconciliation status.
 //! - **Eligibility & ordering** ([`annotate`]): trusted cabled items whose model has a registered
 //!   driver, nearest the router first, waiting while wiring is unresolved.
@@ -15,10 +15,7 @@
 //! - **Household Wi-Fi spec** ([`household_wifi`]): generic data built from [`State`] for access
 //!   point reconciliation, assuming neither RADIUS nor UCI.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use wrenway_adoption::{
     AdoptionPlan, Catalog, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
@@ -159,9 +156,6 @@ pub struct Adoptions {
     pub running: Option<(InfrastructureId, JobId)>,
     /// The last adoption of each item that ended, with why it failed, if it did.
     pub ended: BTreeMap<InfrastructureId, (JobId, Option<String>)>,
-    /// Verified credentials for devices that saved a password before a later failure. Kept only in
-    /// memory. `AdoptedSwitch` also redacts its Debug output.
-    pub recovery: BTreeMap<InfrastructureId, Arc<AdoptedSwitch>>,
     /// The items that answered the router's own credentials when last read: set up already.
     pub own: BTreeSet<InfrastructureId>,
     /// The items whose credentials were explicitly refused when last read, with the driver's reason.
@@ -557,7 +551,7 @@ fn adoption_of(
             state,
             untested,
             why,
-            recovery_password_available: adoptions.recovery.contains_key(&item.id) && running.is_none(),
+            recovery_password_available: kept_retry.is_some_and(|r| r.may_have_password) && running.is_none(),
             asks_label_password: matched.is_some_and(|(manifest, _)| manifest.asks_label_password),
             firmware: survey.and_then(|s| s.firmware.clone()),
             job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),

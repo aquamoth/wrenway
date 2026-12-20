@@ -201,8 +201,11 @@ impl Engine {
         for (reads, (id, _, noted)) in found.iter().zip(read) {
             if let Some((auth, survey)) = noted {
                 // Found back at its factory settings: Try again has nothing to pick up (#258).
-                if auth == ReadAuth::Factory && survey.as_ref().is_some_and(|s| s.fresh.is_ok() && !s.deferred) {
-                    self.keep_retry(&reads.hardware_address, None);
+                if auth == ReadAuth::Factory
+                    && survey.as_ref().is_some_and(|s| s.fresh.is_ok() && !s.deferred)
+                    && let Err(e) = self.keep_retry(&reads.hardware_address, None)
+                {
+                    tracing::error!("what Try again needed of device {id} couldn't be forgotten: {e}");
                 }
                 self.note_read(&id, &auth, survey);
             }

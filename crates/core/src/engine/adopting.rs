@@ -266,14 +266,13 @@ impl Engine {
         let at = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
         let at = at.ok_or_else(|| no_hal("it can't adopt a device"))?.timestamp();
         let target = self.target(&item)?;
-        // What Try again picks up, as the store keeps it; a fresh one forgets it.
-        let from = match retry {
-            true => self.store().state()?.retries.get(&target.hardware_address).cloned(),
-            false => None,
-        };
-        if !retry {
-            self.keep_retry(&target.hardware_address, None);
-        }
+        // What the store keeps of the last adoption that changed it: what Try again picks up. A fresh
+        // one leaves it kept until it changes the device itself, having signed in with its factory
+        // credentials, which proves the password kept isn't on it (#309).
+        let kept = self.store().state()?.retries.get(&target.hardware_address).cloned();
+        let from = kept.clone().filter(|_| retry);
+        // Signed in again with the label's password it kept, should it turn out reset (#309).
+        let label_password = label_password.or_else(|| from.as_ref().and_then(|from| from.label_password.clone()));
         let before = self.shown()?;
         let job = {
             let mut adoptions = self.adoptions();
@@ -311,6 +310,7 @@ impl Engine {
             target,
             label_password,
             from,
+            kept,
         ));
         Ok(job)
     }
@@ -376,6 +376,7 @@ impl Engine {
         mut target: Target,
         label_password: Option<String>,
         from: Option<Retry>,
+        kept: Option<Retry>,
     ) {
         // At a factory address, through the HAL's relay to it alone; at its lease, once it moved,
         // directly; the identity key it showed when it was found pinned throughout.
@@ -411,6 +412,10 @@ impl Engine {
 
         let mut password_set = false;
         let mut password_persists = false;
+        // Its driver put it back at its factory settings, its new password with the rest.
+        let mut factory_again = false;
+        // It was sent the router's password, by this adoption or the one it picks up.
+        let mut password_sent = from.as_ref().is_some_and(|from| from.may_have_password);
         let mut mutated = false;
         let mut at = target.address;
         let mut failed: Option<(RunStep, Failure)> = None;
@@ -455,6 +460,31 @@ impl Engine {
                     }
                 }
             }
+            // Before anything that may change it, the store holds what picks it up again, its
+            // password above all, should the router stop in the middle of it (#309). Unkept, it
+            // isn't run.
+            if let RunStep::Driver(spec) = step
+                && spec.sets_password
+            {
+                password_sent = true;
+            }
+            if mutated || matches!(step, RunStep::Driver(spec) if spec.mutates) {
+                let record = Retry {
+                    offered: true,
+                    failed_at: step.id().to_string(),
+                    why: format!("{} didn't finish: the router restarted.", step.label()),
+                    places: places(from.as_ref(), &target, reached_at),
+                    admin_password: plan.admin_password.clone(),
+                    label_password: plan.label_password.clone(),
+                    may_have_password: password_sent,
+                    pin: session.pinned().or_else(|| target.pin.clone()).or_else(|| from.as_ref()?.pin.clone()),
+                    last_seen: last_seen.clone(),
+                };
+                if let Err(e) = self.keep_retry(&target.hardware_address, Some(record)) {
+                    failed = Some((step.clone(), Failure::new(format!("its password couldn't be kept first: {e}"))));
+                    break;
+                }
+            }
             let done = match step {
                 RunStep::WayUp => match unrelayed.take() {
                     Some(failure) => Err(failure),
@@ -473,11 +503,12 @@ impl Engine {
                                     as_left = true;
                                     mutated = true;
                                     password_set |= password;
+                                    password_sent |= password;
                                     Ok(())
                                 }
-                                // Its saved password is gone with the rest.
+                                // Its saved password is gone with the rest: it starts over.
                                 Resumed::Reset => {
-                                    self.adoptions().recovery.remove(&id);
+                                    password_sent = false;
                                     Ok(())
                                 }
                                 Resumed::NotNow { why } => {
@@ -505,7 +536,7 @@ impl Engine {
                                 password_persists = true;
                             }
                             if let Some(reading) = outcome.reading {
-                                self.apply_inspect_reading(&id, &mut target, &mut plan, reading, as_left).await
+                                self.apply_inspect_reading(&id, &mut target, &mut plan, reading).await
                             } else {
                                 Ok(())
                             }
@@ -566,6 +597,8 @@ impl Engine {
                     _ if !mutated => "Nothing was changed on it.".to_string(),
                     _ => {
                         let undone = session.undo(at).await;
+                        // Back at its factory settings, its new password gone with the rest.
+                        factory_again = undone && !password_persists;
                         session.recovery(undone)
                     }
                 };
@@ -586,49 +619,35 @@ impl Engine {
             }
             if error.is_none() {
                 adoptions.forget_refused_labels(&id);
-                adoptions.recovery.remove(&id);
                 // It left its factory address, and its identity key is kept with it now.
                 adoptions.at_factory.remove(&target.hardware_address);
                 adoptions.pins.remove(&target.hardware_address);
-            } else if password_persists && password_set {
-                let credentials =
-                    state::AdoptedSwitch { admin_password: plan.admin_password.clone(), pin: session.pinned() };
-                adoptions.recovery.insert(id.clone(), Arc::new(credentials));
             }
         }
         // What Try again picks up: where it was, and what this one set on it (#258), kept in the
-        // store, as the admin password of one adopted is.
+        // store, as the admin password of one adopted is. One that changed nothing leaves what was
+        // kept before it (#309).
         let retry = match (&failed, &error) {
             (None, _) => None,
             // Not now: what it picks up is as it was, and why it failed is this one's.
             (_, Some(why)) if not_now => from.clone().map(|from| Retry { why: why.clone(), ..from }),
-            (Some((step, _)), Some(why)) if mutated || stopped => {
-                let mut places = from.as_ref().map(|from| from.places.clone()).unwrap_or_default();
-                let reached = reached_at.map(|address| state::RetryPlace { address, factory: None });
-                for place in
-                    [state::RetryPlace { address: target.address, factory: target.factory }].into_iter().chain(reached)
-                {
-                    if !places.contains(&place) {
-                        places.push(place);
-                    }
-                }
-                Some(Retry {
-                    offered: !stopped,
-                    failed_at: step.id().to_string(),
-                    why: why.clone(),
-                    places,
-                    // Set, or being set: it may have taken it even where no answer came back.
-                    admin_password: plan.admin_password.clone(),
-                    pin: session
-                        .pinned()
-                        .or_else(|| target.pin.clone())
-                        .or_else(|| from.as_ref().and_then(|from| from.pin.clone())),
-                    last_seen,
-                })
-            }
-            _ => None,
+            (Some((step, _)), Some(why)) if mutated || stopped => Some(Retry {
+                offered: !stopped,
+                failed_at: step.id().to_string(),
+                why: why.clone(),
+                places: places(from.as_ref(), &target, reached_at),
+                // Set, or being set: it may have taken it even where no answer came back.
+                admin_password: plan.admin_password.clone(),
+                label_password: plan.label_password.clone(),
+                may_have_password: password_sent && !factory_again,
+                pin: session.pinned().or_else(|| target.pin.clone()).or_else(|| from.as_ref()?.pin.clone()),
+                last_seen,
+            }),
+            _ => kept,
         };
-        self.keep_retry(&target.hardware_address, retry);
+        if let Err(e) = self.keep_retry(&target.hardware_address, retry) {
+            tracing::error!("what Try again needs of device {id} couldn't be kept: {e}");
+        }
         self.change_job(&job, |status| {
             status.state = if error.is_some() { JobState::Failed } else { JobState::Done };
             status.error = error.clone();
@@ -701,20 +720,14 @@ impl Engine {
 
     /// Records a wiring reading returned by a driver's inspection step (e.g. a device with no
     /// public forwarding table before sign-in), recomputes the adoption plan from it, and verifies
-    /// the device and its path didn't change during inspection. `as_left`: on Try again, found as the
-    /// failed adoption left it, not at its factory settings.
+    /// the device and its path didn't change during inspection.
     async fn apply_inspect_reading(
         &self,
         id: &InfrastructureId,
         target: &mut Target,
         plan: &mut AdoptionPlan,
         reading: crate::readings::ItemReading,
-        as_left: bool,
     ) -> Result<(), Failure> {
-        // A successful factory inspection proves any previous recovery password is stale.
-        if !as_left {
-            self.adoptions().recovery.remove(id);
-        }
         let _conn = self.connection.lock().await;
         let before = self.shown().map_err(|e| Failure::new(e.to_string()))?;
         self.readings().items.insert(id.clone(), reading);
@@ -875,19 +888,17 @@ impl Engine {
     }
 
     /// Keeps in the store what Try again picks up of the device at `hardware_address` (#258), or
-    /// forgets it (`None`). Logged, never failing what asked, should the store refuse.
-    pub(super) fn keep_retry(&self, hardware_address: &str, retry: Option<Retry>) {
+    /// forgets it (`None`), or says why the store refused.
+    pub(super) fn keep_retry(&self, hardware_address: &str, retry: Option<Retry>) -> Result<(), Error> {
         let mut store = self.store();
-        let kept = store.state().and_then(|mut state| {
+        store.state().and_then(|mut state| {
             let changed = match retry {
                 Some(retry) => state.retries.insert(hardware_address.to_string(), retry.clone()) != Some(retry),
                 None => state.retries.remove(hardware_address).is_some(),
             };
             if changed { store.save_state(&state) } else { Ok(()) }
-        });
-        if let Err(e) = kept {
-            tracing::error!("what Try again needs of the device at {hardware_address} couldn't be kept: {e}");
-        }
+        })?;
+        Ok(())
     }
 
     /// Stops signing in to the adopted device `id`, at `hardware_address`, with the admin password
@@ -1021,4 +1032,17 @@ fn on(target: &Target) -> String {
 fn lowered(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|first| first.to_lowercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// Where Try again may find the device: where `from`, the adoption it picks up, did, where this one
+/// started, and where it answered on the Infrastructure network (`reached_at`), once it did.
+fn places(from: Option<&Retry>, target: &Target, reached_at: Option<std::net::Ipv4Addr>) -> Vec<state::RetryPlace> {
+    let mut places = from.map(|from| from.places.clone()).unwrap_or_default();
+    let reached = reached_at.map(|address| state::RetryPlace { address, factory: None });
+    for place in [state::RetryPlace { address: target.address, factory: target.factory }].into_iter().chain(reached) {
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    places
 }

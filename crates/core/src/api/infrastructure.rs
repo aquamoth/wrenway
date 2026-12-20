@@ -30,8 +30,9 @@ pub struct AdminPassword {
     pub admin_password: String,
 }
 
-/// The admin password the router verified on a switch. After a later failure on a switch
-/// that saves each change, the recovery password is available until the core restarts.
+/// The admin password the router gave a switch or access point it adopted, or, while an adoption
+/// that changed it hasn't finished (`recovery_password_available`), the one that adoption set or was
+/// setting, kept from before it was sent (#309).
 /// Only an explicit request returns the password. It is never cached.
 #[utoipa::path(
     get,

@@ -450,3 +450,94 @@ async fn an_nwa_that_misses_one_answer_shows_its_wifi_under_way_until_the_next_t
     assert_eq!(item["status"]["adoption"]["radio"].get("failure"), None, "{item}");
     assert!(unit.saved_config().contains("ssid Cellar Nook"), "{}", unit.saved_config());
 }
+
+/// An NWA whose adoption the router was cut off from in the middle of turning its cloud management
+/// off, after it took the router's password, the core started again on its store (#309): gives the
+/// new core, the unit, its id and the password the router set on it.
+async fn cut_off_after_its_password(
+    db: &std::path::Path,
+) -> (TestCore, wrenway_fakes::zyxel_nwa::ZyxelNwa, String, String) {
+    let mut core = TestCore::start_on(db).await;
+    assert_eq!(core.client.save_password(crate::support::PASSWORD).await.0, 201);
+    let unit = core.zyxel_nwa("127.0.5.61", NWA, 2, LABEL).await;
+    let id = offered_nwa(&core).await;
+    unit.fail_at(wrenway_fakes::zyxel_nwa::Fault::SlowToEnter("netconf".into(), 60_000));
+    let (status, job) =
+        core.post(&format!("/api/v1/infrastructure/{id}/adopt"), json!({ "label_password": LABEL })).await;
+    assert_eq!(status, 202, "{job}");
+    until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["step"] == "cloud").await;
+    let password = unit.password().expect("the router's, taken");
+    let stored = crate::support::store_on_disk(db);
+    assert!(stored.contains(&password), "kept before it was sent");
+    assert!(stored.contains(LABEL), "and the label's, which it signed in with");
+    // The power cut: the core stops in the middle of the step.
+    drop(core);
+    unit.heal();
+
+    let mut core = TestCore::start_on(db).await;
+    assert_eq!(core.client.sign_in(crate::support::PASSWORD).await.0, 204);
+    core.plug_zyxel_nwa(&unit, "127.0.5.61", NWA, 2).await;
+    (core, unit, id, password)
+}
+
+/// The NWA's id, once it is offered.
+async fn offered_nwa(core: &TestCore) -> String {
+    let list = until(core, "/api/v1/infrastructure", |l| {
+        l["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["status"]["hardware_address"] == NWA && i["status"]["adoption"]["state"] == "offered")
+    })
+    .await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == NWA).unwrap();
+    item["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn an_adoption_cut_off_by_a_restart_shows_the_password_it_set_and_is_tried_again_from_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, unit, id, password) = cut_off_after_its_password(&dir.path().join("store.sqlite")).await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;
+    assert_eq!(item["status"]["adoption"]["state"], "failed", "{item}");
+    assert_eq!(item["status"]["adoption"]["why"], "Turn off cloud management didn't finish: the router restarted.");
+    assert_eq!(item["status"]["adoption"]["recovery_password_available"], true);
+    assert!(!item.to_string().contains(&password));
+    assert_eq!(core.get(&format!("{path}/admin-password")).await.1["admin_password"], password);
+
+    // Try again, with no label password: signed in with the router's, from where it was cut off.
+    let job = adopt_with(&core, &id, "").await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let found: Vec<&str> = job["status"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["found_done"] == true)
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(found[..2], ["sign_in", "password"], "signed in with the password it kept: {job}");
+    assert_eq!(unit.password(), Some(password.clone()));
+    assert!(unit.saved());
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "adopted").await;
+    assert_eq!(item["status"]["adoption"].get("recovery_password_available"), None);
+    assert_eq!(core.get(&format!("{path}/admin-password")).await.1["admin_password"], password);
+}
+
+#[tokio::test]
+async fn one_reset_after_an_adoption_was_cut_off_is_tried_again_with_the_label_password_it_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let (core, unit, id, _) = cut_off_after_its_password(&db).await;
+    until(&core, &format!("/api/v1/infrastructure/{id}"), |i| i["status"]["adoption"]["retry"] == true).await;
+    // Back at the password on its label: the router's is refused, and the label's it kept is taken.
+    unit.factory_reset();
+    let job = adopt_with(&core, &id, "").await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let password = unit.password().expect("the router's again");
+    assert_eq!(core.get(&format!("/api/v1/infrastructure/{id}/admin-password")).await.1["admin_password"], password);
+    drop(core);
+    use wrenway_core::store::Store;
+    let state = wrenway_core::store::SqliteStore::open(&db).unwrap().state().unwrap();
+    assert!(state.retries.is_empty(), "the label's password with the rest, forgotten once adopted");
+}

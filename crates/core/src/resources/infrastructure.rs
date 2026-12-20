@@ -334,8 +334,9 @@ pub struct Adoption {
     /// explicitly (`confirm_untested: true`) to proceed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub untested: Option<UntestedAdoption>,
-    /// The device saved its new password before a later step failed. The owner
-    /// can retrieve it from the admin-password endpoint until the core restarts.
+    /// An adoption that changed it didn't finish: it has the password the router set, or still its
+    /// factory one. The owner gets it from the admin-password endpoint, across restarts, until it is
+    /// adopted or found back at its factory settings (#309).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub recovery_password_available: bool,
     /// Adopt asks for the password on its label (`label_password`): each unit has its own.

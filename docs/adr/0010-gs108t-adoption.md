@@ -20,4 +20,4 @@ In the lab, moving management to the Infrastructure VLAN changed nothing on the 
 
 Failures before a write leave the switch alone. After a write, recovery can require the front-panel **Factory Defaults** button. Neither restarting nor reverting a router revision undoes these writes. The simulator preserves changes across a power cycle so that this distinction is testable.
 
-If a later step fails after the switch accepted the new password on sign-in, the router keeps that password in memory for recovery. The owner can reveal or copy it through the usual admin password endpoint. Status and job updates contain no password. A successful factory inspection clears the previous recovery password, as does restarting the core.
+If a later step fails after the switch accepted the new password on sign-in, the router keeps that password for recovery. The owner can reveal or copy it through the usual admin password endpoint. Status and job updates contain no password. Since #309 it is kept in the store, written before the step that sends it, so a restart or a power cut never loses it; it is forgotten once the switch is adopted or read back at its factory settings.
