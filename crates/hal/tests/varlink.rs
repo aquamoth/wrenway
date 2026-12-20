@@ -781,6 +781,7 @@ fn disk(id: &str, boot: bool) -> Disk {
         bus_position: "pci-0000:01:00.0-nvme-1".into(),
         device_path: format!("/dev/{id}"),
         removable: false,
+        upgradeable: false,
         has_partitions: true,
         boot,
     }
@@ -808,7 +809,7 @@ async fn an_install_streams_its_phases_and_ends_as_the_box_restarts_once_the_med
     mock.set_disks(vec![disk("sda", true), disk("nvme0n1", false)]);
     let mut served = Served::start(mock.clone());
 
-    let mut stream = served.client().install("nvme0n1", "/var/lib/wrenway/snapshot").await.unwrap();
+    let mut stream = served.client().install("nvme0n1", Some("/var/lib/wrenway/snapshot")).await.unwrap();
 
     let mut phases = vec![];
     for _ in 0..4 {
@@ -820,7 +821,7 @@ async fn an_install_streams_its_phases_and_ends_as_the_box_restarts_once_the_med
     );
     assert_eq!(
         mock.calls().last(),
-        Some(&Call::Install { disk: "nvme0n1".into(), carry: "/var/lib/wrenway/snapshot".into() })
+        Some(&Call::Install { disk: "nvme0n1".into(), carry: Some("/var/lib/wrenway/snapshot".into()) })
     );
     let waiting = tokio::time::timeout(Duration::from_millis(200), stream.next()).await;
     assert!(waiting.is_err(), "it waits for the media to be pulled");
@@ -838,7 +839,7 @@ async fn an_install_that_fails_ends_its_stream_with_the_error() {
     mock.set_failing(true);
     let served = Served::start(mock.clone());
 
-    let stream = served.client().install("nvme0n1", "/var/lib/wrenway/snapshot").await.unwrap();
+    let stream = served.client().install("nvme0n1", Some("/var/lib/wrenway/snapshot")).await.unwrap();
     let items: Vec<_> = stream.collect().await;
 
     assert_eq!(items.len(), 2, "{items:?}");
@@ -857,9 +858,9 @@ async fn an_install_is_refused_unless_the_box_runs_live_and_onto_a_disk_that_can
         stream.next().await
     };
 
-    let not_live = first(client.install("nvme0n1", "/carry").await.unwrap()).await;
+    let not_live = first(client.install("nvme0n1", Some("/carry")).await.unwrap()).await;
     mock.set_live(true);
-    let the_stick = first(client.install("sda", "/carry").await.unwrap()).await;
+    let the_stick = first(client.install("sda", Some("/carry")).await.unwrap()).await;
 
     assert!(matches!(&not_live, Some(Err(HalError::Failed(m))) if m.contains("not_live")), "{not_live:?}");
     assert!(matches!(&the_stick, Some(Err(HalError::Failed(m))) if m.contains("no_such_disk")), "{the_stick:?}");

@@ -15,3 +15,10 @@ cd "$BUILDROOT"
 find etc/plymouth/plymouthd.conf usr/share/plymouth/themes/wrenway | sort |
     cpio --create --format=newc --reproducible --quiet --owner=0:0 \
         > "$ARTIFACTDIR/io.mkosi.initrd/wrenway-boot-screen.cpio"
+
+# Only the x86 image boots through a UEFI system partition.
+if [ -f "$BUILDROOT/usr/libexec/wrenway/wrenway-upgrade" ]; then
+    cd "$SRCDIR/initrd"
+    find usr | sort | cpio --create --format=newc --reproducible --quiet --owner=0:0 \
+        > "$ARTIFACTDIR/io.mkosi.initrd/wrenway-verity.cpio"
+fi

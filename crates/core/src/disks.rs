@@ -32,7 +32,7 @@ pub fn offered(disks: &[Disk]) -> Vec<InstallDisk> {
             } else {
                 names[i].clone()
             };
-            InstallDisk { id: disk.id.clone(), name, technical: technical(disk) }
+            InstallDisk { upgradeable: disk.upgradeable, id: disk.id.clone(), name, technical: technical(disk) }
         })
         .collect()
 }
@@ -132,6 +132,7 @@ mod tests {
             bus_position: bus_position.into(),
             device_path: format!("/dev/{id}"),
             removable: false,
+            upgradeable: false,
             has_partitions: false,
             boot: false,
         }

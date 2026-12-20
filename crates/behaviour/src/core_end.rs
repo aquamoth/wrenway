@@ -258,7 +258,7 @@ impl Hal for Core {
     async fn install(
         &self,
         disk: &str,
-        carry: &str,
+        carry: Option<&str>,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         let result = self.hal.install(disk, carry).await;
         self.record.call(

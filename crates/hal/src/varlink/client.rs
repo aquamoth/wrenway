@@ -277,7 +277,7 @@ impl Hal for VarlinkHal {
     async fn install(
         &self,
         disk: &str,
-        carry: &str,
+        carry: Option<&str>,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         let method = format!("{}.Install", names::INSTALL);
         // Starting it has the time limit; the install itself runs for as long as it takes.

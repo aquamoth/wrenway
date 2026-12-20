@@ -1,9 +1,10 @@
-"""Offline UEFI upgrade test. Pass two distinct Wrenway debug stick images, oldest first."""
+"""USB UEFI upgrade test. Pass two distinct Wrenway debug stick images, oldest first."""
 
 import hashlib
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess as sp
 import sys
@@ -21,7 +22,6 @@ def run(*args):
 if not __debug__:
     raise SystemExit("Run without -O so the experiment checks its assertions")
 Path("target").mkdir(exist_ok=True)
-updater = Path(__file__).with_name("upgrade.py").resolve()
 a, b = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
 tools = Path.home() / ".cache/wrenway/tools/mkosi-v26-trixie/usr/bin"
 if not shutil.which("mcopy"):
@@ -34,7 +34,7 @@ shutil.copy(firmware / "OVMF_VARS_4M.fd", "vars.fd")
 mib = 1024**2
 disk = Path("box.raw")
 with disk.open("xb") as f:
-    f.truncate(6144 * mib)
+    f.truncate(8192 * mib)
 gpt = ["sgdisk", "-o", "-n1:2048:+512M", "-t1:ef00", "-c1:esp"]
 hashes = []
 for slot, src in enumerate((a, b)):
@@ -92,7 +92,7 @@ run("mcopy", *fat, "loader.conf", "::/loader/loader.conf")
 machine = str(uuid.uuid4())
 
 
-def boot(name, trial=False, fail=False, kept=False):
+def boot(name, trial=False, fail=False, kept=False, usb=False):
     print("Boot:", name, flush=True)
     args = [
         "-machine",
@@ -108,7 +108,7 @@ def boot(name, trial=False, fail=False, kept=False):
         "-display",
         "none",
         "-monitor",
-        "none",
+        "unix:monitor.sock,server=on,wait=off" if usb else "none",
         "-serial",
         "stdio",
         "-nic",
@@ -122,8 +122,26 @@ def boot(name, trial=False, fail=False, kept=False):
         "-drive",
         "if=pflash,format=raw,file=vars.fd",
         "-drive",
-        "if=virtio,format=raw,file=box.raw",
+        "if=none,id=disk,format=raw,file=box.raw",
+        "-device",
+        "virtio-blk-pci,drive=disk,bootindex=2",
     ]
+    if usb:
+        shutil.copy(firmware / "OVMF_VARS_4M.fd", "usb-vars.fd")
+        args[args.index("if=pflash,format=raw,file=vars.fd")] = (
+            "if=pflash,format=raw,file=usb-vars.fd"
+        )
+        args.extend(
+            [
+                "-no-reboot",
+                "-device",
+                "qemu-xhci,id=xhci",
+                "-drive",
+                f"if=none,id=stick,format=raw,file={b},snapshot=on",
+                "-device",
+                "usb-storage,bus=xhci.0,drive=stick,id=usb,bootindex=1",
+            ]
+        )
     with (
         open(name + ".log", "wb") as log,
         pexpect.spawn("qemu-system-x86_64", args, timeout=330) as vm,
@@ -138,6 +156,29 @@ def boot(name, trial=False, fail=False, kept=False):
                 b"sleep 5; systemctl is-active --quiet wrenway-core && echo AB-READY"
             )
             vm.expect(rb"\rAB-READY\r")
+
+        if usb:
+            prompt(1)
+            vm.sendline(b"curl -ksS https://127.0.0.1/api/v1/system; echo")
+            vm.expect_exact(b'"upgradeable":true', timeout=15)
+            vm.sendline(
+                b"curl -ksS -H 'Wrenway-Anti-Forgery: 1' -H 'Content-Type: application/json' "
+                b"""-d '{"disk":"vda"}' https://127.0.0.1/api/v1/system/upgrade; echo"""
+            )
+            vm.sendline(
+                b"for i in {1..90}; do systemctl show -p StatusText wrenway-install; systemctl is-failed --quiet wrenway-install && break; sleep 1; done; journalctl -u wrenway-install --no-pager; echo END-LOG"
+            )
+            assert (
+                vm.expect([b"StatusText=remove_media", rb"\rEND-LOG\r"], timeout=110)
+                == 0
+            )
+            with socket.socket(socket.AF_UNIX) as monitor:
+                monitor.connect("monitor.sock")
+                monitor.recv(4096)
+                monitor.sendall(b"device_del usb\n")
+                vm.expect(pexpect.EOF, timeout=30)
+            assert hashes[1] + "+1.efi" in run("mdir", *fat, "-b", "::/EFI/Linux")
+            return
 
         prompt(int(trial or kept))
         if kept:
@@ -196,16 +237,11 @@ def state(name, store="wrenway"):
 
 boot("baseline")
 before = state("before")
-with b.open("rb") as src:
-    digest = hashlib.file_digest(src, "sha256").hexdigest()
-update = [sys.executable, updater, b, "--offline-disk", disk, "--sha256", digest]
-assert sp.run([*update[:-1], "0" * 64], check=False).returncode != 0
-print(run(*update), flush=True)
-assert sp.run(update, check=False).returncode != 0
+boot("usb", usb=True)
 boot("failed", True, True)
 assert "+0-1.efi" in run("mdir", *fat, "-b", "::/EFI/Linux")
 assert before == state("recovered")
-print(run(*update), flush=True)
+boot("retry", usb=True)
 boot("healthy", True)
 assert hashes[1] + ".efi" in run("mdir", *fat, "-b", "::/EFI/Linux")
 assert before == state("kept", "wrenway-b")

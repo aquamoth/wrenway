@@ -188,3 +188,19 @@ test('with no disk to take it, Try it first from a saved configuration runs the 
   const devices = (await testbed.get('/api/v1/devices')).body as { items: { id: string }[] }
   expect((await device(testbed, devices.items[0].id)).spec).toMatchObject({ name: 'tablet', group: 'home' })
 })
+
+test('the stick upgrades only the existing installation and asks for removal', async ({ testbed }) => {
+  await testbed.startSimulator(['--live'])
+  await testbed.sim('disk', 'Blank', '1TB')
+  await testbed.sim('disk', 'Existing', '500GB', '--installed')
+  await testbed.startCore()
+  const page = await firstPage(testbed)
+  await page.getByRole('button', { name: 'Upgrade existing installation' }).click()
+  await expect(page.getByText('Upgrade Wrenway on Existing 500 GB.')).toBeVisible()
+  await expect(page.getByText(/Blank|Erase and install|Bring a saved configuration/)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Upgrade Wrenway' }).click()
+  await expect(page.getByRole('heading', { name: 'Remove the USB stick to finish' })).toBeVisible()
+  await expect(page.getByText(/The upgrade is ready on Existing 500 GB/)).toBeVisible()
+  await testbed.sim('stick', 'out')
+  expect(await shown(testbed)).toMatchObject({ live: false, installed_on: 'nvme1n1' })
+})

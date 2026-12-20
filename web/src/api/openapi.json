@@ -2565,6 +2565,63 @@
         }
       }
     },
+    "/api/v1/system/upgrade": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Stage the stick in the unused slot. Follow the job until remove_stick.",
+        "operationId": "upgrade",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Upgrade"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/wans": {
       "get": {
         "tags": [
@@ -5878,6 +5935,10 @@
             "type": "string",
             "description": "The device's path, its bus position and its serial, for a tooltip or a long press.",
             "example": "/dev/nvme0n1 · pci-0000:01:00.0-nvme-1 · serial EX123"
+          },
+          "upgradeable": {
+            "type": "boolean",
+            "description": "An existing installation that can be upgraded without erasing its setup."
           }
         }
       },
@@ -7979,6 +8040,22 @@
           "untested_model",
           "untested_firmware"
         ]
+      },
+      "Upgrade": {
+        "type": "object",
+        "description": "Upgrade an existing installation from the live stick, keeping its configuration.",
+        "required": [
+          "disk"
+        ],
+        "properties": {
+          "disk": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "UploadedIcon": {
         "type": "object",

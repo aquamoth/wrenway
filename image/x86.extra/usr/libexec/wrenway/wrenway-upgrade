@@ -1,13 +1,11 @@
-"""Stage a trusted Wrenway install image on an offline x86-64 disk."""
+#!/usr/bin/python3 -I
+"""Stage the running Wrenway stick on an installed x86-64 disk."""
 
-import argparse
-import fcntl
 import hashlib
 import os
 import re
-import shutil
-import stat
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,16 +64,25 @@ def entries(fat):
 
 
 def cmdline(kernel):
-    # Only trust the command-line section, not unrelated strings in the payload.
-    path = kernel.with_suffix(".cmdline")
-    run(
-        "objcopy",
-        "--dump-section",
-        f".cmdline={path}",
-        kernel,
-        kernel.with_suffix(".copy"),
-    )
-    return path.read_bytes().rstrip(b"\0").split()
+    # Read just the PE section table and the embedded command line.
+    with kernel.open("rb") as f:
+
+        def number(offset, size=4):
+            f.seek(offset)
+            return int.from_bytes(f.read(size), "little")
+
+        pe = number(60)
+        require(number(pe) == 0x4550, "Invalid EFI executable")
+        table = pe + 24 + number(pe + 20, 2)
+        for i in range(number(pe + 6, 2)):
+            section = table + 40 * i
+            f.seek(section)
+            if f.read(8) == b".cmdline":
+                size = number(section + 8)
+                require(0 < size <= 65536, "Invalid kernel command line")
+                f.seek(number(section + 20))
+                return f.read(size).rstrip(b"\0").split()
+    raise SystemExit("Missing kernel command line")
 
 
 def current(fat, slots, tmp):
@@ -157,6 +164,10 @@ def stage(image, disk, dst, tmp):
         "Image already active or conflicting UUID",
     )
     digest = root_hash(pair)
+    require(
+        ("usrhash=" + digest).encode() in Path("/proc/cmdline").read_bytes().split(),
+        "Wrong boot media",
+    )
     media = f"{image}@@{esp.start}"
     (entry,) = entries(media)
     kernel = tmp / "new.efi"
@@ -213,48 +224,20 @@ def stage(image, disk, dst, tmp):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("image", type=Path)
-    parser.add_argument(
-        "--sha256", required=True, help="expected digest from the trusted build"
-    )
-    parser.add_argument(
-        "--offline-disk",
-        required=True,
-        type=Path,
-        help="unmounted whole disk or powered-off raw guest disk",
-    )
-    args = parser.parse_args()
-    disk = args.offline_disk.resolve(strict=True)
+    image, disk = map(Path, sys.argv[1:])
     require(
-        args.image.is_file() and not disk.samefile(args.image),
-        "Supply a separate install image",
+        image.is_block_device() and disk.is_block_device() and not disk.samefile(image),
+        "Expected separate disks",
     )
-    if not shutil.which("mcopy"):
-        os.environ["PATH"] += ":" + str(
-            Path.home() / ".cache/wrenway/tools/mkosi-v26-trixie/usr/bin"
-        )
-    with tempfile.TemporaryDirectory() as name:
-        tmp = Path(name)
-        image = tmp / "stick.raw"
-        shutil.copyfile(args.image, image)
-        with image.open("rb") as src:
-            require(
-                hashlib.file_digest(src, "sha256").hexdigest() == args.sha256,
-                "Image checksum mismatch",
-            )
-        # Linux refuses O_EXCL on a mounted block device, including a mounted
-        # child partition. Lock regular files against a running QEMU too.
-        require(disk.is_file() or disk.is_block_device(), "Expected a disk")
-        with os.fdopen(os.open(disk, os.O_RDWR | os.O_EXCL), "r+b") as dst:
-            if stat.S_ISREG(os.fstat(dst.fileno()).st_mode):
-                fcntl.lockf(dst, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            else:
-                require(
-                    run("blockdev", "--getss", disk).strip() == "512",
-                    "Expected 512-byte sectors",
-                )
-            stage(image, disk, dst, tmp)
+    require(
+        run("blockdev", "--getss", disk).strip() == "512", "Expected 512-byte sectors"
+    )
+    # Linux refuses O_EXCL if a partition is mounted or otherwise in use.
+    with (
+        tempfile.TemporaryDirectory() as name,
+        os.fdopen(os.open(disk, os.O_RDWR | os.O_EXCL), "r+b") as dst,
+    ):
+        stage(image, disk, dst, Path(name))
 
 
 if __name__ == "__main__":

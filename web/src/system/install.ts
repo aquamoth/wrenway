@@ -56,12 +56,16 @@ export async function install(disk: string, password: string, brought?: RestoreR
   return api.POST('/api/v1/system/install', { body: form as never, bodySerializer: (body: unknown) => body as FormData, ...FILE_REQUEST })
 }
 
+export function upgrade(disk: string, password: string) {
+  return api.POST('/api/v1/system/upgrade', { body: { disk, password } })
+}
+
 /**
- * The install this page started, the disk it erases, and, when it brought a configuration file, the
+ * The install this page started, the selected disk, and, when it brought a configuration file, the
  * password that opened it: the installed router's admin password, which the page signs in with once
  * the router is back from its disk.
  */
-export type Installing = { job: string; disk: string; signIn?: string }
+export type Installing = { upgrading?: boolean; job: string; disk: string; signIn?: string }
 
 let installing: Installing | null = null
 const listeners = new Set<() => void>()

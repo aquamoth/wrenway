@@ -186,12 +186,12 @@ impl Hal for SimHal {
     async fn install(
         &self,
         disk: &str,
-        carry: &str,
+        carry: Option<&str>,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
-        self.world.install(disk).map_err(HalError::Failed)?;
-        println!("installing onto {disk}, carrying {carry}");
+        self.world.install(disk, carry.is_none()).map_err(HalError::Failed)?;
+        println!("installing onto {disk}, carrying {carry:?}");
         let phases = [InstallPhase::Erasing, InstallPhase::Copying, InstallPhase::Finishing, InstallPhase::RemoveMedia];
-        let stream = futures_util::stream::iter(phases)
+        let stream = futures_util::stream::iter(phases.into_iter().skip(usize::from(carry.is_none())))
             .then(|phase| async move {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 if phase == InstallPhase::RemoveMedia {

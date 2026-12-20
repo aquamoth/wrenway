@@ -1366,7 +1366,7 @@ impl World {
 
     /// A disk is put in the box (`disk`): an NVMe disk, in the next slot on the board. It gives the
     /// disk as the HAL lists it.
-    pub fn add_disk(&self, model: String, size_bytes: u64, serial: Option<String>) -> Disk {
+    pub fn add_disk(&self, model: String, size_bytes: u64, serial: Option<String>, installed: bool) -> Disk {
         let mut inner = self.lock();
         let n = inner.disks.len();
         let disk = Disk {
@@ -1378,7 +1378,8 @@ impl World {
             bus_position: format!("pci-0000:{:02x}:00.0-nvme-1", n + 1),
             device_path: format!("/dev/nvme{n}n1"),
             removable: false,
-            has_partitions: false,
+            upgradeable: installed,
+            has_partitions: installed,
             boot: false,
         };
         inner.disks.push(disk.clone());
@@ -1397,11 +1398,11 @@ impl World {
 
     /// An install onto `disk` started: refused unless the box runs live and the disk can take it.
     /// From then on `stick out` restarts the box from that disk.
-    pub fn install(&self, disk: &str) -> Result<(), String> {
+    pub fn install(&self, disk: &str, upgrade: bool) -> Result<(), String> {
         if !self.live() {
             return Err("not_live: the box doesn't run live".into());
         }
-        if !self.disks().iter().any(|d| d.id == disk && d.can_take_an_install()) {
+        if !self.disks().iter().any(|d| d.id == disk && d.can_take_an_install() && (!upgrade || d.upgradeable)) {
             return Err(format!("no_such_disk: no disk {disk} can take an install"));
         }
         self.lock().installing = Some(disk.to_owned());
@@ -1666,6 +1667,7 @@ fn stick() -> Disk {
         bus_position: "pci-0000:00:14.0-usb-0:1:1.0-scsi-0:0:0:0".into(),
         device_path: "/dev/sda".into(),
         removable: true,
+        upgradeable: false,
         has_partitions: true,
         boot: true,
     }

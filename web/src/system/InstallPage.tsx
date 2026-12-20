@@ -61,8 +61,12 @@ export function InstallPage({ installing }: { installing: Installing }) {
   }, [over, restarting, signIn])
 
   const failed = job?.status.state === 'failed'
-  const reached = PHASES.findIndex((p) => p.phase === phase)
-  const heading = failed ? 'The install failed' : restarting ? 'Restarting…' : ready ? 'Remove the USB stick to finish' : 'Installing Wrenway'
+  const phases = installing.upgrading ? [
+    { phase: 'copying', label: 'Copying and checking the new version' },
+    { phase: 'finishing', label: 'Preparing the first restart' },
+  ] : PHASES
+  const reached = phases.findIndex((p) => p.phase === phase)
+  const heading = failed ? (installing.upgrading ? 'The upgrade failed' : 'The install failed') : restarting ? 'Restarting…' : ready ? 'Remove the USB stick to finish' : installing.upgrading ? 'Upgrading Wrenway' : 'Installing Wrenway'
 
   return (
     <div className="pt-safe">
@@ -82,8 +86,10 @@ export function InstallPage({ installing }: { installing: Installing }) {
             <div className="mt-8 text-center text-3xl text-slate-400">
               <Spinner />
             </div>
-            <p className="mt-8 text-slate-600">The router is starting from {installing.disk}. This page goes on by itself once it answers.</p>
+            <p className="mt-8 text-slate-600">The router is starting from {installing.disk}. {installing.upgrading ? 'Reconnect to your usual network and open the router at its usual address.' : 'This page goes on by itself once it answers.'}</p>
           </>
+        ) : ready && installing.upgrading ? (
+          <p className="mt-8 text-slate-600">The upgrade is ready on {installing.disk}. Pull the USB stick out of the router. It restarts automatically. Then reconnect to your usual network and open the router at its usual address.</p>
         ) : ready ? (
           <>
             <p className="mt-8 text-slate-600">Wrenway is installed on {installing.disk}, with {signIn ? 'your saved configuration' : 'your setup'}.</p>
@@ -94,8 +100,8 @@ export function InstallPage({ installing }: { installing: Installing }) {
         ) : (
           <>
             <p className="mt-8 text-slate-600">On {installing.disk}. Leave the router and its USB stick as they are until it is done.</p>
-            <ol aria-label="Install" className="mt-6 flex flex-col gap-3">
-              {PHASES.map((p, i) => {
+            <ol aria-label={installing.upgrading ? 'Upgrade' : 'Install'} className="mt-6 flex flex-col gap-3">
+              {phases.map((p, i) => {
                 const done = i < reached
                 const now = i === reached || (reached < 0 && i === 0)
                 return (

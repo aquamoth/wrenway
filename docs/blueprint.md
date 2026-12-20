@@ -159,10 +159,10 @@ The decisions the first build doesn't need. Too much for one map, so it is split
   - a short-lived QR code on a signed-in device that signs in another device;
   - session length and the list of signed-in devices per account.
 - **Updates and releases**, one path from a release to a healthy box:
-  - on-box updates with `systemd-sysupdate`. The [offline A/B updater](development/image.md#offline-ab-upgrades-on-x86-64) already stages a build on an unmounted x86-64 disk and tests acceptance and fallback in QEMU;
+  - on-box updates with `systemd-sysupdate`. The [USB upgrade](development/image.md#usb-upgrades-on-x86-64) already stages the new image from the live welcome page and tests acceptance and fallback in QEMU;
   - the slots' sizes, which must be settled before boxes get A/B updates, since they are fixed on a box's disk from then on;
   - release metadata, probably a signed manifest per release (version, severity, image hashes), which also brings back the firmware row's update status ([#42](https://github.com/aquamoth/wrenway/issues/42));
-  - release channels and offline update media;
+  - release channels and signed update media;
   - patch duty: which advisories we watch, how fast a rebuilt image ships, which packages we rebuild ourselves;
   - the exact health timings, and the power-cycle gesture's count and timing.
 
