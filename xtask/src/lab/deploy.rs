@@ -12,11 +12,14 @@
 //!
 //! A shipped image has no SSH and no `wrenway-deployed`, so it never runs deployed code; `lab
 //! deploy` refuses it before building. `lab reset` and a new image drop what was deployed.
+//!
+//! `board deploy` (`board.rs`) builds and packs the deploy here too ([`build`]), and hands it to a
+//! board on the physical lab over SSH from the dev host.
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -28,15 +31,15 @@ use crate::image;
 const IN_CLIENT: &str = "/tmp/wrenway-deploy.tar.gz";
 
 /// The box's own part, in the debug image.
-const ON_BOX: &str = "/usr/libexec/wrenway-debug/wrenway-deployed";
+pub(crate) const ON_BOX: &str = "/usr/libexec/wrenway-debug/wrenway-deployed";
 
 /// How long each step may take. A first build of the programs, with no build to start from, takes
 /// minutes; one after a change, seconds.
 const BUILD_PROGRAMS: Duration = Duration::from_secs(20 * 60);
 const BUILD_WEB_UI: Duration = Duration::from_secs(5 * 60);
 const PACK: Duration = Duration::from_secs(2 * 60);
-const APPLY: Duration = Duration::from_secs(6 * 60);
-const CHECK: Duration = Duration::from_secs(60);
+pub(crate) const APPLY: Duration = Duration::from_secs(6 * 60);
+pub(crate) const CHECK: Duration = Duration::from_secs(60);
 
 /// The time limits that wait on the box, which the Raspberry Pi box, under emulation, needs longer.
 #[derive(Debug, PartialEq, Eq)]
@@ -78,20 +81,7 @@ pub fn deploy(lab: &Lab) -> Result<(), String> {
     let agent_socket = lab.socket("client.agent");
     Agent::connect(&agent_socket).map_err(|e| format!("the client's guest agent doesn't answer ({e})"))?;
 
-    let cache = image::cache_dir()?;
-    let (mut build, programs) = if the_box.pi {
-        say("building the core and the HAL for arm64 in the image's Debian 13 container");
-        (image::programs_build_arm64(&lab.root, &cache)?, image::programs_dir_arm64(&lab.root))
-    } else {
-        say("building the core and the HAL in the image's Debian 13 container");
-        (image::programs_build(&lab.root, &cache)?, image::programs_dir(&lab.root))
-    };
-    within("the build of the programs", &mut build, BUILD_PROGRAMS)?;
-    say("building the web UI");
-    for mut command in image::web_ui_build(&lab.root) {
-        within("the build of the web UI", &mut command, BUILD_WEB_UI)?;
-    }
-    let deploy = pack(lab, &programs)?;
+    let deploy = build(&lab.root, the_box.pi)?;
     let built = began.elapsed();
 
     let bytes = fs::read(&deploy).map_err(|e| format!("{}: {e}", deploy.display()))?;
@@ -129,9 +119,29 @@ pub fn deploy(lab: &Lab) -> Result<(), String> {
     Ok(())
 }
 
+/// Builds the core, the HAL and the web UI as the image does, for arm64 (`cargo xtask image --pi`)
+/// or for the first platform, and packs them as one deploy: a gzipped tar of `libexec/<program>`
+/// and `web/`, which `wrenway-deployed apply` takes. Gives its file.
+pub(crate) fn build(root: &Path, arm64: bool) -> Result<PathBuf, String> {
+    let cache = image::cache_dir()?;
+    let (mut build, programs) = if arm64 {
+        say("building the core and the HAL for arm64 in the image's Debian 13 container");
+        (image::programs_build_arm64(root, &cache)?, image::programs_dir_arm64(root))
+    } else {
+        say("building the core and the HAL in the image's Debian 13 container");
+        (image::programs_build(root, &cache)?, image::programs_dir(root))
+    };
+    within("the build of the programs", &mut build, BUILD_PROGRAMS)?;
+    say("building the web UI");
+    for mut command in image::web_ui_build(root) {
+        within("the build of the web UI", &mut command, BUILD_WEB_UI)?;
+    }
+    pack(root, &programs)
+}
+
 /// The programs and the web UI, as one gzipped tar: `libexec/<program>` and `web/`. Gives its file.
-fn pack(lab: &Lab, programs: &Path) -> Result<PathBuf, String> {
-    let staging = lab.root.join("target/lab-deploy");
+fn pack(root: &Path, programs: &Path) -> Result<PathBuf, String> {
+    let staging = root.join("target/lab-deploy");
     image::remove(&staging)?;
     let libexec = staging.join("libexec");
     fs::create_dir_all(&libexec).map_err(|e| format!("{}: {e}", libexec.display()))?;
@@ -139,8 +149,8 @@ fn pack(lab: &Lab, programs: &Path) -> Result<PathBuf, String> {
         let from = programs.join(program);
         fs::copy(&from, libexec.join(program)).map_err(|e| format!("{}: {e}", from.display()))?;
     }
-    image::copy_dir(&lab.root.join("web/dist"), &staging.join("web"))?;
-    let tar = lab.root.join("target/lab-deploy.tar.gz");
+    image::copy_dir(&root.join("web/dist"), &staging.join("web"))?;
+    let tar = root.join("target/lab-deploy.tar.gz");
     within(
         "packing the deploy",
         Command::new("tar")
@@ -196,13 +206,19 @@ fn applied(ran: &Exited) -> Result<(), String> {
 }
 
 /// Runs a command with its output on the terminal, and stops it if it runs longer than `limit`.
-fn within(what: &str, command: &mut Command, limit: Duration) -> Result<(), String> {
+pub(crate) fn within(what: &str, command: &mut Command, limit: Duration) -> Result<(), String> {
+    let status = limited(what, command.stdin(Stdio::null()), limit)?;
+    if status.success() { Ok(()) } else { Err(format!("{what} failed ({status})")) }
+}
+
+/// Runs a command as it is set up, and stops it if it runs longer than `limit`: gives how it ended.
+pub(crate) fn limited(what: &str, command: &mut Command, limit: Duration) -> Result<ExitStatus, String> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let mut child = command.stdin(Stdio::null()).spawn().map_err(|e| format!("can't run {program}: {e}"))?;
+    let mut child = command.spawn().map_err(|e| format!("can't run {program}: {e}"))?;
     let since = Instant::now();
     loop {
         if let Some(status) = child.try_wait().map_err(|e| format!("{program}: {e}"))? {
-            return if status.success() { Ok(()) } else { Err(format!("{what} failed ({status})")) };
+            return Ok(status);
         }
         if since.elapsed() > limit {
             signal(child.id(), rustix::process::Signal::TERM);
@@ -219,7 +235,7 @@ fn within(what: &str, command: &mut Command, limit: Duration) -> Result<(), Stri
 }
 
 /// A duration as a person reads it: "48 s", or "1 min 5 s" from a minute.
-fn seconds(duration: Duration) -> String {
+pub(crate) fn seconds(duration: Duration) -> String {
     let whole = duration.as_secs_f64().round() as u64;
     match whole {
         0..60 => format!("{whole} s"),

@@ -61,12 +61,13 @@ mod cables;
 mod chain;
 mod client;
 mod console;
-mod deploy;
+pub(crate) mod deploy;
 mod namespace;
 mod password;
 mod pi;
 mod qmp;
 mod radio;
+mod smoke;
 mod wifi;
 // The core's own sealing, so the lab opens what the box seals with the same code (ADR 0008).
 #[path = "../../crates/core/src/sealed.rs"]
@@ -246,6 +247,11 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `cargo xtask pi-smoke`, which the `pi` suite runs (see `lab/smoke.rs`).
+pub fn smoke() -> ExitCode {
+    smoke::run()
 }
 
 impl Lab {
@@ -882,14 +888,7 @@ fn needs(pi: bool) -> Result<(), String> {
     let arm = [("qemu-system-aarch64", "qemu-system-arm"), ("podman", "podman")];
     let programs: Vec<(&str, &str)> =
         lab.into_iter().chain(x86).chain(if pi { arm.to_vec() } else { vec![] }).collect();
-    for (program, package) in programs {
-        let mut command = if program == "podman" { crate::image::podman() } else { Command::new(program) };
-        if command.arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
-            return Err(format!(
-                "{program} is missing (on Debian and Ubuntu, package {package}); see docs/development/lab.md"
-            ));
-        }
-    }
+    installed(&programs)?;
     for file in [OVMF_CODE, OVMF_VARS] {
         if !Path::new(file).exists() {
             return Err(format!("{file} is missing (on Debian and Ubuntu, package ovmf)"));
@@ -900,6 +899,19 @@ fn needs(pi: bool) -> Result<(), String> {
         .write(true)
         .open("/dev/kvm")
         .map_err(|e| format!("/dev/kvm: {e} (your user needs to be in the kvm group)"))?;
+    Ok(())
+}
+
+/// Each program, by the Debian and Ubuntu package it comes in, answers `--version`.
+fn installed(programs: &[(&str, &str)]) -> Result<(), String> {
+    for &(program, package) in programs {
+        let mut command = if program == "podman" { crate::image::podman() } else { Command::new(program) };
+        if command.arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+            return Err(format!(
+                "{program} is missing (on Debian and Ubuntu, package {package}); see docs/development/lab.md"
+            ));
+        }
+    }
     Ok(())
 }
 
