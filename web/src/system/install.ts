@@ -12,10 +12,11 @@ export type InstallDisk = Schemas['InstallDisk']
 export type CardProblem = Schemas['CardProblem']
 
 /**
- * What `GET /api/v1/system` says: whether the box runs live, the disks it may be installed onto, and
- * why the card it runs from couldn't take its layout (a Raspberry Pi's, which never runs live).
+ * What `GET /api/v1/system` says: the version the box runs, whether it runs live, the disks it may be
+ * installed onto, and why the card it runs from couldn't take its layout (a Raspberry Pi's, which never
+ * runs live).
  */
-export type SystemNow = { live: boolean; disks: InstallDisk[]; card?: CardProblem | null }
+export type SystemNow = { version?: string; live: boolean; disks: InstallDisk[]; card?: CardProblem | null }
 
 /** What the router says of itself, once it has answered; `undefined` until then. */
 export function useSystem(): SystemNow | undefined {
@@ -26,7 +27,7 @@ export function useSystem(): SystemNow | undefined {
     const none = () => current && setSystem({ live: false, disks: [] })
     api.GET('/api/v1/system').then(({ data }) => {
       if (!current) return
-      if (data) setSystem({ live: data.status.live, disks: data.status.disks, card: data.status.card })
+      if (data) setSystem({ version: data.status.version, live: data.status.live, disks: data.status.disks, card: data.status.card })
       else none()
     }, none)
     return () => {

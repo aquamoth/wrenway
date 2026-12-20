@@ -8,13 +8,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::control::snmp::Answering;
+use crate::{control::snmp::Answering, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, Heard, HeardAddress,
-    InternetOff, Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius,
-    RadiusRequest, RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
+    Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, FileRefusal,
+    Firmware, Heard, HeardAddress, InternetOff, Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed,
+    Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -237,6 +237,8 @@ struct Inner {
     installing: Option<String>,
     /// The disk the box was installed on, once it restarted from it.
     installed_on: Option<String>,
+    /// The box's two slots and the upgrade files on its sticks (`upgrade-stick`, `trial`).
+    slots: Slots,
     /// The devices at each factory address, by the address. None yet: fake OpenWrt switches at
     /// `192.168.1.1` go here, each with its web server's listeners (`wrenway-sim openwrt`, #213).
     factory: BTreeMap<String, Vec<AtFactory>>,
@@ -282,6 +284,7 @@ impl Default for Inner {
             disks: Vec::new(),
             installing: None,
             installed_on: None,
+            slots: Slots::running(env!("CARGO_PKG_VERSION")),
             factory: BTreeMap::new(),
             probed: BTreeMap::new(),
             openwrt: Vec::new(),
@@ -1428,6 +1431,61 @@ impl World {
         self.lock().installed_on.clone()
     }
 
+    // ---- upgrades: the box's two slots and the upgrade files on its sticks ----
+
+    /// The box runs `version` (`run --firmware`), kept, with nothing in its other slot.
+    pub fn set_firmware(&self, version: &str) {
+        self.lock().slots = Slots::running(version);
+    }
+
+    /// The box's firmware, as its HAL tells it: upgradeable unless it runs live.
+    pub fn firmware(&self) -> Firmware {
+        let inner = self.lock();
+        inner.slots.firmware(inner.live)
+    }
+
+    /// A stick holding one upgrade file is plugged in (`upgrade-stick in`).
+    pub fn plug_upgrade(&self, version: &str, name: Option<String>, refused: Option<FileRefusal>) -> Firmware {
+        self.lock().slots.plug(version, name, refused);
+        self.firmware()
+    }
+
+    /// Every stick holding upgrade files is pulled (`upgrade-stick out`).
+    pub fn unplug_upgrades(&self) -> Firmware {
+        self.lock().slots.unplug();
+        self.firmware()
+    }
+
+    /// An upgrade from `file` starts: refused as a HAL refuses it, otherwise the version it writes.
+    pub fn start_upgrade(&self, file: &str) -> Result<String, String> {
+        let mut inner = self.lock();
+        let live = inner.live;
+        inner.slots.start_upgrade(file, live)
+    }
+
+    /// The upgrade running is written whole: the box restarts into it, on trial.
+    pub fn upgrade_written(&self) {
+        self.lock().slots.written();
+        self.power(Power::Reboot(0));
+    }
+
+    /// The owner goes back: the box restarts, into the previous version or, on trial, falling back.
+    pub fn go_back(&self) -> Result<(), String> {
+        self.lock().slots.go_back()?;
+        self.power(Power::Reboot(0));
+        Ok(())
+    }
+
+    /// The trial ends (`trial passed`, `trial failed`): passed, the version is kept; failed, the box
+    /// restarts, back on the other slot's version. Refused while no trial runs.
+    pub fn end_trial(&self, passed: bool) -> Result<Firmware, String> {
+        let restarts = self.lock().slots.end_trial(passed)?;
+        if restarts {
+            self.power(Power::Reboot(0));
+        }
+        Ok(self.firmware())
+    }
+
     // ---- the box's power ----
 
     /// The OS's part of a factory reset: the box's DHCP server forgets every lease it handed out, so
@@ -1459,10 +1517,13 @@ impl World {
     /// world around it (the devices and their leases, the upstreams, the clock, what answers SNMP)
     /// is as it was.
     /// It booted just now, and its HAL hears again every device, switch and access point on the
-    /// network, since they go on talking.
+    /// network, since they go on talking. It runs the version an upgrade wrote or going back asked
+    /// for, on trial; or, restarted on trial, falls back.
     pub fn booted(&self) {
         let mut inner = self.lock();
         inner.areas = Areas::default();
+        // Into a version on trial, or back from one (`docs/design/upgrades.md`).
+        inner.slots.boot();
         inner.since_boot = (SignedDuration::ZERO, Instant::now());
         let was = std::mem::take(&mut inner.heard);
         inner.heard = inner
