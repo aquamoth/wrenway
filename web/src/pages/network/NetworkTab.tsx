@@ -14,7 +14,8 @@
 // carry out the router's plan, an anomaly the owner hasn't accepted draws what it is on orange: a
 // hub's outline, an interface, the line leaving it. A device on its way to its group's subnet (#197)
 // says so after its group in its mark: "moving, by 12:02", or "not moved" once it is past then
-// (devices/moving.ts).
+// (devices/moving.ts); one still on the old network (#321) says that, orange (mark.ts). First boot's
+// Your network step draws the same map (setup/scan/ScanStep.tsx).
 //
 // The Internet, the router and each switch and access point have a dot before their names that says
 // whether they are reachable, live (the Internet while the WAN's lease reaches it, the router while
@@ -25,14 +26,13 @@ import type { Wan } from '../../api/client'
 import { useLive, useReachable } from '../../api/live'
 import { DeviceSheet } from '../../devices/DeviceSheet'
 import type { TabProps } from '../../daily/tab'
-import { useGroups } from '../../groups/live'
-import { movingMark } from '../../devices/moving'
 import type { Target } from '../../infrastructure/follow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
 import type { Reach } from './art'
 import { useFilter } from './filter'
 import { Funnel } from './Filters'
+import { useMark } from './mark'
 import { NetworkMap } from './NetworkMap'
 import { keyOf, ROUTER, tree, type Node } from './tree'
 
@@ -42,7 +42,7 @@ export function NetworkTab({ go }: TabProps) {
   const links = useLive('links')
   const anomalies = useLive('anomalies')
   const devices = useLive('devices')
-  const groups = useGroups()
+  const mark = useMark()
   const reached = useReachable()
   const openSheet = useOpenSheet()
   const filter = useFilter()
@@ -52,12 +52,6 @@ export function NetworkTab({ go }: TabProps) {
 
   const known = (reach: Reach): Reach => (reached ? reach : 'unknown')
   const reach = (node: Node): Reach => (node.id === ROUTER ? state(reached) : known(state(node.online)))
-  const mark = (node: Node) => {
-    const id = node.kind === 'device' ? node.group : node.apart
-    if (!id) return undefined
-    const name = groups?.find((g) => g.id === id)?.spec.name ?? id
-    return { group: id, text: node.moving ? `${name} · ${movingMark(node.moving)}` : name }
-  }
   /** The sheet of a device or an item of infrastructure, which follows from itself to another item. */
   const draw = ({ kind, id, port }: Target, sheet: SheetProps) => {
     const follow = (to: Target) => {

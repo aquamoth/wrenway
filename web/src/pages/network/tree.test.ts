@@ -22,6 +22,7 @@ const device = (id: string, name: string, group: string, online: boolean, at?: [
   spec: { name, group, paused: false },
   status: {
     dhcp_server: false,
+    old_network: false,
     shown,
     online,
     first_seen: '2030-01-07T21:00:00Z',
@@ -180,6 +181,13 @@ describe('the map’s tree', () => {
     expect(all.get('item:1')?.node.attention).toBe(false)
     expect(all.get('device:1')?.up?.attach.attention, 'the desktop’s cable, from the router’s port 2').toBe(true)
     expect(all.get('device:4')?.up?.attach.attention).toBe(false)
+  })
+
+  it('says which device is still on the old network (#321)', () => {
+    const old = (d: Device): Device => ({ ...d, status: { ...d.status, old_network: true } })
+    const all = index(tree(infrastructure, links, devices.map((d) => (d.id === '3' ? old(d) : d)), EVERY_DEVICE)!)
+    expect(all.get('device:3')?.node.oldNetwork).toBe(true)
+    expect(all.get('device:1')?.node.oldNetwork).toBeUndefined()
   })
 
 

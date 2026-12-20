@@ -1,8 +1,9 @@
 // What the router hears shows up by itself, at phone width (#168): there is no scan. The simulator's
 // switches, access points and printers answer SNMP from addresses of their own on the loopback
 // (`testbed.answering`), and are heard online there; the core asks each new one what it is. First
-// boot's Your network step draws the switches and access points heard so far on its map, live (#175);
-// a printer, which has a fixed address and never asked for one, joins the devices, in Untrusted.
+// boot's Your network step draws the switches and access points heard so far on its map, live (#175),
+// and every device online, as the Network tab does (#321); a printer, which has a fixed address and
+// never asked for one, joins the devices, in Home.
 import type { Page } from '@playwright/test'
 import { PASSWORD, expect, test, type Testbed } from './testbed'
 
@@ -60,8 +61,8 @@ test('the step draws the switches and access points heard, live, and a printer h
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
   await expect(item(page, /attic-ap/)).toBeVisible()
   await expect(item(page, /hall-switch/)).toBeVisible()
-  // Only switches and access points are drawn here: no device.
-  await expect(item(page, /office-printer/)).toHaveCount(0)
+  // The printer is drawn too, as a device, with its group (#321).
+  await expect(item(page, /office-printer/)).toHaveAccessibleName('office-printer Home')
 
   // The printer has a fixed address and never asked for one: it is among the devices, named as it
   // names itself, in Home (#203), and in the setup group by its hardware address, like every device.
@@ -73,6 +74,35 @@ test('the step draws the switches and access points heard, live, and a printer h
   await expect(page.getByRole('button', { name: /office-printer/ })).toContainText('Home')
   const { reachability } = JSON.parse(await testbed.sim('show'))
   expect(reachability.groups.find((g: { id: string }) => g.id === 'setup').devices).toContain('02:00:00:00:00:31')
+})
+
+test('the step draws every device online with its group, and a tap opens its sheet as the Devices step has it (#321)', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'laptop', '--port', '2')
+  await testbed.sim('lease', '02:00:00:00:00:02', '--hostname', 'tablet', '--port', '3')
+  await testbed.sim('leave', '02:00:00:00:00:02')
+  const page = await onTheStep(testbed)
+
+  // Online, it is drawn where it is plugged in; offline, it isn't, as the Network tab draws them at first.
+  await expect(item(page, /^laptop/)).toHaveAccessibleName('laptop Home')
+  await expect(item(page, /^tablet/)).toHaveCount(0)
+  await testbed.sim('lease', '02:00:00:00:00:02', '--hostname', 'tablet', '--port', '3')
+  await expect(item(page, /^tablet/)).toHaveAccessibleName('tablet Home')
+
+  // Its sheet only names it and places it in a group, with Done to dismiss it.
+  await item(page, /^laptop/).click()
+  const sheet = page.getByRole('dialog')
+  await expect(sheet.getByRole('textbox', { name: 'Name' })).toHaveValue('laptop')
+  await sheet.getByRole('radio', { name: 'Visitors' }).click()
+  await expect(item(page, /^laptop/)).toHaveAccessibleName('laptop Visitors')
+  await expect(sheet.getByRole('button', { name: 'Forget this device' })).toHaveCount(0)
+  await sheet.getByRole('button', { name: 'Done' }).click()
+  await expect(sheet).toBeHidden()
+
+  // Next is still the step's only button.
+  await expect(page.getByRole('heading', { name: STEP })).toBeVisible()
+  await button(page, 'Next').click()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 })
 
 test('a printer heard while the Devices step is open appears there by itself, in Home', async ({ testbed }) => {

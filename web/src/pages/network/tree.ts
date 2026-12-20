@@ -60,6 +60,8 @@ export type Node = {
   os?: string | null
   /** A device on its way to its group's subnet, which it hasn't taken its new address in yet (#197). */
   moving?: Schemas['Moving']
+  /** A device still at an address another DHCP server handed out, once the router serves its own range again (#321). */
+  oldNetwork?: boolean
   /** Its ports by number, as the appliance lists them, which is the WAN's, which is an access point's radio (`wifi`), and which has an open anomaly. */
   ports: { port: number; wan: boolean; wifi?: boolean; attention?: boolean }[]
   /** A switch or an access point the router doesn't rely on, by its group: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). A tap opens its sheet. */
@@ -194,7 +196,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     const parent = (point && nodes.get(point.item)) || root
     const port = parent === root && point?.item !== ROUTER ? undefined : (point?.port ?? undefined)
     const wifi = port === undefined && (parent.kind === 'access_point' || point?.item === ROUTER)
-    const item: Node = { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, os: device.status.likely_os, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, ports: [], children: [] }
+    const item: Node = { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, os: device.status.likely_os, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, oldNetwork: device.status.old_network || undefined, ports: [], children: [] }
     parent.children.push({
       port,
       wifi,
