@@ -174,7 +174,7 @@ impl Engine {
             .filter_map(|ap| {
                 let (manifest, caps, driver) = registry.wifi_driver(ap.model.as_deref())?;
                 let mac = ap.hardware_address.to_ascii_lowercase();
-                let adopted = state.adopted.get(&mac).filter(|_| !shut_out.contains(&mac))?;
+                let adopted = state.adopted.get(&mac).filter(|_| !shut_out.contains_key(&mac))?;
                 if manifest.requires_pin && adopted.pin.is_none() {
                     return None;
                 }
@@ -222,7 +222,7 @@ impl Engine {
                     live.rejected_wifi.remove(id);
                     live.missed_wifi.remove(id);
                 }
-                self.shut_out(id, &ap.hardware_address);
+                self.shut_out(id, &ap.hardware_address, ShutOut::Refused);
                 self.announce_all(before.changes(self.shown()?));
                 return Ok(());
             }

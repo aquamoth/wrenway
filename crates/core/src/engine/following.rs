@@ -82,7 +82,7 @@ impl Engine {
                         live.switches.remove(&f.id);
                         live.follow_again.remove(&f.id);
                     }
-                    self.shut_out(&f.id, &f.creds.hardware_address);
+                    self.shut_out(&f.id, &f.creds.hardware_address, ShutOut::Refused);
                     self.announce_all(before.changes(self.shown()?));
                     continue;
                 }

@@ -172,11 +172,23 @@ pub struct Adoptions {
     /// it was first recognised, by hardware address: pinned until its adoption keeps it (#218).
     pub pins: BTreeMap<String, String>,
     /// The adopted devices that refused the admin password the router kept for them, or locked the
-    /// router out for its wrong tries (#296), by hardware address (lowercase): reset, as like as not.
-    /// The router signs in to none with that password again, nor counts it adopted ([`kept`]), until it
-    /// is adopted again; a restart doesn't lift it, since the password kept is the same after one.
-    /// Kept in memory only: after the core restarts, one more try tells it again.
-    pub shut_out: BTreeSet<String>,
+    /// router out for its wrong tries (#296), or show another identity key than the one pinned for
+    /// them (#314), by hardware address (lowercase): reset, replaced or on other firmware, as like as
+    /// not. The router signs in to none with that password again, nor counts it adopted ([`kept`]),
+    /// until it is adopted again; what it kept stays in the state until then. A restart doesn't lift
+    /// it, since the password kept is the same after one. Kept in memory only: after the core
+    /// restarts, one more try tells it again. With why, which its check tells.
+    pub shut_out: BTreeMap<String, ShutOut>,
+}
+
+/// Why the router stops signing in to an adopted device with what it kept for it
+/// ([`Adoptions::shut_out`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutOut {
+    /// It refused the admin password the router kept for it, or locked the router out (#296).
+    Refused,
+    /// It shows another identity key than the one pinned for it (#314).
+    OtherKey,
 }
 
 /// What Try again needs of a device, as the state keeps it (#258).
@@ -216,9 +228,10 @@ impl Adoptions {
 }
 
 /// What the router kept for the device at `hardware_address` (lowercase) when it adopted it: none
-/// once it refused that (#296, [`Adoptions::shut_out`]), so that the router signs in with it no more.
+/// once it refused that, or showed another identity key (#296, #314, [`Adoptions::shut_out`]), so
+/// that the router signs in with it no more.
 pub fn kept<'a>(state: &'a State, adoptions: &Adoptions, hardware_address: &str) -> Option<&'a AdoptedSwitch> {
-    state.adopted.get(hardware_address).filter(|_| !adoptions.shut_out.contains(hardware_address))
+    state.adopted.get(hardware_address).filter(|_| !adoptions.shut_out.contains_key(hardware_address))
 }
 
 /// What the adopted switch `id` is set to by the plan (#259): every VLAN a trunk carries, named as
@@ -486,9 +499,10 @@ fn adoption_of(
         return None;
     }
     let hardware_address = item.status.hardware_address.as_deref()?.to_ascii_lowercase();
-    // One that refused the password kept for it is offered as if never adopted (#296).
+    // One that refused the password kept for it (#296), or showed another identity key (#314), is
+    // offered as if never adopted.
     let adopted = kept(state, adoptions, &hardware_address);
-    let again = adoptions.shut_out.contains(&hardware_address).then(|| {
+    let again = adoptions.shut_out.contains_key(&hardware_address).then(|| {
         match matched.is_some_and(|(manifest, _)| manifest.asks_label_password) {
             true => "Adopt it again with the password on its label.",
             false => "Adopt it again.",

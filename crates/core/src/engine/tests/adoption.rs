@@ -637,14 +637,6 @@ pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_chec
     assert_eq!(saved.pin.as_deref(), Some("ssh-ed25519-sha256:aaa"));
     assert_eq!(engine.infrastructure_item(&id).unwrap().status.check, Some(Check::Passed));
 
-    // Rotate SSH host key: check fails with CheckReason::Pin and non-certificate wording.
-    *ap.host_key.lock().unwrap() = "ssh-ed25519-sha256:bbb".into();
-    let checked = engine.check(&id).await.unwrap();
-    assert_eq!(checked.status.check, Some(Check::Failed));
-    let failure = checked.status.check_failure.expect("pin failure");
-    assert_eq!(failure.reason, CheckReason::Pin);
-    assert!(!failure.why.to_ascii_lowercase().contains("certificate"), "{}", failure.why);
-
     // Activate: RadioStatus immediately reflects declared WifiCapabilities (unsupported group_vlans/fast_handover).
     {
         let mut store = engine.store();
@@ -666,4 +658,66 @@ pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_chec
     assert_eq!(caps.fast_handover, WifiFeatureSupport::Unsupported);
     assert!(!caps.restores_hand_edits);
     assert!(!caps.reads_clients);
+
+    // Rotate SSH host key: check fails with CheckReason::Pin and non-certificate wording.
+    *ap.host_key.lock().unwrap() = "ssh-ed25519-sha256:bbb".into();
+    let checked = engine.check(&id).await.unwrap();
+    assert_eq!(checked.status.check, Some(Check::Failed));
+    let failure = checked.status.check_failure.expect("pin failure");
+    assert_eq!(failure.reason, CheckReason::Pin);
+    assert!(!failure.why.to_ascii_lowercase().contains("certificate"), "{}", failure.why);
+    // Read as one never adopted from then on (#314), what was kept for it still in the state.
+    assert!(engine.adoptions().shut_out.get(SSH_AP_MAC) == Some(&ShutOut::OtherKey));
+    assert_eq!(engine.store().state().unwrap().adopted[SSH_AP_MAC], saved);
+    assert!(adoption_of(&engine, &id).unwrap().radio.is_none(), "its Wi-Fi is set no more");
+}
+
+/// An adopted access point that shows another host key at a reading (#314), as one reset to another
+/// key or replaced: never signed in to with the password kept for it, which stays in the state, it is
+/// read as one never adopted, offered again, and adopted again under its new key.
+#[tokio::test]
+pub(super) async fn an_adopted_ap_that_shows_another_host_key_is_offered_again_and_adopted_under_the_new_one() {
+    let ap = Arc::new(SshApState {
+        host_key: Mutex::new("ssh-ed25519-sha256:aaa".into()),
+        password: Mutex::new(SSH_AP_FACTORY_PW.into()),
+        steps_run: Mutex::new(Vec::new()),
+        engine: OnceLock::new(),
+    });
+    let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+    engine.adopts_with(Arc::new(
+        Registry::new().with_driver(Arc::new(SshApDriver(ap.clone()))).with_reached_within(Duration::from_secs(2)),
+    ));
+    let _ = ap.engine.set(Arc::downgrade(&engine));
+    engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+    engine.observed(online_at(SSH_AP_MAC, &SSH_AP_IP.to_string())).await.unwrap();
+    engine.asked_all().await;
+    engine.observed(super::wiring::heard(&[(SSH_AP_MAC, 2)])).await.unwrap();
+    engine.read_infrastructure().await.unwrap();
+    let id = found_items(&engine)[0].id.clone();
+    let job = engine.adopt(&id, None, false).await.unwrap();
+    assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
+    let kept = engine.store().state().unwrap().adopted[SSH_AP_MAC].clone();
+    assert_eq!(kept.pin.as_deref(), Some("ssh-ed25519-sha256:aaa"));
+
+    // Reset to its factory settings and another host key.
+    *ap.host_key.lock().unwrap() = "ssh-ed25519-sha256:bbb".into();
+    *ap.password.lock().unwrap() = SSH_AP_FACTORY_PW.into();
+    engine.read_infrastructure().await.unwrap();
+    assert!(engine.adoptions().shut_out.get(SSH_AP_MAC) == Some(&ShutOut::OtherKey));
+    // Asked again what it is, and read as one never adopted.
+    engine.asked_all().await;
+    engine.read_infrastructure().await.unwrap();
+    let adoption = adoption_of(&engine, &id).expect("offered");
+    assert_eq!((adoption.state, adoption.why.as_deref()), (AdoptionState::Offered, Some("Adopt it again.")));
+    assert_eq!(engine.store().state().unwrap().adopted[SSH_AP_MAC], kept, "kept until it is adopted again");
+
+    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = ended(&engine, &job.id).await;
+    assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
+    let adopted = engine.store().state().unwrap().adopted[SSH_AP_MAC].clone();
+    assert_eq!(adopted.pin.as_deref(), Some("ssh-ed25519-sha256:bbb"), "its new key pinned");
+    assert_ne!(adopted.admin_password, kept.admin_password);
+    assert!(engine.adoptions().shut_out.is_empty());
+    engine.read_infrastructure().await.unwrap();
+    assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopted);
 }

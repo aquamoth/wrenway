@@ -274,10 +274,16 @@ impl Engine {
         };
         let deferred = read.survey.as_ref().is_some_and(|survey| survey.deferred);
         self.log_driver_read(reads, &what, &read.auth, deferred);
-        // It refused the password the router kept for it (#296): read again without it, for what it
+        // It refused the password the router kept for it (#296), or showed another identity key than
+        // the one pinned for it (#314): read again without it, as one never adopted, for what it
         // tells then.
-        if matches!(read.auth, ReadAuth::Refused(_)) && way.creds.admin_password.is_some() {
-            self.shut_out(&reads.id, &reads.hardware_address);
+        let shut_out = match read.auth {
+            ReadAuth::Refused(_) => Some(ShutOut::Refused),
+            ReadAuth::OtherPin => Some(ShutOut::OtherKey),
+            _ => None,
+        };
+        if let Some(why) = shut_out.filter(|_| way.creds.admin_password.is_some()) {
+            self.shut_out(&reads.id, &reads.hardware_address, why);
             return nothing;
         }
         match read.auth {
@@ -331,7 +337,7 @@ impl Engine {
             return Via::Nothing;
         }
         let trusted = communities.trusted();
-        // Not with the password it refused (#296): as one never adopted.
+        // Not with the password it refused (#296), nor to another identity key (#314): as one never adopted.
         let adopted = crate::adoption::kept(state, &adoptions, &address);
         let mut ways = Vec::new();
         if seen.address().is_some() {

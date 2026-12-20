@@ -596,6 +596,11 @@ impl Store for SqliteStore {
         }
     }
 
+    fn leased_hostname(&self, hardware_address: &str) -> Result<Option<String>, StoreError> {
+        let Some(id) = device_with(&self.db, &hardware_address.to_ascii_lowercase())? else { return Ok(None) };
+        Ok(self.recorded_device(id)?.hostname)
+    }
+
     fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError> {
         // Compared as times, not as text: RFC 3339 text with and without fractions of a second
         // doesn't sort in time order.

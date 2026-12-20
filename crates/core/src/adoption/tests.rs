@@ -302,7 +302,7 @@ fn an_adopted_one_that_refused_the_kept_password_is_offered_again_as_if_never_ad
     assert_eq!(shown(switch(MODEL), &state, &adoptions).status.adoption.unwrap().state, AdoptionState::Adopted);
 
     // Shut out: read without it, it tells what one never adopted tells.
-    adoptions.shut_out.insert("02:00:00:00:00:21".into());
+    adoptions.shut_out.insert("02:00:00:00:00:21".into(), ShutOut::Refused);
     assert_eq!(kept(&state, &adoptions, "02:00:00:00:00:21"), None);
     let refused = shown(switch(MODEL), &state, &adoptions).status.adoption.unwrap();
     assert_eq!((refused.state, refused.why.as_deref()), (AdoptionState::NeedsFactoryReset, Some("It refuses.")));
