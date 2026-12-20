@@ -159,7 +159,7 @@ The decisions the first build doesn't need. Too much for one map, so it is split
   - a short-lived QR code on a signed-in device that signs in another device;
   - session length and the list of signed-in devices per account.
 - **Updates and releases**, one path from a release to a healthy box:
-  - an A/B update spike in QEMU, and writing new builds into slot B with `systemd-sysupdate`;
+  - on-box updates with `systemd-sysupdate`. The [offline A/B updater](development/image.md#offline-ab-upgrades-on-x86-64) already stages a build on an unmounted x86-64 disk and tests acceptance and fallback in QEMU;
   - the slots' sizes, which must be settled before boxes get A/B updates, since they are fixed on a box's disk from then on;
   - release metadata, probably a signed manifest per release (version, severity, image hashes), which also brings back the firmware row's update status ([#42](https://github.com/aquamoth/wrenway/issues/42));
   - release channels and offline update media;

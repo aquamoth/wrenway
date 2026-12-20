@@ -77,6 +77,33 @@ The Raspberry Pi 5's image, the second platform's, is under "The Raspberry Pi im
 
   Put the stick and the USB NIC in separate USB ports, the NIC in a rear USB 3 port, with no hub.
 
+## Offline A/B upgrades on x86-64
+
+Use [upgrade.py](../../image/upgrade.py) on a Linux maintenance machine with Python 3.11 or newer, util-linux, gdisk, binutils and mtools. It also finds mtools in the mkosi cache used for image builds. Use a trusted build of the same profile as the installed system. Obtain the expected SHA-256 from the trusted build machine. The digest checks the transfer. There is no release signature verification yet.
+
+Power down the box cleanly, keep a configuration backup and attach its unmounted disk to the maintenance machine. For a VM, stop it and use its raw disk file. Check the target carefully. The command overwrites the older fallback slot. The target must have the installer's six-partition layout and 512-byte logical sectors. Leave the firmware and systemd-boot on their automatic defaults.
+
+```sh
+python3 image/upgrade.py target/image/wrenway-shipped.raw \
+    --sha256 "$EXPECTED_SHA256" --offline-disk "$OFFLINE_DISK"
+```
+
+The updater checks the partition types, sizes, slot UUIDs and boot entries. The original factory image is generation zero. The highest generation without a boot counter is the last accepted image. The updater refuses a pending trial. It removes the inactive entry before overwriting its data and hashes, checks both by reading them back, updates the inactive partition UUIDs and verifies the partition table. The kernel image is copied under a temporary name and verified before the final rename publishes a single boot attempt. A failed trial can be replaced by running the same command again. Use newer releases or another build of the same version. Custom boot entries, pinned defaults and downgrades are unsupported.
+
+Return the disk to the box and start it. The boot loader spends the attempt before starting the trial. Before the new core runs any migrations, the box copies the previous slot's private state directory, including its store and certificate. Slot A uses `wrenway` and B uses `wrenway-b` under `/var/lib/private`. The two slots share the journal and DHCP leases. A fallback returns to the configuration from before the trial, losing changes made during the trial.
+
+The trial checks the core and HAL, both firewall forwarding chains, a LAN address and a successful local HTTPS response from the recovery API for three minutes. A failure during that interval or the startup deadline reboots the box. A healthy trial removes the counter and stays selected. A kernel panic triggers a restart. The runtime watchdog needs hardware support. If the machine freezes before a watchdog is active, power-cycle it to let the boot loader fall back. These checks do not prove upstream internet access or client connectivity.
+
+### Testing an upgrade
+
+Save an earlier debug install image before building a distinct second one with `cargo xtask image --debug`. The test needs KVM, QEMU x86-64, OVMF, pexpect, dosfstools and e2fsprogs in addition to the upgrade tools.
+
+```sh
+python3 image/test-upgrade.py target/older-debug.raw target/image/wrenway-debug.raw
+```
+
+The test assembles a disposable disk, boots the original core, stages the second image and breaks its management check inside the guest. It verifies the reboot into the original image, retries the upgrade, waits for automatic confirmation and boots the accepted image again. It checks SQLite integrity and compares the saved state at each step. Both NICs are disconnected and there is no QEMU network backend. The private directory printed under `target/` contains serial logs and guest state. Remove it after inspection.
+
 ## The Raspberry Pi image
 
 The image for the Raspberry Pi 5, the second platform ([ADR 0013](../adr/0013-the-raspberry-pi-5-is-the-second-platform.md)): the first platform's, as above, built for arm64, on Raspberry Pi's own kernel, booted by the board's firmware from its card. Its mkosi configuration is `image/raspberry-pi/`, which takes the rest from `image/`: the shipped packages, `mkosi.extra/`, `image.extra/`, `mkosi.finalize`, slot A's partitions (copied: mkosi follows no links there, and a test keeps them the same) and the debug profile, whose files and packages it includes.

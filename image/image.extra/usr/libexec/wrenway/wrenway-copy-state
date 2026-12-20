@@ -1,0 +1,15 @@
+#!/bin/sh
+# Called once, before the core or its SQLite migrations. Never follow a symlink
+# out of the private state directory. A failed copy leaves the source untouched.
+set -eu
+[ "$(stat -f -c %T /var)" != tmpfs ]
+cd /var/lib/private
+case "$SLOT" in
+    A) from=wrenway-b to=wrenway ;;
+    B) from=wrenway to=wrenway-b ;;
+    *) exit 1 ;;
+esac
+test ! -L "$from" && test -s "$from/store.sqlite" || exit 1
+rm -rf -- "$to"
+cp -a -- "$from" "$to"
+sync -f .

@@ -1,0 +1,15 @@
+[Unit]
+Description=Copy the last working configuration before the trial core can migrate it
+RequiresMountsFor=/var/lib/private
+Before=wrenway-core.service
+FailureAction=reboot
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/wrenway/wrenway-copy-state
+TimeoutStartSec=90
+PrivateNetwork=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib
+NoNewPrivileges=yes

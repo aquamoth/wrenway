@@ -137,6 +137,43 @@ Type=ext4
 $options
 EOF
     journal persistent "the box is installed, and the journal is kept on /var"
+    # Installed x86 disks have two /usr + verity pairs. Either slave of
+    # dm-verity identifies the slot. Keep A's original path for older installs.
+    if [ -z "$card" ]; then
+        case "$(cat "$device/partition")" in
+            2|3) slot=A inactive=wrenway-b ;;
+            4|5) slot=B inactive=wrenway ;;
+            *) warn "unknown system partition"; exit 1 ;;
+        esac
+        mkdir -p "$normal/wrenway-core.service.d" "$normal/wrenway-factory-reset.service.d"
+        if [ "$slot" = B ]; then
+            cat > "$normal/wrenway-core.service.d/slot.conf" <<EOF
+[Service]
+StateDirectory=
+StateDirectory=wrenway-b
+Environment=WRENWAY_DB=%S/wrenway-b/store.sqlite
+EOF
+        fi
+        cat > "$normal/wrenway-factory-reset.service.d/slot.conf" <<EOF
+[Service]
+ReadWritePaths=-/var/lib/private
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+ExecStartPre=/usr/bin/rm -rf /var/lib/private/$inactive
+EOF
+        # The boot loader sets this only on a counted boot. Its standard
+        # blessing would accept an image as soon as userspace starts.
+        if [ -e /sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f ]; then
+            mkdir -p "$early" "$normal/multi-user.target.wants" "$normal/wrenway-copy-state.service.d"
+            ln -sf /dev/null "$early/systemd-bless-boot.service"
+            printf '[Service]\nEnvironment=SLOT=%s\n' "$slot" > "$normal/wrenway-copy-state.service.d/slot.conf"
+            cat > "$normal/wrenway-core.service.d/trial.conf" <<EOF
+[Unit]
+Requires=wrenway-copy-state.service
+After=wrenway-copy-state.service
+EOF
+            ln -sf /usr/lib/systemd/system/wrenway-trial.service "$normal/multi-user.target.wants/"
+        fi
+    fi
 elif [ -n "$card" ]; then
     # First boot from the card: /var is in memory only until wrenway-card.service has made it on
     # the card and restarted the box, or for as long as it can't. The card stays writable.
