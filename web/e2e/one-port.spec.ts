@@ -100,14 +100,14 @@ async function toReady(testbed: Testbed, page: Page): Promise<string> {
   return name
 }
 
-test('after Activate the phone back on the household Wi-Fi under another hardware address is one machine with the one that drove setup, and confirms', async ({ testbed }) => {
+test('after Activate the phone that lost the router is told to join the household Wi-Fi, and confirms from it under another hardware address', async ({ testbed }) => {
   await testbed.startSimulator(['--ports', '1', '--radio', 'one-network'])
   await testbed.startCore()
   await expect.poll(() => onTheRadio(testbed), 'the setup Wi-Fi').toBeNull()
   await testbed.sim('join', PHONE)
   await testbed.device(PHONE, 'phone')
   const page = await testbed.phone({ device: PHONE })
-  await toReady(testbed, page)
+  const name = await toReady(testbed, page)
   // On the setup Wi-Fi's address this page never reaches the router again: it can't confirm.
   await page.route('**/api/v1/changesets/pending**', (route) => route.fulfill({ status: 503 }))
   // Activate's answer is lost with the setup Wi-Fi it would come back over: the router activates, and
@@ -125,6 +125,12 @@ test('after Activate the phone back on the household Wi-Fi under another hardwar
   await expect(page.getByRole('navigation', { name: 'Tabs' })).toBeVisible()
   await expect(page.getByText(/Take over/)).toHaveCount(0)
   await expect(page.getByText(/Reverts at .* unless confirmed: Activated/)).toBeVisible()
+  // The setup Wi-Fi is gone: the page has lost the router, and says what to do, with the time left.
+  testbed.freezeCore()
+  await expect(page.getByText(`Join the Wi-Fi ${name}, then come back to this page`)).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(/· [01]:\d\d left/)).toBeVisible()
+  await expect(page.getByText(/reconnecting/)).toHaveCount(0)
+  testbed.thawCore()
 
   // The phone joins the household Wi-Fi under its other hardware address, a new device, and its
   // browser, with the session that drove setup, comes back: one machine with the phone, which confirms.
@@ -140,4 +146,10 @@ test('after Activate the phone back on the household Wi-Fi under another hardwar
   const phone = devices.find((d) => d.status.hardware_addresses.includes(PHONE))
   expect(phone?.status.hardware_addresses, 'one machine').toEqual([PHONE, PHONE_ON_HOUSEHOLD])
   expect(phone?.spec.group).toBe('home')
+
+  // Any other loss of the router shows the banner as before.
+  testbed.freezeCore()
+  await expect(back.getByText("Can't reach the router")).toBeVisible({ timeout: 15_000 })
+  await expect(back.getByText(/Join the Wi-Fi/)).toHaveCount(0)
+  testbed.thawCore()
 })
