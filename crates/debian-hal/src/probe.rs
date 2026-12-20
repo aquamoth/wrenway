@@ -13,6 +13,14 @@
 //! bridge or not, so that another router there is heard before the port is served
 //! ([`crate::listening`]).
 //!
+//! **On each VLAN the appliance uses** (#319), before Activate, the DHCP area lists the VLANs to
+//! listen on (`listen_vlans`), and the probe asks on each served port on each of them too, tagged
+//! ([`tagged`]), as that port, every [`ASK_EVERY`]: out of the port itself, never through the bridge,
+//! so that the answer tells the port, and the box's own DHCP server, behind the bridge, never sees
+//! the request. Its socket tells each frame's VLAN tag (`PACKET_AUXDATA`), so an offer that comes back
+//! tagged is that VLAN's ([`OnVlans`]), never the port's lease. Each server heard there is reported
+//! ([`wrenway_hal::VlanServers`]) until it hasn't answered for [`FORGET_AFTER`].
+//!
 //! Its socket ([`crate::packet`]) sees every frame on the box, and the box's own DHCP server sends
 //! offers on the bridge too, to the devices asking it. So an offer counts only when it answers the
 //! probe (it is for the hardware address of a port it asks on), it came in on such a port, and
@@ -20,7 +28,7 @@
 //! ([`Look::port_of`]).
 //!
 //! Here: [`offer`] reads a frame, [`discover`] makes one, [`Look`] tells which offers count, and
-//! [`Heard`] remembers them for a while.
+//! [`Heard`] and [`OnVlans`] remember them for a while.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -255,6 +263,23 @@ fn broadcast(from: HardwareAddress, xid: u32, kind: MessageType, more: impl FnOn
     frame
 }
 
+/// `frame`, a whole Ethernet frame, tagged with `vlan` (an 802.1Q tag, priority 0), as a trunk
+/// carries it.
+pub fn tagged(frame: &[u8], vlan: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(frame.len() + 4);
+    out.extend_from_slice(&frame[..12]);
+    out.extend_from_slice(&[0x81, 0x00]);
+    out.extend_from_slice(&(vlan & 0x0fff).to_be_bytes());
+    out.extend_from_slice(&frame[12..]);
+    out
+}
+
+/// The VLAN a frame's tag (its TCI, as the socket tells it) names; `None` for an untagged frame, or
+/// one with a priority tag only (VLAN 0).
+pub fn vlan_of(tag: Option<u16>) -> Option<u16> {
+    tag.map(|tci| tci & 0x0fff).filter(|vlan| *vlan != 0)
+}
+
 /// The Internet checksum of an IPv4 header.
 fn checksum(header: &[u8]) -> u16 {
     let mut sum: u32 = header.chunks(2).map(|w| u32::from(u16::from_be_bytes([w[0], w[1]]))).sum();
@@ -364,6 +389,12 @@ impl Look {
             .map(|(index, (_, hardware))| (*index, *hardware))
     }
 
+    /// Where the probe asks tagged, on each VLAN it listens on (#319), and as whom: each served port's
+    /// interface index and hardware address. Never a port outside the bridge, so never the WAN.
+    pub fn asking_tagged(&self) -> impl Iterator<Item = (u32, HardwareAddress)> + '_ {
+        self.served.keys().filter_map(|index| Some((*index, self.asked.get(index)?.1)))
+    }
+
     /// The ports the probe asks on, by number.
     pub fn ports(&self) -> Vec<u32> {
         self.asked.values().map(|(port, _)| *port).collect()
@@ -404,6 +435,57 @@ impl Heard {
             .filter(|(_, (_, at))| now.saturating_duration_since(*at) < FORGET_AFTER)
             .map(|(port, (offer, _))| (*port, *offer))
             .collect()
+    }
+}
+
+/// What the probe hears tagged (#319): the VLANs the DHCP area has it listen on, and the offer each
+/// port heard last on each, and when.
+#[derive(Debug, Clone, Default)]
+pub struct OnVlans {
+    vlans: Vec<u16>,
+    heard: BTreeMap<(u32, u16), (Offer, Instant)>,
+}
+
+impl OnVlans {
+    /// The DHCP area as handed: the VLANs to listen on. Whether they changed. What was heard on any
+    /// other is forgotten.
+    pub fn handed(&mut self, vlans: &[u16]) -> bool {
+        self.heard.retain(|(_, vlan), _| vlans.contains(vlan));
+        let changed = self.vlans != vlans;
+        self.vlans = vlans.to_vec();
+        changed
+    }
+
+    /// The VLANs to listen on.
+    pub fn vlans(&self) -> &[u16] {
+        &self.vlans
+    }
+
+    /// `port` heard `offer` on `vlan` `at`; nothing on a VLAN it doesn't listen on.
+    pub fn heard(&mut self, port: u32, vlan: u16, offer: Offer, at: Instant) {
+        if self.vlans.contains(&vlan) {
+            self.heard.insert((port, vlan), (offer, at));
+        }
+    }
+
+    /// Forgets what every port but those in `up` heard, as [`Heard::keep_only`] does.
+    pub fn keep_only(&mut self, up: &[u32]) {
+        self.heard.retain(|(port, _), _| up.contains(port));
+    }
+
+    /// Each server heard within [`FORGET_AFTER`] of `now`, by port and VLAN.
+    pub fn report(&self, now: Instant) -> wrenway_hal::VlanServers {
+        let servers = self
+            .heard
+            .iter()
+            .filter(|(_, (_, at))| now.saturating_duration_since(*at) < FORGET_AFTER)
+            .map(|((port, vlan), (offer, _))| wrenway_hal::VlanServer {
+                port: *port,
+                vlan: *vlan,
+                hardware_address: offer.source.to_string(),
+            })
+            .collect();
+        wrenway_hal::VlanServers { servers }
     }
 }
 
@@ -621,6 +703,52 @@ mod tests {
         );
         assert_eq!(look.asking(true).count(), 3);
         assert_eq!(look.port_of(index("wp1"), &to_port_1), Some(1), "port 1 is outside the bridge");
+    }
+
+    #[test]
+    fn the_probe_asks_tagged_only_on_the_served_ports() {
+        let look = listening_on(&[1]);
+
+        assert_eq!(
+            look.asking_tagged().collect::<Vec<_>>(),
+            [(index("wp2"), hw("02:00:00:00:00:03")), (index("wp3"), hw("02:00:00:00:00:04"))],
+            "not port 1, outside the bridge"
+        );
+    }
+
+    #[test]
+    fn a_tagged_discover_carries_its_vlan_and_reads_as_the_same_request_once_the_tag_is_off() {
+        let untagged = discover(hw("02:00:00:00:00:04"), 7);
+        let frame = tagged(&untagged, 20);
+
+        assert_eq!(frame[12..16], [0x81, 0x00, 0x00, 20]);
+        assert_eq!(frame.len(), untagged.len() + 4);
+        assert_eq!([&frame[..12], &frame[16..]].concat(), untagged, "as the kernel hands it on");
+        assert_eq!(
+            (vlan_of(Some(20)), vlan_of(Some(0x2014)), vlan_of(Some(0x2000)), vlan_of(None)),
+            (Some(20), Some(20), None, None)
+        );
+    }
+
+    #[test]
+    fn a_server_heard_on_a_vlan_is_reported_for_a_while_and_only_on_a_vlan_listened_on() {
+        let offer = offer(&frame(FOREIGN)).unwrap();
+        let start = Instant::now();
+        let mut on_vlans = OnVlans::default();
+        assert!(on_vlans.handed(&[10, 20]));
+        assert!(!on_vlans.handed(&[10, 20]), "the same");
+        on_vlans.heard(3, 20, offer, start);
+        on_vlans.heard(3, 50, offer, start);
+        on_vlans.heard(2, 10, offer, start);
+
+        let report = on_vlans.report(start + ASK_EVERY);
+        let server = |port, vlan| wrenway_hal::VlanServer { port, vlan, hardware_address: "02:00:00:00:01:01".into() };
+        assert_eq!(report.servers, [server(2, 10), server(3, 20)], "nothing on VLAN 50");
+        assert!(on_vlans.report(start + FORGET_AFTER).servers.is_empty(), "silent for a while");
+        on_vlans.keep_only(&[3]);
+        assert_eq!(on_vlans.report(start).servers, [server(3, 20)], "port 2's link went down");
+        on_vlans.handed(&[]);
+        assert!(on_vlans.report(start).servers.is_empty(), "from Activate on it listens on none");
     }
 
     #[test]

@@ -21,7 +21,7 @@ use crate::{
     link_speed::{self, LinkSettings},
     listening::{self, Listening},
     ports::Port,
-    probe::{self, Heard},
+    probe::{self, Heard, OnVlans},
     radius_requests, readback,
     render::BRIDGE,
     renewal, tools,
@@ -129,7 +129,7 @@ impl DebianHal {
         use crate::{packet::PacketSocket, probe::Look, readback::ip};
 
         let socket = loop {
-            match PacketSocket::open(&crate::packet::DHCP_REPLIES_AND_REQUESTS) {
+            match PacketSocket::open_telling_tags(&crate::packet::DHCP_REPLIES_AND_REQUESTS) {
                 Ok(socket) => break socket,
                 Err(e) => tracing::warn!("can't open the probe's packet socket: {e}"),
             }
@@ -153,13 +153,22 @@ impl DebianHal {
                 received = socket.receive() => {
                     match received {
                         Ok((received, frame)) if !received.outgoing => {
-                            let offer = probe::offer(&frame);
+                            // An offer on a VLAN the box uses, tagged, is that VLAN's (#319), never
+                            // the port's lease.
+                            if let Some(vlan) = probe::vlan_of(received.tag) {
+                                let offer = probe::offer(&frame);
+                                if let Some((port, offer)) = offer.and_then(|o| Some((look.port_of(received.index, &o)?, o))) {
+                                    tracing::debug!("port {port}, VLAN {vlan}: {} offers {}", offer.server, offer.address);
+                                    self.on_vlans().heard(port, vlan, offer, Instant::now());
+                                }
+                            }
+                            let offer = probe::offer(&frame).filter(|_| received.tag.is_none());
                             if let Some((port, offer)) = offer.and_then(|o| Some((look.port_of(received.index, &o)?, o))) {
                                 tracing::debug!("port {port}: {} offers {}", offer.server, offer.address);
                                 self.heard().heard(port, offer, Instant::now());
                             }
                             // The answer to a request for the address held on a port (#318).
-                            let answer = probe::answer(&frame);
+                            let answer = probe::answer(&frame).filter(|_| received.tag.is_none());
                             if let Some((port, answer)) = answer.and_then(|a| Some((look.asked_on(received.index, &a)?, a))) {
                                 let changes = self.holding().answered(port, &answer, Instant::now(), self.clock.now().now);
                                 if !changes.is_empty() {
@@ -206,6 +215,7 @@ impl DebianHal {
                 Err(e) => tracing::debug!("can't list the links: {e}"),
             }
             self.heard().keep_only(&up);
+            self.on_vlans().keep_only(&up);
             all |= asked_all.is_none_or(|at| now.saturating_duration_since(at) >= probe::ASK_EVERY);
             if all {
                 asked_all = Some(now);
@@ -216,6 +226,18 @@ impl DebianHal {
                     tracing::debug!("can't ask for an address as {hardware}: {e}");
                 }
             }
+            // On each VLAN the box uses, on each served port (#319).
+            let vlans = self.on_vlans().vlans().to_vec();
+            for (index, hardware) in look.asking_tagged().filter(|_| all) {
+                for vlan in &vlans {
+                    xid = xid.wrapping_add(1);
+                    if let Err(e) = socket.send(index, &probe::tagged(&probe::discover(hardware, xid), *vlan)).await {
+                        tracing::debug!("can't ask for an address on VLAN {vlan} as {hardware}: {e}");
+                    }
+                }
+            }
+            let on_vlans = self.on_vlans().report(now);
+            self.observations.vlan_servers(on_vlans);
             // The addresses held in another server's range (#318): what ended, what to ask for, and
             // what something took off the bridge.
             let offers = self.heard().offers(now);
@@ -498,6 +520,10 @@ impl DebianHal {
 
     pub(super) fn holding(&self) -> std::sync::MutexGuard<'_, Holding> {
         self.holding.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn on_vlans(&self) -> std::sync::MutexGuard<'_, OnVlans> {
+        self.on_vlans.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Follows the leases dnsmasq hands out, for as long as the HAL runs, and reports each one.
