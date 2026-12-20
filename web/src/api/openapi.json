@@ -29,7 +29,7 @@
         "tags": [
           "accounts"
         ],
-        "summary": "Save the admin password. It creates the root account, and signs this browser in: the answer\nsets the session cookie. From then on every request needs a session. The device it is saved\nfrom drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it\nalone has the internet. The browser's time zone, sent with it, becomes the appliance's.",
+        "summary": "Save the admin password. It creates the root account, and signs this browser in: the answer\nsets the session cookie. From then on every request needs a session. The device it is saved\nfrom drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it\nalone has the internet. Saved from an address the appliance knows no device at yet, it waits up\nto 10 seconds for that device's lease (#299). The browser's time zone, sent with it, becomes the\nappliance's.",
         "operationId": "create_account",
         "requestBody": {
           "content": {
@@ -2177,7 +2177,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Take setup over: from now on the device this request comes from drives setup. One device drives\nit at a time. Before the admin password exists anyone may take it; once it exists this needs a\nsession, so a second device signs in with the password first. The device that drove setup goes\nback to Untrusted, loses its internet and is signed out, and its live sockets close; this one is\nplaced in Home and, once the password is saved, alone has the internet until Activate. After a\ntakeover from another device the wizard starts again at its first step, with everything saved\nkept. Asked from the device driving setup already, nothing changes.",
+        "summary": "Take setup over: from now on the device this request comes from drives setup. One device drives\nit at a time. Before the admin password exists anyone may take it; once it exists this needs a\nsession, so a second device signs in with the password first. The device that drove setup goes\nback to Untrusted, loses its internet and is signed out, and its live sockets close; this one is\nplaced in Home and, once the password is saved, alone has the internet until Activate. After a\ntakeover from another device the wizard starts again at its first step, with everything saved\nkept. Asked from the device driving setup already, nothing changes. Asked from an address the\nappliance knows no device at yet, it waits up to 10 seconds for that device's lease (#299).",
         "operationId": "take_over",
         "responses": {
           "200": {

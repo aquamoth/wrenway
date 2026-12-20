@@ -61,7 +61,9 @@ pub struct NewAccountSpec {
 /// Save the admin password. It creates the root account, and signs this browser in: the answer
 /// sets the session cookie. From then on every request needs a session. The device it is saved
 /// from drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it
-/// alone has the internet. The browser's time zone, sent with it, becomes the appliance's.
+/// alone has the internet. Saved from an address the appliance knows no device at yet, it waits up
+/// to 10 seconds for that device's lease (#299). The browser's time zone, sent with it, becomes the
+/// appliance's.
 #[utoipa::path(
     post,
     path = "/accounts",
@@ -79,6 +81,7 @@ async fn create_account(
     headers: HeaderMap,
     Json(new): Json<NewAccount>,
 ) -> Result<(StatusCode, [(axum::http::HeaderName, String); 1], Json<Account>), Rejection> {
+    let caller = caller.known_soon(&engine).await?;
     let (account, token) =
         engine.save_password(&new.spec.password, new.spec.time_zone.as_deref(), caller.device.as_ref()).await?;
     signed_in_with(&engine, &caller, &headers).await;
