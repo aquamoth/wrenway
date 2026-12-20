@@ -3,7 +3,9 @@
 use std::{net::Ipv4Addr, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-use wrenway_hal::{DroppedVlan, LldpCapability, LldpNeighbour, PortSpeed, Upstream, UpstreamLease};
+use wrenway_hal::{
+    DroppedVlan, LldpCapability, LldpNeighbour, PortSpeed, Upstream, UpstreamLease, VlanServer, VlanServers,
+};
 
 use crate::world::World;
 
@@ -13,6 +15,12 @@ pub struct PortsInterface(pub Arc<World>);
 #[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct Reported {
     pub upstream: Upstream,
+}
+
+/// The DHCP servers heard on a VLAN behind a port now, as the simulator reported them to the core.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct OnVlans {
+    pub vlan_servers: VlanServers,
 }
 
 /// What a port runs at now, as the simulator reported it to the core.
@@ -30,7 +38,7 @@ pub struct HeardOnPort {
 
 #[zlink::interface(
     "org.wrenway.simulator.Ports",
-    types = [Upstream, UpstreamLease, PortSpeed, LldpNeighbour, LldpCapability, DroppedVlan]
+    types = [Upstream, UpstreamLease, PortSpeed, LldpNeighbour, LldpCapability, DroppedVlan, VlanServers, VlanServer]
 )]
 impl PortsInterface {
     /// A cable to an upstream (a modem, or another router) is in this port, and its DHCP server
@@ -53,6 +61,22 @@ impl PortsInterface {
             None => None,
         };
         Ok(self.reported(self.0.upstream(port, internet.unwrap_or(false), address, server.map(|s| s.to_lowercase()))))
+    }
+
+    /// A DHCP server answers on `vlan` behind this port (#319), tagged, as someone else's network
+    /// that runs that VLAN: the HAL hears it there when the DHCP area has it listen on that VLAN.
+    /// `server` (`02:00:00:00:01:` and the port, in hex, when left out): the hardware address its
+    /// offers come from. The port's upstream on the LAN untagged stays as it is; `unplug` takes both
+    /// away.
+    async fn vlan_server(&self, port: u32, vlan: u16, server: Option<String>) -> Result<OnVlans, PortsError> {
+        check_port(&self.0, port)?;
+        if !(1..=4094).contains(&vlan) {
+            return Err(PortsError::InvalidVlan { vlan });
+        }
+        let server = server.map_or_else(|| format!("02:00:00:00:01:{port:02x}"), |s| s.to_lowercase());
+        let vlan_servers = self.0.vlan_server(port, vlan, server);
+        println!("reported servers on VLANs: {}", serde_json::to_string(&vlan_servers).unwrap_or_default());
+        Ok(OnVlans { vlan_servers })
     }
 
     /// The cable on this port is pulled.
@@ -135,6 +159,12 @@ pub trait PortsProxy {
         address: Option<String>,
         server: Option<String>,
     ) -> zlink::Result<Result<Reported, PortsError>>;
+    async fn vlan_server(
+        &mut self,
+        port: u32,
+        vlan: u16,
+        server: Option<String>,
+    ) -> zlink::Result<Result<OnVlans, PortsError>>;
     async fn unplug(&mut self, port: u32) -> zlink::Result<Result<Reported, PortsError>>;
     async fn internet(&mut self, port: u32, up: bool) -> zlink::Result<Result<Reported, PortsError>>;
     async fn speed(
@@ -171,4 +201,6 @@ pub enum PortsError {
     NoSuchSwitchPort { on: String, port: u32 },
     /// A switch the box can't reach says something: LLDP, or frames tagged with a VLAN, or both.
     SaysNothing,
+    /// A VLAN ID is from 1 to 4094.
+    InvalidVlan { vlan: u16 },
 }

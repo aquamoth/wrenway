@@ -15,6 +15,7 @@ use wrenway_hal::{
     Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, Heard, HeardAddress,
     HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed,
     Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
+    VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -182,6 +183,9 @@ struct Inner {
     /// port the DHCP area lists in `hold_addresses` whose lease is in private space, for a lease of
     /// [`HELD_LEASE`] from each time the core hands the area, kept to its end once the port isn't.
     held: Vec<HeldAddress>,
+    /// The DHCP servers heard on a VLAN behind a port (#319), by port and VLAN, as `upstream --vlan`
+    /// put them there. A core that connects hears them first.
+    vlan_servers: Vec<VlanServer>,
     /// The simulated clock: the OS's clock, moved by this much since someone set it.
     offset: SignedDuration,
     /// The desired state the core last handed each area; `None` until it has.
@@ -267,6 +271,7 @@ impl Default for Inner {
             management: BTreeMap::new(),
             upstreams: BTreeMap::new(),
             held: Vec::new(),
+            vlan_servers: Vec::new(),
             offset: SignedDuration::ZERO,
             areas: Areas::default(),
             browsers: BTreeMap::new(),
@@ -1037,10 +1042,27 @@ impl World {
         self.report(upstream)
     }
 
-    /// The cable on `port` was pulled: whatever was upstream there is gone.
+    /// A DHCP server answers on `vlan` behind `port` (#319), its offers from `server`, as the HAL
+    /// hears it on a VLAN it listens on: someone else's network that runs that VLAN. Every observing
+    /// core hears every such server now. Gives them.
+    pub fn vlan_server(&self, port: u32, vlan: u16, server: String) -> VlanServers {
+        let mut inner = self.lock();
+        inner.vlan_servers.retain(|s| (s.port, s.vlan) != (port, vlan));
+        inner.vlan_servers.push(VlanServer { port, vlan, hardware_address: server });
+        inner.vlan_servers.sort_by_key(|s| (s.port, s.vlan));
+        let servers = VlanServers { servers: inner.vlan_servers.clone() };
+        let _ = self.live.send(Observation::vlan_servers(servers.clone()));
+        servers
+    }
+
+    /// The cable on `port` was pulled: whatever was upstream there is gone, on its VLANs too.
     pub fn unplug(&self, port: u32) -> Upstream {
         let mut inner = self.lock();
         inner.upstreams.remove(&port);
+        if inner.vlan_servers.iter().any(|s| s.port == port) {
+            inner.vlan_servers.retain(|s| s.port != port);
+            let _ = self.live.send(Observation::vlan_servers(VlanServers { servers: inner.vlan_servers.clone() }));
+        }
         self.report(Upstream { port, lease: None, listened: true })
     }
 
@@ -1085,7 +1107,9 @@ impl World {
         let lldp = Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() });
         let dropped = Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() });
         let held = Observation::held(HeldAddresses { addresses: inner.held.clone() });
-        let first = leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped, held]);
+        let on_vlans = Observation::vlan_servers(VlanServers { servers: inner.vlan_servers.clone() });
+        let first =
+            leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped, held, on_vlans]);
         (first.collect(), self.live.subscribe())
     }
 
@@ -2419,6 +2443,27 @@ mod tests {
         world.leave(OPENWRT.into()).await.unwrap();
         assert_eq!(world.probe_factory(OPENWRT_FACTORY_ADDRESS.into()), vec![], "unplugged");
         assert!(!world.power_cycle(OPENWRT));
+    }
+
+    #[test]
+    fn a_dhcp_server_on_a_vlan_is_reported_until_its_port_is_unplugged_and_the_untagged_lease_stays() {
+        let world = world();
+        world.upstream(3, false, None, None);
+        let (_, mut live) = world.observe();
+
+        world.vlan_server(3, 20, "02:00:00:00:01:01".into());
+        world.vlan_server(2, 99, "02:00:00:00:01:02".into());
+
+        let server = |port, vlan, at: &str| VlanServer { port, vlan, hardware_address: at.into() };
+        let both = [server(2, 99, "02:00:00:00:01:02"), server(3, 20, "02:00:00:00:01:01")];
+        let (first, _) = world.observe();
+        let told = first.into_iter().filter_map(|o| o.vlan_servers).next_back().unwrap();
+        assert_eq!(told.servers, both, "a core that connects later hears them");
+        assert!(world.lock().upstreams.contains_key(&3), "the lease on the LAN untagged stays");
+        world.unplug(3);
+        let heard: Vec<VlanServers> =
+            std::iter::from_fn(|| live.try_recv().ok()).filter_map(|o| o.vlan_servers).collect();
+        assert_eq!(heard.last().unwrap().servers, [both[0].clone()], "unplugged, port 3 has none");
     }
 
     fn held(world: &World) -> Vec<(u32, String)> {

@@ -168,8 +168,14 @@ enum Command {
         /// router or access point with it as the one handing out addresses on the LAN before Activate.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         server: Option<String>,
+        /// The router answers on this VLAN behind the port instead, tagged, as someone else's network
+        /// that runs it (#319): the core stops all its DHCP before Activate while it is one the router
+        /// uses. The port's lease on the LAN untagged stays as it is; `--internet` and `--address`
+        /// don't go with it. Its offers come from `--server`, or 02:00:00:00:01:<port in hex>.
+        #[arg(long, value_name = "VLAN_ID", conflicts_with_all = ["internet", "address"])]
+        vlan: Option<u16>,
     },
-    /// The cable on a port is pulled: its upstream and its lease are gone.
+    /// The cable on a port is pulled: its upstream and its lease are gone, on its VLANs too.
     Unplug {
         /// The port, by its number on the box.
         port: u32,
@@ -697,7 +703,14 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&browsing.browser).expect("JSON"));
             Ok(())
         }
-        Command::Upstream { port, internet, address, server } => {
+        Command::Upstream { port, vlan: Some(vlan), server, .. } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let on_vlans =
+                conn.vlan_server(port, vlan, server).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&on_vlans.vlan_servers).expect("JSON"));
+            Ok(())
+        }
+        Command::Upstream { port, internet, address, server, vlan: None } => {
             let mut conn = control::connect(&cli.control).await?;
             print_upstream(conn.upstream(port, Some(internet), address, server).await)
         }
