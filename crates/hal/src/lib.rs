@@ -302,10 +302,7 @@ pub trait Hal: Send + Sync {
     /// runs from: it never guesses.
     async fn disks(&self) -> Result<Vec<Disk>, HalError>;
 
-    /// With no carry, upgrade only the inactive slot of an upgradeable disk. Never erase
-    /// or repartition the disk in this mode. Skip the erasing phase.
-    ///
-    /// With a carry, install the system onto `disk` (a [`Disk::id`] from [`Hal::disks`]), erasing it whole, in the
+    /// Installs the system onto `disk` (a [`Disk::id`] from [`Hal::disks`]), erasing it whole, in the
     /// layout of ADR 0001: a fresh EFI system partition, slot A copied from the install media, an
     /// empty slot B and a fresh `/var`, every partition with a fresh id but slot A's. `carry` names
     /// the directory the core wrote its snapshot into: the HAL puts it at the same place on the new
@@ -318,7 +315,7 @@ pub trait Hal: Send + Sync {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError>;
 
     /// The box's system version and its upgrades now: what each slot holds, and the upgrade files on

@@ -1,4 +1,5 @@
-//! `/api/v1/system`: the appliance itself: the installed firmware's version, whether it runs live
+//! `/api/v1/system`: the appliance itself: the version it runs, its upgrades from a USB stick and
+//! going back ([`crate::engine::Engine::upgrade`]), whether it runs live
 //! from the install stick and installing it onto the box's disk then, restarting it or returning it to
 //! first boot (a factory reset), downloading its configuration file and restoring one
 //! ([`crate::configuration`]), and the recovery, which a device alone with the box soon after it
@@ -21,14 +22,16 @@ use super::{
 };
 use crate::{
     engine::{Brought, Engine, Restored},
-    resources::{Author, ConfirmWindow, Job, Recovery, RecoveryStatus, System},
+    resources::{Author, ConfirmWindow, Firmware, Job, Recovery, RecoveryStatus, System},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
     OpenApiRouter::new()
         .routes(routes!(get_system))
         .routes(routes!(restart))
+        .routes(routes!(get_firmware))
         .routes(routes!(upgrade))
+        .routes(routes!(go_back))
         .routes(routes!(factory_reset))
         .routes(routes!(get_recovery))
         .routes(routes!(factory_reset_alone))
@@ -57,9 +60,9 @@ async fn one_upload_at_a_time(request: axum::extract::Request, next: axum::middl
     next.run(request).await
 }
 
-/// Read what the appliance knows about itself: the installed firmware's version, and whether the box
-/// runs live, from the install stick. Whether an update exists is not known yet; it needs signed
-/// release metadata, which comes later.
+/// Read what the appliance knows about itself: the version it runs, and whether the box runs live,
+/// from the install stick. Whether an update exists is not known yet; it needs signed release
+/// metadata, which comes later. `GET /system/firmware` says what the USB sticks hold.
 #[utoipa::path(get, path = "/system", tag = "system", responses((status = 200, body = System)))]
 async fn get_system(State(engine): State<Arc<Engine>>) -> Json<System> {
     Json(engine.system().await)
@@ -79,6 +82,84 @@ async fn get_system(State(engine): State<Arc<Engine>>) -> Json<System> {
 )]
 async fn restart(State(engine): State<Arc<Engine>>, by: Option<Extension<Author>>) -> Result<StatusCode, Rejection> {
     engine.restart(by.map(|Extension(author)| author)).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Read the box's system version and its upgrades: the version it runs and whether it is on trial,
+/// what its other slot holds (the previous version, one that failed its trial, or one the owner went
+/// back from), the upgrade files on the USB sticks plugged in now, each taken or with why not, and
+/// the upgrade running, as its job. The HAL doesn't say when a stick comes or goes: a page asks again
+/// every few seconds.
+#[utoipa::path(
+    get,
+    path = "/system/firmware",
+    tag = "system",
+    responses(
+        (status = 200, body = Firmware),
+        (status = 422, description = "The appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+    )
+)]
+async fn get_firmware(State(engine): State<Arc<Engine>>) -> Result<Json<Firmware>, Rejection> {
+    Ok(Json(engine.firmware().await?))
+}
+
+/// Which upgrade file to upgrade from.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Upgrade {
+    /// The `id` of one of `GET /system/firmware`'s `files`.
+    #[schema(example = "1")]
+    pub file: String,
+}
+
+/// Upgrade the box from an upgrade file on a USB stick: it writes the file's version into its other
+/// slot, checking it as it writes, then restarts into it on trial, keeping it once the trial passes
+/// and falling back to the version it runs now otherwise. It is a job (`kind: upgrade`, `version`
+/// the file's): it answers once writing has started, and `progress` counts the percent written, of
+/// 100, on the `jobs` topic. At 100 the job is done and the box restarts: every client loses the
+/// appliance until it is back. A failure fails the job, and the box runs on as it was. Only the root
+/// account may. It is no revision.
+#[utoipa::path(
+    post,
+    path = "/system/firmware/upgrade",
+    tag = "system",
+    request_body = Upgrade,
+    responses(
+        (status = 202, description = "The upgrade, running", body = Job),
+        (status = 401, description = "Nobody is signed in (`not_signed_in`)", body = ApiError),
+        (status = 403, description = "Only the root account may upgrade (`root_only`)", body = ApiError),
+        (status = 409, description = "The box takes no upgrade files (`not_upgradeable`), the version running is on trial (`on_trial`), or an upgrade runs already (`upgrading`)", body = ApiError),
+        (status = 422, description = "No stick holds that file (`no_such_file`), the box doesn't take it (`file_refused`), the HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+    )
+)]
+async fn upgrade(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    Json(request): Json<Upgrade>,
+) -> Result<(StatusCode, Json<Job>), Rejection> {
+    let job = engine.upgrade(&request.file, by.map(|Extension(author)| author)).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// Go back to the version the box ran before, with its configuration as it was then: changes made
+/// since are lost. The box restarts into it on trial, as after an upgrade. While the version running
+/// is on trial, it is a restart, which falls back. It answers once the box has started going down:
+/// every client then loses the appliance until it is back. Only the root account may. It is no
+/// revision.
+#[utoipa::path(
+    post,
+    path = "/system/firmware/back",
+    tag = "system",
+    responses(
+        (status = 202, description = "The box is going back"),
+        (status = 401, description = "Nobody is signed in (`not_signed_in`)", body = ApiError),
+        (status = 403, description = "Only the root account may go back (`root_only`)", body = ApiError),
+        (status = 409, description = "There is no previous version (`no_previous`), or an upgrade runs (`upgrading`)", body = ApiError),
+        (status = 422, description = "The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+    )
+)]
+async fn go_back(State(engine): State<Arc<Engine>>, by: Option<Extension<Author>>) -> Result<StatusCode, Rejection> {
+    engine.go_back(by.map(|Extension(author)| author)).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -419,30 +500,6 @@ async fn install(
         Fields::read(multipart, "an install", true).await?;
     let disk = disk.ok_or_else(|| invalid("An install needs its disk, in the field `disk`.".into()))?;
     let brought = file.map(|file| Brought { file, file_password, another_box });
-    let job = engine
-        .install(&disk, &password.unwrap_or_default(), brought, false, by.map(|Extension(author)| author))
-        .await?;
-    Ok((StatusCode::ACCEPTED, Json(job)))
-}
-
-/// Upgrade an existing installation from the live stick, keeping its configuration.
-#[derive(Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Upgrade {
-    disk: String,
-    #[serde(default)]
-    password: String,
-}
-
-/// Stage the stick in the unused slot. Follow the job until remove_stick.
-#[utoipa::path(post, path = "/system/upgrade", tag = "system", request_body = Upgrade,
-    responses((status = 202, body = Job), (status = 401, body = ApiError),
-        (status = 409, body = ApiError), (status = 422, body = ApiError)))]
-async fn upgrade(
-    State(engine): State<Arc<Engine>>,
-    by: Option<Extension<Author>>,
-    Json(request): Json<Upgrade>,
-) -> Result<(StatusCode, Json<Job>), Rejection> {
-    let job = engine.install(&request.disk, &request.password, None, true, by.map(|Extension(author)| author)).await?;
+    let job = engine.install(&disk, &password.unwrap_or_default(), brought, by.map(|Extension(author)| author)).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }

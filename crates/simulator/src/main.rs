@@ -7,6 +7,7 @@
 mod browsers;
 mod control;
 mod hal;
+mod slots;
 mod world;
 
 use std::{net::SocketAddr, process::ExitCode, sync::Arc};
@@ -18,8 +19,8 @@ use wrenway_hal::{
 };
 
 use control::{
-    areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, install::InstallProxy, ports::PortsProxy,
-    snmp::SnmpProxy,
+    areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, firmware::FirmwareProxy, install::InstallProxy,
+    ports::PortsProxy, snmp::SnmpProxy,
 };
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
@@ -93,6 +94,9 @@ enum Command {
         /// Pi's does (one-network).
         #[arg(long, value_enum, default_value = "none")]
         radio: RadioKind,
+        /// The version the box runs, kept, its other slot empty: the simulator's own unless given.
+        #[arg(long, value_name = "VERSION", default_value = env!("CARGO_PKG_VERSION"))]
+        firmware: String,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -381,13 +385,21 @@ enum Command {
         /// Its serial number; one of the simulator's own unless given.
         #[arg(long)]
         serial: Option<String>,
-        /// The disk already holds an installed Wrenway system.
-        #[arg(long)]
-        installed: bool,
     },
     /// The install stick is pulled, once an install made a disk ready: the box restarts from that
     /// disk, installed, no longer live.
     Stick { state: StickState },
+    /// A USB stick holding one upgrade file is plugged into the box (in), or every such stick is
+    /// pulled (out). The HAL lists each file, as the box takes it or with why not, until it is out.
+    /// It prints the box's firmware as JSON.
+    UpgradeStick {
+        #[command(subcommand)]
+        action: UpgradeStickAction,
+    },
+    /// The trial of the version the box runs ends: passed, the version is kept; failed, the box
+    /// restarts, back on the version before it. Refused while no trial runs. It prints the box's
+    /// firmware as JSON.
+    Trial { outcome: TrialOutcome },
     /// Print, as JSON, the desired state the core last handed each area (null: not yet), and what
     /// answers SNMP (`snmp`).
     Show,
@@ -476,6 +488,56 @@ enum StickState {
     Out,
 }
 
+#[derive(Debug, Subcommand)]
+enum UpgradeStickAction {
+    /// A stick holding one upgrade file is plugged in.
+    In {
+        /// The version the file holds, such as 1.2.0.
+        version: String,
+        /// Its name on the stick: wrenway-VERSION-sim.wwupdate unless given.
+        #[arg(long)]
+        name: Option<String>,
+        /// Why the box doesn't take it, whatever its version. A file of the version running is
+        /// refused as running, an older one as older, by themselves.
+        #[arg(long, value_enum)]
+        refused: Option<RefusedKind>,
+    },
+    /// Every stick holding upgrade files is pulled.
+    Out,
+}
+
+/// Why the box doesn't take an upgrade file (`upgrade-stick in --refused`).
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum RefusedKind {
+    Unreadable,
+    NotSigned,
+    AnotherPlatform,
+    AnotherProfile,
+    AnotherLayout,
+    Older,
+    Running,
+}
+
+impl From<RefusedKind> for wrenway_hal::FileRefusal {
+    fn from(kind: RefusedKind) -> Self {
+        match kind {
+            RefusedKind::Unreadable => wrenway_hal::FileRefusal::Unreadable,
+            RefusedKind::NotSigned => wrenway_hal::FileRefusal::NotSigned,
+            RefusedKind::AnotherPlatform => wrenway_hal::FileRefusal::AnotherPlatform,
+            RefusedKind::AnotherProfile => wrenway_hal::FileRefusal::AnotherProfile,
+            RefusedKind::AnotherLayout => wrenway_hal::FileRefusal::AnotherLayout,
+            RefusedKind::Older => wrenway_hal::FileRefusal::Older,
+            RefusedKind::Running => wrenway_hal::FileRefusal::Running,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum TrialOutcome {
+    Passed,
+    Failed,
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum UpOrDown {
     Up,
@@ -522,6 +584,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         card: None,
         ports: world::DEFAULT_PORTS,
         radio: RadioKind::None,
+        firmware: env!("CARGO_PKG_VERSION").into(),
     };
     match cli.command.unwrap_or(run) {
         Command::Run {
@@ -537,6 +600,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             card,
             ports: box_ports,
             radio,
+            firmware,
         } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
@@ -550,6 +614,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 card: card.map(Into::into),
                 ports: box_ports,
                 radio: radio.into(),
+                firmware,
             };
             let ports = Ports {
                 snmp: snmp_port,
@@ -755,10 +820,10 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&set).expect("JSON"));
             Ok(())
         }
-        Command::Disk { model, size, serial, installed } => {
+        Command::Disk { model, size, serial } => {
             let mut conn = control::connect(&cli.control).await?;
             let added = conn
-                .add_disk(&model, &size, serial.as_deref(), installed)
+                .add_disk(&model, &size, serial.as_deref())
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
@@ -773,6 +838,25 @@ async fn run(cli: Cli) -> Result<(), String> {
                 serde_json::to_string_pretty(&serde_json::json!({ "installed_on": pulled.installed_on }))
                     .expect("JSON")
             );
+            Ok(())
+        }
+        Command::UpgradeStick { action } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let told = match action {
+                UpgradeStickAction::In { version, name, refused } => {
+                    conn.plug_stick(&version, name.as_deref(), refused.map(Into::into)).await
+                }
+                UpgradeStickAction::Out => conn.unplug_sticks().await,
+            };
+            let told = told.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&told.firmware).expect("JSON"));
+            Ok(())
+        }
+        Command::Trial { outcome } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let passed = matches!(outcome, TrialOutcome::Passed);
+            let told = conn.end_trial(passed).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&told.firmware).expect("JSON"));
             Ok(())
         }
         Command::Show => {
@@ -843,6 +927,8 @@ struct Says {
     /// How many Ethernet ports it has.
     ports: u32,
     radio: world::Radio,
+    /// The version it runs (`run --firmware`).
+    firmware: String,
 }
 
 /// The ports its switches answer on: SNMP, and their web UIs over HTTPS and HTTP.
@@ -868,8 +954,9 @@ async fn serve(
         .with_access_point_ssh(ports.access_point_ssh);
     let world = Arc::new(world);
     world.set_since_boot(since_boot);
-    let Says { contract_version, box_id, live, card, ports: box_ports, radio } = says;
+    let Says { contract_version, box_id, live, card, ports: box_ports, radio, firmware } = says;
     world.set_live(live);
+    world.set_firmware(&firmware);
     world.set_ports(box_ports);
     world.set_radio(radio);
     let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, card });

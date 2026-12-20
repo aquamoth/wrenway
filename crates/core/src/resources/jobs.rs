@@ -39,6 +39,9 @@ pub struct JobStatus {
     pub started_at: jiff::Timestamp,
     /// How far an install has come: null for any other job.
     pub phase: Option<InstallPhase>,
+    /// The version an upgrade writes, as its file says: null for any other job.
+    #[schema(example = "1.2.0")]
+    pub version: Option<String>,
     /// The switch or access point an adoption adopts, by id: null for any other job.
     #[schema(value_type = Option<String>)]
     pub item: Option<crate::state::InfrastructureId>,
@@ -73,6 +76,9 @@ pub enum JobKind {
     Install,
     /// Adopting a switch or access point: the router sets it up itself, step by step (`steps`).
     Adopt,
+    /// Upgrading the box from an upgrade file on a USB stick: writing the other slot, `progress`
+    /// in percent, then restarting into it on trial.
+    Upgrade,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -83,7 +89,8 @@ pub enum JobState {
     Failed,
 }
 
-/// How far a job has come: `done` of `total` steps. An install's are its phases.
+/// How far a job has come: `done` of `total` steps. An install's are its phases; an upgrade's, the
+/// percent of the new version written, of 100.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Progress {
     pub done: u32,

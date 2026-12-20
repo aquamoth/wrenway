@@ -10,13 +10,17 @@
 //! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
+//! [`MockHal::set_firmware`] says what the box runs and what its sticks hold, which an upgrade and
+//! going back are checked against as a HAL checks them; an upgrade streams 10 and 40 percent at once,
+//! then waits for [`MockHal::finish_upgrade`], which streams 100 and ends it, as the box restarts,
 //! [`MockHal::end_observations`] ends every observation stream open now, as a HAL does when an
 //! observer fell behind,
 //! [`MockHal::set_factory`] puts devices at a factory address, which [`Hal::probe_factory`] then
 //! finds, and [`MockHal::set_relay`] says where the relay to one of them is (a socket named after it,
 //! unless a test says),
 //! [`MockHal::set_failing`] makes it fail every area it is handed and every system call (factory
-//! reset, power off, reboot; an install fails after it started erasing), and
+//! reset, power off, reboot, going back; an install fails after it started erasing, an upgrade at 10
+//! percent), and
 //! [`MockHal::set_panicking`] makes it panic on each, as a HAL with a bug.
 
 use std::{
@@ -29,8 +33,9 @@ use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::broadcast;
 
 use crate::{
-    Alarm, CONTRACT_VERSION, CardProblem, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard,
-    InstallPhase, InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, CONTRACT_VERSION, CardProblem, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake,
+    Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, Radius, RateLimits, Reachability, Relay,
+    UpgradeProgress,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -74,8 +79,13 @@ pub enum Call {
     Disks,
     Install {
         disk: String,
-        carry: Option<String>,
+        carry: String,
     },
+    Firmware,
+    Upgrade {
+        file: String,
+    },
+    GoBack,
 }
 
 #[derive(Debug)]
@@ -84,6 +94,8 @@ pub struct MockHal {
     live: broadcast::Sender<Observation>,
     /// Whether the install media were pulled, which ends an install: the box restarts.
     media_out: tokio::sync::watch::Sender<bool>,
+    /// Whether an upgrade's file is written whole, which ends the upgrade: the box restarts.
+    upgrade_written: tokio::sync::watch::Sender<bool>,
     /// Bumped to end every observation stream open then.
     ended: tokio::sync::watch::Sender<u64>,
 }
@@ -107,6 +119,8 @@ struct Inner {
     /// Why the card the box runs from couldn't take its layout, as the handshake says.
     card: Option<CardProblem>,
     disks: Vec<Disk>,
+    /// What the box runs and what its sticks hold ([`MockHal::set_firmware`]).
+    firmware: Firmware,
     now: jiff::Timestamp,
     /// How long ago the box booted, as its clock readings say.
     since_boot: jiff::SignedDuration,
@@ -141,6 +155,7 @@ impl MockHal {
                 live: false,
                 card: None,
                 disks: Vec::new(),
+                firmware: Firmware::default(),
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 since_boot: jiff::SignedDuration::from_hours(1),
                 calls: Vec::new(),
@@ -153,6 +168,7 @@ impl MockHal {
             }),
             live: broadcast::channel(64).0,
             media_out: tokio::sync::watch::channel(false).0,
+            upgrade_written: tokio::sync::watch::channel(false).0,
             ended: tokio::sync::watch::channel(0).0,
         })
     }
@@ -210,6 +226,18 @@ impl MockHal {
     /// The install media are pulled: an install waiting for it ends, as the box restarts.
     pub fn pull_media(&self) {
         self.media_out.send_replace(true);
+    }
+
+    /// What the box runs and what the USB sticks plugged in hold, as [`Hal::firmware`] answers it
+    /// from now on.
+    pub fn set_firmware(&self, firmware: Firmware) {
+        self.lock().firmware = firmware;
+    }
+
+    /// The upgrade running writes its last part: it streams 100 percent and ends, as the box restarts
+    /// into the new version.
+    pub fn finish_upgrade(&self) {
+        self.upgrade_written.send_replace(true);
     }
 
     pub fn set_time(&self, now: jiff::Timestamp) {
@@ -554,14 +582,14 @@ impl Hal for MockHal {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         let mut inner = self.lock();
-        inner.calls.push(Call::Install { disk: disk.into(), carry: carry.map(str::to_owned) });
+        inner.calls.push(Call::Install { disk: disk.into(), carry: carry.into() });
         if !inner.live {
             return Err(HalError::Failed("not_live: the box doesn't run live".into()));
         }
-        if !inner.disks.iter().any(|d| d.id == disk && d.can_take_an_install() && (carry.is_some() || d.upgradeable)) {
+        if !inner.disks.iter().any(|d| d.id == disk && d.can_take_an_install()) {
             return Err(HalError::Failed(format!("no_such_disk: no disk {disk} can take an install")));
         }
         if inner.failing {
@@ -575,9 +603,61 @@ impl Hal for MockHal {
             let _ = media_out.wait_for(|out| *out).await;
         })
         .filter_map(|()| async { None });
-        Ok(futures_util::stream::iter(phases.into_iter().skip(usize::from(carry.is_none())).map(Ok))
-            .chain(restarts)
-            .boxed())
+        Ok(futures_util::stream::iter(phases.map(Ok)).chain(restarts).boxed())
+    }
+
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::Firmware);
+        Ok(inner.firmware.clone())
+    }
+
+    /// Refused as a HAL refuses it: on a box that isn't upgradeable, while a trial runs, and for a
+    /// file no stick holds or the box doesn't take.
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::Upgrade { file: file.into() });
+        let firmware = &inner.firmware;
+        if !firmware.upgradeable {
+            return Err(HalError::Failed("not_upgradeable: this box takes no upgrades".into()));
+        }
+        if firmware.trial {
+            return Err(HalError::Failed("trial: the running version is on trial".into()));
+        }
+        let Some(found) = firmware.files.iter().find(|f| f.id == file) else {
+            return Err(HalError::Failed(format!("no_such_file: no stick holds the upgrade file {file}")));
+        };
+        if let Some(refused) = found.refused {
+            return Err(HalError::Failed(format!("refused: the box doesn't take {} ({refused:?})", found.name)));
+        }
+        let percent = |percent| Ok(UpgradeProgress { percent });
+        if inner.failing {
+            let failed = Err(HalError::Failed("the mock HAL was told to fail the upgrade".into()));
+            return Ok(futures_util::stream::iter([percent(10), failed]).boxed());
+        }
+        // Each upgrade waits for its own end.
+        self.upgrade_written.send_replace(false);
+        let mut written = self.upgrade_written.subscribe();
+        // Once it is written whole, the box restarts into it: the stream ends.
+        let restarts = futures_util::stream::once(async move {
+            let _ = written.wait_for(|written| *written).await;
+            percent(100)
+        });
+        Ok(futures_util::stream::iter([percent(10), percent(40)]).chain(restarts).boxed())
+    }
+
+    /// Refused with no previous version, but on a trial, where going back is a restart.
+    async fn go_back(&self) -> Result<(), HalError> {
+        let previous = {
+            let inner = self.lock();
+            let firmware = &inner.firmware;
+            firmware.trial || firmware.other.as_ref().is_some_and(|o| o.state == OtherState::Previous)
+        };
+        self.applied(Call::GoBack)?;
+        if !previous {
+            return Err(HalError::Failed("no_previous: there is no previous version".into()));
+        }
+        Ok(())
     }
 }
 

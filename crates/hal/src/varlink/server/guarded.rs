@@ -128,7 +128,7 @@ impl Hal for Guarded {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         let stream = guarded("the install", self.0.install(disk, carry)).await?;
         // A panic in the stream ends it with an error, as a failed install does.

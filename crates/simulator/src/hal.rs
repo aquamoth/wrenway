@@ -6,8 +6,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
-    Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
 };
 
 use crate::world::{Power, Radio, World};
@@ -186,12 +186,12 @@ impl Hal for SimHal {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
-        self.world.install(disk, carry.is_none()).map_err(HalError::Failed)?;
-        println!("installing onto {disk}, carrying {carry:?}");
+        self.world.install(disk).map_err(HalError::Failed)?;
+        println!("installing onto {disk}, carrying {carry}");
         let phases = [InstallPhase::Erasing, InstallPhase::Copying, InstallPhase::Finishing, InstallPhase::RemoveMedia];
-        let stream = futures_util::stream::iter(phases.into_iter().skip(usize::from(carry.is_none())))
+        let stream = futures_util::stream::iter(phases)
             .then(|phase| async move {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 if phase == InstallPhase::RemoveMedia {
@@ -201,6 +201,43 @@ impl Hal for SimHal {
             })
             .chain(futures_util::stream::pending());
         Ok(stream.boxed())
+    }
+
+    /// The box's two slots and the upgrade files on its sticks (`upgrade-stick`).
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        Ok(self.world.firmware())
+    }
+
+    /// Streams how much is written, a fifth at a time a moment apart, then restarts the box into it,
+    /// on trial: the stream ends with the HAL's socket.
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        let version = self.world.start_upgrade(file).map_err(HalError::Failed)?;
+        println!("upgrading to {version}, from the upgrade file {file}");
+        let world = self.world.clone();
+        let stream = futures_util::stream::iter([0, 20, 40, 60, 80, 100])
+            .then(move |percent| {
+                let (world, version) = (world.clone(), version.clone());
+                async move {
+                    if percent > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    }
+                    if percent == 100 {
+                        println!("upgraded: restarting into {version}, on trial");
+                        world.upgrade_written();
+                    }
+                    Ok(UpgradeProgress { percent })
+                }
+            })
+            .chain(futures_util::stream::pending());
+        Ok(stream.boxed())
+    }
+
+    /// The HAL's socket closes once this has answered, as a restart's does: into the previous version
+    /// on trial, or, on trial, back on the version before it.
+    async fn go_back(&self) -> Result<(), HalError> {
+        self.world.go_back().map_err(HalError::Failed)?;
+        println!("going back: restarting");
+        Ok(())
     }
 }
 

@@ -12,6 +12,7 @@ mod configuration;
 mod deadline;
 mod devices;
 mod events;
+mod firmware;
 mod forget;
 mod groups;
 mod icons;
