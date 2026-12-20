@@ -92,6 +92,7 @@ pub mod dropped_vlans;
 #[cfg(target_os = "linux")]
 pub mod events;
 pub mod factory;
+pub mod firmware;
 pub mod hal;
 pub mod hearing;
 pub mod host_routes;

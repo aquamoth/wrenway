@@ -4982,6 +4982,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wrenway-hal",
+ "wrenway-upgrade-file",
  "zbus",
 ]
 
