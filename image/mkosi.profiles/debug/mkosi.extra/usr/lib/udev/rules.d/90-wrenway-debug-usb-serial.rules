@@ -1,0 +1,5 @@
+# A root login, logged in by itself (serial-getty@.service.d/root-login.conf), on every USB serial
+# port as it appears: a KVM on the box's USB can offer one next to its keyboard, a console that works
+# when the screen and the network don't. Unplugged, the getty stops with its device (BindsTo=);
+# plugged in again, it starts again.
+SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="serial-getty@%k.service"
