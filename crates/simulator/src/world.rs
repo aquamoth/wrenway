@@ -13,8 +13,8 @@ use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, Heard, HeardAddress,
-    InternetOff, Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius,
-    RadiusRequest, RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
+    HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed,
+    Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -61,6 +61,10 @@ pub const OPENWRT_FACTORY_ADDRESS: &str = "192.168.1.1";
 
 /// The DHCP fallback address a fresh GS108T v1 falls back to.
 pub const GS108T_FALLBACK_ADDRESS: &str = "192.168.0.239";
+
+/// How long the lease the box holds in another DHCP server's range lasts in the simulator (#318):
+/// an hour, as dnsmasq's, from each time the core hands the DHCP area.
+const HELD_LEASE: SignedDuration = SignedDuration::from_hours(1);
 
 /// Where the first OpenWrt switch `openwrt` runs listens on the computer's loopback; each next one
 /// at the next address. The relay to one at its factory address leads there, and its lease is there
@@ -174,6 +178,10 @@ struct Inner {
     /// The lease on each port with an upstream. A core that connects hears them first, with the
     /// times they were obtained and first reached the internet, so it picks the same WAN again.
     upstreams: BTreeMap<u32, UpstreamLease>,
+    /// The addresses the box holds in another DHCP server's range before Activate (#318): one on each
+    /// port the DHCP area lists in `hold_addresses` whose lease is in private space, for a lease of
+    /// [`HELD_LEASE`] from each time the core hands the area, kept to its end once the port isn't.
+    held: Vec<HeldAddress>,
     /// The simulated clock: the OS's clock, moved by this much since someone set it.
     offset: SignedDuration,
     /// The desired state the core last handed each area; `None` until it has.
@@ -258,6 +266,7 @@ impl Default for Inner {
             online: BTreeMap::new(),
             management: BTreeMap::new(),
             upstreams: BTreeMap::new(),
+            held: Vec::new(),
             offset: SignedDuration::ZERO,
             areas: Areas::default(),
             browsers: BTreeMap::new(),
@@ -997,8 +1006,9 @@ impl World {
     /// with the internet coming through it or not. Port N gets the documentation address
     /// 198.51.100.(100 + N), with 198.51.100.1 as its gateway, unless `address` names one, whose
     /// /24's first address is then the gateway. A port that has a lease already keeps it, with the
-    /// internet as said here; one at another address than `address` is a new lease.
-    pub fn upstream(&self, port: u32, internet: bool, address: Option<Ipv4Addr>) -> Upstream {
+    /// internet as said here; one at another address than `address` is a new lease. `server`: the
+    /// hardware address the server's offers come from, as the HAL tells it (#318).
+    pub fn upstream(&self, port: u32, internet: bool, address: Option<Ipv4Addr>, server: Option<String>) -> Upstream {
         let mut inner = self.lock();
         let now = inner.now();
         let (address, gateway) = match address {
@@ -1017,9 +1027,12 @@ impl World {
             obtained: Time(now),
             internet: false,
             reached_internet: None,
-            server_hardware_address: None,
+            server_hardware_address: server.clone(),
         });
         set_internet(lease, internet, now);
+        if server.is_some() {
+            lease.server_hardware_address = server;
+        }
         let upstream = Upstream { port, lease: Some(lease.clone()), listened: true };
         self.report(upstream)
     }
@@ -1071,7 +1084,8 @@ impl World {
         let speeds = ports.map(|port| Observation::port_speed(speed_of(&inner, port)));
         let lldp = Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() });
         let dropped = Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() });
-        let first = leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped]);
+        let held = Observation::held(HeldAddresses { addresses: inner.held.clone() });
+        let first = leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped, held]);
         (first.collect(), self.live.subscribe())
     }
 
@@ -1140,6 +1154,8 @@ impl World {
         inner.offset = now.duration_since(Timestamp::now());
         let reading = inner.reading();
         let _ = self.live.send(Observation::clock(reading.clone()));
+        // A held address whose lease ended is gone.
+        self.hold(&mut inner);
         self.rearm.notify_one();
         reading
     }
@@ -1206,7 +1222,33 @@ impl World {
     }
 
     pub fn handed_dhcp(&self, desired: Dhcp) {
-        self.lock().areas.dhcp = Some(desired);
+        let mut inner = self.lock();
+        inner.areas.dhcp = Some(desired);
+        self.hold(&mut inner);
+    }
+
+    /// The addresses the box holds in another DHCP server's range (#318), as the DHCP area the core
+    /// last handed lists them, by the simulated clock now; every observing core hears a change.
+    fn hold(&self, inner: &mut Inner) {
+        let now = inner.now();
+        let dhcp = inner.areas.dhcp.clone().unwrap_or_default();
+        let mut held: Vec<HeldAddress> =
+            inner.held.iter().filter(|h| h.until.0 > now && dhcp.ports.contains(&h.port)).cloned().collect();
+        for port in &dhcp.hold_addresses {
+            let Some(lease) = inner.upstreams.get(port) else { continue };
+            let Ok(address) = lease.address.parse::<Ipv4Addr>() else { continue };
+            if !address.is_private() {
+                continue;
+            }
+            held.retain(|h| h.port != *port);
+            let until = Time(now.checked_add(HELD_LEASE).unwrap_or(Timestamp::MAX));
+            held.push(HeldAddress { port: *port, address: lease.address.clone(), prefix: 24, until });
+        }
+        held.sort_by_key(|h| h.port);
+        if held != inner.held {
+            inner.held = held;
+            let _ = self.live.send(Observation::held(HeldAddresses { addresses: inner.held.clone() }));
+        }
     }
 
     /// The core asked the box to drop the link of `port` for a moment. Refused unless the DHCP area
@@ -2377,5 +2419,28 @@ mod tests {
         world.leave(OPENWRT.into()).await.unwrap();
         assert_eq!(world.probe_factory(OPENWRT_FACTORY_ADDRESS.into()), vec![], "unplugged");
         assert!(!world.power_cycle(OPENWRT));
+    }
+
+    fn held(world: &World) -> Vec<(u32, String)> {
+        world.lock().held.iter().map(|h| (h.port, h.address.clone())).collect()
+    }
+
+    #[test]
+    fn the_box_holds_another_dhcp_servers_private_lease_while_the_dhcp_area_lists_its_port_and_then_to_its_end() {
+        let world = world();
+        let upstream =
+            world.upstream(3, false, Some("192.168.1.163".parse().unwrap()), Some("02:00:00:00:01:01".into()));
+        assert_eq!(upstream.lease.unwrap().server_hardware_address.as_deref(), Some("02:00:00:00:01:01"));
+        world.upstream(1, true, None, None);
+        let dhcp = |hold: Vec<u32>| Dhcp { ports: vec![2, 3, 4], hold_addresses: hold, ..Dhcp::default() };
+
+        world.handed_dhcp(dhcp(vec![1, 3]));
+        assert_eq!(held(&world), [(3, "192.168.1.163".to_string())], "never the WAN's public lease");
+        let until = world.lock().held[0].until;
+
+        world.handed_dhcp(dhcp(vec![]));
+        assert_eq!(held(&world), [(3, "192.168.1.163".to_string())], "silenced: kept until its lease ends");
+        world.set_clock(until.0.checked_add(SignedDuration::from_secs(1)).unwrap());
+        assert!(held(&world).is_empty(), "its lease ended");
     }
 }

@@ -164,6 +164,10 @@ enum Command {
         /// port N gets 198.51.100.(100 + N).
         #[arg(long, value_name = "IP_ADDRESS")]
         address: Option<String>,
+        /// The hardware address its offers come from, such as 02:00:00:00:01:01: the core names the
+        /// router or access point with it as the one handing out addresses on the LAN before Activate.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        server: Option<String>,
     },
     /// The cable on a port is pulled: its upstream and its lease are gone.
     Unplug {
@@ -693,9 +697,9 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&browsing.browser).expect("JSON"));
             Ok(())
         }
-        Command::Upstream { port, internet, address } => {
+        Command::Upstream { port, internet, address, server } => {
             let mut conn = control::connect(&cli.control).await?;
-            print_upstream(conn.upstream(port, Some(internet), address).await)
+            print_upstream(conn.upstream(port, Some(internet), address, server).await)
         }
         Command::Unplug { port } => {
             let mut conn = control::connect(&cli.control).await?;
