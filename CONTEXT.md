@@ -27,7 +27,7 @@ _Avoid_: admin, parent
 ## Devices and groups
 
 **Device**:
-A phone, computer, TV or other thing of the household's that uses the network, as opposed to the infrastructure it connects through. The appliance knows a device by the hardware addresses it has used and, later, by its own Wi-Fi key. A new address counts as the same device only when the appliance has proof, such as the session of a signed-in browser; otherwise it is a new device: in Home before Activate, in Untrusted from Activate on.
+A phone, computer, TV or other thing of the household's that uses the network, as opposed to the infrastructure it connects through. The appliance knows a device by the hardware addresses it has used and, later, by its own Wi-Fi key. A new address counts as the same device only on proof: the owner saying so (Same machine as…), and later the device's own Wi-Fi key; never its name alone. Otherwise it is a new device: in Home before Activate, in Untrusted from Activate on. The access group belongs to the machine, so every hardware address of a device gets its group. When the owner says two devices are one machine, the one the appliance knew first keeps its name, group, icon and settings, and the other's go; saying an address is not this machine makes it a device of its own again, with nothing set for it. Both are changes like any other, so a rollback undoes them.
 _Avoid_: client, host, station, endpoint
 
 **Access group**:
@@ -39,7 +39,7 @@ The access group a device lands in when the appliance doesn't recognise it, from
 _Avoid_: guest, quarantine, blocked, "untrusted switch" for a switch in this group (a switch is never in an access group: say a switch not trusted yet)
 
 **Forget**:
-What the owner does to a device the household no longer has: everything set for it goes, and the appliance lists it nowhere. Should it be heard again, it is a new one, in Untrusted (in Home before Activate). It is a change like any other, so a rollback to before it brings it back as it was, whether or not it was heard again since. A switch or an access point isn't forgotten: the owner untrusts it, and one untrusted that is offline is hidden.
+What the owner does to a device the household no longer has: everything set for it goes, and the appliance lists it nowhere. Should it be heard again, at any of its hardware addresses, each is a new one, in Untrusted (in Home before Activate). It is a change like any other, so a rollback to before it brings it back as it was, whether or not it was heard again since. A switch or an access point isn't forgotten: the owner untrusts it, and one untrusted that is offline is hidden.
 _Avoid_: delete, remove (the thing itself is still out there; the appliance just no longer knows it)
 
 **Management access**:

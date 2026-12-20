@@ -5,7 +5,10 @@
 // warning when it didn't take its new address after a move (#197, ./moving.ts), and what the appliance
 // knows about it, where "Right now" says it is moving to its group while it is, and its address is
 // marked old. Each part is a component of its own, in the order the sheet
-// shows them; a control for the device goes in under the head. In its action bar, Forget this device,
+// shows them; a control for the device goes in under the head. With several hardware addresses, they
+// are listed, each but the first with Not this machine, which splits it off as a device of its own
+// (#287, ./HardwareAddresses.tsx). In its action bar, Same machine as…, which opens a sheet of the
+// other devices to make one machine with (#287, ./SameMachine.tsx), and Forget this device,
 // which asks in a confirmation dialog before it forgets the device (#163, #178, ./ForgetDialog.tsx):
 // the sheet goes, and so does the device, from every list; History's Roll back brings it back. On the
 // device this page is on, the lockout rules rule it out.
@@ -31,6 +34,9 @@ import { DeviceIcon } from './DeviceIcon'
 import { IconButton } from '../icons/IconButton'
 import { GroupChooser } from './GroupChooser'
 import { ForgetDialog } from './ForgetDialog'
+import { HardwareAddresses } from './HardwareAddresses'
+import { SameMachineSheet } from './SameMachine'
+import { useOpenSheet } from '../ui/sheets'
 import { dbmText } from './signal'
 import { movingLine, overdueWarning } from './moving'
 import { useGroup } from '../groups/live'
@@ -42,6 +48,7 @@ import { Address } from '../ui/CopyButton'
 export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: SheetProps & { id: string; firstBoot?: boolean; follow?: Follow }) {
   const device = useLive('devices')?.find((d) => d.id === id)
   const [forgetting, setForgetting] = useState(false)
+  const openSheet = useOpenSheet()
   if (!device) return null
   if (firstBoot) {
     return (
@@ -54,7 +61,17 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
   // A device in the Black hole reaches nothing, for good: a pause would change nothing, so it shows
   // no pause button.
   const offNetwork = device.spec.group === 'black_hole'
-  const actions: Action[] = [{ label: 'Forget this device', local: true, ruledOut: device.status.lockout?.forget ?? undefined, onClick: () => setForgetting(true) }]
+  // The router keeps the device it knew first: merged from the other's sheet, this one goes, and the
+  // machine's sheet takes its place.
+  const merged = (machine: string) => {
+    if (machine === id) return
+    onClose()
+    openSheet((sheet) => <DeviceSheet id={machine} follow={follow} {...sheet} />)
+  }
+  const actions: Action[] = [
+    { label: 'Same machine as…', local: true, onClick: () => openSheet((sheet) => <SameMachineSheet id={id} onMerged={merged} {...sheet} />) },
+    { label: 'Forget this device', local: true, ruledOut: device.status.lockout?.forget ?? undefined, onClick: () => setForgetting(true) },
+  ]
   return (
     <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={actions}>
       <DeviceHead device={device} />
@@ -68,6 +85,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
       <DeviceAnomalies device={device} />
       <DeviceOverdue device={device} />
       <DeviceDetails device={device} follow={follow} />
+      <HardwareAddresses device={device} />
       <ForgetDialog id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
     </BottomSheet>
   )
@@ -113,7 +131,8 @@ function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) 
     ...(signal != null ? [['Signal', dbmText(signal)] as [string, ReactNode]] : []),
     ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
     ['Address', ip_address ? <Address address={ip_address}>{moving ? <span className="whitespace-normal wrap-anywhere">{ip_address} {old}</span> : ip_address}</Address> : '—'],
-    ['Hardware address', device.status.hardware_addresses.join(', ')],
+    // Several are listed on their own (./HardwareAddresses.tsx).
+    ...(device.status.hardware_addresses.length < 2 ? [['Hardware address', device.status.hardware_addresses[0] ?? '—'] as [string, ReactNode]] : []),
   ]
   return (
     <Section title="Details">
