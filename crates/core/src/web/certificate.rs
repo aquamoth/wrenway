@@ -50,15 +50,8 @@ pub(super) const APPLIANCE_NAMES: [&str; 4] = [MDNS_NAME, NAME, "wrenway.local",
 /// The names the certificate covers: all of [`APPLIANCE_NAMES`]. `localhost` and the loopback
 /// addresses are for a browser or tool on the same computer, as in development. No LAN address:
 /// the LAN subnet may move, and the certificate stays.
-pub(super) const NAMES: [&str; 7] = [
-    APPLIANCE_NAMES[0],
-    APPLIANCE_NAMES[1],
-    APPLIANCE_NAMES[2],
-    APPLIANCE_NAMES[3],
-    "localhost",
-    "127.0.0.1",
-    "::1",
-];
+pub(super) const NAMES: [&str; 7] =
+    [APPLIANCE_NAMES[0], APPLIANCE_NAMES[1], APPLIANCE_NAMES[2], APPLIANCE_NAMES[3], "localhost", "127.0.0.1", "::1"];
 
 #[derive(Debug, thiserror::Error)]
 #[error("the certificate in {dir}: {reason}")]
@@ -142,8 +135,11 @@ fn lacks(pem: &str) -> Option<&'static str> {
             .iter()
             .filter_map(|name| match name {
                 GeneralName::DNSName(dns) => Some(dns.to_ascii_lowercase()),
-                GeneralName::IPAddress(b) if b.len() == 4 => <[u8; 4]>::try_from(*b).ok().map(|a| IpAddr::from(a).to_string()),
-                GeneralName::IPAddress(b) if b.len() == 16 => <[u8; 16]>::try_from(*b).ok().map(|a| IpAddr::from(a).to_string()),
+                GeneralName::IPAddress(octets) => <[u8; 4]>::try_from(*octets)
+                    .map(IpAddr::from)
+                    .or_else(|_| <[u8; 16]>::try_from(*octets).map(IpAddr::from))
+                    .ok()
+                    .map(|address| address.to_string()),
                 _ => None,
             })
             .collect(),
