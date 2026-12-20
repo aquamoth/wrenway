@@ -22,7 +22,7 @@ pub const ISP_CABLE: &str = "isp-cable";
 pub const CLIENT_CABLE: &str = "client";
 
 /// The ISP's side of the box's WAN port: its address, and the leases it hands out.
-const ISP: &str = "203.0.113.1";
+pub const ISP: &str = "203.0.113.1";
 const ISP_PREFIX: u8 = 24;
 const ISP_LEASES: &str = "203.0.113.100,203.0.113.199,255.255.255.0,1h";
 

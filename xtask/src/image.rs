@@ -131,7 +131,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-fn build(platform: Platform, debug: bool) -> Result<PathBuf, String> {
+pub(crate) fn build(platform: Platform, debug: bool) -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
     let cache = cache_dir()?;
     let profile = if debug { "debug" } else { "shipped" };

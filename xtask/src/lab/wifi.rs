@@ -172,7 +172,7 @@ fn answer(output: &str, prefix: &str) -> (String, serde_json::Value) {
 }
 
 /// A new admin password for the box: 20 letters and digits.
-fn password() -> Result<String, String> {
+pub(super) fn password() -> Result<String, String> {
     const CHARS: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut bytes = [0u8; 20];
     ring::rand::SystemRandom::new().fill(&mut bytes).map_err(|_| "no randomness".to_string())?;
