@@ -351,13 +351,15 @@ mod linux {
         let mut found = Vec::new();
         for device in sticks(disk.map(|d| d.name.as_str()))? {
             for name in files_on(&device) {
-                let opened = Stream::open(&device, &name).map_err(|_| file::Refusal::Unreadable).and_then(|s| {
-                    let opened = file::open(s, &keys)?;
-                    file::check(&opened.manifest, &running)?;
-                    Ok(opened.manifest)
-                });
+                let opened = Stream::open(&device, &name)
+                    .map_err(|_| file::Refusal::Unreadable)
+                    .and_then(|s| file::open(s, &keys).map(|opened| opened.manifest));
+                // A signed file the box can't take still says which version it holds.
                 let (version, refused) = match opened {
-                    Ok(manifest) => (manifest.version, None),
+                    Ok(manifest) => match file::check(&manifest, &running) {
+                        Ok(()) => (manifest.version, None),
+                        Err(refusal) => (manifest.version, Some(firmware::file_refusal(&refusal))),
+                    },
                     Err(refusal) => (String::new(), Some(firmware::file_refusal(&refusal))),
                 };
                 tracing::info!("{device}: {name}: {}", refused.map_or("taken", |_| "refused"));
