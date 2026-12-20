@@ -121,8 +121,10 @@ async fn before_activate_with_another_dhcp_server_on_the_lan_the_box_serves_only
         ],
     )
     .await;
-    let named = bed.look_up_mdns(&tablet, "router.local").await;
-    assert_eq!(named, Ok(vec![at.parse::<Ipv4Addr>().unwrap()]), "router.local is the held address there");
+    for name in ["router.local", "wrenway.local"] {
+        let named = bed.look_up_mdns(&tablet, name).await;
+        assert_eq!(named, Ok(vec![at.parse::<Ipv4Addr>().unwrap()]), "{name} is the held address there");
+    }
 }
 
 #[tokio::test]

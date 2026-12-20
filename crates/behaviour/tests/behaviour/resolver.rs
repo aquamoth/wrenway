@@ -1,7 +1,7 @@
 //! The resolver and the appliance's names, standing rules: a client on the LAN resolves names
 //! through the box, which forwards to the DNS servers the WAN lease names, and `router.home.arpa`
-//! to the appliance, with nothing in `home.arpa` asked upstream; `router.local` answers over mDNS
-//! on the LAN and never on the WAN; and the resolver keeps going through new DNS servers (with its
+//! and `wrenway.home.arpa` to the appliance, with nothing in `home.arpa` asked upstream;
+//! `router.local` and `wrenway.local` answer over mDNS on the LAN and never on the WAN; and the resolver keeps going through new DNS servers (with its
 //! cache), its own crash and a HAL restart, and so does `router.local`.
 
 use std::{
@@ -52,10 +52,12 @@ async fn a_client_on_the_lan_resolves_names_through_the_box_and_router_home_arpa
     resolves_through(&bed, &tablet, 0).await;
     let name = bed.look_up(&tablet, LAN, "www.example.com").await;
     let appliance = bed.look_up(&tablet, LAN, "router.home.arpa").await;
+    let by_the_projects_name = bed.look_up(&tablet, LAN, "wrenway.home.arpa").await;
     let elsewhere = bed.look_up(&tablet, LAN, "printer.home.arpa").await;
 
     assert_eq!(name, Ok(vec![ip(EXAMPLE_AT[0])]));
     assert_eq!(appliance, Ok(vec![ip(LAN)]));
+    assert_eq!(by_the_projects_name, Ok(vec![ip(LAN)]), "wrenway.home.arpa is the appliance too");
     assert_eq!(elsewhere, Err("NXDOMAIN".into()), "the box answers for home.arpa itself");
 }
 
@@ -78,7 +80,7 @@ async fn nothing_in_home_arpa_is_asked_upstream() {
 }
 
 #[tokio::test]
-async fn router_local_answers_over_mdns_on_the_lan_and_nothing_answers_on_the_wan() {
+async fn router_local_and_wrenway_local_answer_over_mdns_on_the_lan_and_nothing_answers_on_the_wan() {
     let (bed, _core, tablet, lease) = the_box().await;
     let isp = bed.isp();
 
@@ -89,11 +91,15 @@ async fn router_local_answers_over_mdns_on_the_lan_and_nothing_answers_on_the_wa
             break answer;
         }
     };
+    let wrenway_local = bed.look_up_mdns(&tablet, "wrenway.local").await;
     let mdns_on_the_wan = bed.look_up_mdns(&isp, "router.local").await;
+    let wrenway_local_on_the_wan = bed.look_up_mdns(&isp, "wrenway.local").await;
     let dns_on_the_wan = bed.look_up(&isp, &lease.address, "router.home.arpa").await;
 
     assert_eq!(on_the_lan, Ok(vec![ip(LAN)]));
+    assert_eq!(wrenway_local, Ok(vec![ip(LAN)]));
     assert_eq!(mdns_on_the_wan, Err("no answer from 224.0.0.251:5353 within 1 s".into()));
+    assert_eq!(wrenway_local_on_the_wan, Err("no answer from 224.0.0.251:5353 within 1 s".into()));
     assert_eq!(dns_on_the_wan, Err(format!("no answer from {}:53 within 1 s", lease.address)));
 }
 
