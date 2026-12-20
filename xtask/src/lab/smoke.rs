@@ -155,17 +155,20 @@ fn smoke() -> Result<(), String> {
     let activated = Instant::now();
     say("activated");
 
-    let router = until(&lab, SETTLE, "the client didn't reach the internet after Activate", || {
+    // The client may be moved to its group's own subnet: it asks for its lease again, as a computer
+    // does when the box bounces its port, and the core answers at the router's address there.
+    let (router, system) = until(&lab, SETTLE, "the client didn't settle after Activate", || {
         let router = client.lease()?;
         client.internet()?;
-        Ok(router)
+        match client.signed_in(&router, &password, "system")? {
+            (200, system) => Ok((router, system)),
+            (code, body) => Err(format!("reading the system at {router} answered {code}: {body}")),
+        }
     })?;
     say(&format!(
-        "the client has a lease from {router} and reaches the internet, {} s after Activate",
+        "the client has a lease from {router}, reaches the internet and signs in there, {} s after Activate",
         activated.elapsed().as_secs()
     ));
-    let (code, system) = client.signed_in(&router, &password, "system")?;
-    expect((code, system.clone()), 200, "reading the system")?;
     if system["status"]["live"] != false {
         return Err(format!("the box runs live, so nothing is kept: its card took no /var ({system})"));
     }
@@ -438,6 +441,7 @@ impl Client {
         let sign_in = json!({ "password": password });
         match self.api(router, "POST", "accounts/root/sessions", Some(sign_in))? {
             (204, _) => self.api(router, "GET", path, None),
+            (0, _) => Err(format!("the core at {router} didn't answer")),
             (code, body) => Err(format!("signing in at {router} answered {code}: {body}")),
         }
     }
