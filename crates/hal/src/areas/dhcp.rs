@@ -27,11 +27,19 @@ use serde::{Deserialize, Serialize};
 /// is served now: one from another group's subnet after it moved, or from the LAN subnet once it is
 /// served from a group subnet. That is how a device behind a switch, which never sees the box's
 /// port drop, follows a move when it renews or rebinds, and at the latest when its lease ends.
+///
+/// **No other DHCP server gets through** (contract version 44, #312): with `block_other_servers`,
+/// from Activate on, the appliance's DHCP server is the only one on the ports it serves. Every
+/// DHCPv4 server's answer (UDP from port 67 to port 68) and every IPv6 router advertisement that
+/// comes in on one of them, or on the box's own radio, is dropped where it comes in, tagged with a
+/// VLAN or not: it reaches neither the appliance nor any device behind another port. The appliance's
+/// own answers go out as before. What the HAL hears upstream on the port goes on being reported
+/// ([`crate::Upstream`]): it only takes nothing from it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Dhcp {
     // The ports the DHCP server hands out addresses on, by the numbers printed on the box. It
-    // answers nobody on any other port: not on the WAN, and not where another router hands out
-    // addresses already.
+    // answers nobody on any other port: not on the WAN, and, before Activate, not where another
+    // router hands out addresses already.
     pub ports: Vec<u32>,
     // The devices served from their access group's subnet, group by group. Empty before Activate.
     #[serde(default)]
@@ -49,6 +57,10 @@ pub struct Dhcp {
     // subnet's.
     #[serde(default)]
     pub newcomers: Option<String>,
+    // Whether every other DHCP server's answers and every router advertisement in on the ports it
+    // serves, or on the box's own radio, are dropped: from Activate on.
+    #[serde(default)]
+    pub block_other_servers: bool,
 }
 
 /// The devices of one access group, which the DHCP server serves from the group's subnet.

@@ -8,15 +8,22 @@ use crate::{
 };
 
 /// The DHCP area: the appliance's DHCP server serves every port of the box except the WAN, where the
-/// appliance asks for an address itself, and any port where another router hands out addresses
-/// already, so that the household's devices never get two answers.
+/// appliance asks for an address itself, and, until Activate, any port where another router hands
+/// out addresses already, so that the household's devices never get two answers.
 ///
 /// Until Activate it serves a port only once the HAL has listened there long enough to have heard
 /// another router ([`Ports::listened`]): a box plugged into someone's network at its first boot
 /// never answers a device there, not even for the seconds it takes to find the WAN. Nothing is
-/// routed before Activate anyway, so holding a port back costs a few seconds of setup. From Activate
-/// on, the ports' roles are settled, and a link that comes up is served at once: holding it back
-/// would cut the household's devices off for those seconds at every replug and every restart.
+/// routed before Activate anyway, so holding a port back costs a few seconds of setup.
+///
+/// **From Activate on, every port but the WAN is served**, whatever the ports see: the ports' roles
+/// are settled. A link that comes up is served at once, since holding it back would cut the
+/// household's devices off for those seconds at every replug and every restart. And another DHCP
+/// server on a port is blocked rather than followed (`block_other_servers`, #312): the HAL drops its
+/// answers and IPv6 router advertisements where they come in, so a device plugged in with a DHCP
+/// server of its own, a travel router or a new access point at its factory settings, never takes
+/// the port, often the whole LAN, out of the LAN. It is still named among the other routers
+/// ([`super::other_routers`]).
 ///
 /// **From Activate on, each device is served from its access group's subnet** (`groups`), by its
 /// hardware address: the group it is placed in, as every area places it, if that group has a
@@ -53,8 +60,8 @@ pub fn dhcp(
     let (seen, items) = (seen.as_ref(), items.as_ref());
     let wan = wan_port(state, Some(&ports.leases));
     let others = other_routers(state, Some(&ports.leases));
-    let heard = |port: &u32| state.activated || ports.listened.contains(port);
-    let served = ports.all.iter().copied().filter(|p| Some(*p) != wan && !others.contains(p) && heard(p));
+    let settled = |port: &u32| state.activated || (ports.listened.contains(port) && !others.contains(port));
+    let served = ports.all.iter().copied().filter(|p| Some(*p) != wan && settled(p));
     let mut groups = match state.activated {
         false => Vec::new(),
         true => super::groups(state, None)
@@ -91,6 +98,7 @@ pub fn dhcp(
         lan_lease_seconds: Some(moves::LAN_LEASE_SECONDS),
         group_lease_seconds: Some(moves::GROUP_LEASE_SECONDS),
         newcomers: super::newcomers(state).map(|group| group.0),
+        block_other_servers: state.activated,
     }
 }
 
@@ -173,11 +181,25 @@ mod tests {
         let fixed = State { wan_port: Some(1), ..activated() };
 
         assert_eq!(dhcp(&fixed, &listened_on(&[], &[]), &[], &[], None).ports, vec![2, 3, 4]);
-        assert_eq!(
-            dhcp(&fixed, &listened_on(&[2], &[3]), &[], &[], None).ports,
-            vec![2, 4],
-            "another router on port 3"
-        );
+    }
+
+    #[test]
+    fn from_activate_on_a_port_where_another_router_hands_out_addresses_is_served_and_that_router_blocked() {
+        // An access point at its factory settings plugged in behind port 3, the box's one LAN port
+        // in use (#312): before Activate port 3 would leave the LAN.
+        let fixed = State { wan_port: Some(1), ..activated() };
+
+        let area = dhcp(&fixed, &listened_on(&[2], &[1, 3]), &[], &[], None);
+
+        assert_eq!(area.ports, vec![2, 3, 4]);
+        assert!(area.block_other_servers);
+        assert_eq!(other_routers(&fixed, Some(&ports(&[1, 3]).leases)), vec![3], "still named");
+    }
+
+    #[test]
+    fn before_activate_no_other_dhcp_server_is_blocked() {
+        assert!(!dhcp(&State::default(), &ports(&[2, 3]), &[], &[], None).block_other_servers);
+        assert!(!dhcp(&by_hand(4), &ports(&[]), &[], &[], None).block_other_servers);
     }
 
     fn seen(id: &str, address: &str) -> SeenDevice {

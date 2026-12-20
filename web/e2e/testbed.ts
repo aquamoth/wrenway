@@ -726,11 +726,18 @@ export function networksArea(wan: number | null, activated = false) {
  * it serves every device from the LAN subnet. A device it lists in no group, a newcomer, it serves
  * from Untrusted's subnet from Activate on (#206), from the LAN subnet before. The trusted switches
  * and access points (`trusted`, none unless given) it serves from the Infrastructure network's
- * subnet, before Activate too.
+ * subnet, before Activate too. From Activate on every other DHCP server is blocked (#312).
  */
 export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = []) {
   const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
-  return { ports, groups: [...groups, { id: 'infrastructure', devices: trusted }], lan_lease_seconds: 120, group_lease_seconds: 240, newcomers: served ? 'untrusted' : null }
+  return {
+    ports,
+    groups: [...groups, { id: 'infrastructure', devices: trusted }],
+    lan_lease_seconds: 120,
+    group_lease_seconds: 240,
+    newcomers: served ? 'untrusted' : null,
+    block_other_servers: served !== undefined,
+  }
 }
 
 /**

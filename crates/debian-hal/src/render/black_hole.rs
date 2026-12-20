@@ -21,6 +21,9 @@
 //! one), so a black-holed device on the box's own Wi-Fi is dropped at the radio, both ways, as one
 //! on a port is at the port. The radio is never cut whole.
 //!
+//! From Activate on, each ingress chain but a cut port's also drops other DHCP servers' answers and
+//! router advertisements, after the black hole's rules ([`super::other_servers`], #312).
+//!
 //! The black hole outranks every other rule: a black-holed address in a group, or paused, is
 //! dropped here first. Who is black-holed is the set's elements, added and deleted like the
 //! groups', so black-holing a device changes nothing else.

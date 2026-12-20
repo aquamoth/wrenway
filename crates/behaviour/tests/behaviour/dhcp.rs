@@ -2,15 +2,20 @@
 //! nothing is served on the WAN or on a port outside the bridge; neither a crash of the DHCP server
 //! nor a restart of the HAL loses a lease; and a device renewing a lease from another network with a
 //! server the box isn't is refused, and gets one from the box (#188); and a lease carries what the
-//! device's DHCP client sent, its vendor class and the options it asked for (#224).
+//! device's DHCP client sent, its vendor class and the options it asked for (#224); and once the DHCP
+//! area blocks other DHCP servers, as from Activate on, another one's offers and router
+//! advertisements cross the box neither untagged nor on a group VLAN (#312).
 
 use std::{
+    collections::BTreeSet,
     net::Ipv4Addr,
     time::{Duration, Instant},
 };
 
 use wrenway_behaviour::{Client, Core, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Refusal, Testbed};
 use wrenway_hal::{Dhcp, DhcpClient, Hal, Lease, Networks};
+
+use crate::group_subnets;
 
 /// The LAN the core picked: the appliance's own address on it.
 const LAN: &str = "192.168.37.1";
@@ -405,4 +410,100 @@ async fn gs1900_profile_renews_with_a_dead_server_then_answers_snmp_at_its_new_l
         refusals.contains(&Refusal { source: FOREIGN_ROUTER.into(), server: Some(FOREIGN_ROUTER.into()) }),
         "{refusals:?}"
     );
+}
+
+/// The tablet that asks for an address while another DHCP server is on the LAN.
+const TABLET: &str = "02:00:00:00:00:01";
+
+/// The old router's link-local address, from its hardware address: where its router
+/// advertisements come from.
+const FOREIGN_ROUTER_LINK_LOCAL: &str = "fe80::ff:fe00:101";
+
+/// The DHCP answers and router advertisements that reached `client` while it asked for an address,
+/// the old router saying it is an IPv6 router every second meanwhile; and the address it took.
+async fn what_reaches_asking(bed: &Testbed, client: &Client) -> (String, Option<String>) {
+    bed.record_what_reaches(client).await;
+    let address = bed.ask_for_address(client).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    (bed.what_reached(client).await, address)
+}
+
+/// The old router's offers and router advertisements among what reached a device
+/// ([`Testbed::what_reached`]), each as a kind.
+fn the_old_routers(reached: &str) -> BTreeSet<&'static str> {
+    let offer = format!("{FOREIGN_ROUTER}.67 >");
+    let advertisement = format!("{FOREIGN_ROUTER_LINK_LOCAL} > ff02::1: ICMP6, router advertisement");
+    let mut kinds = BTreeSet::new();
+    for line in reached.lines() {
+        if line.contains(&offer) {
+            kinds.insert("offer");
+        }
+        if line.contains(&advertisement) {
+            kinds.insert("router advertisement");
+        }
+    }
+    kinds
+}
+
+/// An activated box blocks every other DHCP server on its LAN (#312), as an access point at its
+/// factory settings is one, which `old_router` plays, saying it is an IPv6 router too. With the DHCP
+/// area not blocking them, as before Activate, its offers reach `tablet` through the box; once it
+/// does (`block_other_servers`), they don't, nor do its router advertisements, and the tablet gets
+/// its address from the box, in Home's subnet. The ports stay served all along: that is the core's.
+///
+/// A router advertisement doesn't cross the box's bridge before either: IPv6 neighbour discovery is
+/// none of connection tracking's, so it carries no group's mark, and the bridge's rules let only
+/// what a group that reaches itself sends to everyone through. So the test shows only that it still
+/// doesn't; the unit tests of `render::other_servers` show the rule that drops it where it comes in.
+async fn another_dhcp_server_is_blocked(bed: &Testbed, core: &Core, old_router: &Client, tablet: &Client) {
+    let home = [FOREIGN_ROUTER_HARDWARE, TABLET];
+    bed.advertise_ipv6_router(old_router, FOREIGN_ROUTER_HARDWARE).await;
+
+    let (before, _) = what_reaches_asking(bed, tablet).await;
+    let blocking = Dhcp { block_other_servers: true, ..group_subnets::dhcp(&home, &[]) };
+    core.apply_dhcp(blocking).await.expect("the DHCP area converges, blocking");
+    let (after, address) = what_reaches_asking(bed, tablet).await;
+
+    assert!(the_old_routers(&before).contains("offer"), "not blocked yet, its offer crosses the box:\n{before}");
+    assert_eq!(the_old_routers(&after), BTreeSet::new(), "blocked, nothing of it crosses the box:\n{after}");
+    let address = address.expect("the tablet gets an address");
+    assert!(group_subnets::in_subnet_of(&address, group_subnets::HOME), "{address}: the box's, in Home's subnet");
+}
+
+/// The box with the WAN on port 1, Home's and Visitors' subnets and VLANs (`trunks` carrying them),
+/// and ports 2 and 3 served, nothing blocked yet. The old router and the tablet are in Home, which
+/// reaches itself, so the box's own rules let whatever one sends the other through.
+async fn a_box_with_the_old_router_in_home(trunks: &[u32]) -> (Testbed, Core) {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    let home = [FOREIGN_ROUTER_HARDWARE, TABLET];
+    core.connect().await.unwrap();
+    core.apply_networks(Networks { trunks: trunks.to_vec(), ..group_subnets::networks() }).await.unwrap();
+    core.apply_reachability(group_subnets::reachability(&home, &[])).await.unwrap();
+    core.apply_dhcp(group_subnets::dhcp(&home, &[])).await.unwrap();
+    (bed, core)
+}
+
+#[tokio::test]
+async fn from_activate_on_another_dhcp_servers_offers_and_router_advertisements_never_cross_the_box() {
+    // The access point behind a switch on port 2, the tablet behind one on port 3, untagged.
+    let (bed, core) = a_box_with_the_old_router_in_home(&[]).await;
+    let (two, three) = (bed.plug_switch(2).await, bed.plug_switch(3).await);
+    let old_router = bed.plug_foreign_router_into(&two, 600).await;
+    let tablet = bed.plug_dhcp_client_into(&three, "tablet", TABLET).await;
+
+    another_dhcp_server_is_blocked(&bed, &core, &old_router, &tablet).await;
+}
+
+#[tokio::test]
+async fn from_activate_on_another_dhcp_servers_offers_and_router_advertisements_never_cross_the_box_on_a_group_vlan() {
+    // The same on Home's VLAN: the access point and the tablet each on an access port of it, behind
+    // a VLAN-aware switch on port 2 and on port 3, both trunks, so their frames reach the box tagged.
+    let (bed, core) = a_box_with_the_old_router_in_home(&[2, 3]).await;
+    let (two, three) = (bed.plug_vlan_switch(2, &[10]).await, bed.plug_vlan_switch(3, &[10]).await);
+    let old_router = bed.plug_foreign_router_into(&two, 600).await;
+    bed.move_to_vlan(&two, &old_router, 10).await;
+    let tablet = bed.plug_dhcp_client_on_vlan(&three, "tablet", TABLET, 10).await;
+
+    another_dhcp_server_is_blocked(&bed, &core, &old_router, &tablet).await;
 }

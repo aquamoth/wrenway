@@ -51,7 +51,8 @@
 //! replugged USB NIC is a new interface.
 //!
 //! The black hole has a third table, `netdev` ([`super::black_hole`]), which drops a black-holed
-//! device's frames on the served ports before any of this sees them. The rate limits add their own
+//! device's frames on the served ports before any of this sees them, and from Activate on other DHCP
+//! servers' answers and router advertisements too ([`super::other_servers`]). The rate limits add their own
 //! chains and maps, in `inet` and in the `netdev` table on the bridge's egress, from their module
 //! ([`super::rate_limits::firewall`]).
 //!
@@ -674,7 +675,7 @@ fn meta(key: &str) -> Value {
     json!({"meta": {"key": key}})
 }
 
-fn payload(protocol: &str, field: &str) -> Value {
+pub(super) fn payload(protocol: &str, field: &str) -> Value {
     json!({"payload": {"protocol": protocol, "field": field}})
 }
 
