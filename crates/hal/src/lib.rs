@@ -93,7 +93,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 42;
+pub const CONTRACT_VERSION: u32 = 43;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -201,11 +201,16 @@ pub trait Hal: Send + Sync {
     /// 36 to 48 without radar detection; without a country it stays on 2.4 GHz, on a channel every
     /// country allows. The setup Wi-Fi comes with none. Refused when the household's Wi-Fi doesn't come
     /// up, with what the radio refused, in its own words where it said any.
+    ///
+    /// With `on_screen`, the box's screen shows the Wi-Fi it serves as a QR code that joins it, with
+    /// its name: the setup Wi-Fi's, open, or the household's, with its password. Without, and while
+    /// the radio serves none, the screen shows neither.
     async fn apply_wifi(
         &self,
         _name: Option<String>,
         _password: Option<String>,
         _country: Option<String>,
+        _on_screen: bool,
     ) -> Result<(), HalError> {
         Ok(())
     }

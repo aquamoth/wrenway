@@ -8280,6 +8280,10 @@
             "description": "The name every device sees in its list of Wi-Fi networks: 1 to 32 bytes, so 32 plain\ncharacters, fewer with accents or emoji.",
             "example": "Copper Den"
           },
+          "on_screen": {
+            "type": "boolean",
+            "description": "Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name. On until\nthe owner turns it off. The access points the router adopted have nothing of it."
+          },
           "password": {
             "type": "string",
             "description": "The password every device joins with: 8 to 63 characters, each a letter without an accent, a\ndigit, a space or a punctuation mark (printable ASCII), as WPA2 and WPA3 take it.",
@@ -8306,6 +8310,13 @@
             ],
             "description": "A new name: 1 to 32 bytes, without leading or trailing spaces, line breaks or tabs.",
             "example": "Copper Den"
+          },
+          "on_screen": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name."
           },
           "password": {
             "type": [

@@ -42,7 +42,7 @@ export function WifiSheet({ open, onClose }: SheetProps) {
   // What the appliance answered a change with, until the live Wi-Fi follows, so the confirm step
   // doesn't come back for a moment in between.
   const [answered, setAnswered] = useState<Spec | null>(null)
-  useEffect(() => setAnswered(null), [live?.name, live?.password])
+  useEffect(() => setAnswered(null), [live?.name, live?.password, live?.on_screen])
   // What the owner typed in each field, while it isn't saved; `null` shows what is.
   const [typed, setTyped] = useState<ByField<string | null>>(NONE)
   // What a refused value needs, until its field is typed in again.
@@ -74,6 +74,11 @@ export function WifiSheet({ open, onClose }: SheetProps) {
       const field: WifiField = refusal.code === 'invalid_wifi_name' ? 'name' : 'password'
       setNeeded((n) => ({ ...n, [field]: needs(field, fields[field]) }))
     }
+  }
+  // The screen alone: what the owner typed in the fields stays.
+  const onScreen = async (on_screen: boolean) => {
+    const { data } = await write(api.PATCH('/api/v1/wifi', { body: { spec: { on_screen } } }), IN_PLACE)
+    if (data) setAnswered(data.spec)
   }
   const suggest = async () => {
     // A read, but one a tap sends: it says so when it doesn't get through.
@@ -128,6 +133,7 @@ export function WifiSheet({ open, onClose }: SheetProps) {
         New password
         {pending === 'suggest' && <Spinner className="ml-2" />}
       </button>
+      <OnScreen on={saved.on_screen !== false} set={(on) => send('screen', () => onScreen(on))} busy={pending === 'screen'} />
       {accessPoints?.map((item) => (
         <div key={item.id} className="mt-2 rounded-xl bg-white p-3 shadow-sm">
           <p className="font-semibold">{item.spec.name}</p>
@@ -196,6 +202,34 @@ function Field({ label, value, onChange, refused, maxLength, secret = false, end
         {end}
       </div>
     </div>
+  )
+}
+
+/**
+ * Whether the router's screen shows the Wi-Fi as a QR code with its name: a switch, in a white card,
+ * that shows what the appliance has and asks for the other at a tap, which changes nothing anyone
+ * joins with, so it needs no confirm step. Read-only while the router can't be reached.
+ */
+function OnScreen({ on, set, busy }: { on: boolean; set: (on: boolean) => void; busy: boolean }) {
+  const { hint } = useSend()
+  return (
+    <label className={cx('relative mt-3 flex min-h-12 items-center gap-3 rounded-xl bg-white px-3 shadow-sm', hint && 'text-slate-400')}>
+      <span className="flex-1 font-semibold">Show on the router's screen</span>
+      {busy && <Spinner />}
+      <input
+        type="checkbox"
+        role="switch"
+        checked={on}
+        {...blocked(hint)}
+        disabled={!!hint || busy}
+        onChange={() => set(!on)}
+        className="peer absolute inset-0 size-full cursor-pointer appearance-none opacity-0 disabled:cursor-not-allowed"
+      />
+      <span
+        aria-hidden="true"
+        className="relative h-7 w-12 shrink-0 rounded-full bg-slate-300 transition-colors peer-checked:bg-blue-600 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-600 after:absolute after:top-0.5 after:left-0.5 after:size-6 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:after:translate-x-5"
+      />
+    </label>
   )
 }
 

@@ -99,7 +99,7 @@ test('the name and password are edited in place and saved, a password the applia
   await password.fill('our own long words')
   await password.press('Enter')
   await expect(button(page, 'Next')).toBeEnabled()
-  await expect.poll(async () => (await wifi(testbed)).spec).toEqual({ name: 'Attic Loft', password: 'our own long words' })
+  await expect.poll(async () => (await wifi(testbed)).spec).toEqual({ name: 'Attic Loft', password: 'our own long words', on_screen: true })
 
   await testbed.restartCore()
   await page.reload()
