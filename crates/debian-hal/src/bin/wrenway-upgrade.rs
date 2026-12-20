@@ -482,12 +482,29 @@ mod linux {
 
     /// Sets systemd-boot's variable `name` (`LoaderEntryOneShot`, `LoaderEntryDefault`) to the entry
     /// of the slot whose usrhash is `hash`, whatever its generation and boot counter: a pattern. The
-    /// variable is written whole, in one write, as efivarfs takes it.
+    /// variable is written whole, in one write, as efivarfs takes it. efivarfs makes a variable
+    /// that is there immutable: that is lifted for the write, and put back.
     fn set_loader_entry(name: &str, hash: &str) -> Result<(), String> {
+        use rustix::fs::{IFlags, ioctl_getflags, ioctl_setflags};
         let path = format!("{EFIVARS}/{name}-{LOADER_GUID}");
+        let failed = |e: &dyn std::fmt::Display| format!("{path}: {e}");
         let mut bytes = EFI_VARIABLE_NV_BS_RT.to_le_bytes().to_vec();
         for unit in format!("*{hash}*").encode_utf16().chain([0]) {
             bytes.extend(unit.to_le_bytes());
+        }
+        let there = match File::open(&path) {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(failed(&e)),
+        };
+        let flags = match &there {
+            Some(file) => ioctl_getflags(file).map_err(|e| failed(&e))?,
+            None => IFlags::empty(),
+        };
+        if let Some(file) = &there
+            && flags.contains(IFlags::IMMUTABLE)
+        {
+            ioctl_setflags(file, flags - IFlags::IMMUTABLE).map_err(|e| failed(&e))?;
         }
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -495,8 +512,12 @@ mod linux {
             // efivarfs replaces the variable with what one write gives.
             .truncate(false)
             .open(&path)
-            .map_err(|e| format!("{path}: {e}"))?;
-        file.write_all(&bytes).map_err(|e| format!("{path}: {e}"))
+            .map_err(|e| failed(&e))?;
+        file.write_all(&bytes).map_err(|e| failed(&e))?;
+        if flags.contains(IFlags::IMMUTABLE) {
+            ioctl_setflags(&file, flags).map_err(|e| failed(&e))?;
+        }
+        Ok(())
     }
 
     /// Says it is done, gives the HAL and the core a moment to answer whoever asked, and restarts

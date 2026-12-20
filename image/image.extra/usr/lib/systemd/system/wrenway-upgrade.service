@@ -23,8 +23,9 @@ RuntimeDirectory=wrenway-upgrade
 RuntimeDirectoryPreserve=yes
 
 # Root, with only these: CAP_SYS_ADMIN for the disk's partition table (sgdisk) and the block
-# devices' ioctls, CAP_DAC_OVERRIDE to read the HAL's request.
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE
+# devices' ioctls, CAP_DAC_OVERRIDE to read the HAL's request, CAP_LINUX_IMMUTABLE to write a boot
+# loader variable that is there (efivarfs makes them immutable).
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_LINUX_IMMUTABLE
 NoNewPrivileges=yes
 ReadWritePaths=-/boot
 # systemd-boot's LoaderEntryOneShot, for the slot it tries.
