@@ -6,7 +6,8 @@
 #
 # The upgrade file is read off the stick with mtools, in this process: no file system of the stick
 # is mounted. It writes only partitions of the disk the box runs from that nothing has open (the
-# other slot's), each opened exclusively, the boot entries on x86 (/boot), and the upgrade record.
+# other slot's), each opened exclusively, the boot entries on x86 (/boot) and the boot loader's
+# one-shot entry, and the upgrade record.
 [Unit]
 Description=Wrenway upgrade of the other slot
 After=wrenway-upgrade-boot.service
@@ -26,6 +27,8 @@ RuntimeDirectoryPreserve=yes
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE
 NoNewPrivileges=yes
 ReadWritePaths=-/boot
+# systemd-boot's LoaderEntryOneShot, for the slot it tries.
+ReadWritePaths=-/sys/firmware/efi/efivars
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

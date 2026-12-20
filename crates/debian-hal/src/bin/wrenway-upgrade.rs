@@ -55,9 +55,17 @@ mod linux {
     const PENDING: &str = "wrenway.pending";
     /// systemd-boot's variable on a boot with a counter: a trial.
     const BOOT_COUNT: &str = "/sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
+    const EFIVARS: &str = "/sys/firmware/efi/efivars";
+    /// systemd-boot's variables' vendor GUID.
+    const LOADER_GUID: &str = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
+    /// Non-volatile, and seen by the boot loader and the running system.
+    const EFI_VARIABLE_NV_BS_RT: u32 = 0x7;
     /// The Pi firmware's word on how it booted.
     const TRYBOOT: &str = "/proc/device-tree/chosen/bootloader/tryboot";
     const PARTITION: &str = "/proc/device-tree/chosen/bootloader/partition";
+    /// Left by the commit: the version on trial was kept during this boot. The boot loader's word
+    /// (the variable, the device tree) stays that it is a trial until the box restarts.
+    const KEPT: &str = "/run/wrenway-upgrade/kept";
 
     pub fn main() -> ExitCode {
         tracing_subscriber::fmt().without_time().with_writer(std::io::stderr).with_ansi(false).init();
@@ -137,10 +145,11 @@ mod linux {
         let (layout, parts) = firmware::layout(&partitions(&format!("/dev/{name}"))?)?;
         let number = parts.iter().find(|p| p.guid == partuuid).map(|p| p.number).ok_or("no partition holds /usr")?;
         let slot = firmware::slot_of_usr(layout, number).ok_or("/usr isn't in a slot")?;
-        let trial = match layout {
+        let tried = match layout {
             Layout::Installed => Path::new(BOOT_COUNT).exists(),
             Layout::Card => std::fs::read(TRYBOOT).ok().and_then(|b| firmware::device_tree_number(&b)) == Some(1),
         };
+        let trial = tried && !Path::new(KEPT).exists();
         Ok(Disk { name, layout, parts, booted: Booted { slot, trial }, usrhash })
     }
 
@@ -454,17 +463,40 @@ mod linux {
         status(100);
         rustix::fs::sync();
         tracing::info!("{} is written into slot {target:?}: restarting into it, on trial", manifest.version);
-        try_slot(disk)
+        try_slot(disk, &manifest.usrhash)
     }
 
-    /// Restarts the box into the other slot, once.
-    fn try_slot(disk: &Disk) -> Result<(), String> {
+    /// Restarts the box into the other slot, whose usrhash is `hash`, once.
+    fn try_slot(disk: &Disk, hash: &str) -> Result<(), String> {
         match disk.layout {
-            // The new entry has one try, and is the newest.
-            Layout::Installed => restart(&[]),
+            // Its entry has one try, and systemd-boot starts it next, once: it would sort an older
+            // version after the one running, whatever its name.
+            Layout::Installed => {
+                set_loader_entry("LoaderEntryOneShot", hash)?;
+                restart(&[])
+            }
             // The firmware tries the selector's [tryboot] partition once.
             Layout::Card => restart(&["--reboot-argument=0 tryboot"]),
         }
+    }
+
+    /// Sets systemd-boot's variable `name` (`LoaderEntryOneShot`, `LoaderEntryDefault`) to the entry
+    /// of the slot whose usrhash is `hash`, whatever its generation and boot counter: a pattern. The
+    /// variable is written whole, in one write, as efivarfs takes it.
+    fn set_loader_entry(name: &str, hash: &str) -> Result<(), String> {
+        let path = format!("{EFIVARS}/{name}-{LOADER_GUID}");
+        let mut bytes = EFI_VARIABLE_NV_BS_RT.to_le_bytes().to_vec();
+        for unit in format!("*{hash}*").encode_utf16().chain([0]) {
+            bytes.extend(unit.to_le_bytes());
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            // efivarfs replaces the variable with what one write gives.
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("{path}: {e}"))?;
+        file.write_all(&bytes).map_err(|e| format!("{path}: {e}"))
     }
 
     /// Says it is done, gives the HAL and the core a moment to answer whoever asked, and restarts
@@ -714,12 +746,14 @@ mod linux {
             _ => return Err("there is no previous version to go back to".into()),
         }
         let version = version.expect("the other slot holds one");
+        let hash = {
+            let other = disk.slot(other);
+            upgrade::root_hash(&other.usr, &other.verity)
+        };
         if disk.layout == Layout::Installed {
             // The previous slot's entry again, as the newest, with one try.
             let entries = entries(disk)?;
             let previous = entries.previous.ok_or("the previous version has no boot entry")?;
-            let other = disk.slot(other);
-            let hash = upgrade::root_hash(&other.usr, &other.verity);
             let entry = firmware::trial_entry(entries.generation, &hash);
             std::fs::rename(Path::new(ENTRIES).join(&previous), Path::new(ENTRIES).join(&entry))
                 .map_err(|e| format!("{ENTRIES}/{previous}: {e}"))?;
@@ -730,7 +764,7 @@ mod linux {
         leave_slots(Some(disk), &record)?;
         rustix::fs::sync();
         tracing::info!("going back to {version} in slot {other:?}, on trial");
-        try_slot(disk)
+        try_slot(disk, &hash)
     }
 
     /// The trial passed: the slot on trial is the box's from now on.
@@ -741,9 +775,17 @@ mod linux {
             return Ok(());
         }
         match disk.layout {
-            Layout::Installed => execute(Command::new("/usr/lib/systemd/systemd-bless-boot").arg("good"))?,
+            Layout::Installed => {
+                execute(Command::new("/usr/lib/systemd/systemd-bless-boot").arg("good"))?;
+                // From now on systemd-boot starts this one, an older version than the other too.
+                set_loader_entry("LoaderEntryDefault", &disk.usrhash)?
+            }
             Layout::Card => select(&disk)?,
         }
+        let kept = Path::new(KEPT);
+        std::fs::create_dir_all(kept.parent().expect("a directory"))
+            .and_then(|()| std::fs::write(kept, ""))
+            .map_err(|e| format!("{KEPT}: {e}"))?;
         let mut record = read_record();
         record.kept();
         save_record(&record)?;
