@@ -375,7 +375,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         rules,
         firewall,
         shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
-        dnsmasq: dnsmasq::config(&lan, &groups, &vlans, newcomers, leases),
+        dnsmasq: dnsmasq::config(&lan, &groups, &vlans, newcomers, leases, desired.dhcp.quiet_untagged),
         dnsmasq_hosts: dnsmasq::hosts(&desired.dhcp, &served_groups)?,
         sysctls: sysctls(ports, &lan_side, reachable_for_ms),
     })

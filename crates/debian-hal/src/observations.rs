@@ -13,8 +13,8 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{
-    ClockReading, DhcpClient, Drift, DroppedVlans, Heard, Lease, LldpNeighbours, Observation, PortSpeed, Presence,
-    RadiusRequest, Time, Upstream, live_until_behind,
+    ClockReading, DhcpClient, Drift, DroppedVlans, Heard, HeldAddresses, Lease, LldpNeighbours, Observation, PortSpeed,
+    Presence, RadiusRequest, Time, Upstream, live_until_behind,
 };
 
 use crate::leases::{self, Held};
@@ -73,6 +73,8 @@ struct Known {
     dropped_vlans: Option<DroppedVlans>,
     /// The neighbours heard by LLDP on the ports, as last reported.
     lldp: Option<LldpNeighbours>,
+    /// The addresses the box holds in another DHCP server's range, as last reported (#318).
+    held: Option<HeldAddresses>,
 }
 
 impl Known {
@@ -330,6 +332,16 @@ impl Observations {
         }
     }
 
+    /// The addresses the box holds in another DHCP server's range now (#318): sent to every observing
+    /// core when they changed.
+    pub fn held(&self, held: HeldAddresses) {
+        let mut known = self.lock();
+        if known.held.as_ref() != Some(&held) {
+            let _ = self.live.send(Observation::held(held.clone()));
+            known.held = Some(held);
+        }
+    }
+
     /// The HAL found an area no longer as the core handed it, and converged it back (or tried to):
     /// sent to every observing core, and logged. It is about its moment, so nothing is kept.
     pub fn drift(&self, drift: Drift) {
@@ -379,8 +391,16 @@ impl Observations {
         let speeds = known.speeds.values().cloned().map(Observation::port_speed);
         let dropped = known.dropped_vlans.clone().map(Observation::dropped_vlans);
         let lldp = known.lldp.clone().map(Observation::lldp);
-        let first: Vec<Observation> =
-            leases.chain(online).chain(upstream).chain(heard).chain(speeds).chain(dropped).chain(lldp).collect();
+        let held = known.held.clone().map(Observation::held);
+        let first: Vec<Observation> = leases
+            .chain(online)
+            .chain(upstream)
+            .chain(heard)
+            .chain(speeds)
+            .chain(dropped)
+            .chain(lldp)
+            .chain(held)
+            .collect();
         let known_then_live = futures_util::stream::iter(first).chain(live_until_behind(self.live.subscribe()));
         drop(known);
         let readings = live_until_behind(clock).map(Observation::clock);

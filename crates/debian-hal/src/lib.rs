@@ -23,6 +23,8 @@
 //!   box isn't, and the refusal the HAL sends it in that server's name (#188).
 //! - [`listening`]: which ports the HAL has listened on long enough, since their link came up, to
 //!   tell whether another router is there.
+//! - [`holding`]: the address the box holds in another DHCP server's range before Activate, the
+//!   lease that server gives a port, asked for, renewed and dropped (#318).
 //! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
 //!   to make managed or forget.
 //! - [`host_routes`]: the devices the box reaches through a group VLAN's device, each by a route of
@@ -94,6 +96,7 @@ pub mod events;
 pub mod factory;
 pub mod hal;
 pub mod hearing;
+pub mod holding;
 pub mod host_routes;
 pub mod install;
 pub mod interfaces;

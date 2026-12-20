@@ -7,8 +7,9 @@
 //!
 //! A served port, in the LAN bridge, runs no DHCP client. There the HAL's probe asks for an
 //! address and never takes it ([`crate::probe`]): an offer it heard is reported as that port's
-//! lease, so the core names the other router on the check page. Nothing of it is configured on
-//! the box, so no internet comes through it. The probe asks on a port while the HAL listens there
+//! lease, with the hardware address it came from, so the core names the other router, and before
+//! Activate puts its warning on the device that sent it (#318). Nothing of it is configured on the
+//! box, so no internet comes through it. The probe asks on a port while the HAL listens there
 //! too ([`crate::listening`]), in or out of the bridge, so an offer heard then counts at once,
 //! before networkd's client holds a lease.
 //!
@@ -132,7 +133,8 @@ impl Obtained {
                     obtained: first.obtained,
                     internet: first.internet,
                     reached_internet: first.reached_internet,
-                    server_hardware_address: None,
+                    // Who sent the offer the probe heard there: the device that hands out addresses.
+                    server_hardware_address: offers.get(&port.number).map(|o| o.source.to_string()),
                 };
                 Upstream { port: port.number, lease: Some(lease), listened: false }
             })
@@ -202,7 +204,8 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_on_a_served_port_is_its_lease_and_the_same_offer_again_keeps_its_time() {
+    fn an_offer_on_a_served_port_is_its_lease_naming_its_servers_hardware_address_and_the_same_offer_again_keeps_its_time()
+     {
         let mut obtained = Obtained::default();
         let offers = BTreeMap::from([(3, offered("192.0.2.150"))]);
         let elsewhere = BTreeMap::from([(3, offered("192.0.2.151"))]);
@@ -217,7 +220,7 @@ mod tests {
             obtained: at(0),
             internet: false,
             reached_internet: None,
-            server_hardware_address: None,
+            server_hardware_address: Some("02:00:00:00:01:01".into()),
         };
         assert_eq!(first[2], Upstream { port: 3, lease: Some(lease.clone()), listened: false });
         assert_eq!(again[2], Upstream { port: 3, lease: Some(lease), listened: false });

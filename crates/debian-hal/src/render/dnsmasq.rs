@@ -133,19 +133,25 @@ impl Leases {
 /// The configuration for the LAN at `lan` (a prefix from 1 to 30, as the renderer checks first),
 /// the group subnets in `groups` and the group VLANs in `vlans`, each with its group's id, serving a
 /// newcomer from `newcomers`, one of the group subnets, or from the LAN subnet when it is none, with
-/// leases lasting `leases` (a group VLAN's as its group subnet's, a newcomer's as its subnet's).
+/// leases lasting `leases` (a group VLAN's as its group subnet's, a newcomer's as its subnet's). With
+/// `quiet_untagged` it serves nobody on the bridge untagged and still serves the group VLANs: before
+/// Activate, while another DHCP server hands out addresses on the LAN (#318).
 pub fn config(
     lan: &Lan,
     groups: &[(String, Lan)],
     vlans: &[(String, Vlan)],
     newcomers: Option<&Lan>,
     leases: Leases,
+    quiet_untagged: bool,
 ) -> String {
     let mut text = String::from(
         "# Written by the Wrenway HAL: the DHCP server on the LAN bridge and the group VLANs. Anything\n\
          # else here is drift, which the HAL puts back.\n",
     );
     text.push_str(&format!("port=0\ninterface={BRIDGE}\n"));
+    if quiet_untagged {
+        text.push_str(&format!("no-dhcp-interface={BRIDGE}\n"));
+    }
     for (_, vlan) in vlans {
         text.push_str(&format!("interface={}\n", vlan_interface(vlan.id)));
     }
@@ -314,7 +320,7 @@ mod tests {
     }
 
     fn lan(address: &str, prefix: u8) -> String {
-        config(&subnet(address, prefix), &[], &[], None, Leases::default())
+        config(&subnet(address, prefix), &[], &[], None, Leases::default(), false)
     }
 
     /// The LAN at 192.168.37.1, with Home's subnet at 192.168.42.0/24 and Visitors' at 192.168.43.0/24, and
@@ -323,7 +329,7 @@ mod tests {
         let groups =
             [("home".to_string(), subnet("192.168.42.1", 24)), ("visitors".to_string(), subnet("192.168.43.1", 24))];
         let vlans = [("home".to_string(), Vlan { id: 10, address: subnet("192.168.42.1", 24) })];
-        config(&subnet("192.168.37.1", 24), &groups, &vlans, None, Leases::default())
+        config(&subnet("192.168.37.1", 24), &groups, &vlans, None, Leases::default(), false)
     }
 
     fn values<'a>(settings: &'a [(String, String)], key: &str) -> Vec<&'a str> {
@@ -456,6 +462,21 @@ mod tests {
             "the appliance, wherever the device is served from"
         );
         assert_eq!(values(&settings, "dhcp-hostsfile"), ["/run/wrenway-hal/dnsmasq.hosts"]);
+        assert!(values(&settings, "no-dhcp-interface").is_empty());
+    }
+
+    #[test]
+    fn quiet_untagged_it_serves_nobody_on_the_bridge_and_still_serves_each_group_vlan() {
+        let groups = [("home".to_string(), subnet("192.168.42.1", 24))];
+        let vlans = [("home".to_string(), Vlan { id: 10, address: subnet("192.168.42.1", 24) })];
+        let quiet = config(&subnet("192.168.37.1", 24), &groups, &vlans, None, Leases::default(), true);
+        let settings = settings(&quiet);
+
+        assert_eq!(values(&settings, "interface"), ["lan", "lan.10"]);
+        assert_eq!(values(&settings, "no-dhcp-interface"), ["lan"]);
+        assert!(handing_out(&settings).contains(&"tag:lan.10,192.168.42.2,192.168.42.254,255.255.255.0"));
+        let serving = config(&subnet("192.168.37.1", 24), &groups, &vlans, None, Leases::default(), false);
+        assert!(!moves(Some(&serving), &quiet), "nobody moves while the box is quiet");
     }
 
     #[test]
@@ -467,6 +488,7 @@ mod tests {
             &[],
             None,
             Leases { lan: Some(120), group: Some(600), ..Leases::default() },
+            false,
         );
 
         assert_eq!(
@@ -501,6 +523,7 @@ mod tests {
             &[],
             None,
             Leases { lan: Some(120), group: Some(600), ..Leases::default() },
+            false,
         );
 
         assert!(!moves(Some(&before), &leasing));
@@ -511,7 +534,8 @@ mod tests {
                 &[],
                 &[],
                 None,
-                Leases { lan: Some(120), group: None, ..Leases::default() }
+                Leases { lan: Some(120), group: None, ..Leases::default() },
+                false,
             )
         ));
     }
@@ -588,6 +612,7 @@ mod tests {
             &[],
             Some(&untrusted),
             Leases { lan: Some(120), group: Some(240), ..Leases::default() },
+            false,
         )
     }
 
@@ -653,6 +678,7 @@ mod tests {
             &[],
             None,
             Leases { lan: Some(120), group: None, t1_t2: Some((6, 12)) },
+            false,
         );
         assert_eq!(
             values(&settings(&written), "dhcp-option"),

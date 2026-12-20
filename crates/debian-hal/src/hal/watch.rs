@@ -16,12 +16,15 @@ use wrenway_hal::RadiusRequest;
 use super::{DebianHal, LOOK_UPSTREAM_EVERY};
 use crate::{
     hearing::{self, Frame, Hearing},
+    holding::{self, Holding},
     internet::{self, Schedule},
     link_speed::{self, LinkSettings},
     listening::{self, Listening},
     ports::Port,
     probe::{self, Heard},
-    radius_requests, readback, renewal, tools,
+    radius_requests, readback,
+    render::BRIDGE,
+    renewal, tools,
     upstream::{self, Held, LeaseId, Obtained},
 };
 
@@ -118,7 +121,9 @@ impl DebianHal {
     /// socket it refuses each renewal on a served port with a DHCP server that isn't the box, in that
     /// server's name ([`crate::renewal`]), and hears each device that asks again for an address, so
     /// that the lease dnsmasq grants it next is told as asked again ([`crate::renewal::asking`], #182),
-    /// and what every device's DHCP client sends as it asks, which its lease carries (#224).
+    /// and what every device's DHCP client sends as it asks, which its lease carries (#224). And on
+    /// each port where the DHCP area has it hold an address in another server's range, it asks for
+    /// that server's lease, renews it and drops it ([`crate::holding`], #318).
     #[cfg(target_os = "linux")]
     pub async fn probe(&self) {
         use crate::{packet::PacketSocket, probe::Look, readback::ip};
@@ -138,6 +143,8 @@ impl DebianHal {
         let mut asked_all: Option<Instant> = None;
         let mut xid =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        // The bridge's addresses, as last listed.
+        let mut on_bridge = Vec::new();
         loop {
             let mut all = false;
             tokio::select! {
@@ -150,6 +157,14 @@ impl DebianHal {
                             if let Some((port, offer)) = offer.and_then(|o| Some((look.port_of(received.index, &o)?, o))) {
                                 tracing::debug!("port {port}: {} offers {}", offer.server, offer.address);
                                 self.heard().heard(port, offer, Instant::now());
+                            }
+                            // The answer to a request for the address held on a port (#318).
+                            let answer = probe::answer(&frame);
+                            if let Some((port, answer)) = answer.and_then(|a| Some((look.asked_on(received.index, &a)?, a))) {
+                                let changes = self.holding().answered(port, &answer, Instant::now(), self.clock.now().now);
+                                if !changes.is_empty() {
+                                    self.hold(changes).await;
+                                }
                             }
                             let renewal = renewal::renewal(&frame);
                             if let Some(((port, from), renewal)) =
@@ -184,7 +199,10 @@ impl DebianHal {
                 (listening.listening(now), listening.up())
             };
             match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
-                Ok(links) => look = Look::new(&self.ports(), &links, &listening),
+                Ok(links) => {
+                    look = Look::new(&self.ports(), &links, &listening).quiet(self.holding().quiet());
+                    on_bridge = links.iter().find(|l| l.name == BRIDGE).map(|l| l.ipv4.clone()).unwrap_or_default();
+                }
                 Err(e) => tracing::debug!("can't list the links: {e}"),
             }
             self.heard().keep_only(&up);
@@ -198,7 +216,59 @@ impl DebianHal {
                     tracing::debug!("can't ask for an address as {hardware}: {e}");
                 }
             }
+            // The addresses held in another server's range (#318): what ended, what to ask for, and
+            // what something took off the bridge.
+            let offers = self.heard().offers(now);
+            let (asks, changes) = {
+                let mut holding = self.holding();
+                let mut changes = holding.ended(now, |port| look.served(port));
+                let client = |port| look.port(port).map(|(_, hardware)| hardware);
+                let asks = holding.asks(&offers, now, client, || {
+                    xid = xid.wrapping_add(1);
+                    xid
+                });
+                changes.extend(holding.missing(&on_bridge, now));
+                (asks, changes)
+            };
+            for ask in asks {
+                let Some((index, hardware)) = look.port(ask.port) else { continue };
+                tracing::debug!("port {}: asking {} for {}", ask.port, ask.server, ask.address);
+                if let Err(e) = socket.send(index, &probe::request(hardware, ask.xid, ask.address, ask.server)).await {
+                    tracing::debug!("can't ask for {} as {hardware}: {e}", ask.address);
+                }
+            }
+            if !changes.is_empty() {
+                self.hold(changes).await;
+            }
         }
+    }
+
+    /// Puts each address held in another DHCP server's range on the LAN bridge, for what is left of
+    /// its lease, or takes it off (#318), and reports what is held then.
+    async fn hold(&self, changes: Vec<holding::Change>) {
+        for change in changes {
+            match change {
+                holding::Change::Hold { address, prefix, seconds } => {
+                    let (held, lasts) = (format!("{address}/{prefix}"), seconds.to_string());
+                    let args =
+                        ["address", "replace", &held, "dev", BRIDGE, "valid_lft", &lasts, "preferred_lft", &lasts];
+                    match tools::run("ip", &args).await {
+                        Ok(_) => {
+                            tracing::info!("holding {held} on the LAN for {seconds} s, another DHCP server's lease")
+                        }
+                        Err(e) => tracing::warn!("can't hold {held} on the LAN: {e}"),
+                    }
+                }
+                holding::Change::Drop { address, prefix } => {
+                    let held = format!("{address}/{prefix}");
+                    // The kernel took it off at its lease's end already, as a rule.
+                    let _ = tools::run("ip", &["address", "del", &held, "dev", BRIDGE]).await;
+                    tracing::info!("no longer holding {held} on the LAN");
+                }
+            }
+        }
+        let report = self.holding().report();
+        self.observations.held(report);
     }
 
     /// Keeps hairpin on each interface of the box's own radio in the LAN bridge, for as long as the
@@ -424,6 +494,10 @@ impl DebianHal {
 
     pub(super) fn listening(&self) -> std::sync::MutexGuard<'_, Listening> {
         self.listening.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn holding(&self) -> std::sync::MutexGuard<'_, Holding> {
+        self.holding.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Follows the leases dnsmasq hands out, for as long as the HAL runs, and reports each one.

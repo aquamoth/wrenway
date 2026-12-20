@@ -24,6 +24,11 @@ use crate::{
 /// shaping go out of the WAN.
 pub(super) const WITH_THE_NETWORKS: [Part; 4] = [Part::Networks, Part::Dhcp, Part::Firewall, Part::Shaping];
 
+/// What a call of the DHCP area converges first when it has the box answer nobody on the LAN
+/// untagged (#318): dnsmasq, then the firewall that blocks the other server, before the networks
+/// put its port in the bridge.
+pub(super) const QUIET_FIRST: [Part; 2] = [Part::Dhcp, Part::Firewall];
+
 /// What a call of an area in the firewall or the shaping converges: the reachability, internet off
 /// and rate limits areas, and the internet off area's own timer.
 pub(super) const TRAFFIC: [Part; 2] = [Part::Firewall, Part::Shaping];
