@@ -95,6 +95,40 @@ impl Caller {
     }
 }
 
+/// The address a connection was made to, the appliance's own end of it, which the web server puts on
+/// each of its requests ([`crate::web::serve`]). An appliance has several: its LAN address, the
+/// gateway of each access group's subnet, and an address it holds in another DHCP server's range
+/// (#318); a name such as `router.local` resolves to one of them, so this tells which a browser came
+/// by, whatever name it used (#320).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalAddress(pub SocketAddr);
+
+/// The addresses a request was made to, as far as the appliance can tell: the one its connection
+/// reached ([`LocalAddress`]), and the one its host names, when that is an address rather than a
+/// name. Both are the same on the appliance. On a developer's computer every connection reaches the
+/// loopback, so a test's browser that opens an address the appliance holds elsewhere is known by its
+/// host alone (#320).
+pub(super) fn arrived_at(request: &axum::http::request::Parts) -> Vec<IpAddr> {
+    let local = request.extensions.get::<LocalAddress>().map(|LocalAddress(a)| a.ip().to_canonical());
+    let host = request
+        .headers
+        .get(axum::http::header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .or_else(|| request.uri.host())
+        .and_then(address_in);
+    [local, host].into_iter().flatten().collect()
+}
+
+/// The address `host` (a `Host` header, with or without its port) names, when it is one:
+/// `192.168.1.100:443`, `[::1]:443`. `None` for a name.
+fn address_in(host: &str) -> Option<IpAddr> {
+    let host = host.trim();
+    if let Some(bracketed) = host.strip_prefix('[') {
+        return bracketed.split(']').next()?.parse().ok();
+    }
+    host.split(':').next()?.parse().ok()
+}
+
 /// The computer the core runs on, as a developer's browser calls from it: `127.0.0.1` or `::1`.
 fn is_this_computer(address: IpAddr) -> bool {
     let address = address.to_canonical();
@@ -141,5 +175,30 @@ impl Caller {
             true
         });
         preview
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_arrived_at_the_address_its_connection_reached_and_the_one_its_host_names() {
+        let request = |host: &str, local: Option<&str>| {
+            let mut request = axum::http::Request::builder().uri("/").header("host", host).body(()).unwrap();
+            if let Some(local) = local {
+                request.extensions_mut().insert(LocalAddress(local.parse().unwrap()));
+            }
+            arrived_at(&request.into_parts().0)
+        };
+        let ip = |a: &str| a.parse::<IpAddr>().unwrap();
+
+        // router.local over mDNS, at the address the appliance holds in another server's range.
+        assert_eq!(request("router.local", Some("192.168.1.100:443")), [ip("192.168.1.100")]);
+        assert_eq!(request("192.168.1.100:8443", Some("127.0.0.1:8443")), [ip("127.0.0.1"), ip("192.168.1.100")]);
+        assert_eq!(request("[::1]:443", None), [ip("::1")]);
+        assert_eq!(request("router.home.arpa", None), Vec::<IpAddr>::new());
+        // A connection over IPv6 to an IPv4 address of the appliance.
+        assert_eq!(request("router.local", Some("[::ffff:192.168.1.100]:443")), [ip("192.168.1.100")]);
     }
 }

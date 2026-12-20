@@ -57,11 +57,13 @@ pub const ANTI_FORGERY: &str = "Wrenway-Anti-Forgery";
 /// What must answer before sign-in, once the admin password exists: the sign-in itself, and the
 /// recovery, which a device alone with the box soon after it booted uses when its owner can't sign
 /// in ([`crate::recovery`]): whether it is open to that device, the factory reset without the
-/// password, and the restore of a configuration file with the file's password. Each is a method and a
+/// password, and the restore of a configuration file with the file's password; and whether a request
+/// came by the old network (#320), which a browser there shows on the sign-in page too. Each is a method and a
 /// route, as the router names it.
 const BEFORE_SIGN_IN: &[(Method, &str)] = &[
     (Method::POST, "/api/v1/accounts/{id}/sessions"),
     (Method::GET, "/api/v1/system/recovery"),
+    (Method::GET, "/api/v1/system/old-address"),
     (Method::POST, "/api/v1/system/recovery/factory-reset"),
     (Method::POST, "/api/v1/system/recovery/restore"),
 ];

@@ -2,13 +2,14 @@
 //! from the install stick and installing it onto the box's disk then, restarting it or returning it to
 //! first boot (a factory reset), downloading its configuration file and restoring one
 //! ([`crate::configuration`]), and the recovery, which a device alone with the box soon after it
-//! booted may use to regain access ([`crate::recovery`]), with a factory reset or a restore.
+//! booted may use to regain access ([`crate::recovery`]), with a factory reset or a restore; and whether
+//! a request came by the old network, the address the box holds in another DHCP server's range (#320).
 
 use std::sync::Arc;
 
 use axum::{
     Extension,
-    extract::{DefaultBodyLimit, Multipart, State, multipart::MultipartRejection},
+    extract::{DefaultBodyLimit, Multipart, Request, State, multipart::MultipartRejection},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -16,12 +17,12 @@ use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
-    caller::Caller,
+    caller::{Caller, arrived_at},
     error::{ApiError, Json, Rejection},
 };
 use crate::{
     engine::{Brought, Engine, Restored},
-    resources::{Author, ConfirmWindow, Job, Recovery, RecoveryStatus, System},
+    resources::{Author, ConfirmWindow, Job, OldAddress, OldAddressStatus, Recovery, RecoveryStatus, System},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -31,6 +32,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(upgrade))
         .routes(routes!(factory_reset))
         .routes(routes!(get_recovery))
+        .routes(routes!(get_old_address))
         .routes(routes!(factory_reset_alone))
         .routes(routes!(download))
         .merge(
@@ -126,6 +128,20 @@ async fn get_recovery(
     let open = engine.recovery_open(caller.device.as_ref()).await?;
     let on_wifi = open && engine.on_own_wifi(caller.device.as_ref())?;
     Ok(Json(Recovery { status: RecoveryStatus { open, on_wifi } }))
+}
+
+/// Read whether this request came to the router's address on the old network (#320): the address it
+/// holds in another DHCP server's range, once that server is silenced, and how long that address
+/// lasts. A browser there is on a device still in the old range, which reconnecting moves into the
+/// router's own; the web UI says so on every page, counting down. It goes by the address the request
+/// reached, whatever name it came by. It answers before sign-in, since such a browser may have no
+/// session yet.
+#[utoipa::path(get, path = "/system/old-address", tag = "system", responses((status = 200, body = OldAddress)))]
+async fn get_old_address(State(engine): State<Arc<Engine>>, request: Request) -> Result<Json<OldAddress>, Rejection> {
+    let (parts, _) = request.into_parts();
+    let left = engine.old_address_stops_in(&arrived_at(&parts)).await?;
+    let stops_in_seconds = left.map(|left| left.as_secs().max(0) as u64);
+    Ok(Json(OldAddress { status: OldAddressStatus { stops_in_seconds } }))
 }
 
 /// The last resort, for an owner who forgot the admin password: a factory reset without it, from the

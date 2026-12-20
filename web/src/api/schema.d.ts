@@ -952,6 +952,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/old-address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read whether this request came to the router's address on the old network (#320): the address it
+         *     holds in another DHCP server's range, once that server is silenced, and how long that address
+         *     lasts. A browser there is on a device still in the old range, which reconnecting moves into the
+         *     router's own; the web UI says so on every page, counting down. It goes by the address the request
+         *     reached, whatever name it came by. It answers before sign-in, since such a browser may have no
+         *     session yet.
+         */
+        get: operations["get_old_address"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/recovery": {
         parameters: {
             query?: never;
@@ -2836,6 +2860,30 @@ export interface components {
         /** @description A new schedule: its whole `spec`. */
         NewSchedule: {
             spec: components["schemas"]["ScheduleSpec"];
+        };
+        /**
+         * @description The old network, as the request asking sees it (#320): whether it came to the address the
+         *     appliance holds in another DHCP server's range once that server is silenced, and how long that
+         *     address lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has
+         *     only its `status`, at its own path.
+         */
+        OldAddress: {
+            status: components["schemas"]["OldAddressStatus"];
+        };
+        /** @description Whether the request came by the old network. Only the appliance writes it. */
+        OldAddressStatus: {
+            /**
+             * Format: int64
+             * @description Seconds until the appliance drops the address the request came to, when that is one it holds
+             *     in another DHCP server's range (#318) and that server is silenced: the appliance serves its own
+             *     range again, so the device asking gets an address there once it reconnects, and this one stops
+             *     working when the appliance's own lease there would have ended. The appliance can't see the
+             *     device's lease, so its own stands in. A request goes by the address it reached, whatever name
+             *     it came by (`router.local` over mDNS reaches that address too). `null` for a request that
+             *     reached any other address, and while that server still hands out addresses.
+             * @example 342
+             */
+            stops_in_seconds?: number | null;
         };
         /**
          * @description One change in a changeset: what one single write does, with what it names (the path's id) and
@@ -5643,6 +5691,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_old_address: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OldAddress"];
                 };
             };
         };

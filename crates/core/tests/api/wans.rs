@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use wrenway_hal::{Observation, Upstream, VlanServer, VlanServers};
+use wrenway_hal::{HeldAddress, HeldAddresses, Observation, Time, Upstream, UpstreamLease, VlanServer, VlanServers};
 
 use crate::support::{TestCore, eventually};
 
@@ -241,4 +241,47 @@ async fn activate_is_refused_while_a_dhcp_server_answers_on_a_vlan_the_appliance
     core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["vlan_servers"] == json!([])).await;
     assert!(!core.mock.dhcp().unwrap().quiet_everywhere);
     assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
+}
+
+/// What `GET /api/v1/system/old-address` answers a browser, without a session, that came by `host`.
+async fn old_address(core: &TestCore, host: &str) -> serde_json::Value {
+    let request = core.anonymous().request(reqwest::Method::GET, "/api/v1/system/old-address").header("host", host);
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), 200, "it answers before sign-in");
+    response.json::<serde_json::Value>().await.unwrap()["status"]["stops_in_seconds"].clone()
+}
+
+#[tokio::test]
+async fn a_browser_at_the_address_held_on_the_old_network_is_told_how_long_it_lasts_once_that_server_is_silenced() {
+    let core = TestCore::signed_in().await;
+    core.report_quiet_ports();
+    core.report_upstream(2, true);
+    // An access point at its factory settings hands out 192.168.1.0/24 on port 3; the box holds
+    // 192.168.1.100 there until 5 minutes 42 seconds from now, by the mock's clock.
+    let lease = UpstreamLease {
+        address: "192.168.1.100".into(),
+        gateway: Some("192.168.1.1".into()),
+        obtained: Time("2030-01-01T00:00:00Z".parse().unwrap()),
+        internet: false,
+        reached_internet: None,
+        server_hardware_address: Some("02:00:00:00:01:01".into()),
+    };
+    core.mock.report(Observation::upstream(Upstream { port: 3, lease: Some(lease), listened: true }));
+    let until = Time("2030-01-01T00:05:42Z".parse().unwrap());
+    let held = HeldAddress { port: 3, address: "192.168.1.100".into(), prefix: 24, until };
+    core.mock.report(Observation::held(HeldAddresses { addresses: vec![held] }));
+    core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["held_addresses"] != json!([])).await;
+
+    // While it still hands out addresses, reconnecting would get one of its own again.
+    assert_eq!(old_address(&core, "192.168.1.100").await, json!(null));
+
+    // Silenced: no offer from it for a while.
+    core.mock.report(Observation::upstream(Upstream { port: 3, lease: None, listened: true }));
+    core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["other_routers"] == json!([])).await;
+
+    assert_eq!(old_address(&core, "192.168.1.100").await, json!(342));
+    assert_eq!(old_address(&core, "192.168.1.100:8443").await, json!(342));
+    for elsewhere in ["router.local", "router.home.arpa", "192.168.1.1", "127.0.0.1"] {
+        assert_eq!(old_address(&core, elsewhere).await, json!(null), "{elsewhere}");
+    }
 }

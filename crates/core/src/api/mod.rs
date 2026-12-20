@@ -49,6 +49,7 @@ use axum::{Json, middleware, routing::get};
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 
+pub use caller::LocalAddress;
 pub use error::ApiError;
 
 use crate::engine::Engine;

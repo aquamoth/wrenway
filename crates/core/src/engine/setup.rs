@@ -239,6 +239,33 @@ impl Engine {
         held.iter().filter_map(|h| h.address.parse().ok()).collect()
     }
 
+    /// How long until the appliance drops the address on the old network a request came to (#320),
+    /// by a fresh reading of the HAL's clock: one of `arrived_at`, held in another DHCP server's range
+    /// once that server is silenced ([`derive::old_address`]). `None` for any other request, and while
+    /// nobody can tell the time.
+    pub async fn old_address_stops_in(
+        &self,
+        arrived_at: &[std::net::IpAddr],
+    ) -> Result<Option<jiff::SignedDuration>, Error> {
+        let until = {
+            let state = self.store().state()?;
+            let ports = self.ports();
+            let Some(held) = ports.as_ref().and_then(|ports| derive::old_address(&state, ports, arrived_at)) else {
+                return Ok(None);
+            };
+            held.until.0
+        };
+        let Some(hal) = self.connection.lock().await.hal.clone() else { return Ok(None) };
+        let now = match hal.now().await {
+            Ok(reading) => reading.now.0,
+            Err(e) => {
+                tracing::warn!("the HAL's clock couldn't be read, so how long the old address lasts isn't told: {e}");
+                return Ok(None);
+            }
+        };
+        Ok(Some(until.duration_since(now)).filter(|left| left.is_positive()))
+    }
+
     /// Refuses Activate while another DHCP server hands out addresses on a VLAN the appliance uses
     /// (#319), or on the LAN (#318), naming it: the switch or access point, or the device, its offers
     /// come from, or else its port. One on a VLAN comes first: the box is likely plugged into someone

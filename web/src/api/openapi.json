@@ -2359,6 +2359,26 @@
         }
       }
     },
+    "/api/v1/system/old-address": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Read whether this request came to the router's address on the old network (#320): the address it\nholds in another DHCP server's range, once that server is silenced, and how long that address\nlasts. A browser there is on a device still in the old range, which reconnecting moves into the\nrouter's own; the web UI says so on every page, counting down. It goes by the address the request\nreached, whatever name it came by. It answers before sign-in, since such a browser may have no\nsession yet.",
+        "operationId": "get_old_address",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OldAddress"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/recovery": {
       "get": {
         "tags": [
@@ -6473,6 +6493,34 @@
           }
         },
         "additionalProperties": false
+      },
+      "OldAddress": {
+        "type": "object",
+        "description": "The old network, as the request asking sees it (#320): whether it came to the address the\nappliance holds in another DHCP server's range once that server is silenced, and how long that\naddress lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has\nonly its `status`, at its own path.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/OldAddressStatus"
+          }
+        }
+      },
+      "OldAddressStatus": {
+        "type": "object",
+        "description": "Whether the request came by the old network. Only the appliance writes it.",
+        "properties": {
+          "stops_in_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds until the appliance drops the address the request came to, when that is one it holds\nin another DHCP server's range (#318) and that server is silenced: the appliance serves its own\nrange again, so the device asking gets an address there once it reconnects, and this one stops\nworking when the appliance's own lease there would have ended. The appliance can't see the\ndevice's lease, so its own stands in. A request goes by the address it reached, whatever name\nit came by (`router.local` over mDNS reaches that address too). `null` for a request that\nreached any other address, and while that server still hands out addresses.",
+            "example": 342,
+            "minimum": 0
+          }
+        }
       },
       "Operation": {
         "oneOf": [

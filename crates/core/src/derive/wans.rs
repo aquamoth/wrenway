@@ -42,6 +42,25 @@ pub fn wans(state: &State, ports: Option<&Ports>) -> Vec<Wan> {
     }]
 }
 
+/// The address the appliance holds on the old network that a request came to (#320): one of
+/// `arrived_at`, the addresses the request was made to, held in another DHCP server's range
+/// ([`Ports::held`], #318) once that server is silenced, so that nothing hands out addresses on its
+/// port any more ([`other_routers`]). The appliance serves its own range again by then, but keeps
+/// that address until its lease there ends, and a browser that came by it is on a device still in
+/// the old range: reconnecting gets it a new address. `None` for any other request, and while the
+/// server still hands out addresses, since reconnecting would only get one of its own again.
+pub fn old_address<'a>(
+    state: &State,
+    ports: &'a Ports,
+    arrived_at: &[std::net::IpAddr],
+) -> Option<&'a wrenway_hal::HeldAddress> {
+    let serving = other_routers(state, Some(&ports.leases));
+    ports.held.iter().find(|held| {
+        let at = held.address.parse::<std::net::IpAddr>().is_ok_and(|address| arrived_at.contains(&address));
+        at && !serving.contains(&held.port)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{Time, UpstreamLease};
@@ -147,5 +166,41 @@ mod tests {
         let wan = &wans(&state, None)[0];
 
         assert_eq!((wan.spec.port, wan.status.checking), (Some(4), true));
+    }
+
+    /// A box whose WAN is port 1, holding `192.168.1.100` on port 3, in the range of an access point
+    /// at its factory settings: still handing out addresses there, or silenced.
+    fn holding_on_port_3(silenced: bool) -> Ports {
+        let mut leases = vec![lease(1, "2030-01-01T10:00:00Z", Some("2030-01-01T10:00:00Z"), true)];
+        if !silenced {
+            leases.push(lease(3, "2030-01-01T10:01:00Z", None, false));
+        }
+        let until = wrenway_hal::Time("2030-01-01T11:01:00Z".parse().unwrap());
+        let held = wrenway_hal::HeldAddress { port: 3, address: "192.168.1.100".into(), prefix: 24, until };
+        Ports { held: vec![held], ..four_ports(leases) }
+    }
+
+    #[test]
+    fn a_request_to_an_address_held_on_the_old_network_is_told_once_that_server_is_silenced() {
+        let held = ["192.168.1.100".parse().unwrap()];
+        let ports = holding_on_port_3(true);
+
+        let old = old_address(&State::default(), &ports, &held);
+
+        assert_eq!(old.map(|h| (h.port, h.until)), Some((3, ports.held[0].until)));
+    }
+
+    #[test]
+    fn no_request_is_on_the_old_network_while_its_server_still_hands_out_addresses_or_at_another_address() {
+        let held = ["192.168.1.100".parse().unwrap()];
+        let elsewhere = ["192.168.37.1".parse().unwrap(), "127.0.0.1".parse().unwrap()];
+
+        assert_eq!(
+            old_address(&State::default(), &holding_on_port_3(false), &held),
+            None,
+            "reconnecting gets its address again"
+        );
+        assert_eq!(old_address(&State::default(), &holding_on_port_3(true), &elsewhere), None);
+        assert_eq!(old_address(&State::default(), &holding_on_port_3(true), &[]), None);
     }
 }
