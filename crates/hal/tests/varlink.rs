@@ -507,7 +507,7 @@ async fn the_handshake_names_the_ports_of_the_box() {
 }
 
 #[tokio::test]
-async fn the_hal_gets_the_whole_dhcp_area_its_ports_and_each_groups_devices() {
+async fn the_hal_gets_the_whole_dhcp_area_its_ports_each_groups_devices_and_whether_other_servers_are_blocked() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
     let home = DhcpGroup { id: "home".into(), devices: vec!["02:00:00:00:00:01".into()] };
@@ -517,6 +517,7 @@ async fn the_hal_gets_the_whole_dhcp_area_its_ports_and_each_groups_devices() {
         lan_lease_seconds: Some(120),
         group_lease_seconds: Some(600),
         newcomers: Some("untrusted".into()),
+        block_other_servers: true,
     };
 
     served.client().apply_dhcp(desired.clone()).await.unwrap();

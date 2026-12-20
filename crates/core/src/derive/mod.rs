@@ -154,7 +154,8 @@ pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
 /// The ports, other than the WAN's, where another router hands out addresses: every port with a
 /// lease that isn't the WAN. The appliance can't tell an old router on the LAN side from a modem
 /// that isn't the WAN, and needn't: either hands out addresses there. Empty while nobody can tell
-/// what the ports see.
+/// what the ports see. Until Activate such a port isn't served; from Activate on it is, and the
+/// other router is blocked there ([`dhcp`], #312), but still named.
 pub fn other_routers(state: &State, leases: Option<&PortLeases>) -> Vec<u32> {
     let wan = wan_port(state, leases);
     leases.map(|l| l.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
