@@ -119,6 +119,10 @@ Options=mode=0755,size=50%
 EOF
 }
 if [ -n "$var" ]; then
+    # On a card, a file's times reach it only with the rest of what changed in it, not each on its
+    # own (#280).
+    options=
+    [ -n "$card" ] && options=Options=lazytime
     cat > "$normal/var.mount" <<EOF
 # Made by wrenway-var-generator: the box is installed, and /var is the partition of the disk /usr
 # came from.
@@ -130,6 +134,7 @@ Before=local-fs.target
 What=/dev/$var
 Where=/var
 Type=ext4
+$options
 EOF
     journal persistent "the box is installed, and the journal is kept on /var"
 elif [ -n "$card" ]; then
