@@ -82,3 +82,15 @@ admin sign-in protected by the password the router set, and `save` checks it is 
 
 What these never show, the driver's report lists as unproven until a lab run: among others the
 commands that turn cloud management and the radios off.
+
+## `v7.12-acge.1`
+
+The same unit after the upgrade to `V7.12(ACGE.1)`, Zyxel's latest firmware on 2026-12-20 (#255),
+uploaded over its own FTP server (`ip ftp server`, the `.bin` put in its root), which kept its
+settings. Then reset from the CLI and adopted again by the router, which found nothing it didn't
+recognise. The unit's own `cloud-firmware check` named only `V7.12(0)` as its latest.
+
+| File | What it is |
+|---|---|
+| `factory-running.txt` | `show running-config` right after `apply /conf/system-default.conf`: V7.10's factory configuration, line for line. |
+| `adopted.txt` | The `show` commands the driver reads, once the router adopted it and started the household Wi-Fi. `show nebula claim status` answers empty fields once cloud management is off. |

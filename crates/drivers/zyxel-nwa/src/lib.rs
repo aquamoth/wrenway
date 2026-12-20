@@ -41,7 +41,7 @@ use crate::{
 /// The confirmed model, as `show version` names it.
 pub const MODEL: &str = "NWA50AX PRO";
 /// Its firmware tested on a real unit.
-pub const CONFIRMED_FIRMWARE: &[&str] = &["V7.10(ACGE.4)"];
+pub const CONFIRMED_FIRMWARE: &[&str] = &["V7.10(ACGE.4)", "V7.12(ACGE.1)"];
 /// Models on the same standalone firmware line (V7.1x), untested: Zyxel's release notes list them
 /// together.
 pub const SIBLINGS: &[&str] = &[
