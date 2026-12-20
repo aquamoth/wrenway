@@ -10,5 +10,6 @@
 pub mod gs108t;
 pub mod gs1900;
 pub mod openwrt;
+mod profile;
 mod request;
 pub mod zyxel_nwa;

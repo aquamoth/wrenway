@@ -517,11 +517,15 @@ impl Testbed {
     /// the box sends out of `port`, at the far end of its cable, in the switch plugged into it
     /// ([`Self::plug_switch`]). [`Self::dhcp_answers_from`] says what it recorded.
     pub async fn record_dhcp_answers_from(&self, port: u32) {
+        self.record_answers(port, &format!("switch{port}"), &format!("cable{port}")).await;
+    }
+
+    async fn record_answers(&self, port: u32, namespace: &str, interface: &str) {
         self.run(&format!(
             "set -e\n\
              mkdir -p {TESTBED}\n\
-             systemd-run --quiet --unit=wrenway-answers-{port} nsenter --net=/run/netns/switch{port} \
-               tcpdump -Z root -U -n -Q in -i cable{port} -w {TESTBED}/answers-{port}.pcap 'udp src port 67'\n\
+             systemd-run --quiet --unit=wrenway-answers-{port} nsenter --net=/run/netns/{namespace} \
+               tcpdump -Z root -U -n -Q in -i {interface} -w {TESTBED}/answers-{port}.pcap 'udp src port 67'\n\
              for i in $(seq 50); do \
                journalctl -q -o cat -u wrenway-answers-{port} | grep -q 'listening on' && exit 0; sleep 0.1; \
              done\n\
@@ -745,6 +749,24 @@ pub(super) fn until_forwarding(namespace: Option<&str>, interface: &str) -> Stri
            case \"$l\" in *'state forwarding'*|'') break ;; esac; \
            sleep 0.02; done\n"
     )
+}
+
+impl Testbed {
+    /// A profiled switch holding its old lease, with a stale neighbour entry (#188).
+    pub async fn plug_profile_switch(&self, port: u32, player: &str) {
+        self.plug_unreachable_switch(port, "profile", "02:00:00:00:00:21").await;
+        self.record_answers(port, "profile", "eth0").await;
+        std::fs::copy(player, super::socket_dir(&self.container).join("profile-switch")).unwrap();
+        self.run(&format!("set -e
+            nsenter --net=/run/netns/profile ip address add 192.0.2.100/24 dev eth0
+            nsenter --net=/run/netns/profile ip neigh replace {FOREIGN_ROUTER} lladdr {FOREIGN_ROUTER_HARDWARE} nud permanent dev eth0
+            systemd-run --quiet --unit=profile-switch --setenv=LEASE_SCRIPT={UDHCPC_SCRIPT} nsenter --net=/run/netns/profile /run/wrenway/profile-switch")).await;
+    }
+
+    /// Walk the switch over the box's LAN once it has applied its lease.
+    pub async fn walk_profile_switch(&self, address: std::net::Ipv4Addr) {
+        self.run(&format!("/run/wrenway/profile-switch {address}")).await;
+    }
 }
 
 #[cfg(test)]

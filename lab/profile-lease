@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+ip -4 address flush dev eth0
+case "$1" in
+    bound|renew) ip address add "$ip/$mask" dev eth0; echo "GS1900 leased $ip" ;;
+esac

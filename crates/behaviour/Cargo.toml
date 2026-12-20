@@ -6,6 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+wrenway-fakes.workspace = true
+wrenway-snmp.workspace = true
 wrenway-hal.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true

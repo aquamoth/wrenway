@@ -379,3 +379,30 @@ async fn a_computer_renewing_with_the_boxs_former_address_is_refused_at_its_rene
 /// How long the former LAN's leases last in the test of systemd-networkd's client: two minutes, the
 /// shortest dnsmasq hands out, so it renews after one.
 const LEASE: Duration = Duration::from_secs(120);
+
+#[tokio::test]
+async fn gs1900_profile_renews_with_a_dead_server_then_answers_snmp_at_its_new_lease() {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks(LAN)).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
+    bed.plug_profile_switch(2, env!("CARGO_BIN_EXE_profile-switch")).await;
+    let lease = lease_of(&core, "02:00:00:00:00:21", 0).await;
+    assert!(in_the_lan(&lease.ip_address, LAN));
+    core.heard(0, Duration::from_secs(10), |o| {
+        o.lldp.as_ref().is_some_and(|l| {
+            l.neighbours.iter().any(|n| {
+                n.port == 2 && n.chassis_id == lease.hardware_address && n.hardware_address == "02:00:00:00:00:2b"
+            })
+        })
+    })
+    .await
+    .unwrap();
+    bed.walk_profile_switch(lease.ip_address.parse().unwrap()).await;
+    let refusals = bed.dhcp_refusals_from(2).await;
+    assert!(
+        refusals.contains(&Refusal { source: FOREIGN_ROUTER.into(), server: Some(FOREIGN_ROUTER.into()) }),
+        "{refusals:?}"
+    );
+}

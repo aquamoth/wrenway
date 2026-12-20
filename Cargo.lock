@@ -4903,7 +4903,9 @@ dependencies = [
  "wrenway-adoption",
  "wrenway-core",
  "wrenway-driver-openwrt",
+ "wrenway-fakes",
  "wrenway-hal",
+ "wrenway-snmp",
 ]
 
 [[package]]
@@ -4999,6 +5001,8 @@ name = "wrenway-driver-gs1900"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "wrenway-adoption",
@@ -5041,6 +5045,7 @@ dependencies = [
  "rcgen",
  "russh",
  "rustls",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-rustls",

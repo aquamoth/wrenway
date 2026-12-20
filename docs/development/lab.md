@@ -139,3 +139,14 @@ lab/wifi/demo down
 - **Devices on the box's Wi-Fi reaching each other.** There is one station: hairpin between two devices, and its loss when hostapd restarts, need two.
 - **Signal per device.** hwsim reports -10 dBm for every device; a Pi's minimal firmware reports none.
 - **The air:** range, throughput, interference, how many devices the radio holds (not established on a Pi), the country's rules (the lab's radio runs in the world domain), and the board's power supply.
+
+## Replay a GS1900 on port 2
+
+With the default two-port lab running, run `lab/profile-switch` from the
+checkout in a second terminal. It needs BusyBox with udhcpc and socat. It
+adds a switch management interface alongside the client on port 2. The
+[device profile](../../crates/fakes/profiles/README.md) starts with a stale
+lease and asks for a fresh one. Look for GS1900 in Infrastructure and check
+its ten ports. It answers SNMP and sends LLDP. Its downstream ports are
+recorded observations only. Use the OpenWrt lab switches for forwarding and
+adoption. Stop the replay with Ctrl+C before changing the lab wiring.
