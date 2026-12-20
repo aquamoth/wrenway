@@ -832,6 +832,7 @@ mod tests {
     #[test]
     fn the_usrhash_is_both_uuids_without_dashes() {
         let part = |kind, uuid: &str| layout::Partition {
+            number: 0,
             kind,
             label: "wrenway_0.1.0".into(),
             uuid: uuid.into(),

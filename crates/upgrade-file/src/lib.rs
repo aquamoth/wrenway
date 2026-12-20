@@ -229,7 +229,7 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
@@ -297,6 +297,7 @@ impl<R: Read> Reader<R> {
 
     /// The next member's header, skipping what was left of the one before; `None` at the archive's
     /// end.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> io::Result<Option<Member>> {
         self.skip_rest()?;
         let mut header = [0u8; BLOCK];
@@ -494,8 +495,8 @@ mod tests {
     #[test]
     fn anything_but_an_upgrade_file_is_unreadable() {
         let key = public_key(&new_key()).unwrap();
-        assert_eq!(open(&b"not a tar archive"[..], &[key.clone()]).err(), Some(Refusal::Unreadable));
-        assert_eq!(open(&[0u8; 1024][..], &[key.clone()]).err(), Some(Refusal::Unreadable));
+        assert_eq!(open(&b"not a tar archive"[..], std::slice::from_ref(&key)).err(), Some(Refusal::Unreadable));
+        assert_eq!(open(&[0u8; 1024][..], std::slice::from_ref(&key)).err(), Some(Refusal::Unreadable));
         let mut writer = Writer::new(Vec::new());
         writer.member("something.txt", 3, &mut &b"abc"[..]).unwrap();
         assert_eq!(open(writer.finish().unwrap().as_slice(), &[key]).err(), Some(Refusal::Unreadable));

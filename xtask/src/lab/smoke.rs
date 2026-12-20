@@ -106,7 +106,7 @@ fn smoke() -> Result<(), String> {
     pi::wipe(&lab, PROFILE);
     let card = pi::prepare(&lab, PROFILE, &image)?;
     let mut running = Running { lab: &lab, results: lab.root.join("test-results/pi"), client: None };
-    start(&lab, &format!("{}{PROFILE}", super::PI), vec![("box", pi::qemu_argv(&lab, &card))], || {
+    start(&lab, &format!("{}{PROFILE}", super::PI), vec![("box", pi::box_argv(&card)?)], || {
         say(&format!(
             "booting the Pi box under emulation as a new box; its serial console: {}",
             lab.state.join("box-serial.log").display()

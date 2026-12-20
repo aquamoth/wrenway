@@ -23,10 +23,12 @@
 
 #[cfg(unix)]
 mod board;
+mod fat;
 mod image;
 #[cfg(unix)]
 mod lab;
 mod layout;
+mod upgrade_file;
 #[cfg(unix)]
 mod upgrade_test;
 

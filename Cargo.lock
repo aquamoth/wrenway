@@ -5185,6 +5185,7 @@ dependencies = [
  "rusqlite",
  "rustix",
  "serde_json",
+ "wrenway-upgrade-file",
 ]
 
 [[package]]
