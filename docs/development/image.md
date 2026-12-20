@@ -126,3 +126,14 @@ The image for the Raspberry Pi 5, the second platform ([ADR 0013](../adr/0013-th
   5. Put the card in the board, which boots from it when its EEPROM's boot order has the SD card first, as it comes. Its first boot lays the card out and restarts (above).
 
   Nothing on the card needs editing. To try another kernel command line on a card already written, mount its boot partition (the first) and edit `cmdline.txt` with `vi`, on one line, `usrhash=` kept first.
+- **What a bare Pi 5 does,** measured by hand on an 8 GB board with no fan, on the debug image, in [#283](https://github.com/aquamoth/wrenway/issues/283):
+
+  | | |
+  |---|---|
+  | Memory in use | 423 MiB of 8 GB with 3 devices: the core 64 MB, the HAL 16 MB |
+  | Wi-Fi | 5 GHz, 80 MHz wide, 433 Mbit/s link to a laptop; 208 Mbit/s from the board to the laptop, 106 Mbit/s to it (TCP over SSH) |
+  | Ethernet | 1 Gbit/s; the link held over 2 hours, and came back 13 s after its cable was pulled, with its address from the ISP at once |
+  | Temperature | 59 °C idle, no throttling |
+  | Power | the power button powers it off cleanly, in 3 s; a pulled plug loses nothing the owner did |
+
+  Not measured yet ([#306](https://github.com/aquamoth/wrenway/issues/306)): throughput through the board, by cable and over the Wi-Fi, with and without a rate limit, how many devices the radio holds, and memory with a household's worth of devices. The board has a hardware watchdog nothing arms yet ([#304](https://github.com/aquamoth/wrenway/issues/304)), and the image doesn't turn on its fan control ([#305](https://github.com/aquamoth/wrenway/issues/305)).
