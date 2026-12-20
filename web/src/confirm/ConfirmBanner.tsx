@@ -41,13 +41,13 @@
 //
 // After Activate from a device on the router's own Wi-Fi, the setup Wi-Fi (#301), the page loses the
 // router as the household Wi-Fi takes the setup Wi-Fi's place. While Activate's window is still open
-// (it reverts to revision 0, the state setup left), the whole screen says what to do instead
-// (./JoinScreen.tsx): join the household Wi-Fi, with its password to copy, and the time left
-// before the box reverts, counted by the page's own clock as the overdue notice counts it
-// (./OverdueNotice.tsx). Once that time is up, or for any other loss, the strip says what it says
-// above. There is no confirm window before Activate, so there it only ever says whether the page
-// reaches the appliance. It fits above the wizard's row of Back and the progress bars too, so it
-// covers nothing there either.
+// (it reverts to revision 0, the state setup left), the whole screen says what to do next, from
+// Activate on until the page reaches the router again after losing it (./JoinScreen.tsx): join the
+// household Wi-Fi, with its password to copy, and the time left before the box reverts, counted by
+// the page's own clock as the overdue notice counts it (./OverdueNotice.tsx). Once that time is up,
+// or for any other loss, the strip says what it says above. There is no confirm window before
+// Activate, so there it only ever says whether the page reaches the appliance. It fits above the
+// wizard's row of Back and the progress bars too, so it covers nothing there either.
 import { useEffect, useRef, useState } from 'react'
 import { useLive } from '../api/live'
 import { useOnRouterWifi } from '../setup/onePort'
@@ -107,7 +107,7 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
   return (
     <>
       {pending && !lost && <Open window={pending} />}
-      {lost && join && <JoinScreen {...join} />}
+      {join && <JoinScreen {...join} />}
       <div role="status" className="pointer-events-none fixed inset-x-0 top-0 z-50">
         {lost && !join && (
           <div className={`${STRIP} ${GRAY}`}>
@@ -148,10 +148,11 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
 }
 
 /**
- * While Activate's window is open and the page has lost the router from a device on its own Wi-Fi
- * (#301): the household Wi-Fi's name and password, and the time left before the box reverts, as
- * "1:12". Counted from when the page first heard the window's deadline; `undefined` once it is up,
- * and at any other time.
+ * While Activate's window is open on a device on the router's own Wi-Fi (#301), from Activate on,
+ * since the setup Wi-Fi it is on goes away, until the page reaches the router again after losing it:
+ * the household Wi-Fi's name and password, and the time left before the box reverts, as "1:12".
+ * Counted from when the page first heard the window's deadline; `undefined` once it is up, and at
+ * any other time.
  */
 function useJoinHousehold(open: Window | undefined, lost: boolean): { name: string; password: string; left: string } | undefined {
   const spec = useLive('wifi')?.[0]?.spec
@@ -164,8 +165,12 @@ function useJoinHousehold(open: Window | undefined, lost: boolean): { name: stri
   const key = open ? `${open.id} ${deadline}` : undefined
   const [heard, setHeard] = useState<{ key?: string; at: number }>({ at: 0 })
   if (key !== heard.key) setHeard({ key, at: Date.now() })
+  // The window in which the page lost the router: once it reaches it again, the phone is back.
+  const [lostIn, setLostIn] = useState<string>()
+  if (lost && key && key !== lostIn) setLostIn(key)
+  const back = !lost && !!key && key === lostIn
   const [now, setNow] = useState(Date.now)
-  const showing = lost && activating && onRouterWifi && !!name
+  const showing = activating && onRouterWifi && !!name && !back
   useEffect(() => {
     if (!showing) return
     setNow(Date.now())

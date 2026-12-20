@@ -125,8 +125,10 @@ test('after Activate the phone that lost the router is told to join the househol
   await expect(page.getByRole('navigation', { name: 'Tabs' })).toBeVisible()
   await expect(page.getByText(/Take over/)).toHaveCount(0)
   await expect(page.getByText(/Reverts at .* unless confirmed: Activated/)).toBeVisible()
-  // The setup Wi-Fi is gone: the page has lost the router, and the whole screen says what to do: the
-  // household Wi-Fi with its password to copy, and the time left, on a phone's width.
+  // At once, before the page has lost the router: the next step is to join the household Wi-Fi.
+  await expect(page.getByRole('heading', { name: `Join ${name}` })).toBeVisible()
+  // The setup Wi-Fi is gone: the page has lost the router, and the whole screen still says what to do:
+  // the household Wi-Fi with its password to copy, and the time left, on a phone's width.
   const { password } = ((await testbed.get('/api/v1/wifi')).body as { spec: { password: string } }).spec
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin })
   await page.setViewportSize({ width: 360, height: 780 })
@@ -141,8 +143,14 @@ test('after Activate the phone that lost the router is told to join the househol
   await button(page, 'Copy password').click()
   await expect(button(page, 'Copied')).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(password)
+  // Long enough for the page to count the router lost: silent for 5 s, then 2 s more
+  // (api/live.ts, api/reach.ts). The screen stays, with no strip about reconnecting.
+  await page.waitForTimeout(8_000)
+  await expect(page.getByRole('heading', { name: `Join ${name}` })).toBeVisible()
   await expect(page.getByText(/reconnecting/)).toHaveCount(0)
   testbed.thawCore()
+  // The page reaches the router again: the phone is back, and the screen gives way.
+  await expect(page.getByRole('heading', { name: `Join ${name}` })).toHaveCount(0)
 
   // The phone joins the household Wi-Fi under its other hardware address, a new device, and its
   // browser, with the session that drove setup, comes back: one machine with the phone, which confirms.
