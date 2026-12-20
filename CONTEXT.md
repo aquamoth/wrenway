@@ -195,7 +195,7 @@ What a platform's disk is written with: the operating system, the HAL, the core 
 _Avoid_: firmware (in the web UI's words for the installed version), OS image, build
 
 **Slot**:
-One of an image's two read-only system partitions. The image runs from one; an update is written into the other.
+One of an image's two read-only system partitions, with its verity hashes, and on a Raspberry Pi its own boot partition. The image runs from one; an upgrade is written into the other.
 _Avoid_: partition (alone), bank
 
 **Install stick**:
@@ -296,8 +296,16 @@ What the appliance keeps of the latest confirm window that reverted because nobo
 _Avoid_: revert alert, rollback notice
 
 **Fallback**:
-Returning the appliance to the system version it ran before an update: automatically, when the new version doesn't prove healthy within its first boots, or because the owner chooses it. The appliance comes back with the configuration it had before that update; changes made since are lost, and the owner is told.
+Returning the appliance to the system version it ran before an upgrade: automatically, when the new version fails its trial or the box restarts before the trial kept it, or because the owner goes back to it, which the owner can do until the next upgrade. The appliance comes back with the configuration it had before that upgrade; changes made since are lost, and the owner is told.
 _Avoid_: rollback (kept for returning to an earlier revision), revert, downgrade
+
+**Trial**:
+A new system version's run after an upgrade, until it is kept: it is kept once it has been healthy for three minutes and has forwarded a connection between the LAN side and the WAN with traffic both ways (before Activate, health alone), however long that takes. A failed check, or a restart for any reason before then, is a fallback. Going back to the previous version is tried the same way.
+_Avoid_: test boot, probation, confirmation (kept for the confirm window)
+
+**Upgrade file**:
+One platform's new system version as one signed file, `wrenway-<version>-<platform>.wwupdate`, which the box writes into its other slot: from a USB stick, and later from a browser upload or the official release location.
+_Avoid_: firmware file, update package, bundle, image (kept for what a disk is written with)
 
 **Factory reset**:
 Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and so are the leases the DHCP server handed out; the installed system version is kept. Nothing is routed again until the owner activates it. From the web UI it ends by shutting the box down, ready to hand on: from the Settings tab with the admin password, or without it during a recovery. A power cut in the middle never leaves it half done: the box finishes it at its next start.

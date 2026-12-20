@@ -1,0 +1,137 @@
+# Upgrades and fallback
+
+How a box takes a new system version and falls back from a bad one, on every platform, with the Raspberry Pi 5 in full. Settled by [Grilling: upgrades and fallback on the Raspberry Pi 5, through tryboot](https://github.com/aquamoth/wrenway/issues/315), on top of the x86 USB upgrade ([#310](https://github.com/aquamoth/wrenway/issues/310)). Why: [ADR 0014](../adr/0014-upgrades-are-signed-files-tried-once-by-the-platforms-own-boot.md). Vocabulary is in [`CONTEXT.md`](../../CONTEXT.md). None of this is built yet beyond what #310 built on x86 (`docs/development/image.md`, "USB upgrades on x86-64").
+
+## The owner's view
+
+- **An upgrade is a file.** The owner copies `wrenway-1.2.0-rpi5.wwupdate` onto any USB stick (FAT or exFAT, other files beside it are fine), plugs it into the running box, and presses **Upgrade to 1.2.0** on the Settings tab. Nothing is booted from the stick and nothing is flashed but the box's own other slot. Later the same file comes from a browser upload (for disaster recovery) and from the official release location, fetched by the box itself; all three end in the same steps below.
+- **The box restarts into the new version on trial.** It keeps it once the trial passes, without asking anyone. It falls back to the version it ran before, with the configuration that version had, when a check fails or when it restarts for any reason before the trial passed.
+- **Going back is one step.** From the Settings tab the owner can go back to the version the box ran before, at any time until the next upgrade overwrites it, with that version's configuration as it was then. Changes made since are lost, and the confirmation says so.
+- **A version the box fell back from or went back from is withheld** from automatic upgrades until a newer one exists or the owner upgrades to it again by hand. Automatic upgrades don't exist yet; the record they will read does (below).
+- **The firmware and the configuration go back separately.** A fallback or going back changes both: the other slot holds the version and its configuration as they were. A rollback of the configuration (History, the confirm window) never changes the version. Rolling the configuration back to a revision made before the upgrade is out of scope for now.
+
+What the Settings tab shows, one line per state:
+
+| State | Shown |
+| --- | --- |
+| A stick holds a newer file the box takes | **Upgrade to 1.2.0** |
+| A stick holds a file the box refuses | "wrenway-1.2.0-x86-64.wwupdate is for another router" (or "isn't signed", "is older than this version", "needs the card written again") |
+| Writing it | "Writing 1.2.0… 40%" |
+| On trial | "1.2.0 is on trial" and **Go back to 1.1.0** |
+| Kept, the previous version still there | **Go back to 1.1.0**, confirmed by "Settings changed since the upgrade are lost." |
+| Fell back | "1.2.0 didn't pass its trial" |
+
+## The trial
+
+What keeps a new version, the same on every platform:
+
+1. **It starts.** Within 5 minutes of boot the health checks pass for the first time, or the box restarts, and so falls back.
+2. **It stays healthy.** The checks are #310's: the core and the HAL run, both firewall forward chains are loaded, the LAN has its address, and the core's local HTTPS API answers. Any failure restarts the box at once, and so falls back, for as long as the trial runs.
+3. **It routes.** At least one connection has been forwarded between the LAN side and the WAN with traffic both ways: a packet forwarded in a connection's reply direction, counted by a named counter the HAL keeps in its forward chain. The router's own traffic doesn't count, and what lies beyond the WAN doesn't matter: a private upstream network counts as the internet does. Nothing is sent to prove it; the household's own traffic does.
+4. **Kept** once the checks have passed for three uninterrupted minutes and step 3 has happened, in either order. The trial then commits the boot (below), and the version is kept.
+
+Until then the box runs on as it is, for as long as it takes: a quiet household isn't a reason to fall back. A restart before it is kept, by the owner or a power cut or a crash, falls back, so a new version whose network driver is dead costs the household at most its internet until someone restarts the box. There is no button that keeps a version early.
+
+**Before Activate** nothing is routed by design, so step 3 is left out: a box upgraded during setup keeps the new version after its three healthy minutes. The trial asks the core's local API whether the box is activated, as it asks it for its health.
+
+**A hang** needs a power cycle, which falls back, until the hardware watchdog is on ([#304](https://github.com/aquamoth/wrenway/issues/304), on hold).
+
+The trial is `wrenway-trial.service`, as on x86 now, with these changes: no end (it runs as a long-running service, not a oneshot with a job timeout, so `multi-user.target` doesn't wait on it), the 5-minute startup deadline inside it, step 3 added, and its last step the platform's commit.
+
+## Slots, configuration and the upgrade record
+
+- **Two slots, one generation back.** The box runs from one slot; an upgrade writes the other, which held the version before. That version, and going back to it, stays until the next upgrade starts writing over it.
+- **Each slot keeps its own configuration** (#310): slot A's core state in `/var/lib/private/wrenway`, slot B's in `wrenway-b`; the journal and the DHCP leases are shared. An upgrade's trial copies the running slot's state into the new slot's before the new core starts (`wrenway-copy-state.service`), so a fallback finds the old configuration untouched. Going back copies nothing: the slot it goes back to starts from its own state, as it was. After a factory reset, which removes the other slot's state, going back starts that version at first boot.
+- **The upgrade record** is the one thing both slots share about upgrades, in `/var/lib/wrenway-upgrade/`, outside both slots' state, since a fallback brings back the old slot's whole store. The HAL writes it; the trial's services read it. It holds:
+  - the trial under way, if any: which slot, which version, and whether it is an upgrade or going back (which decides whether its state is copied);
+  - each slot's version and what it is: running, on trial, previous (the box may go back to it), failed (it fell back from it), went back from, or empty;
+  - the versions the box fell back from or went back from, which automatic upgrades will withhold. The record states facts; the rule is the core's.
+
+  At each start the HAL compares the record with how the box booted: the slot on trial is running and committed, so it is kept and the other becomes previous; or the box booted the other slot, so the trial fell back, that slot is failed and its version joins the withheld ones. The HAL reports the slots to the core, which shows them.
+
+## The upgrade file
+
+One format for every platform, `wrenway-<version>-<platform>.wwupdate` (`-debug` before the extension for the debug profile): an uncompressed tar archive (ustar), so the box reads each part in place by its offset. Its parts are already compressed (erofs with zstd, a gzip kernel), so the archive isn't.
+
+1. `manifest.json`, first: the format (1), the platform (`x86-64`, `rpi5`), the profile (shipped or debug), the version, the slot's `usrhash`, the layout it needs (the card's or disk's layout version, 1 for the Pi's below), and each payload: its name in the archive, the partition it goes to, its size and SHA-256, and for `/usr` and its hashes the partition UUID and label to give them.
+2. `manifest.sig`: an Ed25519 signature of `manifest.json`'s bytes, made and checked with `ring`, which the HAL already uses.
+3. The payloads. On the Pi: `boot.vfat` (a whole boot partition), `usr.erofs`, `usr.verity`. On x86: `wrenway.efi` (the unified kernel image), `usr.erofs`, `usr.verity`.
+
+**Keys.** The image carries the public keys it takes upgrades from, in `/usr/lib/wrenway/upgrade-keys/`. Until a release key exists (who holds it is map 4's, with release metadata), every build is signed with a development key that `cargo xtask` makes once per developer, outside the repository, and both profiles carry its public half.
+
+**What the box refuses, before it writes anything:** a file not signed by a key it carries, for another platform, of another profile (as #310), needing another layout, older than the running version, the same build as the running slot, or too big for the slot; and any upgrade while a trial runs. Another build of the same version is taken, as on x86 now.
+
+`cargo xtask image` writes the upgrade file beside the image, from mkosi's split partitions (`SplitArtifacts=`), and signs it.
+
+## The steps, on any platform
+
+1. **Find.** The HAL watches for USB sticks, has PID 1 mount each read-only (`nosuid`, `nodev`, `noexec`, through a transient mount unit, as it manages its daemons through PID 1), and reads the manifest and signature of each `*.wwupdate` at the top. It reports each file to the core, as taken or with why not.
+2. **Stage.** On the owner's **Upgrade to …** (root account only), the HAL checks the file again, marks the other slot as being written in the record, makes it unbootable first (no boot entry or boot partition may name a half-written slot), then writes each payload, hashing as it writes and reading it back, sets the partition UUIDs and labels, and writes the boot part last. Any mismatch stops it with the slot left unbootable and the running slot as it was.
+3. **Try.** It records the trial (slot, version, upgrade) and restarts the box into one trial boot of the other slot.
+4. **Trial**, above, and the commit.
+
+**Going back** is steps 3 and 4 alone, into the previous slot, recorded as going back: the same trial, so a previous version that no longer works with the box falls back to the newer one. On trial, **Go back** is a plain restart. The version gone back from is withheld at once.
+
+## On the Raspberry Pi 5: tryboot
+
+The Pi 5's firmware, in its EEPROM, does A/B itself ([`autoboot.txt`](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt)): `autoboot.txt` on the card's first partition names the boot partition to start, and another for a trial boot, which the running system asks for once by restarting with `reboot '0 tryboot'` (`systemctl reboot '0 tryboot'`). The firmware clears the request before it starts, so any restart after it boots the normal partition again; a trial ends in a fallback unless the system writes the new partition into `autoboot.txt`. With `tryboot_a_b=1` the trial partition's own `config.txt` is read. The booted system reads in its device tree whether this is a trial boot (`/proc/device-tree/chosen/bootloader/tryboot`) and which partition it came from (`…/partition`), each a 32-bit big-endian number. Raspberry Pi's kernel carries the reboot argument to the firmware; Debian's doesn't (ADR 0013).
+
+### The card's layout
+
+Written once, by flashing the image; an existing card is flashed again, settings and all (the owner, #315). The image holds partitions 1 to 5; the first boot (`wrenway-card`, as now) grows 5 and makes 6 to 8.
+
+| # | Partition | Size | What it is |
+| --- | --- | --- | --- |
+| 1 | selector | 8 MiB | FAT, only `autoboot.txt` |
+| 2 | boot A | 256 MiB | FAT: `config.txt`, `cmdline.txt` (with slot A's `usrhash`), `kernel8.img`, `initramfs8`, the device trees and overlays, as the one boot partition has them now |
+| 3 | boot B | 256 MiB | the same for slot B; empty FAT as flashed |
+| 4 | slot A's verity hashes | 64 MiB | reserved at full size in the image |
+| 5 | slot A's `/usr` | 2 GiB | minimized in the image, last in it, so the first boot grows the partition to full size; the file system and its hashes stay as they are |
+| 6 | slot B's verity hashes | 64 MiB | made at first boot |
+| 7 | slot B's `/usr` | 2 GiB | made at first boot, `_empty` |
+| 8 | `/var` | 512 MiB to 16 GiB | made at first boot |
+
+The three FAT partitions are of the EFI system partition's type, as the one boot partition is now, labelled `wrenway-select`, `wrenway-boot-a` and `wrenway-boot-b`. A slot is its boot partition and its two `/usr` partitions, by position: slot A is 2, 4 and 5, slot B is 3, 6 and 7, as the x86 disk's slots are positions too. The image is about 1 GiB with slot A minimized, and the card needs 8 GB; the minimum card size is settled at the end, with the slots' sizes (blueprint).
+
+`autoboot.txt` as flashed:
+
+```
+[all]
+tryboot_a_b=1
+boot_partition=2
+[tryboot]
+boot_partition=3
+```
+
+### What changes on the box
+
+- **`wrenway-var-generator`** reads the slot from the `/usr` partition's position (5: A, 7: B) on the card as on the disk, and from then on treats the card as it treats an installed x86 disk: slot B's core uses `wrenway-b`, and the factory reset removes the other slot's state. A trial boot is the device tree's `tryboot` = 1, in place of x86's `LoaderBootCountPath`: it starts `wrenway-copy-state.service` (for an upgrade, by the record) and `wrenway-trial.service`. It mounts the booted boot partition, the device tree's `partition`, at `/boot`, in place of the one labelled `esp`.
+- **The commit** rewrites `autoboot.txt` with the two numbers swapped, in place of x86's `systemd-bless-boot good`: `[all]` names the slot just kept, `[tryboot]` the other. The file has a fixed length, so the commit writes its one sector in place, on the partition's device, after checking that the sector holds the file as it was, and reads it back. The selector is written by nothing else, and is never mounted. A power cut during that one write is the one moment a card can be left needing a computer: `autoboot.txt` is a text file of five lines anyone can put right on another computer, and the last resort stays flashing the card again (#276).
+- **Staging** writes the other slot's partitions on the card's own devices while the box runs: `/usr` and its hashes, which nothing has open, and `boot.vfat` whole onto the other boot partition, last; that partition's first sector is zeroed before anything else is written, so the firmware finds nothing there to start while the slot is half written. The HAL's sandbox gains write access to the card's two boot partitions, the other slot's partitions and the selector, and nothing else of the card (ADR 0002).
+- **Requesting the trial** is `systemctl reboot '0 tryboot'`; going back on a trial is `systemctl reboot`.
+
+## On x86
+
+The same file, staged while the box runs, in place of booting the stick (#310), which still needs the firmware's boot menu. #310's staging carries over: it writes the other slot's partitions and publishes `wrenway.efi` in the EFI system partition under a name with one boot attempt (`+1`), and the trial blesses it (`systemd-bless-boot good`). What changes is where it reads from (the file's payloads, not the stick's partitions), that it writes partitions of a disk in use (the other slot's, which nothing has open, and the mounted EFI system partition through its file system), the trial's end and step 3, and going back, which publishes the previous slot's image again as a new generation with one boot attempt. "Upgrade existing installation" on the install stick goes once the file works.
+
+## On other hardware
+
+Every platform that can hold two versions and fall back gets these steps, through its own boot's way of trying a version once where it has one, and through Wrenway's own (systemd-boot's boot counting is today's) where it hasn't. A platform that can't hold two is supported with that limit said plainly. Each platform's HAL owns the steps that differ: writing the slot, asking for the trial, telling a trial boot, and the commit.
+
+## Testing
+
+- **Unit tests** in the HAL: the manifest and signature checks and every refusal, the record's transitions (kept, fell back, gone back, a restart during each), the selector's two contents, and reading the device tree's numbers.
+- **The hands-on lab plays tryboot** as it plays the firmware now (`xtask/src/lab/pi.rs`): it reads `autoboot.txt` from partition 1, takes the boot partition it names, and adds `chosen/bootloader/tryboot` and `partition` to the device tree it hands QEMU. QEMU runs with `-no-reboot`, and the lab starts it again on each restart, as a firmware reads the card again; a restart whose console shows the kernel's `reboot: Restarting system with command '0 tryboot'` makes the next start, only the next, a trial.
+- **`cargo xtask upgrade-test`** gains the Pi under emulation and the upgrade file on both platforms: a broken version falls back, a good one is kept, going back returns the old configuration, and a restart during a trial falls back. The box gets an upstream and one LAN client that makes one connection through it, so step 3 can pass, and a case with no client shows the trial waiting and a restart falling back.
+- **On the board**: the firmware's real `tryboot` and `autoboot.txt`, an upgrade kept, one that falls back, a power cut during a trial, and going back, which emulation can't prove.
+
+## Slices
+
+1. The card's new layout, flashed once: the selector and two boot partitions, slot A grown at first boot, slot B and per-slot state on the card, `/boot` from the device tree; the lab reads `autoboot.txt`.
+2. The upgrade file: format, signing with the development key, written by `cargo xtask image` for both platforms.
+3. The trial's new rules: no end, the startup deadline, forwarded traffic (the HAL's counter), health alone before Activate; on x86 first, where it exists.
+4. Upgrading from a stick on the Pi: finding files, staging the other slot, the record, the trial boot and its commit; the lab's tryboot; the upgrade test under emulation.
+5. The Settings tab's firmware row and its API: files found, upgrade, progress, trial, fell back.
+6. Going back, on both platforms.
+7. The x86 upgrade from a file while running; the stick's "Upgrade existing installation" goes.
+8. The hand checks on the board.
