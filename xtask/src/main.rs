@@ -18,8 +18,9 @@
 //! `cargo xtask board deploy <host>` and `board console <host>` work with a Raspberry Pi 5 on the
 //! physical lab (see `board.rs`).
 //!
-//! `cargo xtask upgrade-test [--reuse]` installs the debug image in QEMU and upgrades it from USB
-//! sticks, a broken release among them, back and forth between its two slots (see `upgrade_test.rs`).
+//! `cargo xtask upgrade-test [--reuse]` installs the debug image in QEMU and upgrades it from upgrade
+//! files on USB sticks, a broken release among them, back and forth between its two slots, and goes
+//! back (see `upgrade_test.rs`).
 
 #[cfg(unix)]
 mod board;
