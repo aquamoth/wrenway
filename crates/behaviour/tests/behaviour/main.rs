@@ -25,6 +25,7 @@ mod moves;
 mod networks;
 mod observations;
 mod openwrt;
+mod other_dhcp_server;
 mod own_groups;
 mod port_speed;
 mod presence;
