@@ -1,0 +1,93 @@
+[Standalone V7.10(ACGE.4). Excerpts across SSH sessions, trailing spaces
+trimmed. Help via ?, without submitting an entry. No radio binding or write.]
+
+show wlan-dppsk-profile all
+Router(config)#
+wlan-dppsk-profile Probe302
+Router(config-wlan-dppsk Probe302)#
+[help omitted]
+exit
+Router(config)#
+show wlan-dppsk-profile Probe302
+dppsk profile: Probe302
+  reference: 0
+  Total entries: 0
+Router(config)#
+no wlan-dppsk-profile Probe302
+Router(config)#
+wlan-security-profile Probe302
+Router(config-wlan-security Probe302)#
+mode dppsk
+Router(config-wlan-security Probe302)#
+[paged help and interrupted input omitted, reconnected]
+show wlan-security-profile Probe302
+security profile: Probe302
+  reference: 0
+  Description:
+  Security: dppsk
+[other fields omitted]
+Router(config)#
+wlan-security-profile Probe302
+Router(config-wlan-security Probe302)#
+mode dppsk-radius
+Router(config-wlan-security Probe302)#
+exit
+Router(config)#
+show wlan-security-profile Probe302
+security profile: Probe302
+  reference: 0
+  Description:
+  Security: dppsk-radius
+[other fields omitted]
+Router(config)#
+no wlan-security-profile Probe302
+Router(config)#
+wlan-dppsk-profile Probe302
+retval = -67001
+ERROR: DPPSK Profile is over size.
+Router(config)#
+
+[later sessions]
+show wlan-dppsk-profile all
+dppsk profile: default
+  reference: 0
+  Total entries: 0
+Router(config)#
+wlan-dppsk-profile default
+Router(config-wlan-dppsk default)#
+dppsk
+<1..2048>
+Router(config-wlan-dppsk default)# dppsk
+[separate help query in the same profile]
+dppsk 1
+<keyhash>
+Router(config-wlan-dppsk default)# dppsk 1
+[another help query]
+no
+all   Everything
+Router(config-wlan-dppsk default)# no
+exit
+Router(config)#
+
+[cleanup]
+show wlan-dppsk-profile all
+dppsk profile: default
+  reference: 0
+  Total entries: 0
+Router(config)#
+no wlan-dppsk-profile default
+Router(config)#
+show wlan-dppsk-profile all
+Router(config)#
+
+[fresh session]
+show wlan-dppsk-profile all
+Router(config)#
+show wlan-security-profile Probe302
+retval = -40000
+ERROR: Security Profile is not exist.
+Router(config)#
+show wlan-dppsk-profile Probe302
+retval = -67000
+ERROR: DPPSK Profile is not exist.
+Router(config)#
