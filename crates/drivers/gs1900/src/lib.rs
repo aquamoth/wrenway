@@ -38,6 +38,14 @@ use wrenway_adoption::{
 };
 use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
 
+/// Bench findings that a passive walk cannot establish (#193, #198).
+/// Only the driver needs these in a shipped image.
+#[derive(serde::Deserialize)]
+struct Capabilities {
+    mac_authentication: MacAuthSupport,
+    lldp_numeric_ports: u32,
+}
+
 /// The GS1900 model confirmed on a real unit.
 pub const CONFIRMED_MODEL: &str = "GS1900-10HP";
 /// Family prefix covering untested GS1900 siblings (e.g. `GS1900-8`, `GS1900-24E`, `GS1900-48`).
@@ -87,15 +95,16 @@ impl Driver for Gs1900 {
     fn manifest(&self) -> DriverManifest {
         // Zyxel's GS1900 family (factory firmware): 802.1X on its ports, but no MAC authentication,
         // as found on the box (#193). Adoption was tested on a GS1900-10HP on V2.90(AAZI.3).
+        let profile: Capabilities = serde_json::from_str(include_str!("../profile.json")).unwrap();
         let mut confirmed =
             ModelSpec::confirmed(ModelPattern::exact(CONFIRMED_MODEL), DeviceKind::Switch, CONFIRMED_FIRMWARE);
-        confirmed.mac_authentication = MacAuthSupport::Unsupported;
-        confirmed.lldp_numeric_ports = Some(10);
+        confirmed.mac_authentication = profile.mac_authentication;
+        confirmed.lldp_numeric_ports = Some(profile.lldp_numeric_ports);
         confirmed.steps = steps();
         confirmed.ports = PortsSupport::Follows;
 
         let mut siblings = ModelSpec::untested_sibling(ModelPattern::prefix(FAMILY_PREFIX), DeviceKind::Switch);
-        siblings.mac_authentication = MacAuthSupport::Unsupported;
+        siblings.mac_authentication = profile.mac_authentication;
         siblings.steps = steps();
         siblings.ports = PortsSupport::Follows;
 

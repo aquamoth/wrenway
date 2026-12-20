@@ -25,10 +25,19 @@ use std::{
 
 use wrenway_snmp::{Access, Agent, Oid, PUBLIC, Port, Quirks, SwitchConfig, Value, mib};
 
-/// Replay the interface tables of the hand-configured ten-port switch with the
-/// supplied live wiring. The caller chooses which communities answer.
-pub fn configured_agent(management: [u8; 6], ports: &[Port; 10]) -> Agent {
-    crate::profile::gs1900(management, "GS1900-10HP", ports, true)
+/// Replay the hand-configured walk including the links up at recording time.
+pub fn configured_agent(management: [u8; 6]) -> Agent {
+    crate::profile::recorded(management, true)
+}
+
+/// A hand-configured community labelled read-only in the switch UI (#194).
+pub fn hand_setup_access() -> Access {
+    #[derive(serde::Deserialize)]
+    struct Capabilities {
+        hand_setup_community_writes: bool,
+    }
+    let profile: Capabilities = serde_json::from_str(include_str!("../../../drivers/gs1900/profile.json")).unwrap();
+    if profile.hand_setup_community_writes { Access::ReadWrite } else { Access::ReadOnly }
 }
 
 /// The admin password it comes with.

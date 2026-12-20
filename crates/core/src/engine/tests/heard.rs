@@ -287,9 +287,7 @@ pub(super) async fn a_switch_whose_interface_table_leaves_out_the_address_it_ans
 #[tokio::test]
 async fn gs1900_profile_places_the_management_address_and_shows_only_physical_ports() {
     const MANAGEMENT: &str = "02:00:00:00:00:15";
-    let mut ports = std::array::from_fn(|_| wrenway_snmp::Port::default());
-    ports[9].speed_mbps = Some(1000);
-    let agent = wrenway_fakes::gs1900::configured_agent([2, 0, 0, 0, 0, 21], &ports);
+    let agent = wrenway_fakes::gs1900::configured_agent([2, 0, 0, 0, 0, 21]);
     let socket = tokio::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let reader = SnmpReader::snmp(socket.local_addr().unwrap().port());
     tokio::spawn(agent.serve(socket));

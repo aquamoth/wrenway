@@ -1,0 +1,36 @@
+#!/bin/bash
+# Attach the profiled switch to the running lab's LAN until interrupted.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ${1:-} == inside ]]; then
+    # In the lab's own user and network namespaces. Never change host links.
+    ip -o link show client | grep -q "master port2 " || {
+        echo 'Use the default lab wiring with the client on port 2.' >&2
+        exit 1
+    }
+    ip link add profile-cable type veth peer name profile-port
+    trap 'ip link del profile-cable 2>/dev/null || true' EXIT
+    ip link set profile-cable master port2 up
+    unshare --net bash -ec '
+        for i in {1..100}; do ip link show profile-port >/dev/null 2>&1 && break; sleep .05; done
+        ip link set profile-port name eth0
+        ip link set eth0 address 02:00:00:00:00:21 up
+        ip address add 192.0.2.100/24 dev eth0
+        ip neigh replace 192.0.2.1 lladdr 02:00:00:00:01:01 nud permanent dev eth0
+        export LEASE_SCRIPT=$PWD/lab/profile-lease
+        exec target/debug/profile-switch
+    ' &
+    player=$!
+    trap 'kill "$player" 2>/dev/null || true' INT TERM
+    for i in {1..100}; do
+        [[ $(readlink /proc/$player/ns/net) != "$(readlink /proc/self/ns/net)" ]] && break
+        sleep .05
+    done
+    ip link set profile-port netns "$player"
+    wait "$player"
+    exit
+fi
+pasta=$(cat "$XDG_RUNTIME_DIR/wrenway-lab/lab.pid")
+read -r inside _ < <(cat "/proc/$pasta/task/$pasta/children"; echo)
+cargo build -p wrenway-behaviour --bin profile-switch
+exec nsenter --target "$inside" --user --net bash lab/profile-switch inside
