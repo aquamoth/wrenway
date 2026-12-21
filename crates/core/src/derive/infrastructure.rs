@@ -211,11 +211,12 @@ pub fn plan(
     })
 }
 
-/// Whether `seen` is an adopted switch whose model's driver sets its ports to the plan (#259).
+/// Whether `seen` is an adopted unit whose model's driver sets its ports to the plan (#259).
 pub fn follows(state: &State, seen: &SeenInfrastructure, catalog: &Catalog) -> bool {
-    seen.kind == InfrastructureKind::Switch
-        && state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
-        && catalog.ports_support(seen.model.as_deref()) == crate::adoption::PortsSupport::Follows
+    state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
+        && crate::adoption::to_device_kind(seen.kind)
+            .and_then(|kind| catalog.lookup_for_kind(kind, seen.model.as_deref()))
+            .is_some_and(|(_, spec)| spec.ports == crate::adoption::PortsSupport::Follows)
 }
 
 /// Whether the router sets switch `seen`'s PoE per port (#237): it follows the plan, and its driver
@@ -367,7 +368,12 @@ pub fn wiring(
         }
     }
     known.sort_by_key(|(_, address)| !matches!(direct.get(address), Some(Some(_))));
-    let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
+    let asked = super::doing_radius(state, infrastructure);
+    let asked_radius = infrastructure
+        .iter()
+        .filter(|seen| asked.contains_key(&seen.id))
+        .map(|seen| (seen.id.clone(), from_mac_auth(catalog.mac_authentication(seen.model.as_deref()))))
+        .collect();
     let mut wiring = wiring::wire(Facts {
         ports: &ports.all,
         wan: super::wan_port(state, Some(&ports.leases)),

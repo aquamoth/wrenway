@@ -20,6 +20,33 @@
       "match": {
         "op": "==",
         "left": {
+          "meta": {
+            "key": "iifname"
+          }
+        },
+        "right": "br-lan.*"
+      }
+    },
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "meta": {
+            "key": "ibrname"
+          }
+        },
+        "right": "br-ww*"
+      }
+    },
+    {
+      "accept": null
+    }
+  ],
+  [
+    {
+      "match": {
+        "op": "==",
+        "left": {
           "payload": {
             "protocol": "ether",
             "field": "type"

@@ -198,3 +198,14 @@ pub(super) async fn a_unit_at_an_address_that_no_longer_answers_is_offline_thoug
     assert!(!found[0].status.online, "offline: {:?}", found[0].status);
     assert_eq!(found[0].status.ip_address.as_deref(), Some("192.0.2.65"));
 }
+
+#[tokio::test]
+async fn an_unnamed_unit_serving_dhcp_is_shown_as_a_router() {
+    let (engine, _, _) = hearing(vec![]).await;
+    listened_on_every_port(&engine).await;
+    engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
+    engine.observed(super::wiring::heard(&[(SWITCH, 3)])).await.unwrap();
+    engine.observed(tagged(3, 10, SWITCH)).await.unwrap();
+    engine.observed(super::dhcp_servers::another_server(Some(SWITCH))).await.unwrap();
+    assert_eq!(found_items(&engine)[0].spec.name, "Router 00:41");
+}
