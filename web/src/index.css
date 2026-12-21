@@ -19,9 +19,12 @@
 @keyframes page-back { from { transform: translateX(-48px); opacity: 0; } }
 @utility animate-page-next { animation: page-next 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @utility animate-page-back { animation: page-back 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
-/* A state under way: a PoE dot until the switch has followed (#337). */
-@keyframes blink { 50% { opacity: 0.15; } }
-@utility animate-blink { animation: blink 1s steps(1, end) infinite; }
+/* A port's lamps (#341, infrastructure/PortLamps.tsx): lit, unlit, or blinking between the two, never
+   gone. A blink's length is set on the lamp. */
+.lamp-lit { background: var(--lamp-lit); box-shadow: 0 0 3px var(--lamp-lit); }
+.lamp-dark { background: var(--lamp-dark); }
+@keyframes lamp-blink { 50% { background: var(--lamp-dark); box-shadow: none; } }
+.lamp-blink { background: var(--lamp-lit); box-shadow: 0 0 3px var(--lamp-lit); animation: lamp-blink 1s steps(1, end) infinite; }
 
 /* When the device asks for reduced motion, every transition is instant. */
 @media (prefers-reduced-motion: reduce) {
