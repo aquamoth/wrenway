@@ -54,7 +54,7 @@ test('the step draws the switches and access points heard, live, and a printer h
   // The router itself, and the inferred switch its port 1 has (every simulated device is heard there),
   // are infrastructure too, but no switch or access point heard on the network.
   const found = (body as { items: { spec: { kind: string }; status: { adoptable: boolean } }[] }).items.filter((i) => ['switch', 'access_point'].includes(i.spec.kind))
-  expect(found).toEqual([expect.objectContaining({ spec: { kind: 'switch', name: 'hall-switch', black_hole: false, trusted: true } })])
+  expect(found).toEqual([expect.objectContaining({ spec: { kind: 'switch', name: 'hall-switch', black_hole: false, trusted: true, poe_off: [] } })])
   expect(found[0].status.adoptable).toBe(false)
 
   // One connected while the step is open appears by itself.
