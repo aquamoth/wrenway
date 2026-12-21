@@ -34,6 +34,7 @@ mod image;
 #[cfg(unix)]
 mod lab;
 mod layout;
+mod notices;
 mod release;
 mod upgrade_file;
 #[cfg(unix)]
