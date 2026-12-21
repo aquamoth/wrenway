@@ -22,6 +22,7 @@ pub(super) fn upstream_in(port: u32, lan: state::LanSubnet) -> Observation {
             obtained: at(0),
             internet: true,
             reached_internet: Some(at(0)),
+            server_hardware_address: None,
         }),
         listened: true,
     })

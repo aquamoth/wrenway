@@ -291,6 +291,7 @@ impl TestCore {
             obtained: now,
             internet,
             reached_internet: internet.then_some(now),
+            server_hardware_address: None,
         };
         self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease), listened: true }));
     }

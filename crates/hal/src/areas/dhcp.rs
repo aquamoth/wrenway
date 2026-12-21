@@ -35,11 +35,32 @@ use serde::{Deserialize, Serialize};
 /// VLAN or not: it reaches neither the appliance nor any device behind another port. The appliance's
 /// own answers go out as before. What the HAL hears upstream on the port goes on being reported
 /// ([`crate::Upstream`]): it only takes nothing from it.
+///
+/// **Before Activate, another DHCP server on the LAN untagged** (contract version 46, #318): a port
+/// where another server hands out addresses is served all the same, in the LAN, but with
+/// `quiet_untagged` the appliance's DHCP server answers nobody on the LAN untagged, on any port or
+/// on the box's own radio, so that no network ever has two DHCP servers. It goes on serving each
+/// group VLAN. With `block_other_servers` too, the other server's answers coming in on its port
+/// reach none of the box's other ports. Nor does the HAL refuse, in another server's name, a
+/// renewal on the LAN untagged ([`crate::Upstream`]'s offers say who is there). And on each port in
+/// `hold_addresses` the HAL takes the lease that server offers the port, holds its address on the
+/// LAN side, where the management and mDNS answer at it as at the LAN address, and renews it while
+/// the port is listed and the server answers; once the port isn't listed it keeps the address until
+/// that lease would end, and then drops it, unless the port left the LAN, which drops it at once.
+/// It reports each address it holds ([`crate::HeldAddresses`]).
+///
+/// **Before Activate, another DHCP server on a VLAN the appliance uses** (contract version 47, #319):
+/// on each port it serves, the HAL listens for a DHCP server on each VLAN of `listen_vlans`, tagged,
+/// as it listens untagged, and reports each it hears there ([`crate::VlanServers`]). One there means
+/// the box is likely cabled into someone else's network, which runs that VLAN already: with
+/// `quiet_everywhere` the appliance's DHCP server answers nobody at all, on any port or VLAN,
+/// untagged or tagged, or on the box's own radio, and the HAL refuses no renewal in another server's
+/// name. What the HAL hears goes on being reported.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Dhcp {
-    // The ports the DHCP server hands out addresses on, by the numbers printed on the box. It
-    // answers nobody on any other port: not on the WAN, and, before Activate, not where another
-    // router hands out addresses already.
+    // The ports the DHCP server hands out addresses on, by the numbers printed on the box: the LAN
+    // bridge's. It answers nobody on any other port: not on the WAN, and, before Activate, not on
+    // one the HAL hasn't listened on yet.
     pub ports: Vec<u32>,
     // The devices served from their access group's subnet, group by group. Empty before Activate.
     #[serde(default)]
@@ -61,6 +82,26 @@ pub struct Dhcp {
     // serves, or on the box's own radio, are dropped: from Activate on.
     #[serde(default)]
     pub block_other_servers: bool,
+    // Whether the DHCP server answers nobody on the LAN untagged (contract version 46): before
+    // Activate, while another DHCP server hands out addresses on one of the ports. Each group VLAN
+    // is served still.
+    #[serde(default)]
+    pub quiet_untagged: bool,
+    // The ports where the appliance holds an address in the range of the DHCP server there, on the
+    // LAN side (contract version 46): the lease that server offers the port, renewed while the port
+    // is listed.
+    #[serde(default)]
+    pub hold_addresses: Vec<u32>,
+    // The VLANs the HAL listens for another DHCP server on, tagged, on each port it serves (contract
+    // version 47): before Activate, the appliance's group VLANs and the Infrastructure network's.
+    // Empty from Activate on.
+    #[serde(default)]
+    pub listen_vlans: Vec<u16>,
+    // Whether the DHCP server answers nobody at all, on any port or VLAN, untagged or tagged
+    // (contract version 47): before Activate, while another DHCP server hands out addresses on one of
+    // `listen_vlans`.
+    #[serde(default)]
+    pub quiet_everywhere: bool,
 }
 
 /// The devices of one access group, which the DHCP server serves from the group's subnet.

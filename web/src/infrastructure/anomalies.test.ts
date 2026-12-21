@@ -13,7 +13,7 @@ const anomaly = (item: string, port: number, accepted = false): Anomaly => ({
 const infra = (id: string): Infrastructure => ({
   id,
   spec: { kind: 'switch', name: id, trusted: true, black_hole: false },
-  status: { shown: true, adoptable: false, over_wifi: false, online: true, ports: [] },
+  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, ports: [] },
 })
 const link = (near: [string, number], far: [string, number]): Schemas['Link'] => ({
   id: `${near[0]}:${near[1]}`,
@@ -22,7 +22,7 @@ const link = (near: [string, number], far: [string, number]): Schemas['Link'] =>
 const desktop = (port: number | null): Device => ({
   id: '1',
   spec: { name: 'desktop', group: 'home', paused: false },
-  status: { shown: true, online: true, first_seen: '2030-01-07T21:00:00Z', last_seen: '2030-01-07T21:00:00Z', hardware_addresses: [], this_device: false, attachment_point: { item: 'appliance', port }, attachment_points: [{ at: { item: 'appliance', port }, separation: 'strong' }] },
+  status: { shown: true, dhcp_server: false, old_ip: false, online: true, first_seen: '2030-01-07T21:00:00Z', last_seen: '2030-01-07T21:00:00Z', hardware_addresses: [], this_device: false, attachment_point: { item: 'appliance', port }, attachment_points: [{ at: { item: 'appliance', port }, separation: 'strong' }] },
 })
 const anomalies = [anomaly('appliance', 2), anomaly('1', 2), anomaly('1', 5, true)]
 const links = [link(['appliance', 3], ['1', 8]), link(['1', 2], ['2', 1])]

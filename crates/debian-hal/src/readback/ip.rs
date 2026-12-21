@@ -100,6 +100,9 @@ pub struct Link {
     pub master: Option<String>,
     /// Its IPv4 addresses, each with its prefix length.
     pub ipv4: Vec<(Ipv4Addr, u8)>,
+    /// Those of its IPv4 addresses that end, as a DHCP lease does: on the bridge, one the HAL holds
+    /// in another DHCP server's range before Activate (#318). The rest last.
+    pub ending: Vec<Ipv4Addr>,
 }
 
 /// The links in `ip -j address show`'s output.
@@ -118,6 +121,8 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
         family: String,
         local: String,
         prefixlen: u8,
+        /// Seconds left, or `u32::MAX` for an address that lasts.
+        valid_life_time: Option<u64>,
     }
     let listed: Vec<Listed> = serde_json::from_str(json).map_err(|e| format!("ip address's listing: {e}"))?;
     listed
@@ -129,7 +134,13 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
                 .filter(|a| a.family == "inet")
                 .map(|a| Ok((a.local.parse().map_err(|_| format!("ip listed address {:?}", a.local))?, a.prefixlen)))
                 .collect::<Result<_, String>>()?;
-            Ok(Link { index: l.ifindex, name: l.ifname, hardware_address: l.address, master: l.master, ipv4 })
+            let ending = l
+                .addr_info
+                .iter()
+                .filter(|a| a.family == "inet" && a.valid_life_time.is_some_and(|t| t < u64::from(u32::MAX)))
+                .filter_map(|a| a.local.parse().ok())
+                .collect();
+            Ok(Link { index: l.ifindex, name: l.ifname, hardware_address: l.address, master: l.master, ipv4, ending })
         })
         .collect()
 }
@@ -250,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn each_link_reads_with_its_index_hardware_address_bridge_and_ipv4_addresses() {
+    fn each_link_reads_with_its_index_hardware_address_bridge_and_ipv4_addresses_and_which_of_them_end() {
         let links = links(ADDRESSES).unwrap();
 
         let link = |index, name: &str, hardware_address: &str, master: Option<&str>, ipv4: &[(&str, u8)]| Link {
@@ -259,12 +270,16 @@ mod tests {
             hardware_address: Some(hardware_address.into()),
             master: master.map(String::from),
             ipv4: ipv4.iter().map(|(a, p)| (a.parse().unwrap(), *p)).collect(),
+            ending: Vec::new(),
         };
         assert_eq!(
             links,
             [
                 link(1, "lo", "00:00:00:00:00:00", None, &[("127.0.0.1", 8)]),
-                link(2, "wp1", "02:00:00:00:00:02", None, &[("198.51.100.192", 24)]),
+                Link {
+                    ending: vec!["198.51.100.192".parse().unwrap()],
+                    ..link(2, "wp1", "02:00:00:00:00:02", None, &[("198.51.100.192", 24)])
+                },
                 link(3, "wp2", "02:00:00:00:00:03", Some("lan"), &[]),
                 link(4, "wp3", "02:00:00:00:00:04", None, &[]),
                 link(6, "lan", "02:00:00:00:00:06", None, &[("192.168.37.1", 24)]),

@@ -228,3 +228,26 @@ pub struct RecoveryStatus {
     /// page says what to do on that device. `false` while the recovery isn't open to it.
     pub on_wifi: bool,
 }
+
+/// The router's old address, as the request asking sees it (#320): whether it came to the address the
+/// appliance holds in another DHCP server's range once that server is silenced, and how long that
+/// address lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has
+/// only its `status`, at its own path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct OldAddress {
+    pub status: OldAddressStatus,
+}
+
+/// Whether the request came to the router's old address. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct OldAddressStatus {
+    /// Seconds until the appliance drops the address the request came to, when that is one it holds
+    /// in another DHCP server's range (#318) and that server is silenced: the appliance serves its own
+    /// range again, so the device asking gets an address there once it reconnects, and this one stops
+    /// working when the appliance's own lease there would have ended. The appliance can't see the
+    /// device's lease, so its own stands in. A request goes by the address it reached, whatever name
+    /// it came by (`router.local` over mDNS reaches that address too). `null` for a request that
+    /// reached any other address, and while that server still hands out addresses.
+    #[schema(example = 342)]
+    pub stops_in_seconds: Option<u64>,
+}

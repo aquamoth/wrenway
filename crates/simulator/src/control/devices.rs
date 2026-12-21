@@ -101,6 +101,43 @@ impl DevicesInterface {
         Ok(Leased { lease })
     }
 
+    /// A device is on the network at `ip_address`, an address it didn't get from the box: another DHCP
+    /// server handed it out (#321), or it was set by hand. It is plugged in as with `lease`, and the
+    /// simulator reports it online there, with no lease. It asks the box for an address with `lease`.
+    async fn online(
+        &self,
+        hardware_address: String,
+        ip_address: String,
+        box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
+    ) -> Result<Present, DevicesError> {
+        let hardware_address =
+            normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
+        let address: std::net::Ipv4Addr =
+            ip_address.parse().map_err(|_| DevicesError::InvalidAddress { ip_address: ip_address.clone() })?;
+        if let Some(port) = box_port.filter(|p| !self.0.ports().contains(p)) {
+            return Err(DevicesError::InvalidPort { port });
+        }
+        let on = match on {
+            Some(on) => {
+                let on = normalise(&on).ok_or(DevicesError::InvalidHardwareAddress { hardware_address: on })?;
+                let behind = (on, on_port);
+                self.0.plug_check(&hardware_address, &behind).map_err(|e| match e {
+                    PlugError::NoSuchItem => DevicesError::NoSuchSwitch,
+                    PlugError::NoSuchPort => DevicesError::NoSuchSwitchPort,
+                    PlugError::BehindItself => DevicesError::BehindItself,
+                })?;
+                Some(behind)
+            }
+            None => None,
+        };
+        self.0.online_at(hardware_address.clone(), address, box_port, on);
+        let presence = Presence::online(hardware_address, Some(ip_address));
+        println!("reported presence: {}", serde_json::to_string(&presence).unwrap_or_default());
+        Ok(Present { presence })
+    }
+
     /// A device leaves the network, which the simulator reports to the core: it is offline. It
     /// comes back by asking for an address again. A switch, an access point or a printer that
     /// answers SNMP (`org.wrenway.simulator.Snmp`) leaves the same way, as when it is unplugged: it
@@ -155,6 +192,14 @@ pub trait DevicesProxy {
         vendor_class: Option<&str>,
         parameter_request_list: Option<&[u8]>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
+    async fn online(
+        &mut self,
+        hardware_address: &str,
+        ip_address: &str,
+        box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
+    ) -> zlink::Result<Result<Present, DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
     async fn join(&mut self, hardware_address: &str) -> zlink::Result<Result<(), DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;
@@ -172,8 +217,10 @@ pub(crate) fn normalise(address: &str) -> Option<String> {
 pub enum DevicesError {
     /// The hardware address isn't six pairs of hex digits.
     InvalidHardwareAddress { hardware_address: String },
-    /// Nothing with this hardware address has asked for an address yet or answers SNMP (for
-    /// `leave`); no device with it has asked for an address yet (for `browse`).
+    /// The address isn't IPv4 (for `online`).
+    InvalidAddress { ip_address: String },
+    /// Nothing with this hardware address has asked for an address yet, is online (`online`) or
+    /// answers SNMP (for `leave`); no device with it has asked for an address yet (for `browse`).
     NoSuchDevice { hardware_address: String },
     /// The browser's port couldn't be opened.
     CantOpenBrowser { reason: String },

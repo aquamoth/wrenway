@@ -262,6 +262,16 @@ impl Engine {
                 known.get_or_insert_with(Ports::default).runs_at(speed);
             })?);
         }
+        if let Some(held) = observation.held {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).held = held.addresses;
+            })?);
+        }
+        if let Some(heard) = observation.vlan_servers {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).vlan_servers = heard.servers;
+            })?);
+        }
         let heard_on_ports = observation.dropped_vlans.is_some() || observation.lldp.is_some();
         if let Some(dropped) = observation.dropped_vlans {
             changed.extend(self.change_ports(|known| {

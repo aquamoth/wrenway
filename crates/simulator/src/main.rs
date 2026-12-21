@@ -133,6 +133,21 @@ enum Command {
         #[arg(long, value_name = "CODES", value_delimiter = ',')]
         asks_for: Option<Vec<u8>>,
     },
+    /// A device is on the network at an address it didn't get from the box: another DHCP server handed
+    /// it out (#321), or it was set by hand. The simulator reports it online there, with no lease. It
+    /// asks the box for an address with `lease`.
+    Online {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// Its IPv4 address, such as 192.168.1.50.
+        ip_address: String,
+        /// The port of the box it is plugged into, as with `lease`.
+        #[arg(long)]
+        port: Option<u32>,
+        /// The switch or access point it is plugged into instead, as with `lease`.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+    },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
     /// answering SNMP too, until `snmp` starts it again.
@@ -168,8 +183,18 @@ enum Command {
         /// port N gets 198.51.100.(100 + N).
         #[arg(long, value_name = "IP_ADDRESS")]
         address: Option<String>,
+        /// The hardware address its offers come from, such as 02:00:00:00:01:01: the core names the
+        /// router or access point with it as the one handing out addresses on the LAN before Activate.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        server: Option<String>,
+        /// The router answers on this VLAN behind the port instead, tagged, as someone else's network
+        /// that runs it (#319): the core stops all its DHCP before Activate while it is one the router
+        /// uses. The port's lease on the LAN untagged stays as it is; `--internet` and `--address`
+        /// don't go with it. Its offers come from `--server`, or 02:00:00:00:01:<port in hex>.
+        #[arg(long, value_name = "VLAN_ID", conflicts_with_all = ["internet", "address"])]
+        vlan: Option<u16>,
     },
-    /// The cable on a port is pulled: its upstream and its lease are gone.
+    /// The cable on a port is pulled: its upstream and its lease are gone, on its VLANs too.
     Unplug {
         /// The port, by its number on the box.
         port: u32,
@@ -739,6 +764,22 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&leased.lease).expect("JSON"));
             Ok(())
         }
+        Command::Online { hardware_address, ip_address, port, on } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let present = conn
+                .online(
+                    &hardware_address,
+                    &ip_address,
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
+            Ok(())
+        }
         Command::Leave { hardware_address } => {
             let mut conn = control::connect(&cli.control).await?;
             let present =
@@ -758,9 +799,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&browsing.browser).expect("JSON"));
             Ok(())
         }
-        Command::Upstream { port, internet, address } => {
+        Command::Upstream { port, vlan: Some(vlan), server, .. } => {
             let mut conn = control::connect(&cli.control).await?;
-            print_upstream(conn.upstream(port, Some(internet), address).await)
+            let on_vlans =
+                conn.vlan_server(port, vlan, server).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&on_vlans.vlan_servers).expect("JSON"));
+            Ok(())
+        }
+        Command::Upstream { port, internet, address, server, vlan: None } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_upstream(conn.upstream(port, Some(internet), address, server).await)
         }
         Command::Unplug { port } => {
             let mut conn = control::connect(&cli.control).await?;

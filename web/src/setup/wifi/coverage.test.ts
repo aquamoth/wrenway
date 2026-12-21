@@ -5,7 +5,7 @@ import { wifiInstructions } from './coverage'
 const ap = (id: string, state?: Schemas['AdoptionState']): Infrastructure => ({
   id,
   spec: { name: id, kind: 'access_point', trusted: true, black_hole: false },
-  status: { shown: true, online: true, over_wifi: false, adoptable: false, ports: [], adoption: state && { state } },
+  status: { shown: true, dhcp_server: false, online: true, over_wifi: false, adoptable: false, ports: [], adoption: state && { state } },
 })
 
 describe('Wi-Fi setup instructions', () => {

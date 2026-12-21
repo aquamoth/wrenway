@@ -197,6 +197,7 @@ mod tests {
             obtained: Time(at("2030-01-01T00:00:00Z")),
             internet: false,
             reached_internet: None,
+            server_hardware_address: None,
         }
     }
 

@@ -19,6 +19,8 @@ async function toReady(page: Page, password?: string) {
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
 }
 
+/** The warning card at the top of Ready that says what to do before Activate (#318, #319). */
+const heldBack = (page: Page) => page.getByRole('alert').filter({ hasText: 'DHCP' }).getByRole('paragraph')
 /** The daily view, which the web UI opens on once the appliance is activated: its four tabs. */
 const daily = (page: Page) => page.getByRole('navigation', { name: 'Tabs' })
 
@@ -80,6 +82,52 @@ test('Activate on the Ready page needs no internet, leaves the wizard for the da
   expect(again).toBe(409)
   const moved = await page.evaluate(async () => (await fetch('/api/v1/setup', { method: 'PATCH', headers: { 'Wrenway-Anti-Forgery': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ spec: { step: 'check' } }) })).status)
   expect(moved).toBe(422)
+})
+
+test('while another router hands out addresses on the LAN, Activate is disabled and names it, until that router is silenced', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1')
+  await expect.poll(async () => (await areas(testbed)).networks).toEqual(networksArea(1))
+  // An old router left on the LAN side hands out addresses from its factory range on port 3.
+  await testbed.sim('upstream', '3', '--address', '192.168.1.100', '--server', '02:00:00:00:01:01')
+  await expect.poll(async () => (await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4], undefined, [], { hold: [3] }))
+  const page = await testbed.phone()
+  await toReady(page)
+
+  const activate = page.getByRole('button', { name: 'Activate', exact: true })
+  await expect(activate).toBeDisabled()
+  await expect(heldBack(page)).toHaveText('Turn off DHCP on the router on port 3, or adopt it.')
+  // It heads the page, above what was set.
+  const [card, line] = await Promise.all([heldBack(page).boundingBox(), page.getByText('Admin password', { exact: true }).boundingBox()])
+  expect(card!.y).toBeLessThan(line!.y)
+
+  // Its DHCP is turned off: once it is silent the appliance serves the LAN untagged again, and Activate is offered.
+  await testbed.sim('unplug', '3')
+  await expect(activate).toBeEnabled()
+  await expect(heldBack(page)).toHaveCount(0)
+  expect((await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4]))
+  await activate.click()
+  await expect(daily(page)).toBeVisible()
+})
+
+test('while a DHCP server answers on one of the router\'s VLANs, it serves nobody and Activate is disabled, until that server is gone', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1')
+  await expect.poll(async () => (await areas(testbed)).networks).toEqual(networksArea(1))
+  // Port 3 leads into someone else's network, whose DHCP server answers on VLAN 20.
+  await testbed.sim('upstream', '3', '--vlan', '20')
+  await expect.poll(async () => (await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4], undefined, [], undefined, true))
+  const page = await testbed.phone()
+  await toReady(page)
+
+  const activate = page.getByRole('button', { name: 'Activate', exact: true })
+  await expect(activate).toBeDisabled()
+  await expect(heldBack(page)).toHaveText('Unplug port 3, or turn off DHCP on VLAN 20 behind it.')
+
+  await testbed.sim('unplug', '3')
+  await expect(activate).toBeEnabled()
+  await expect(heldBack(page)).toHaveCount(0)
+  expect((await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4]))
 })
 
 test('a browser still on the wizard when another activates leaves it at its next move', async ({ testbed }) => {

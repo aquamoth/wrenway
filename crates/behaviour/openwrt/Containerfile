@@ -4,6 +4,23 @@
 # advertisements or DHCPv6 server (odhcpd), no PPP. What else differs is disks and booting. The
 # bridge's name, `switch`, and its ports come from the board.json the testbed writes at its start.
 # The base is pinned by its digest, so a rebuild of the tag upstream changes nothing here.
+#
+# With `--build-arg BUILD=router` it is OpenWrt's router build, as an access point runs it (#316):
+# the root filesystem kept whole, so at its first boot dnsmasq hands out addresses on its LAN,
+# 192.168.1.1/24, as the factory settings of every OpenWrt but the switch build do. Two things of
+# the container's differ. procd runs dnsmasq in a jail of its own (ujail), which a rootless
+# container can't make, so ujail goes and procd runs it unjailed. And the host's AppArmor profile
+# for dnsmasq (Ubuntu's, attached by the path /usr/{bin,sbin}/dnsmasq) confines the container's
+# too, and lets it read no configuration in /var/etc, so the program moves aside and its path stays
+# as a link to it, as the box's container does with its own.
 FROM docker.io/openwrt/rootfs:x86-64-25.12.6@sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af
-RUN apk del --no-network dnsmasq odhcpd-ipv6only ppp-mod-pppoe ppp kmod-pppoe kmod-pppox kmod-ppp kmod-slhc \
- && rm -f /etc/config/dhcp
+ARG BUILD=switch
+RUN if [ "$BUILD" = switch ]; then \
+      apk del --no-network dnsmasq odhcpd-ipv6only ppp-mod-pppoe ppp kmod-pppoe kmod-pppox kmod-ppp kmod-slhc \
+      && rm -f /etc/config/dhcp; \
+    else \
+      rm /sbin/ujail \
+      && mkdir -p /usr/lib/wrenway-testbed \
+      && mv /usr/sbin/dnsmasq /usr/lib/wrenway-testbed/dnsmasq \
+      && ln -s /usr/lib/wrenway-testbed/dnsmasq /usr/sbin/dnsmasq; \
+    fi

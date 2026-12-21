@@ -5,7 +5,7 @@ import { checkFailed, settingsPage, offersTrust } from './trust'
 const item = (id: string, kind: Infrastructure['spec']['kind'], trusted: boolean | null): Infrastructure => ({
   id,
   spec: { kind, name: `${id}-name`, black_hole: trusted === null ? null : false, trusted },
-  status: { shown: true, adoptable: false, over_wifi: false, online: true, ports: [] },
+  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, ports: [] },
 })
 
 describe('who has Trust and who opens its settings instead (#203)', () => {
@@ -26,7 +26,7 @@ describe('who has Trust and who opens its settings instead (#203)', () => {
 describe('why a check failed, on Check settings itself', () => {
   const failed = (reason: Schemas['CheckReason'] | undefined, on: { ports?: number[]; vlan?: number } = {}): Infrastructure => ({
     ...item('hall', 'switch', true),
-    status: { shown: true, adoptable: false, over_wifi: false, online: true, ports: [], check: 'failed', check_failure: reason && { reason, why: 'Why it failed.', ports: on.ports ?? [], vlan: on.vlan } },
+    status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, ports: [], check: 'failed', check_failure: reason && { reason, why: 'Why it failed.', ports: on.ports ?? [], vlan: on.vlan } },
   })
 
   it('names each reason in a word or two', () => {

@@ -18,6 +18,8 @@ describe('a page that follows its device to the router’s address in its new su
     expect(followTo('192.0.2.1', moving)).toBe('198.51.100.1')
     expect(followTo('router.local', moving)).toBeUndefined()
     expect(followTo('router.home.arpa', moving), 'a name the box answers in every subnet').toBeUndefined()
+    expect(followTo('wrenway.local', moving)).toBeUndefined()
+    expect(followTo('wrenway.home.arpa', moving)).toBeUndefined()
     expect(followTo('192.0.2.1', [device(true)])).toBeUndefined()
     expect(followTo('198.51.100.1', moving)).toBeUndefined()
     expect(followTo('192.0.2.1', undefined)).toBeUndefined()

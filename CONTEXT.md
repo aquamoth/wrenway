@@ -137,7 +137,7 @@ A group subnet is on its group VLAN and on the LAN untagged at once, whatever th
 _Avoid_: group network, VLAN 1 (that is the LAN subnet, untagged)
 
 **LAN bridge**:
-The served ports joined into one network on the box, holding the appliance's address in the LAN subnet. A port is served when the appliance's DHCP server hands out addresses on it: every port but the WAN and, until Activate, those where another router does and those the appliance hasn't yet listened on long enough to tell (see "The WAN" in `docs/design/first-boot.md`). From Activate on another router's DHCP answers are blocked on the served ports instead (#312). Every other port takes a lease from upstream, each in a routing table of its own, and only the WAN's carries the box's traffic out.
+The served ports joined into one network on the box, holding the appliance's address in the LAN subnet. A port is served when it is in the bridge: every port but the WAN and, until Activate, those the appliance hasn't yet listened on long enough to tell whether another router hands out addresses there (see "The WAN" in `docs/design/first-boot.md`). Another router's DHCP answers are blocked on the served ports, from Activate on (#312), and before it while one is heard, when the appliance's DHCP server answers nobody on the LAN untagged and serves only the VLANs (#318). Every other port takes a lease from upstream, each in a routing table of its own, and only the WAN's carries the box's traffic out.
 _Avoid_: LAN interface, LAN switch (a switch is the household's)
 
 **Internet check**:

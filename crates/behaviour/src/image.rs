@@ -97,21 +97,22 @@ fn arch() -> &'static str {
     }
 }
 
-/// The lab's OpenWrt switch's image (#209): built from `crates/behaviour/openwrt/Containerfile`,
-/// OpenWrt's x86-64 root filesystem made into its switch build, tagged by a hash of that file, so it
-/// is built once and kept, and built again only when the file changes. The first build downloads
-/// OpenWrt's image; podman keeps it.
-pub(crate) fn openwrt_switch(root: &Path) -> Result<String, String> {
+/// The lab's OpenWrt images (#209), each built from `crates/behaviour/openwrt/Containerfile` with
+/// `build` as its `BUILD`: `switch`, OpenWrt's x86-64 root filesystem made into its switch build, or
+/// `router`, that root filesystem kept whole, OpenWrt's router build, as an access point runs it
+/// (#316). Each is tagged by a hash of that file, so it is built once and kept, and built again only
+/// when the file changes. The first build downloads OpenWrt's image; podman keeps it.
+pub(crate) fn openwrt(root: &Path, build: &str) -> Result<String, String> {
     let dir = root.join("crates/behaviour/openwrt");
     let recipe = read(&dir.join("Containerfile"))?;
     let digest = ring::digest::digest(&ring::digest::SHA256, &recipe);
     let hex: String = digest.as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let tag = format!("localhost/wrenway-openwrt-switch:{hex}");
+    let tag = format!("localhost/wrenway-openwrt-{build}:{hex}");
     if podman(&["image", "exists", &tag]).is_ok() {
         return Ok(tag);
     }
     let built = crate::podman::command()
-        .args(["build", "--quiet", "--tag", &tag])
+        .args(["build", "--quiet", "--build-arg", &format!("BUILD={build}"), "--tag", &tag])
         .arg(&dir)
         .stdin(Stdio::null())
         .status()
@@ -120,7 +121,7 @@ pub(crate) fn openwrt_switch(root: &Path) -> Result<String, String> {
         Ok(tag)
     } else {
         Err(format!(
-            "building the OpenWrt switch's image failed ({built}); the first build needs the internet, for OpenWrt's image"
+            "building the OpenWrt {build}'s image failed ({built}); the first build needs the internet, for OpenWrt's image"
         ))
     }
 }

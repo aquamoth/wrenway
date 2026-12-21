@@ -2566,6 +2566,26 @@
         }
       }
     },
+    "/api/v1/system/old-address": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Read whether this request came to the router's old address (#320): the address it\nholds in another DHCP server's range, once that server is silenced, and how long that address\nlasts. A browser there is on a device still in the old range, which reconnecting moves into the\nrouter's own; the web UI says so on every page, counting down. It goes by the address the request\nreached, whatever name it came by. It answers before sign-in, since such a browser may have no\nsession yet.",
+        "operationId": "get_old_address",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OldAddress"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/recovery": {
       "get": {
         "tags": [
@@ -4932,6 +4952,8 @@
         "required": [
           "shown",
           "online",
+          "dhcp_server",
+          "old_ip",
           "hardware_addresses",
           "first_seen",
           "last_seen",
@@ -4956,6 +4978,10 @@
               "$ref": "#/components/schemas/AttachmentPoint"
             },
             "description": "Every place it is on the network now, `attachment_point`'s first (#256): a laptop with its\ncable and its Wi-Fi both up is on a port and on an access point's Wi-Fi. One for each of its\nhardware addresses online, by where that was last heard (two at one place are one); with none\nonline, where its newest was last heard. Empty with no attachment point."
+          },
+          "dhcp_server": {
+            "type": "boolean",
+            "description": "Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the\nhardware address its offers come from. Meanwhile the appliance serves nobody on the LAN\nuntagged, and Activate waits until its DHCP is off."
           },
           "first_seen": {
             "type": "string",
@@ -5033,6 +5059,10 @@
                 "type": "null"
               }
             ]
+          },
+          "old_ip": {
+            "type": "boolean",
+            "description": "Whether it is still on an old IP (#321): online at an address in another DHCP server's\nrange, the subnet of an address the appliance holds there (the WAN's `held_addresses`, #318),\nwhile the appliance serves its own range on the LAN untagged: before Activate once that server\nis silenced, and from Activate on until the appliance's lease there ends. It got its address\nfrom that server, and gets one of the appliance's once it asks again, as it does when it is\nunplugged and plugged in again. False once it has, while it is offline, and while another DHCP\nserver still hands out addresses on the LAN."
           },
           "online": {
             "type": "boolean",
@@ -5845,6 +5875,34 @@
           }
         }
       },
+      "HeldAddress": {
+        "type": "object",
+        "description": "An address the appliance holds in another DHCP server's range.",
+        "required": [
+          "port",
+          "address",
+          "until"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address.",
+            "example": "192.168.1.152"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port that DHCP server is on.",
+            "example": 3,
+            "minimum": 0
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the appliance drops it: when its lease there ends, unless it renews it first."
+          }
+        }
+      },
       "Image": {
         "type": "string",
         "format": "binary",
@@ -5967,6 +6025,7 @@
         "required": [
           "shown",
           "online",
+          "dhcp_server",
           "over_wifi",
           "adoptable",
           "ports"
@@ -6008,6 +6067,10 @@
                 "type": "null"
               }
             ]
+          },
+          "dhcp_server": {
+            "type": "boolean",
+            "description": "Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the\nhardware address its offers come from. Meanwhile the appliance serves nobody on the LAN\nuntagged, and Activate waits until its DHCP is off: adopting it turns it off."
           },
           "first_seen": {
             "type": [
@@ -6678,6 +6741,34 @@
           }
         },
         "additionalProperties": false
+      },
+      "OldAddress": {
+        "type": "object",
+        "description": "The router's old address, as the request asking sees it (#320): whether it came to the address the\nappliance holds in another DHCP server's range once that server is silenced, and how long that\naddress lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has\nonly its `status`, at its own path.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/OldAddressStatus"
+          }
+        }
+      },
+      "OldAddressStatus": {
+        "type": "object",
+        "description": "Whether the request came to the router's old address. Only the appliance writes it.",
+        "properties": {
+          "stops_in_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds until the appliance drops the address the request came to, when that is one it holds\nin another DHCP server's range (#318) and that server is silenced: the appliance serves its own\nrange again, so the device asking gets an address there once it reconnects, and this one stops\nworking when the appliance's own lease there would have ended. The appliance can't see the\ndevice's lease, so its own stands in. A request goes by the address it reached, whatever name\nit came by (`router.local` over mDNS reaches that address too). `null` for a request that\nreached any other address, and while that server still hands out addresses.",
+            "example": 342,
+            "minimum": 0
+          }
+        }
       },
       "Operation": {
         "oneOf": [
@@ -8403,6 +8494,30 @@
           "cli"
         ]
       },
+      "VlanServer": {
+        "type": "object",
+        "description": "A DHCP server heard on one VLAN behind one port.",
+        "required": [
+          "port",
+          "vlan"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port it is behind.",
+            "example": 3,
+            "minimum": 0
+          },
+          "vlan": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The VLAN ID it answers on.",
+            "example": 20,
+            "minimum": 0
+          }
+        }
+      },
       "Wan": {
         "type": "object",
         "description": "A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`\nis a collection so that a second isn't ruled out.",
@@ -8505,12 +8620,21 @@
           "checking",
           "internet",
           "ports",
-          "other_routers"
+          "other_routers",
+          "held_addresses",
+          "vlan_servers"
         ],
         "properties": {
           "checking": {
             "type": "boolean",
             "description": "True while the appliance can't tell yet what its ports see, such as while its HAL starts;\n`lease` and `internet` then say nothing."
+          },
+          "held_addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldAddress"
+            },
+            "description": "The appliance's own addresses on the LAN side in another DHCP server's range (#318): before\nActivate, while that server hands out addresses on a port that isn't the WAN, from private\nspace only, so that a device on its network reaches setup there; and once it is silenced,\nuntil the appliance's lease there ends."
           },
           "internet": {
             "type": "boolean",
@@ -8534,7 +8658,7 @@
               "format": "int32",
               "minimum": 0
             },
-            "description": "The ports, other than the WAN's, where another router hands out addresses, such as an old\nrouter left on the LAN side. The appliance's own DHCP server serves nothing there.",
+            "description": "The ports, other than the WAN's, where another router hands out addresses, such as an old\nrouter left on the LAN side, or an access point at its factory settings. Until Activate the\nappliance's own DHCP server serves nobody on the LAN untagged while one is there, and\nActivate waits until it stops (#318); from Activate on it is blocked (#312).",
             "example": [
               3
             ]
@@ -8553,6 +8677,13 @@
               3,
               4
             ]
+          },
+          "vlan_servers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VlanServer"
+            },
+            "description": "Each DHCP server heard on a VLAN the appliance uses, tagged, on a port that isn't the WAN,\nbefore Activate (#319): the box is likely plugged into someone else's network. Meanwhile the\nappliance's own DHCP server serves nobody at all, and Activate waits until none has been heard\nfor a while. Empty from Activate on."
           }
         }
       },

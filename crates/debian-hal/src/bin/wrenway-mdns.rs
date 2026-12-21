@@ -1,6 +1,6 @@
-//! `wrenway-mdns`: the box's mDNS responder, which answers `router.local` on the LAN side, each
-//! device from the appliance's address in the device's own subnet and with that address (what it
-//! answers is `wrenway_debian_hal::mdns`). It runs in the image's `wrenway-mdns.service`,
+//! `wrenway-mdns`: the box's mDNS responder, which answers `router.local` and `wrenway.local` on the
+//! LAN side, each device from the appliance's address in the device's own subnet and with that
+//! address (what it answers is `wrenway_debian_hal::mdns`). It runs in the image's `wrenway-mdns.service`,
 //! unprivileged, which the HAL starts once it has written the file naming the LAN side's
 //! interfaces (`render::mdns`, given as its one argument). Linux only.
 //!
@@ -59,7 +59,7 @@ mod linux {
             Ok(socket) => socket,
             Err(e) => return failed(format!("can't listen on port {}: {e}", mdns::PORT)),
         };
-        tracing::info!("answering {} on {}", mdns::NAME, interfaces.join(", "));
+        tracing::info!("answering {} on {}", mdns::NAMES.join(" and "), interfaces.join(", "));
 
         let mut membership = Membership::default();
         let mut looked: Option<Instant> = None;

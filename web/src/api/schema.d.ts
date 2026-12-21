@@ -1028,6 +1028,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/old-address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read whether this request came to the router's old address (#320): the address it
+         *     holds in another DHCP server's range, once that server is silenced, and how long that address
+         *     lasts. A browser there is on a device still in the old range, which reconnecting moves into the
+         *     router's own; the web UI says so on every page, counting down. It goes by the address the request
+         *     reached, whatever name it came by. It answers before sign-in, since such a browser may have no
+         *     session yet.
+         */
+        get: operations["get_old_address"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/recovery": {
         parameters: {
             query?: never;
@@ -2049,6 +2073,12 @@ export interface components {
              */
             attachment_points: components["schemas"]["AttachmentPoint"][];
             /**
+             * @description Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+             *     hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+             *     untagged, and Activate waits until its DHCP is off.
+             */
+            dhcp_server: boolean;
+            /**
              * Format: date-time
              * @description When the appliance first saw it.
              */
@@ -2081,6 +2111,16 @@ export interface components {
             link_speed_mbps?: number | null;
             lockout?: components["schemas"]["Lockout"] | null;
             moving?: components["schemas"]["Moving"] | null;
+            /**
+             * @description Whether it is still on an old IP (#321): online at an address in another DHCP server's
+             *     range, the subnet of an address the appliance holds there (the WAN's `held_addresses`, #318),
+             *     while the appliance serves its own range on the LAN untagged: before Activate once that server
+             *     is silenced, and from Activate on until the appliance's lease there ends. It got its address
+             *     from that server, and gets one of the appliance's once it asks again, as it does when it is
+             *     unplugged and plugged in again. False once it has, while it is offline, and while another DHCP
+             *     server still hands out addresses on the LAN.
+             */
+            old_ip: boolean;
             /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
              *     reach its hardware, since then it sees nothing.
@@ -2439,6 +2479,25 @@ export interface components {
             /** @example 6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d */
             token: string;
         };
+        /** @description An address the appliance holds in another DHCP server's range. */
+        HeldAddress: {
+            /**
+             * @description The address.
+             * @example 192.168.1.152
+             */
+            address: string;
+            /**
+             * Format: int32
+             * @description The port that DHCP server is on.
+             * @example 3
+             */
+            port: number;
+            /**
+             * Format: date-time
+             * @description When the appliance drops it: when its lease there ends, unless it renews it first.
+             */
+            until: string;
+        };
         /**
          * Format: binary
          * @description An image, as uploaded: its bytes alone, which say what it is, whatever the `Content-Type`.
@@ -2541,6 +2600,12 @@ export interface components {
             adoption?: components["schemas"]["Adoption"] | null;
             check?: components["schemas"]["Check"] | null;
             check_failure?: components["schemas"]["CheckFailure"] | null;
+            /**
+             * @description Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+             *     hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+             *     untagged, and Activate waits until its DHCP is off: adopting it turns it off.
+             */
+            dhcp_server: boolean;
             /**
              * Format: date-time
              * @description When a switch or an access point was first found.
@@ -2907,6 +2972,30 @@ export interface components {
         /** @description A new schedule: its whole `spec`. */
         NewSchedule: {
             spec: components["schemas"]["ScheduleSpec"];
+        };
+        /**
+         * @description The router's old address, as the request asking sees it (#320): whether it came to the address the
+         *     appliance holds in another DHCP server's range once that server is silenced, and how long that
+         *     address lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has
+         *     only its `status`, at its own path.
+         */
+        OldAddress: {
+            status: components["schemas"]["OldAddressStatus"];
+        };
+        /** @description Whether the request came to the router's old address. Only the appliance writes it. */
+        OldAddressStatus: {
+            /**
+             * Format: int64
+             * @description Seconds until the appliance drops the address the request came to, when that is one it holds
+             *     in another DHCP server's range (#318) and that server is silenced: the appliance serves its own
+             *     range again, so the device asking gets an address there once it reconnects, and this one stops
+             *     working when the appliance's own lease there would have ended. The appliance can't see the
+             *     device's lease, so its own stands in. A request goes by the address it reached, whatever name
+             *     it came by (`router.local` over mDNS reaches that address too). `null` for a request that
+             *     reached any other address, and while that server still hands out addresses.
+             * @example 342
+             */
+            stops_in_seconds?: number | null;
         };
         /**
          * @description One change in a changeset: what one single write does, with what it names (the path's id) and
@@ -3610,6 +3699,21 @@ export interface components {
          * @enum {string}
          */
         Via: "web" | "agent" | "cli";
+        /** @description A DHCP server heard on one VLAN behind one port. */
+        VlanServer: {
+            /**
+             * Format: int32
+             * @description The port it is behind.
+             * @example 3
+             */
+            port: number;
+            /**
+             * Format: int32
+             * @description The VLAN ID it answers on.
+             * @example 20
+             */
+            vlan: number;
+        };
         /**
          * @description A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`
          *     is a collection so that a second isn't ruled out.
@@ -3672,12 +3776,21 @@ export interface components {
              *     `lease` and `internet` then say nothing.
              */
             checking: boolean;
+            /**
+             * @description The appliance's own addresses on the LAN side in another DHCP server's range (#318): before
+             *     Activate, while that server hands out addresses on a port that isn't the WAN, from private
+             *     space only, so that a device on its network reaches setup there; and once it is silenced,
+             *     until the appliance's lease there ends.
+             */
+            held_addresses: components["schemas"]["HeldAddress"][];
             /** @description Whether the internet check passes over the WAN: DNS resolves and HTTPS opens. */
             internet: boolean;
             lease?: components["schemas"]["WanLease"] | null;
             /**
              * @description The ports, other than the WAN's, where another router hands out addresses, such as an old
-             *     router left on the LAN side. The appliance's own DHCP server serves nothing there.
+             *     router left on the LAN side, or an access point at its factory settings. Until Activate the
+             *     appliance's own DHCP server serves nobody on the LAN untagged while one is there, and
+             *     Activate waits until it stops (#318); from Activate on it is blocked (#312).
              * @example [
              *       3
              *     ]
@@ -3694,6 +3807,13 @@ export interface components {
              *     ]
              */
             ports: number[];
+            /**
+             * @description Each DHCP server heard on a VLAN the appliance uses, tagged, on a port that isn't the WAN,
+             *     before Activate (#319): the box is likely plugged into someone else's network. Meanwhile the
+             *     appliance's own DHCP server serves nobody at all, and Activate waits until none has been heard
+             *     for a while. Empty from Activate on.
+             */
+            vlan_servers: components["schemas"]["VlanServer"][];
         };
         /** @description A change to a WAN: the fields of its `spec` to change. Fields left out stay as they are. */
         WanUpdate: {
@@ -5915,6 +6035,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_old_address: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OldAddress"];
                 };
             };
         };

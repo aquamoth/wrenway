@@ -745,12 +745,28 @@ impl Shown {
             .unwrap_or_default();
         let plan = derive::plan(state, infrastructure, &wiring, catalog, &adoptions.failed_switches(), wifi_refused);
         adoption::annotate(&mut items, state, adoptions, &tagged, &wiring, &plan, catalog);
-        Shown {
-            devices: derive::devices(state, seen, online, &wiring, handed, now),
-            infrastructure: items,
-            links: derive::links(&wiring),
-            anomalies: derive::anomalies(&plan),
+        let mut devices = derive::devices(state, seen, online, &wiring, handed, now);
+        // Another DHCP server on the LAN (#318), or on a VLAN the appliance uses (#319), before
+        // Activate carries the warning itself.
+        let on_vlans = derive::servers_on_vlans(state, ports).into_iter().map(|s| s.hardware_address);
+        let on_the_lan = derive::servers_on_the_lan(state, ports.map(|p| &p.leases));
+        let servers: BTreeSet<String> = on_the_lan.into_iter().filter_map(|(_, a)| a).chain(on_vlans).collect();
+        let serves = |address: &String| servers.contains(&address.to_ascii_lowercase());
+        for item in &mut items {
+            item.status.dhcp_server = item.status.hardware_address.as_ref().is_some_and(serves);
         }
+        // A device still at an address another DHCP server gave it, once the box serves its own
+        // range again (#321).
+        let old = derive::old_ip_subnets(state, ports);
+        let on_an_old_ip = |device: &Device| {
+            let address = device.status.ip_address.as_deref().and_then(|a| a.parse::<std::net::Ipv4Addr>().ok());
+            device.status.online && address.is_some_and(|a| old.iter().any(|subnet| subnet.contains(a)))
+        };
+        for device in &mut devices {
+            device.status.dhcp_server = device.status.hardware_addresses.iter().any(serves);
+            device.status.old_ip = on_an_old_ip(device);
+        }
+        Shown { devices, infrastructure: items, links: derive::links(&wiring), anomalies: derive::anomalies(&plan) }
     }
 
     /// What clients must hear for what changed from `self` to `now`: each device and item of

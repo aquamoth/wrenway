@@ -82,6 +82,7 @@ fn item(
                 }),
             }
             .map(|setup| managed(setup, catalog.managed_on(seen.model.as_deref()))),
+            dhcp_server: false,
         },
     }
 }
@@ -256,6 +257,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
             last_seen: None,
             ports,
             hand_setup: None,
+            dhcp_server: false,
         },
     }
 }
@@ -300,6 +302,7 @@ fn inferred(
             last_seen: None,
             ports: Vec::new(),
             hand_setup: None,
+            dhcp_server: false,
         },
     }
 }

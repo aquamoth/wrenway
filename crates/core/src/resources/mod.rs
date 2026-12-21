@@ -38,8 +38,8 @@ pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionSt
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
 pub use system::{
-    CardProblem, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OtherSlot, OtherState, Recovery, RecoveryStatus,
-    System, SystemStatus, UpgradeFile,
+    CardProblem, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot, OtherState,
+    Recovery, RecoveryStatus, System, SystemStatus, UpgradeFile,
 };
-pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};
+pub use wans::{HeldAddress, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus};
 pub use wifi::{BuiltInRadio, Wifi, WifiStatus};

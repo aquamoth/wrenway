@@ -1,8 +1,8 @@
 // A page that follows its device to the router's address in its new subnet (#195,
 // docs/design/first-boot.md: "A page opened at the router's address follows its device").
 //
-// A name, `router.home.arpa` or `router.local`, follows a device's move by itself: the box answers
-// either with its address in the device's own subnet. An address doesn't. A page opened at the
+// A name, `router.home.arpa` or `router.local` (or `wrenway.home.arpa` or `wrenway.local`), follows a
+// device's move by itself: the box answers each with its address in the device's own subnet. An address doesn't. A page opened at the
 // router's IPv4 address (the boot screen offers it under the names) loses the router once its
 // device takes its address in another subnet, at Activate or at a move of its own device. While
 // the appliance says this page's device is moving (`status.moving`), the page asks for a one-time
@@ -29,7 +29,7 @@ export function isAddress(host: string): boolean {
 /**
  * The router's address this page is to follow its device to: its address in the subnet the device
  * is moving to, while this page was opened at another of the router's addresses. None for a page
- * opened at a name, `router.home.arpa` or `router.local`, which follows by itself.
+ * opened at a name, such as `router.home.arpa` or `wrenway.local`, which follows by itself.
  */
 export function followTo(host: string, devices: Device[] | undefined): string | undefined {
   if (!isAddress(host)) return undefined

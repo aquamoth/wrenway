@@ -181,8 +181,11 @@ mod tests {
     fn a_group_view_that_names_the_appliance_elsewhere_or_is_missing_differs() {
         let records = local_data(LOCAL_DATA).unwrap();
         let unbound = render("192.168.37.1".parse().unwrap(), &[("home".into(), "192.168.42.1".parse().unwrap())], &[]);
-        let at = |data: &str| Record { name: "router.home.arpa.".into(), kind: "A".into(), data: data.into() };
-        let seen = |data: &str| BTreeMap::from([("group-home".to_string(), vec![at(data)])]);
+        let at = |name: &str, data: &str| Record { name: name.into(), kind: "A".into(), data: data.into() };
+        let seen = |data: &str| {
+            let records = vec![at("router.home.arpa.", data), at("wrenway.home.arpa.", data)];
+            BTreeMap::from([("group-home".to_string(), records)])
+        };
 
         assert_eq!(
             resolver(&unbound, &BTreeSet::new(), &records, &captive(), &seen("192.168.42.1")),
@@ -192,10 +195,12 @@ mod tests {
             resolver(&unbound, &BTreeSet::new(), &records, &captive(), &seen("192.168.37.1")),
             [
                 "Unbound answers router.home.arpa. A 192.168.37.1 in its group-home view, which isn't the HAL's",
+                "Unbound answers wrenway.home.arpa. A 192.168.37.1 in its group-home view, which isn't the HAL's",
                 "Unbound doesn't answer router.home.arpa. A 192.168.42.1 in its group-home view",
+                "Unbound doesn't answer wrenway.home.arpa. A 192.168.42.1 in its group-home view",
             ]
         );
-        assert_eq!(resolver(&unbound, &BTreeSet::new(), &records, &captive(), &BTreeMap::new()).len(), 1, "no view");
+        assert_eq!(resolver(&unbound, &BTreeSet::new(), &records, &captive(), &BTreeMap::new()).len(), 2, "no view");
     }
 
     #[test]

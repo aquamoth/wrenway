@@ -28,6 +28,10 @@
 // hand over, and once it has lost the router it opens the new address with it. A page that arrives
 // with one, and has no session there, signs in with it; refused, the sign-in page says the router's
 // address changed.
+//
+// A page that came to the router at its old address, once the DHCP server there is
+// silenced, says so at the top of every page, sign-in included, counting down to when that address
+// stops working (system/OldAddressBanner.tsx, #320).
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, type Setup } from './api/client'
 import { arrivedWith, followTo, followUrl, handOff, HANDOFF_REFRESH, signInHanded } from './api/handoff'
@@ -42,6 +46,7 @@ import { TakeOverPage } from './setup/takeover/TakeOverPage'
 import { SignInPage } from './signin/SignInPage'
 import { ShutDownPage } from './system/ShutDownPage'
 import { useShutDown } from './system/shutDown'
+import { OldAddressBanner } from './system/OldAddressBanner'
 import { InstallPage } from './system/InstallPage'
 import { useInstalling } from './system/install'
 import { UpgradePage, useUpgrade } from './system/UpgradePage'
@@ -55,6 +60,7 @@ export function App() {
   const down = useShutDown()
   return (
     <>
+      {!down && <OldAddressBanner />}
       {down ? <ShutDownPage /> : <Gated />}
       <RefusalNote />
     </>

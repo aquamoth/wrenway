@@ -58,12 +58,14 @@ use crate::{
     drift::Part,
     firmware,
     hearing::Hearing,
+    holding::Holding,
     install, interfaces,
     internet_off::Off,
     listening::Listening,
     observations::Observations,
     ports::{Port, PortTable},
     power::{self, Power},
+    probe::OnVlans,
     probe::{HardwareAddress, Heard},
     render, tools, upstream,
 };
@@ -79,7 +81,7 @@ mod watch;
 mod wifi;
 
 pub use areas::RETRY_EVERY;
-use areas::{Areas, TRAFFIC, WITH_THE_NETWORKS};
+use areas::{Areas, QUIET_FIRST, TRAFFIC, WITH_THE_NETWORKS};
 use system::{follow_install, follow_upgrade, go_down, start_install, start_upgrade};
 
 /// What the upgrade program last left for the HAL: the slots, and the files on the sticks still
@@ -118,6 +120,11 @@ pub struct DebianHal {
     heard: std::sync::Mutex<Heard>,
     /// Which ports the HAL has listened on long enough, since their link came up.
     listening: std::sync::Mutex<Listening>,
+    /// The addresses the HAL holds in another DHCP server's range, and what the DHCP area says of it
+    /// (#318).
+    holding: std::sync::Mutex<Holding>,
+    /// The VLANs the probe listens on for another DHCP server, tagged, and whom it heard there (#319).
+    on_vlans: std::sync::Mutex<OnVlans>,
     /// Every hardware address heard on the ports since the HAL started, kept here so that a hearing
     /// task started again after a panic goes on from it.
     hearing: std::sync::Mutex<Hearing>,
@@ -159,6 +166,8 @@ impl DebianHal {
             observations: Arc::default(),
             heard: std::sync::Mutex::default(),
             listening: std::sync::Mutex::default(),
+            holding: std::sync::Mutex::default(),
+            on_vlans: std::sync::Mutex::default(),
             hearing: std::sync::Mutex::default(),
             ask_now: Notify::new(),
             ssh: false,
@@ -414,10 +423,26 @@ impl Hal for DebianHal {
 
     /// The DHCP area's ports form the LAN bridge, and dnsmasq serves the bridge from the rest of the
     /// LAN subnet. Both wait for the networks area, which holds the subnet.
+    ///
+    /// Before Activate, once another DHCP server is heard on a port the area serves, the box answers
+    /// nobody on the LAN untagged (#318): dnsmasq is quieted and that server's answers blocked first,
+    /// and only then does the port join the bridge, so that the two never serve one network. Once one
+    /// is heard on a VLAN the box uses (#319), it answers nobody at all, dnsmasq quieted first too. The
+    /// probe listens on the VLANs the area lists, at once.
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
         render::dnsmasq::Leases::of(&desired).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
+        let quiet = render::dnsmasq::Quiet::of(&desired);
+        let quiets = quiet != areas.dhcp.as_ref().map(render::dnsmasq::Quiet::of).unwrap_or_default()
+            && quiet != render::dnsmasq::Quiet::No;
+        self.holding().handed(&desired.hold_addresses, quiet != render::dnsmasq::Quiet::No);
+        if self.on_vlans().handed(&desired.listen_vlans) {
+            self.ask_now.notify_one();
+        }
         areas.dhcp = Some(desired);
+        if quiets {
+            self.converge(&mut areas, &QUIET_FIRST).await?;
+        }
         self.converge(&mut areas, &WITH_THE_NETWORKS).await?;
         self.bounce(&mut areas).await;
         Ok(())

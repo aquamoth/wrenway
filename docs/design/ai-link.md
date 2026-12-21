@@ -46,7 +46,7 @@ Each script removes an earlier `wrenway` entry before adding it again, so runnin
 ## Rules
 
 - **The certificate** is a `CA:FALSE` leaf with the router's names in its subject alternative names, backdated by a day or more. Codex refuses a `CA:TRUE` one even when trusted. A computer whose clock runs behind (a dual-booted Windows often does) rejects a certificate made minutes ago, and the router may not know the time at first boot.
-- **Address the router by name**, `router.local` or `router.home.arpa`, never by an IP address. Codex refuses an authorization server at a private, shared (`100.64.0.0/10`) or link-local IP literal, even the resource's own, while the same router under a name works.
+- **Address the router by name**, `router.local` or `router.home.arpa` (or `wrenway.local` or `wrenway.home.arpa`), never by an IP address. Codex refuses an authorization server at a private, shared (`100.64.0.0/10`) or link-local IP literal, even the resource's own, while the same router under a name works.
 - **Consent** happens on the router's own web UI. `/authorize` sends the browser to a consent page: "Link Claude Code?", with "Link Claude Code" and "Don't link".
   - In a browser that holds the owner's session it is one tap. The session cookie is set when the admin password is saved: HttpOnly, Secure, SameSite=Strict.
   - In any other browser it asks for the admin password.

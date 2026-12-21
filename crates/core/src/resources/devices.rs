@@ -24,6 +24,18 @@ pub struct DeviceStatus {
     /// Whether it is on the network now, as the appliance sees it. False while the appliance can't
     /// reach its hardware, since then it sees nothing.
     pub online: bool,
+    /// Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+    /// hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+    /// untagged, and Activate waits until its DHCP is off.
+    pub dhcp_server: bool,
+    /// Whether it is still on an old IP (#321): online at an address in another DHCP server's
+    /// range, the subnet of an address the appliance holds there (the WAN's `held_addresses`, #318),
+    /// while the appliance serves its own range on the LAN untagged: before Activate once that server
+    /// is silenced, and from Activate on until the appliance's lease there ends. It got its address
+    /// from that server, and gets one of the appliance's once it asks again, as it does when it is
+    /// unplugged and plugged in again. False once it has, while it is offline, and while another DHCP
+    /// server still hands out addresses on the LAN.
+    pub old_ip: bool,
     /// Every hardware (MAC) address it has used, oldest first.
     #[schema(example = json!(["02:00:00:00:00:01"]))]
     pub hardware_addresses: Vec<String>,
