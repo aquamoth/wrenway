@@ -18,6 +18,7 @@ import { api } from '../api/client'
 import { useLive } from '../api/live'
 import { write } from '../api/write'
 import { useStickySlot } from '../ui/Refusal'
+import { within } from './confirm'
 import { cx } from '../ui/cx'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
@@ -35,7 +36,7 @@ export function RevertNotice() {
         <span className="font-semibold">Reverted:</span> {notice.status.summary}.{' '}
         {notice.status.wifi_refused
           ? `The built-in Wi-Fi didn't start: ${notice.status.wifi_refused.replace(/\.$/, '')}.`
-          : `It wasn't confirmed within ${notice.status.confirm_seconds} seconds.`}
+          : `It wasn't confirmed within ${within(notice.status.confirm_seconds)}.`}
       </p>
       <button
         type="button"

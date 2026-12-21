@@ -71,7 +71,7 @@ async fn while_activates_window_is_open_untrusted_reaches_the_management_and_not
 async fn untrusted_is_back_to_its_own_rules_once_activate_reverts() {
     let (engine, mock, ..) = activated_from_the_setup_wifi().await;
 
-    clock_at(&engine, &mock, "2030-01-01T00:01:30Z").await;
+    clock_at(&engine, &mock, "2030-01-01T00:06:30Z").await;
 
     assert!(!engine.activated().unwrap());
     assert!(!untrusted_management(&mock));

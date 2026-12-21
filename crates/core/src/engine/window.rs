@@ -140,16 +140,17 @@ impl Engine {
     /// The deadline is a time by the HAL's clock, so a clock that jumps forward past it (NTP setting a
     /// clock that was behind) reverts the change at once: the safe side, back to a confirmed state. A
     /// clock that jumps back would leave the window open for as long as it jumped, an hour or a year,
-    /// with a change that may have cut the owner off. So by any reading at most [`CONFIRM_WITHIN`]
-    /// are left: the deadline moves back to that. (A short jump back, to after the change was made,
-    /// can still lengthen the window, by less than [`CONFIRM_WITHIN`].)
+    /// with a change that may have cut the owner off. So by any reading at most the window's length
+    /// ([`CONFIRM_WITHIN`], Activate's [`ACTIVATE_WITHIN`]) is left: the deadline moves back to that.
+    /// (A short jump back, to after the change was made, can still lengthen the window, by less than
+    /// its length.)
     pub(super) fn check_window(&self, now: jiff::Timestamp) -> Result<Vec<Changed>, Error> {
         let Some(window) = self.store().window()? else { return Ok(vec![]) };
         if now >= window.deadline {
             return self.revert(now, Unconfirmed::Deadline);
         }
-        if window.deadline > now + CONFIRM_WITHIN {
-            self.store().move_deadline(now + CONFIRM_WITHIN)?;
+        if window.deadline > now + window.within() {
+            self.store().move_deadline(now + window.within())?;
             return Ok(vec![Changed::ConfirmWindow(self.confirm_window()?)]);
         }
         Ok(vec![])
@@ -173,13 +174,13 @@ impl Engine {
             let mut changed = self.transition(&before, &after, None)?;
             changed.push(Changed::Setup(self.setup()?));
             changed.push(Changed::ConfirmWindow(None));
-            changed.push(self.note_revert(summaries(&window), at));
+            changed.push(self.note_revert(summaries(&window), at, window.status.confirm_seconds));
             return Ok(changed);
         }
         let (before, after, revision, what) = {
             let mut store = self.store();
             let Some(window) = confirm_window_in(&**store, None)? else { return Ok(vec![]) };
-            let what = summaries(&window);
+            let what = (summaries(&window), window.status.confirm_seconds);
             let reverts_to = window.status.reverts_to;
             let current = store.state()?;
             let after = store
@@ -197,8 +198,9 @@ impl Engine {
             let made = RevisionStatus { made_at: at, made_by: None, summary, same_as_now: true };
             (current, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?, what)
         };
+        let (what, within) = what;
         tracing::info!("{} ({what}); the revert is revision {}", revision.status.summary, revision.id.0);
-        let notice = self.note_revert(what, at);
+        let notice = self.note_revert(what, at, within);
         let mut changed = vec![Changed::Revision(revision), notice, Changed::ConfirmWindow(None)];
         changed.extend(self.transition(&before, &after, None)?);
         Ok(changed)
@@ -238,10 +240,10 @@ impl Engine {
     /// survives a restart that follows at once, with what the box's own radio refused while it doesn't
     /// take the household's Wi-Fi (#273). Gives what clients must hear. One that can't be written is
     /// logged, and kept in memory still.
-    pub(super) fn note_revert(&self, summary: String, at: jiff::Timestamp) -> Changed {
+    pub(super) fn note_revert(&self, summary: String, at: jiff::Timestamp, confirm_seconds: i64) -> Changed {
         let notice = RevertNotice {
             status: RevertNoticeStatus {
-                confirm_seconds: CONFIRM_WITHIN.as_secs(),
+                confirm_seconds,
                 summary,
                 reverted_at: at,
                 wifi_refused: self.wifi_refused(),

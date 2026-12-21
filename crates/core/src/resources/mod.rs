@@ -21,7 +21,7 @@ mod wifi;
 pub use accounts::{Account, AccountSpec, AccountStatus};
 pub use anomalies::{Anomaly, AnomalyKind, AnomalySpec, AnomalySpecPatch, AnomalyStatus};
 pub use changesets::{
-    AppliedChangeset, AppliedStatus, CONFIRM_WITHIN, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference,
+    ACTIVATE_WITHIN, AppliedChangeset, AppliedStatus, CONFIRM_WITHIN, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference,
     Preview, PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
 pub use devices::{AttachmentPoint, Device, DeviceStatus, Lockout, Moving};

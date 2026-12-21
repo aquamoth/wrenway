@@ -192,7 +192,7 @@ pub enum Changed {
     RevertNotice(Option<RevertNotice>),
 }
 
-pub use crate::resources::CONFIRM_WITHIN;
+pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
 
 pub struct Engine {
     store: Mutex<Box<dyn Store>>,

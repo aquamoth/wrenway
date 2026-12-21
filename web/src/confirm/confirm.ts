@@ -40,3 +40,10 @@ export function ConfirmWhenReached() {
   }, [id, revision])
   return null
 }
+
+/** A window's length in words: "90 seconds", or in minutes from two on ("6½ minutes", Activate's). */
+export function within(seconds: number): string {
+  if (seconds < 120) return `${seconds} seconds`
+  const minutes = Math.floor(seconds / 60)
+  return `${minutes}${seconds % 60 >= 30 ? '½' : ''} minutes`
+}
