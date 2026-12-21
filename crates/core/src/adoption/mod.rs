@@ -317,6 +317,15 @@ pub fn annotate(
             ports_status(adoptions, &item.id, target.as_ref(), out_of_step.unwrap_or_default())
         });
         item.status.adoption = adoption_of(item, state, adoptions, tagged, ports, catalog).map(Box::new);
+        if let Some(adoption) = item.status.adoption.as_mut()
+            && adoption.state == AdoptionState::Adopted
+            && item.status.online
+            && follows
+            && let Some(wrenway_adoption::reading::Guard::Trusted(port)) = wiring.guards.get(&item.id)
+            && ports_plan(state, plan, wiring, &item.id).is_some_and(|target| target.uplink == *port)
+        {
+            adoption.guarded_uplink = Some(*port);
+        }
     }
     let waits: Vec<Option<(AdoptionState, String)>> = items
         .iter()
@@ -558,6 +567,7 @@ fn adoption_of(
         let beside = state == AdoptionState::Failed || (state == AdoptionState::Offered && why.is_some());
         let retry = retry.filter(|_| beside);
         Adoption {
+            guarded_uplink: None,
             radio: radio.clone(),
             ports: ports.clone().filter(|_| state == AdoptionState::Adopted),
             retry: retry.is_some_and(|r| r.offered),

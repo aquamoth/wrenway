@@ -75,6 +75,7 @@ async fn a_factory_nwa_is_recognised_by_its_hostname_and_adopted_with_the_passwo
     assert!(unit.saved_config().contains("manager ap vlan vlan-id 1 untag"), "managed on the LAN untagged (#291)");
     let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
     assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    assert!(item["status"]["adoption"]["guarded_uplink"].is_null());
     assert_eq!(item["status"]["ip_address"], "127.0.5.61", "at its lease on the LAN, as before");
     let (_, kept) = core.get(&format!("{path}/admin-password")).await;
     assert_eq!(Some(kept["admin_password"].clone()), unit.password().map(Value::from), "the router's, kept");

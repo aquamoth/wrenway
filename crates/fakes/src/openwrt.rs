@@ -81,6 +81,7 @@ struct Inner {
     applies: u64,
     faults: BTreeSet<Fault>,
     log: Vec<String>,
+    firewall_file: Option<String>,
     tokens: u64,
     /// Its first boot's configs, which a power cycle brings back while nothing was saved.
     first: Configs,
@@ -173,6 +174,7 @@ impl OpenWrt {
                 applies: 0,
                 faults: BTreeSet::new(),
                 log: Vec::new(),
+                firewall_file: None,
                 tokens: 0,
                 first: Configs::from([("network".into(), network)]),
                 saved: None,
@@ -282,6 +284,7 @@ impl OpenWrt {
         {
             let mut inner = self.inner();
             inner.saved = None;
+            inner.firewall_file = None;
             inner.certificate = crate::gs1900::web::self_signed_with_der("OpenWrt");
         }
         self.power_cycle();
@@ -524,6 +527,24 @@ impl OpenWrt {
             return Called::Denied;
         }
         match (object, method) {
+            ("file", "read") if arg("path") == "/etc/firewall.user" => match &inner.firewall_file {
+                Some(data) => Called::Result(0, Some(json!({"data":data}))),
+                None => Called::Result(4, None),
+            },
+            ("file", "write") if arg("path") == "/etc/firewall.user" => {
+                inner.firewall_file = Some(arg("data"));
+                Called::Result(0, None)
+            }
+            ("file", "exec") if arg("command") == "/usr/sbin/nft" => {
+                let port = inner
+                    .firewall_file
+                    .as_deref()
+                    .and_then(|s| s.split_once("iifname \""))
+                    .and_then(|(_, s)| s.split('"').next())
+                    .unwrap_or("none");
+                let listing = include_str!("openwrt-nft.json").replace("lan4", port);
+                Called::Result(0, Some(json!({"code":0,"stdout":listing})))
+            }
             ("network.device", "status") => {
                 let busy = inner.busy.clone();
                 for (port, packets) in busy {
@@ -541,7 +562,7 @@ impl OpenWrt {
                         "distribution": "OpenWrt",
                         "version": VERSION,
                         "revision": REVISION,
-                        "target": "realtek/rtl838x",
+                        "target": "x86/64",
                         "description": format!("OpenWrt {VERSION} {REVISION}"),
                     },
                 })),

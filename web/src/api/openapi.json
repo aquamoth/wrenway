@@ -3178,6 +3178,15 @@
             "description": "Its firmware, as it tells it, where it does.",
             "example": "V2.90(AAZI.3)"
           },
+          "guarded_uplink": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Only this uplink accepts DHCP server replies and router advertisements on the bridge.\nAbsent when the driver cannot verify the guard against the current wiring.",
+            "minimum": 0
+          },
           "job": {
             "type": [
               "string",

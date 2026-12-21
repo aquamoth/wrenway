@@ -74,8 +74,11 @@ async fn a_fresh_openwrt_is_found_at_its_factory_address_offered_adopted_and_the
     let (_, kept) = core.get(&format!("{path}/admin-password")).await;
     assert_eq!(Some(kept["admin_password"].clone()), switch.password().map(Value::from), "root's, kept");
 
+    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
+    switch.set_running("firewall", "wrenway", "enabled", json!("0"));
     // Checked again, over its lease and the kept certificate, the plan's verdict over a fresh reading.
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!(switch.running("firewall", "wrenway", "enabled"), Some(json!("1")));
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")), "{checked}");
 }
 
@@ -179,6 +182,17 @@ async fn an_adopted_openwrt() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, Str
     assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
     until(&core, &path, |i| i["status"]["check"] == "passed").await;
     (core, switch, path)
+}
+
+#[tokio::test]
+async fn the_guard_follows_the_cable_when_both_ends_move() {
+    let (core, switch, path) = an_adopted_openwrt().await;
+    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
+    switch.set_uplink(Some(2));
+    core.mock.report(heard(&[(OPENWRT, 3)]));
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!(status, 200, "{checked}");
+    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 2).await;
 }
 
 #[tokio::test]

@@ -728,3 +728,28 @@ async fn one_that_doesnt_answer_is_left_for_later() {
     let left = driver.configure_ports(&pinned(&bench.device), &adopted_creds(PASSWORD), &ports_plan(roles())).await;
     assert_eq!(left.unwrap(), None);
 }
+
+#[tokio::test]
+async fn only_the_uplink_is_trusted_even_when_both_ports_are_trunks() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    let device = &bench.device;
+    let mut plan = ports_plan(roles());
+    plan.port_roles.insert(2, PortRole::Trunk);
+    let reach = pinned(device);
+    let creds = adopted_creds(PASSWORD);
+    for port in [4, 2, 2] {
+        plan.uplink = port;
+        assert!(bench.driver.configure_ports(&reach, &creds, &plan).await.unwrap().unwrap().changed);
+        assert_eq!(
+            bench.driver.read(&reach, &creds).await.reading.unwrap().guard,
+            wrenway_adoption::reading::Guard::Trusted(port)
+        );
+        assert_eq!(device.running("firewall", "wrenway", "position"), Some(json!("ruleset-append")));
+        assert!(!bench.driver.configure_ports(&reach, &creds, &plan).await.unwrap().unwrap().changed);
+        if port == 2 {
+            device.set_running("firewall", "wrenway", "position", json!("table-append"));
+        }
+    }
+}

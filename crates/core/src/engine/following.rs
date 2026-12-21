@@ -166,11 +166,17 @@ impl Engine {
                 }
                 let target = crate::adoption::ports_plan(&state, &plan, &wiring, &seen.id)?;
                 let out_of_step = plan.items.get(&seen.id).is_some_and(|p| !p.out_of_step.is_empty());
+                use wrenway_adoption::reading::Guard;
+                let drift = match wiring.guards.get(&seen.id) {
+                    Some(Guard::Trusted(port)) => *port != target.uplink,
+                    Some(Guard::Drift) => true,
+                    _ => false,
+                };
                 let due = live.follow_again.contains(&seen.id)
                     || live
                         .switches
                         .get(&seen.id)
-                        .is_none_or(|(set, outcome)| *set != target || (outcome.is_ok() && out_of_step));
+                        .is_none_or(|(set, outcome)| *set != target || (outcome.is_ok() && (out_of_step || drift)));
                 Some(Follow {
                     id: seen.id.clone(),
                     depth: depth(&wiring, &seen.id),

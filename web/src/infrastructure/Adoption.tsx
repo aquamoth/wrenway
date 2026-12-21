@@ -101,6 +101,11 @@ export function Adoption({ item }: { item: Infrastructure }) {
           {adoption.user && <User user={adoption.user} />}
           {item.spec.kind === 'access_point' && <RadioStatus item={item} />}
           {adoption.ports && <PortsStatus ports={adoption.ports} />}
+          <p className="mt-2 text-slate-600">
+            {adoption.guarded_uplink
+              ? `Only port ${adoption.guarded_uplink} accepts DHCP replies and IPv6 router advertisements.`
+              : "Wrenway can’t verify that this device blocks other DHCP servers and IPv6 router advertisements. Clients may receive them."}
+          </p>
           <AdminPassword id={item.id} />
         </>
       )

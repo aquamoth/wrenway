@@ -322,6 +322,7 @@ impl Table {
             learned: self.learned(),
             stations: Vec::new(),
             uplink: None,
+            guard: Default::default(),
         }
     }
 

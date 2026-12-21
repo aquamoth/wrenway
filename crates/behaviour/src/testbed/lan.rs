@@ -628,6 +628,19 @@ impl Testbed {
         router
     }
 
+    /// Starts the old router on the OpenWrt switch, beside another client (#313).
+    pub async fn old_router_on_openwrt(&self, switch: &super::OpenWrtSwitch, port: u32, vlan: Option<u16>) -> Client {
+        let router = match vlan {
+            Some(v) => {
+                self.plug_dhcp_client_into_openwrt_on_vlan(switch, port, "old-router", FOREIGN_ROUTER_HARDWARE, v).await
+            }
+            None => self.plug_dhcp_client_into_openwrt(switch, port, "old-router", FOREIGN_ROUTER_HARDWARE).await,
+        };
+        self.serve_as_foreign_router(FOREIGN_ROUTER, 600, None).await;
+        self.advertise_ipv6_router(&router, FOREIGN_ROUTER_HARDWARE).await;
+        router
+    }
+
     /// Plugs another router into `switch`, as [`Self::plug_foreign_router`] plugs one into a port,
     /// its leases lasting `lease_seconds` (two minutes at least): the household's old router, which
     /// devices behind the switch get their addresses from until it goes

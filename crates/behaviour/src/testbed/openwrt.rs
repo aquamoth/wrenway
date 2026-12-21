@@ -131,6 +131,11 @@ impl OpenWrtSwitch {
         .expect("station bridge");
     }
 
+    /// A hand edit to the live firewall alone, leaving its saved include intact.
+    pub async fn remove_guard(&self) {
+        exec(&self.container, "nft delete table bridge wrenway").await.expect("remove the guard");
+    }
+
     /// The IPv4 address it holds on its interface `device` now (`switch.99`), if any.
     pub async fn address_on(&self, device: &str) -> Option<String> {
         let out =

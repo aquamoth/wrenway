@@ -327,6 +327,10 @@ pub struct UntestedAdoption {
 /// the router reaches it on the Infrastructure network.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Adoption {
+    /// Only this uplink accepts DHCP server replies and router advertisements on the bridge.
+    /// Absent when the driver cannot verify the guard against the current wiring.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guarded_uplink: Option<u32>,
     /// Last check of the Wi-Fi on an adopted access point after activation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radio: Option<RadioStatus>,

@@ -684,6 +684,7 @@ mod tests {
         let inferred_box = inferred_id(&appliance(), 4);
         let device = |id: &str| DeviceId(id.into());
         Wiring {
+            guards: BTreeMap::new(),
             ports: vec![],
             items: BTreeMap::from([
                 (hall(), ports(8, &[(8, &appliance()), (2, &desk()), (4, &attic()), (6, &inferred_hall)], &[])),
