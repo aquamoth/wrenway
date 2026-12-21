@@ -15,9 +15,10 @@
 //! certificate is checked by the driver, never by the HAL.
 
 use std::{
+    collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
     str::FromStr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -125,6 +126,9 @@ pub struct Web {
     connector: Connector,
     /// The pinned certificate's fingerprint, shared with every client [`Web::alongside`] it.
     pinned: Arc<Mutex<Option<String>>>,
+    /// Cached TLS configuration so subsequent connections resume the TLS session instead of paying
+    /// a full handshake on every request.
+    tls_config: Option<Arc<rustls::ClientConfig>>,
     cookies: Vec<Cookie>,
 }
 
@@ -134,7 +138,15 @@ pub type Body = String;
 
 impl Web {
     pub fn new(ports: WebPorts, answer: Duration) -> Web {
-        Web { ports, answer, scheme: None, connector: Connector::direct(), pinned: Arc::default(), cookies: Vec::new() }
+        Web {
+            ports,
+            answer,
+            scheme: None,
+            connector: Connector::direct(),
+            pinned: Arc::default(),
+            tls_config: None,
+            cookies: Vec::new(),
+        }
     }
 
     /// Only for a model whose factory web interface has no TLS listener. Its relay carries HTTP.
@@ -157,7 +169,10 @@ impl Web {
     /// over HTTPS alone, and a connection that shows another is refused before anything is sent.
     pub fn pinned_to(self, pin: Option<String>) -> Web {
         match pin {
-            Some(pin) => Web { scheme: Some(Scheme::Https), pinned: Arc::new(Mutex::new(Some(pin))), ..self },
+            Some(pin) => {
+                let tls_config = pinned_tls_config(&pin).ok();
+                Web { scheme: Some(Scheme::Https), pinned: Arc::new(Mutex::new(Some(pin))), tls_config, ..self }
+            }
             None => self,
         }
     }
@@ -171,6 +186,7 @@ impl Web {
             scheme: self.scheme,
             connector: self.connector.clone(),
             pinned: self.pinned.clone(),
+            tls_config: self.tls_config.clone(),
             cookies: Vec::new(),
         }
     }
@@ -207,24 +223,32 @@ impl Web {
             "{method} {target} HTTP/1.0\r\nHost: {at}\r\n{cookies}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        let scheme = match self.scheme {
-            Some(scheme) => scheme,
-            None => {
-                let scheme = match self.tls(at).await {
-                    Ok(_) => Scheme::Https,
-                    Err(e) => {
-                        tracing::warn!("{at} serves no HTTPS ({e}): its web UI is reached over plain HTTP");
-                        Scheme::Http
-                    }
-                };
-                self.scheme = Some(scheme);
-                scheme
-            }
+        let first_tls = match self.scheme {
+            Some(_) => None,
+            None => match self.tls(at).await {
+                Ok(stream) => {
+                    self.scheme = Some(Scheme::Https);
+                    Some(stream)
+                }
+                Err(e) => {
+                    tracing::warn!("{at} serves no HTTPS ({e}): its web UI is reached over plain HTTP");
+                    self.scheme = Some(Scheme::Http);
+                    None
+                }
+            },
+        };
+        let scheme = self.scheme.expect("scheme decided above");
+        let tls_config = match (scheme, &first_tls) {
+            (Scheme::Https, None) => Some(self.tls_config()?),
+            _ => None,
         };
         let answer = async {
-            match scheme {
-                Scheme::Https => exchange(self.tls(at).await?, &request).await,
-                Scheme::Http => {
+            match (scheme, first_tls) {
+                (Scheme::Https, Some(stream)) => exchange(stream, &request).await,
+                (Scheme::Https, None) => {
+                    exchange(self.tls_with(tls_config.expect("built above"), at).await?, &request).await
+                }
+                (Scheme::Http, _) => {
                     let stream = self
                         .connector
                         .connect(at, self.ports.http)
@@ -245,16 +269,28 @@ impl Web {
         Ok(body_of(&bytes))
     }
 
+    /// The shared TLS client configuration for this `Web`, created once so `rustls` resumes TLS
+    /// sessions across connections instead of paying a full handshake on every request.
+    fn tls_config(&mut self) -> Result<Arc<rustls::ClientConfig>, Failure> {
+        if let Some(config) = &self.tls_config {
+            return Ok(config.clone());
+        }
+        let config = build_tls_config(self.pinned.clone())?;
+        self.tls_config = Some(config.clone());
+        Ok(config)
+    }
+
     /// A TLS connection to `at`'s web UI, its certificate pinned, or checked against the pinned one.
-    async fn tls(&self, at: Ipv4Addr) -> Result<tokio_rustls::client::TlsStream<Box<dyn Stream>>, Failure> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verifier = Arc::new(Pin { pinned: self.pinned.clone(), provider: provider.clone() });
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| Failure::new(e.to_string()))?
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth();
+    async fn tls(&mut self, at: Ipv4Addr) -> Result<tokio_rustls::client::TlsStream<Box<dyn Stream>>, Failure> {
+        let config = self.tls_config()?;
+        self.tls_with(config, at).await
+    }
+
+    async fn tls_with(
+        &self,
+        config: Arc<rustls::ClientConfig>,
+        at: Ipv4Addr,
+    ) -> Result<tokio_rustls::client::TlsStream<Box<dyn Stream>>, Failure> {
         let connect = async {
             let stream = self
                 .connector
@@ -262,7 +298,7 @@ impl Web {
                 .await
                 .map_err(|e| Failure::new(format!("its web UI at {at} doesn't answer: {e}")))?;
             let name = ServerName::IpAddress(std::net::IpAddr::V4(at).into());
-            tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, stream).await.map_err(|e| {
+            tokio_rustls::TlsConnector::from(config).connect(name, stream).await.map_err(|e| {
                 match e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
                     Some(rustls::Error::General(why)) => Failure::new(why.clone()),
                     _ => Failure::new(format!("its web UI at {at} didn't take HTTPS: {e}")),
@@ -273,6 +309,38 @@ impl Web {
             .await
             .map_err(|_| Failure::new(format!("its web UI at {at} doesn't answer")))?
     }
+}
+
+/// Builds a `rustls::ClientConfig` pinned to `pinned` with in-memory TLS session resumption.
+fn build_tls_config(pinned: Arc<Mutex<Option<String>>>) -> Result<Arc<rustls::ClientConfig>, Failure> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = Arc::new(Pin { pinned, provider: provider.clone() });
+    Ok(Arc::new(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| Failure::new(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth(),
+    ))
+}
+
+/// Shared TLS client configurations keyed by pinned certificate fingerprint, so repeat visits to
+/// an already-pinned device (such as keeping an adopted switch to the plan) resume its TLS session
+/// across runs instead of paying a full RSA/ECDHE handshake on the switch's CPU every time.
+fn pinned_tls_config(pin: &str) -> Result<Arc<rustls::ClientConfig>, Failure> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<rustls::ClientConfig>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    let mut map = cache.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(config) = map.get(pin) {
+        return Ok(config.clone());
+    }
+    if map.len() >= 64 {
+        map.clear();
+    }
+    let config = build_tls_config(Arc::new(Mutex::new(Some(pin.to_string()))))?;
+    map.insert(pin.to_string(), config.clone());
+    Ok(config)
 }
 
 /// Sends `request` and reads the answer to its end, as it came.
@@ -516,6 +584,35 @@ mod tests {
         let answer = web(&pin).request(at, "GET", "/", None).await.unwrap().expect("an answer");
         assert_eq!(answer, "ok", "its own certificate, reached through the relay");
         assert_eq!(read.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_client_reuses_its_tls_session_and_refuses_a_different_certificate_after() {
+        let (first_addr, first_pin, first_read) = served().await;
+        let (second_addr, _second_pin, second_read) = served().await;
+        let at = Ipv4Addr::new(192, 0, 2, 2);
+
+        let mut client = Web::new(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
+            .through(Connector::relayed(at, Endpoint::Tcp(first_addr)))
+            .pinned_to(Some(first_pin.clone()));
+        assert_eq!(client.request(at, "GET", "/one", None).await.unwrap().as_deref(), Some("ok"));
+        assert_eq!(client.request(at, "GET", "/two", None).await.unwrap().as_deref(), Some("ok"));
+
+        // A new Web pinned to the same fingerprint shares the cached TLS config and still works.
+        let mut again = Web::new(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
+            .through(Connector::relayed(at, Endpoint::Tcp(first_addr)))
+            .pinned_to(Some(first_pin.clone()));
+        assert_eq!(again.request(at, "GET", "/three", None).await.unwrap().as_deref(), Some("ok"));
+        assert_eq!(first_read.lock().unwrap().len(), 3);
+
+        // If another server with a different certificate answers at the same address, the cached
+        // pin still refuses it before sending anything.
+        let mut imposter = Web::new(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
+            .through(Connector::relayed(at, Endpoint::Tcp(second_addr)))
+            .pinned_to(Some(first_pin));
+        let refused = imposter.request(at, "POST", "/login", Some("password=secret")).await.unwrap_err();
+        assert_eq!(refused.0, OTHER_PIN);
+        assert!(second_read.lock().unwrap().is_empty(), "nothing was sent to the imposter");
     }
 
     #[test]
