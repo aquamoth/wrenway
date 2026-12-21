@@ -88,8 +88,8 @@ pub use firmware::{FileRefusal, Firmware, OtherSlot, OtherState, UpgradeFile, Up
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
     DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, HeldAddress, HeldAddresses, Lease,
-    LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortSpeed, Presence, RadiusRequest, Upstream,
-    UpstreamLease, VlanServer, VlanServers, live_until_behind,
+    LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortCounters, PortSpeed, Presence, RadiusRequest,
+    Upstream, UpstreamLease, VlanServer, VlanServers, live_until_behind,
 };
 pub use time::{ClockReading, Time};
 
@@ -98,7 +98,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 48;
+pub const CONTRACT_VERSION: u32 = 49;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -238,6 +238,10 @@ pub trait Hal: Send + Sync {
     /// once the link is down, and brings it up again by itself. Refused for a port the DHCP server
     /// doesn't serve, such as the WAN.
     async fn bounce_port(&self, port: u32) -> Result<(), HalError>;
+
+    /// Each port's byte counters now (#344), lowest port first: every port of the box whose NIC is
+    /// there, with a link or without; a port whose NIC is gone (a USB NIC unplugged) is left out.
+    async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError>;
 
     /// Takes `hardware_address` off the box's own Wi-Fi, so that the device joins again and asks for
     /// an address again at once: the core asks it when a device there moved to another access group.

@@ -341,6 +341,9 @@ pub struct WiredPort {
     pub device: Option<DeviceId>,
     /// Its PoE, where it has PoE and its switch tells it (#237).
     pub poe: Option<wrenway_adoption::Poe>,
+    /// Its traffic rate between its last two readings, where its switch tells its counters (#340),
+    /// and on the appliance, from the HAL's (#344).
+    pub traffic: Option<crate::traffic::Rate>,
 }
 
 /// A link: two ends, the one nearer the box first, and where it was worked out from.
@@ -460,6 +463,7 @@ pub fn wire(facts: Facts) -> Wiring {
             link: None,
             device: None,
             poe: None,
+            traffic: facts.readings.rate(&appliance(), port),
         };
         let here = ItemPort { item: appliance(), port: Some(port) };
         let everyone = match box_port.wan {
@@ -552,7 +556,7 @@ pub fn wire(facts: Facts) -> Wiring {
             wiring
                 .items
                 .entry(id.clone())
-                .or_insert_with(|| reading.ports.iter().map(|p| unlinked(reading, p)).collect());
+                .or_insert_with(|| reading.ports.iter().map(|p| unlinked(facts.readings, id, reading, p)).collect());
             if let Some(vlans) = reading.vlans.as_ref().filter(|_| facts.known.iter().any(|(k, _)| k == id)) {
                 wiring.vlans.insert(id.clone(), vlans.clone());
             }
@@ -695,9 +699,15 @@ fn learned_at(facts: &Facts, wiring: &Wiring) -> BTreeMap<InfrastructureId, Item
 }
 
 /// A reported item's port as its reading has it, with nothing on it yet.
-fn unlinked(reading: &crate::readings::ItemReading, p: &crate::readings::ReadPort) -> WiredPort {
+fn unlinked(
+    readings: &Readings,
+    id: &InfrastructureId,
+    reading: &crate::readings::ItemReading,
+    p: &crate::readings::ReadPort,
+) -> WiredPort {
     WiredPort {
         poe: reading.poe.get(&p.port).copied(),
+        traffic: readings.rate(id, p.port),
         port: p.port,
         wan: false,
         wifi: p.wifi,
@@ -1108,6 +1118,7 @@ impl Tree {
                 self.links.iter().find(|l| l.ends[1].0 == *id).map(|l| l.ends[0].0.clone()).unwrap_or_else(appliance);
             let ports = reading.ports.iter().map(|p| WiredPort {
                 poe: reading.poe.get(&p.port).copied(),
+                traffic: facts.readings.rate(id, p.port),
                 port: p.port,
                 wan: false,
                 wifi: p.wifi,
@@ -1404,6 +1415,7 @@ mod tests {
                 link: None,
                 device: Some(DeviceId("1".into())),
                 poe: None,
+                traffic: None,
             }
         );
         assert!(wiring.links.is_empty(), "a device is no item of infrastructure: it has an attachment point, no link");
@@ -1634,6 +1646,8 @@ mod tests {
             uplink: None,
             guard: Default::default(),
             poe: Default::default(),
+            octets: Default::default(),
+            octets_at: None,
         }
     }
 
@@ -2239,6 +2253,7 @@ mod tests {
                 link: None,
                 device: None,
                 poe: None,
+                traffic: None,
             }
         );
         assert_eq!(wiring.links.len(), 1, "a device is no item of infrastructure: no link");
@@ -3067,7 +3082,7 @@ mod tests {
         // The laptop's cable alone on the box's port 2, its Wi-Fi on the attic access point, in the
         // Black hole on port 3.
         let readings =
-            Readings { items: [(attic(), attic_listing_the_laptop())].into_iter().collect(), held: BTreeMap::new() };
+            Readings { items: [(attic(), attic_listing_the_laptop())].into_iter().collect(), ..Readings::default() };
         let wiring = online_in(
             &[(CABLE, 2), (ATTIC_AP, 3), (WIFI, 3)],
             &[CABLE, WIFI],

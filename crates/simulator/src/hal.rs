@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
 };
 
 use crate::world::{Power, Radio, World};
@@ -111,6 +111,10 @@ impl Hal for SimHal {
     async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
         println!("core took {hardware_address} off the box's Wi-Fi");
         self.world.drop_from_wifi(hardware_address).map_err(HalError::Failed)
+    }
+
+    async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
+        Ok(self.world.port_counters())
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

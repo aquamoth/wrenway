@@ -1,5 +1,5 @@
-//! The Ethernet interfaces on the box now, and where each sits, read from sysfs; and what each one's
-//! link runs at, from the kernel (`SIOCETHTOOL`).
+//! The Ethernet interfaces on the box now, and where each sits, read from sysfs, with each one's byte
+//! counters (#344); and what each one's link runs at, from the kernel (`SIOCETHTOOL`).
 
 use std::{
     io,
@@ -39,6 +39,14 @@ pub fn radio(sys: &Path) -> std::collections::BTreeSet<String> {
         .filter(|dir| dir.join("wireless").exists() || dir.join("phy80211").exists())
         .filter_map(|dir| dir.file_name().and_then(|n| n.to_str()).map(String::from))
         .collect()
+}
+
+/// The bytes `interface` in `sys` (normally [`SYSFS`]) received and sent, as the kernel counts them
+/// (`statistics/rx_bytes` and `tx_bytes`), from 0 when it came up; `None` when it isn't there.
+pub fn counters(sys: &Path, interface: &str) -> Option<(u64, u64)> {
+    let statistics = sys.join("class/net").join(interface).join("statistics");
+    let read = |name: &str| std::fs::read_to_string(statistics.join(name)).ok()?.trim().parse().ok();
+    Some((read("rx_bytes")?, read("tx_bytes")?))
 }
 
 /// Where an interface's device sits: on PCI by its address, on USB by its path under
@@ -209,6 +217,18 @@ mod tests {
                 Found { name: "wp1".into(), bus: None },
             ]
         );
+    }
+
+    #[test]
+    fn an_interfaces_byte_counters_are_its_kernel_statistics_and_one_not_there_has_none() {
+        let sys = Sysfs::new();
+        let dir = sys.interface("eno1", "1", Some(("pci0000:00/0000:00:1f.6", "pci")));
+        std::fs::create_dir_all(dir.join("statistics")).unwrap();
+        std::fs::write(dir.join("statistics/rx_bytes"), "18446744073709551000\n").unwrap();
+        std::fs::write(dir.join("statistics/tx_bytes"), "52\n").unwrap();
+
+        assert_eq!(counters(sys.path(), "eno1"), Some((18_446_744_073_709_551_000, 52)), "64-bit counters");
+        assert_eq!(counters(sys.path(), "enx020000000003"), None, "a USB NIC unplugged");
     }
 
     #[test]

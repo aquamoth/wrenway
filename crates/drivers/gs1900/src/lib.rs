@@ -33,8 +33,8 @@ use std::{
 
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, Factory, Failure,
-    MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsSupport, Reach, ReadAuth, Resumed,
-    Session, StepOutcome, StepSpec, Timing, WebPorts, http::Web, snmp,
+    MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach,
+    ReadAuth, Resumed, Session, StepOutcome, StepSpec, Timing, WebPorts, http::Web, snmp,
 };
 use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
 
@@ -122,6 +122,14 @@ impl Driver for Gs1900 {
             None
         };
         DriverRead { reading, survey, auth }
+    }
+
+    fn reads_ports(&self) -> bool {
+        true
+    }
+
+    async fn read_ports(&self, reach: &Reach, creds: &Credentials) -> Option<PortsReading> {
+        snmp::read_ports_with(reach.at, self.snmp_port, self.timing.answer.min(SNMP_WAIT), creds).await
     }
 
     async fn check(&self, reach: &Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {

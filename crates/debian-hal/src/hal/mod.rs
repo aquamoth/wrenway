@@ -50,7 +50,7 @@ use futures_util::stream::BoxStream;
 use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, InstallPhase,
-    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
 };
 
 use crate::{
@@ -352,6 +352,15 @@ impl Hal for DebianHal {
             .map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         self.converge(&mut areas, &[Part::Firewall]).await
+    }
+
+    /// Each port's byte counters, from its NIC's kernel statistics: a port whose NIC is gone has none.
+    async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
+        let counted = |port: &Port| {
+            let (received_bytes, sent_bytes) = interfaces::counters(&self.sysfs, port.interface.as_ref()?)?;
+            Some(PortCounters { port: port.number, received_bytes, sent_bytes })
+        };
+        Ok(self.ports().iter().filter_map(counted).collect())
     }
 
     /// Takes a device off the box's own Wi-Fi, so that it joins again.

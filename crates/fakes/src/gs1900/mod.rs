@@ -8,7 +8,8 @@
 //!   the private MIB's save and restart; and on a PoE model (`…HP`, `…P`) POWER-ETHERNET-MIB's port
 //!   table, every port but the last two with PoE, as the bench unit's ports 1 to 8 (#237): turned on,
 //!   searching, and read-only, as the real one's. [`Gs1900::plug_powered`] plugs a device it powers
-//!   into a port.
+//!   into a port. Each interface's byte counters, 64-bit and 32-bit (#340), rising as fast as
+//!   [`Gs1900::traffic`] says, from 0 again at a power cycle.
 //! - **Its web UI** ([`web`]): the admin password, `admin`/`1234`, which it forces a change of at the
 //!   first login; the SNMP communities; the management VLAN with DHCP; each port's PoE; save; restart.
 //! - **Running and saved**: every change applies to the running configuration at once; a save makes it
@@ -147,6 +148,8 @@ impl Gs1900 {
         agent.keep(Oid::new(&[1, 3, 6, 1, 2, 1, 1]));
         agent.keep(Oid::new(&[1, 3, 6, 1, 4, 1, 890]));
         agent.community_table(true);
+        // Both sizes of byte counters, as the bench unit served (#340).
+        agent.counts_octets(true);
         let factory = Settings {
             password: FACTORY_PASSWORD.into(),
             communities: vec![(PUBLIC.into(), Access::ReadWrite)],
@@ -288,6 +291,12 @@ impl Gs1900 {
         self.agent.replace(&crate::profile::gs1900(hardware_address, model, ports, false));
     }
 
+    /// Port `port` receives `in_bps` and sends `out_bps` bits per second from now on (#340): its byte
+    /// counters rise by as much. Port N is interface N.
+    pub fn traffic(&self, port: u32, in_bps: u64, out_bps: u64) {
+        self.agent.traffic(port, in_bps, out_bps);
+    }
+
     /// Its SNMP agent, to serve on a socket.
     pub fn agent(&self) -> Agent {
         self.agent.clone()
@@ -365,6 +374,7 @@ impl Gs1900 {
         self.agent.restore_config(saved.vlans.clone());
         self.agent.communities(saved.communities.iter().map(|(c, a)| (c.as_str(), *a)));
         self.show_poe();
+        self.agent.restart_octets();
         if moved {
             self.tell_management(saved.management_vlan);
         }

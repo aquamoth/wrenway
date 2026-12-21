@@ -15,7 +15,7 @@ use zlink::Call;
 use super::{Connection, Endpoint, names};
 use crate::{
     Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InstallProgress, InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, Time,
+    InstallProgress, InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, Time,
     UpgradeProgress,
 };
 
@@ -209,6 +209,15 @@ impl Hal for VarlinkHal {
         let parameters = json!({ "hardware_address": hardware_address });
         let _: Value = self.call(&format!("{}.DropFromWifi", names::NETWORKS), parameters).await?;
         Ok(())
+    }
+
+    async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
+        #[derive(Deserialize)]
+        struct Reply {
+            ports: Vec<PortCounters>,
+        }
+        let reply: Reply = self.call(&format!("{}.Counters", names::NETWORKS), json!({})).await?;
+        Ok(reply.ports)
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

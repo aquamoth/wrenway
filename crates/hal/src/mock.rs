@@ -7,7 +7,8 @@
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream (the latest
 //! `heard` reported is what [`Hal::heard_now`] answers),
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
-//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_disks`] gives it disks to list then,
+//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_traffic`] has one of them carry
+//! traffic, which its byte counters ([`Hal::port_counters`]) rise by, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
 //! [`MockHal::set_firmware`] says what the box runs and what its sticks hold, which an upgrade and
@@ -34,8 +35,8 @@ use tokio::sync::broadcast;
 
 use crate::{
     Alarm, CONTRACT_VERSION, CardProblem, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake,
-    Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, Radius, RateLimits, Reachability, Relay,
-    UpgradeProgress,
+    Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, PortCounters, Radius, RateLimits,
+    Reachability, Relay, UpgradeProgress,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -60,6 +61,7 @@ pub enum Call {
     ApplyDhcp(Dhcp),
     BouncePort(u32),
     DropFromWifi(String),
+    PortCounters,
     ApplyInternetOff(InternetOff),
     ApplyRadius(Radius),
     RadiusDisconnect {
@@ -102,11 +104,31 @@ pub struct MockHal {
     ended: tokio::sync::watch::Sender<u64>,
 }
 
+/// One port's byte counters: what they were `since`, and the bits per second each rises by;
+/// received first, then sent.
+#[derive(Debug, Clone, Copy)]
+struct Counting {
+    since: std::time::Instant,
+    at: [u64; 2],
+    bps: [u64; 2],
+}
+
+impl Counting {
+    fn now(&self) -> [u64; 2] {
+        let nanos = self.since.elapsed().as_nanos();
+        let grown = |at: u64, bps: u64| at + u64::try_from(u128::from(bps) * nanos / 8_000_000_000).unwrap_or(0);
+        [grown(self.at[0], self.bps[0]), grown(self.at[1], self.bps[1])]
+    }
+}
+
 #[derive(Debug)]
 struct Inner {
     contract_version: u32,
     /// The ports of the box, as the handshake names them.
     ports: Vec<u32>,
+    /// What each port's byte counters were when its traffic was last set, and the traffic it carries
+    /// since ([`MockHal::set_traffic`]); a port not in it counts nothing.
+    counters: BTreeMap<u32, Counting>,
     /// Whether the box has a radio of its own that can be an access point, and whether that radio can
     /// serve the setup Wi-Fi's two networks at once, as the handshake says.
     radio: (bool, bool),
@@ -150,6 +172,7 @@ impl MockHal {
             inner: Mutex::new(Inner {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
+                counters: BTreeMap::new(),
                 radio: (false, false),
                 refusing_wifi: None,
                 box_id: MOCK_BOX.into(),
@@ -232,6 +255,14 @@ impl MockHal {
 
     /// What the box runs and what the USB sticks plugged in hold, as [`Hal::firmware`] answers it
     /// from now on.
+    /// Port `port` receives `in_bps` and sends `out_bps` bits per second from now on: its byte
+    /// counters rise by as much, from where they are.
+    pub fn set_traffic(&self, port: u32, in_bps: u64, out_bps: u64) {
+        let mut inner = self.lock();
+        let at = inner.counters.get(&port).map_or([0, 0], Counting::now);
+        inner.counters.insert(port, Counting { since: std::time::Instant::now(), at, bps: [in_bps, out_bps] });
+    }
+
     pub fn set_firmware(&self, firmware: Firmware) {
         self.lock().firmware = firmware;
     }
@@ -517,6 +548,17 @@ impl Hal for MockHal {
 
     async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
         self.applied(Call::DropFromWifi(hardware_address))
+    }
+
+    /// Every port's, from 0, rising as [`MockHal::set_traffic`] says.
+    async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::PortCounters);
+        let counted = |port: u32| {
+            let [received_bytes, sent_bytes] = inner.counters.get(&port).map_or([0, 0], Counting::now);
+            PortCounters { port, received_bytes, sent_bytes }
+        };
+        Ok(inner.ports.iter().map(|port| counted(*port)).collect())
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

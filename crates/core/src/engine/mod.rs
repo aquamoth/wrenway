@@ -49,8 +49,9 @@
 //!   point, live state kept in memory (see [`Readings`]), held only to read or change it, never with
 //!   another;
 //! - `located` (a plain lock) guards what the bursts located (#221), held only to read or change
-//!   it, never with another; `bursting` (an async lock) is held for each burst whose counters are
-//!   watched, so two never cross;
+//!   it, never with another; `bursting` (an async read-write lock) is held to write for each burst
+//!   whose counters are watched, so two never cross, and to read by each read of an item a page
+//!   watches (#340), which skips while a burst runs;
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
 //!   beside the store included, never with another.
 //!
@@ -93,6 +94,7 @@ mod setup;
 mod system;
 #[cfg(test)]
 mod tests;
+mod watching;
 mod wifi;
 mod window;
 mod write;
@@ -101,6 +103,7 @@ pub use accounts::HANDOFF_LASTS;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
+pub use watching::{WATCH_EVERY, WATCH_LASTS};
 pub use wifi::WIFI_EVERY;
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
@@ -308,8 +311,10 @@ pub struct Engine {
     /// it is reached from there (#213).
     hal_endpoint: std::sync::OnceLock<wrenway_hal::varlink::Endpoint>,
     /// Held for every burst of traffic whose counters are watched (#221): an OpenWrt's uplink's, and
-    /// each burst that locates an address. One at a time, so no burst is taken for another.
-    bursting: tokio::sync::Mutex<()>,
+    /// each burst that locates an address. One at a time, so no burst is taken for another. The reads
+    /// of items a page watches (#340) hold it to read: none runs during a burst, and none keeps another
+    /// from running.
+    bursting: tokio::sync::RwLock<()>,
     /// What the bursts located, kept until something says it may have changed (#221): live state, in
     /// memory only (see [`crate::locating::Located`]), held only to read or change it, never with
     /// another.
@@ -320,6 +325,14 @@ pub struct Engine {
     /// Where the admin password is kept readable, once the core said to (development only:
     /// [`Engine::keeps_admin_password`]); an engine told nothing keeps only its hash.
     kept: std::sync::OnceLock<kept_password::KeptPassword>,
+    /// Held for each read of one switch or access point, by its id, so that two reads of it never
+    /// overlap (#340): a watched read skips one held, a scheduled read waits for it.
+    reading_one: Mutex<BTreeMap<InfrastructureId, Arc<tokio::sync::Mutex<()>>>>,
+    /// When a page last said it watches each switch or access point (#340, [`Engine::watch_item`]), by its
+    /// id: it is read every few seconds while that was within [`WATCH_LASTS`].
+    watched: Mutex<BTreeMap<InfrastructureId, tokio::time::Instant>>,
+    /// Told when a page starts watching one, so it is read at once ([`Engine::keep_watching`]).
+    watch_soon: tokio::sync::Notify,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -422,10 +435,13 @@ impl Engine {
             drivers: std::sync::OnceLock::new(),
             probe_soon: tokio::sync::Notify::new(),
             hal_endpoint: std::sync::OnceLock::new(),
-            bursting: tokio::sync::Mutex::new(()),
+            bursting: tokio::sync::RwLock::new(()),
             located: Mutex::new(crate::locating::Located::default()),
             traffic: std::sync::OnceLock::new(),
             kept: std::sync::OnceLock::new(),
+            reading_one: Mutex::new(BTreeMap::new()),
+            watched: Mutex::new(BTreeMap::new()),
+            watch_soon: tokio::sync::Notify::new(),
         })
     }
 

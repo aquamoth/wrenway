@@ -29,6 +29,14 @@ pub struct Running {
     pub port_speed: PortSpeed,
 }
 
+/// What `port-traffic` set: the rate one of the box's ports carries, in bits per second.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Carrying {
+    pub port: u32,
+    pub in_bps: u64,
+    pub out_bps: u64,
+}
+
 /// What the box hears of a switch it can't reach, on its port, as the simulator reported it to the core.
 #[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct HeardOnPort {
@@ -118,6 +126,15 @@ impl PortsInterface {
         Ok(Running { port_speed })
     }
 
+    /// This port receives `in_bps` and sends `out_bps` bits per second from now on (#344): its byte
+    /// counters rise by as much, and the core works out the rate from them at its next readings.
+    async fn port_traffic(&self, port: u32, in_bps: u64, out_bps: u64) -> Result<Carrying, PortsError> {
+        check_port(&self.0, port)?;
+        self.0.set_port_traffic(port, in_bps, out_bps);
+        println!("traffic on port {port}: {in_bps} in, {out_bps} out");
+        Ok(Carrying { port, in_bps, out_bps })
+    }
+
     /// A switch the box can't reach is plugged into this port (#207), as one still set up for someone
     /// else's network: its management `hardware_address` has no address on the LAN, and the box hears
     /// it only by its LLDP (`lldp`, true when left out: chassis ID its hardware address, port ID `10`,
@@ -174,6 +191,12 @@ pub trait PortsProxy {
         can_mbps: Option<u32>,
         on: Option<&str>,
     ) -> zlink::Result<Result<Running, PortsError>>;
+    async fn port_traffic(
+        &mut self,
+        port: u32,
+        in_bps: u64,
+        out_bps: u64,
+    ) -> zlink::Result<Result<Carrying, PortsError>>;
     async fn unreachable(
         &mut self,
         port: u32,
