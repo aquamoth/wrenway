@@ -112,13 +112,14 @@ impl Engine {
 
     // ---- installing onto the box's disk, from the install stick ----
 
-    /// The appliance itself, as `GET /system` answers it: whether the box runs live, and then the
+    /// The appliance itself, as `GET /system` answers it: the version it runs, as the HAL tells it
+    /// ([`Engine::running_version`]), whether the box runs live, and then the
     /// disks it may be installed onto, named ([`crate::disks`]), as the HAL lists them now. None
     /// while no HAL is connected, or while it can't list them.
     pub async fn system(&self) -> System {
         let live = self.runs_live();
         let disks = if live { self.install_disks().await.unwrap_or_default() } else { vec![] };
-        System::now(live, disks, self.card_problem())
+        System::now(self.running_version().await, live, disks, self.card_problem())
     }
 
     /// The disks an install may use, named, as the HAL lists them now.
@@ -157,7 +158,6 @@ impl Engine {
         disk: &str,
         password: &str,
         brought: Option<Brought>,
-        upgrade: bool,
         by: Option<Author>,
     ) -> Result<Job, Error> {
         if !self.runs_live() {
@@ -187,7 +187,7 @@ impl Engine {
         if self.installing.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Err(Refusal::conflict("installing", "The router is installing already.").into());
         }
-        let started = self.start_install(disk, snapshot, upgrade, by).await;
+        let started = self.start_install(disk, snapshot, by).await;
         if started.is_err() {
             self.installing.store(false, std::sync::atomic::Ordering::SeqCst);
         }
@@ -198,7 +198,6 @@ impl Engine {
         self: &Arc<Self>,
         disk: &str,
         brought: Option<Vec<u8>>,
-        upgrade: bool,
         by: Option<Author>,
     ) -> Result<Job, Error> {
         let (hal, at) = {
@@ -215,41 +214,27 @@ impl Engine {
                 format!("There is no disk {disk:?} to install onto: choose one the router offers."),
             )
         })?;
-        let stream = if upgrade {
-            if !named.upgradeable {
-                return Err(Refusal::invalid(
-                    "not_upgradeable",
-                    "Choose a disk with an existing Wrenway installation.",
-                )
-                .into());
-            }
-            tracing::info!("upgrading {} without erasing the setup", named.name);
-            hal.install(disk, None).await?
-        } else {
-            let files = self.files.get().ok_or_else(|| StoreError::new("this core keeps no files to carry"))?;
-            let what = if brought.is_some() { "the configuration file brought" } else { "the setup" };
-            // Either way with the live box's certificate: a file holds none, and the box keeps its own.
-            let store = match brought {
-                Some(store) => store,
-                None => self.carried_image()?,
-            };
-            let carry = Snapshot::of(files, store)
-                .and_then(|snapshot| snapshot.carry(files))
-                .map_err(|e| StoreError::new(format!("the setup couldn't be written to carry onto the disk: {e}")))?;
-            let stream = match hal.install(disk, Some(&carry.to_string_lossy())).await {
-                Ok(stream) => stream,
-                Err(e) => {
-                    discard_carried(files);
-                    return Err(e.into());
-                }
-            };
-            tracing::warn!("installing onto {} ({}), carrying {what}", named.name, named.technical);
-            stream
+        let files = self.files.get().ok_or_else(|| StoreError::new("this core keeps no files to carry"))?;
+        let what = if brought.is_some() { "the configuration file brought" } else { "the setup" };
+        // Either way with the live box's certificate: a file holds none, and the box keeps its own.
+        let store = match brought {
+            Some(store) => store,
+            None => self.carried_image()?,
         };
-        let total = INSTALL_PHASES - u32::from(upgrade);
-        let job = self.held_jobs().start(JobKind::Install, total, by, at);
+        let carry = Snapshot::of(files, store)
+            .and_then(|snapshot| snapshot.carry(files))
+            .map_err(|e| StoreError::new(format!("the setup couldn't be written to carry onto the disk: {e}")))?;
+        let stream = match hal.install(disk, &carry.to_string_lossy()).await {
+            Ok(stream) => stream,
+            Err(e) => {
+                discard_carried(files);
+                return Err(e.into());
+            }
+        };
+        let job = self.held_jobs().start(JobKind::Install, INSTALL_PHASES, by, at);
+        tracing::warn!("installing onto {} ({}), carrying {what}", named.name, named.technical);
         self.announce(Changed::Job(job.clone()));
-        tokio::spawn(self.clone().run_install(job.id.clone(), stream, upgrade));
+        tokio::spawn(self.clone().run_install(job.id.clone(), stream));
         Ok(job)
     }
 
@@ -278,16 +263,14 @@ impl Engine {
         self: Arc<Self>,
         id: JobId,
         mut phases: BoxStream<'static, Result<HalPhase, HalError>>,
-        upgrade: bool,
     ) {
-        let action = if upgrade { "upgrade" } else { "install" };
         let mut ready = false;
         let mut failed = None;
         while let Some(phase) = phases.next().await {
             let phase = match phase {
                 Ok(phase) => phase,
                 Err(e) => {
-                    failed = Some(format!("The {action} failed: {e}"));
+                    failed = Some(format!("The install failed: {e}"));
                     break;
                 }
             };
@@ -303,18 +286,18 @@ impl Engine {
             }
             self.change_job(&id, |status| {
                 status.phase = Some(phase);
-                status.progress.done = done - u32::from(upgrade);
+                status.progress.done = done;
                 true
             });
         }
         if failed.is_none() && !ready {
-            failed = Some(format!("The {action} stopped before the disk was ready: the router lost its hardware."));
+            failed = Some("The install stopped before the disk was ready: the router lost its hardware.".into());
         }
         let done = failed.is_none();
         match &failed {
             Some(why) => {
                 tracing::error!("{why}");
-                if !upgrade && let Some(files) = self.files.get() {
+                if let Some(files) = self.files.get() {
                     discard_carried(files);
                 }
             }
@@ -327,7 +310,7 @@ impl Engine {
             true
         });
         if done {
-            tracing::warn!("the router restarts from disk after the {action}");
+            tracing::warn!("the core starts again on what the install carried, as the box does from its disk");
             self.restore.send_replace(true);
         }
     }

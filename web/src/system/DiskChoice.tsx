@@ -10,8 +10,7 @@ import type { InstallDisk } from './install'
 /** How long a press lasts before it counts as a long press, in milliseconds. */
 const LONG_PRESS = 500
 
-export function DiskChoice({ upgrading, disks, chosen, onChoose }: {
-  upgrading?: boolean
+export function DiskChoice({ disks, chosen, onChoose }: {
   disks: InstallDisk[]
   /** The id of the disk picked from several. */
   chosen: string | null
@@ -21,14 +20,14 @@ export function DiskChoice({ upgrading, disks, chosen, onChoose }: {
     return (
       <Technical disk={disks[0]}>
         <p className="font-semibold" title={disks[0].technical}>
-          {upgrading ? `Upgrade Wrenway on ${disks[0].name}.` : `Erases ${disks[0].name} and installs Wrenway on it.`}
+          Erases {disks[0].name} and installs Wrenway on it.
         </p>
       </Technical>
     )
   }
   return (
     <fieldset className="flex flex-col gap-2">
-      <legend className="mb-2 font-semibold">{upgrading ? 'Which installation to upgrade' : 'Which disk to erase and install Wrenway on'}</legend>
+      <legend className="mb-2 font-semibold">Which disk to erase and install Wrenway on</legend>
       {disks.map((d) => (
         <Technical key={d.id} disk={d}>
           <label title={d.technical} className="flex min-h-11 items-center gap-3 rounded-xl bg-white px-3 shadow-sm">

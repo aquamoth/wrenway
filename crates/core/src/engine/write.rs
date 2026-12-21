@@ -143,7 +143,13 @@ impl Engine {
                 // change made since, and each one gets the full 90 seconds to be confirmed.
                 let pending = verdict == Verdict::Risky || window.is_some();
                 let window_after = match pending {
-                    true => WindowAfter::Pending { deadline: made_at + CONFIRM_WITHIN },
+                    // Activate's longer window is never cut short by a change that joins it.
+                    true => WindowAfter::Pending {
+                        deadline: window
+                            .as_ref()
+                            .filter(|w| w.activates())
+                            .map_or(made_at + CONFIRM_WITHIN, |w| w.deadline.max(made_at + CONFIRM_WITHIN)),
+                    },
                     false => WindowAfter::Unchanged,
                 };
                 let revision = store.save_revision(state, &made, window_after)?;

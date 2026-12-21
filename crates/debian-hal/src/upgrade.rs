@@ -1,6 +1,5 @@
-//! The USB upgrade of an installed x86-64 box: the stick the box runs live from is written into the
-//! installed disk's inactive slot, with one trial boot (`wrenway-install` runs it for a request
-//! without a snapshot to carry; docs/development/image.md, "USB upgrades on x86-64").
+//! The installed x86-64 disk and its boot entries, as an upgrade reads them (pure; the upgrade
+//! itself is `wrenway-upgrade`'s, `crate::firmware` says what it decides).
 //!
 //! The installed disk has six partitions: the ESP, two `/usr` + verity pairs (slot A, then B) and
 //! `/var`. A slot's verity root hash is its two partitions' UUIDs, as systemd-repart names them, and
@@ -8,23 +7,15 @@
 //! image's entry is named after its kernel's version (generation zero); an upgrade's is
 //! `wrenway-<generation>-<hash>+1.efi`, with one try, and systemd-boot counts it down to `+0-1` if
 //! the trial fails. `wrenway-trial` blesses a healthy one, which drops the counter.
-//!
-//! The order is what keeps the box bootable at every step: the inactive slot's entry goes first,
-//! then its partitions are written and read back, then its partition UUIDs, and only then is the new
-//! entry published, copied under a name that can't boot and renamed once it reads back whole.
-//!
-//! What is decided from what the tools list is pure, and tested here; [`stage`] does the rest.
 
 /// The partition types, as `partx` lists them.
 pub const ESP: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 pub const USR: &str = "8484680c-9521-48c6-9c11-b0720656f69e";
 pub const VERITY: &str = "77ff5f63-e7b6-4633-acf4-1565b864c0e6";
 pub const VAR: &str = "4d21b016-b534-45c2-a9fb-5c16e091fd2d";
-
-/// The boot entries' directory in the ESP, as mtools names it.
-const LINUX: &str = "::/EFI/Linux/";
-/// A new entry while it is copied: without `.efi`, systemd-boot doesn't list it.
-const PENDING: &str = "::/EFI/Linux/wrenway.pending";
+/// arm64's `/usr` and its verity hashes, a Raspberry Pi card's.
+pub const USR_ARM64: &str = "b0e01050-ee5f-4390-949a-9101b17104e9";
+pub const VERITY_ARM64: &str = "6e11a4e7-fbca-4ded-b9e9-e1a512bb664e";
 
 const MIB: u64 = 1024 * 1024;
 
@@ -192,226 +183,14 @@ pub fn slots(entries: &[&str], hashes: [&str; 2]) -> Result<Slots, String> {
     })
 }
 
-/// The checks before anything is written: the stick's pair fits the target slot, shares no UUID
-/// with the rest of the disk, is the one the box booted, and its kernel image has trial boots and
-/// the running one's profile (debug or shipped).
-pub fn check(
-    pair: &[Partition],
-    disk: &[Partition],
-    target: &[Partition],
-    booted: &[String],
-    new_kernel: &[String],
-    active_kernel: &[String],
-) -> Result<String, String> {
-    if pair.iter().zip(target).any(|(p, q)| p.size > q.size) {
-        return Err("the new image is too large for the slot".into());
-    }
-    if disk.iter().filter(|p| !target.contains(p)).any(|p| pair.iter().any(|q| q.guid == p.guid)) {
-        return Err("the stick's image is already installed".into());
-    }
-    let hash = root_hash(&pair[0], &pair[1]);
-    let usrhash = format!("usrhash={hash}");
-    if !booted.contains(&usrhash) {
-        return Err("the box didn't boot from this stick".into());
-    }
-    if !new_kernel.iter().any(|o| o == "wrenway.ab=1") || !new_kernel.contains(&usrhash) {
-        return Err("the stick's image has no trial boots".into());
-    }
-    let debug = |options: &[String]| options.iter().any(|o| o == "systemd.getty_auto=1");
-    if debug(new_kernel) != debug(active_kernel) {
-        return Err("the stick and the installation are of different profiles (debug and shipped)".into());
-    }
-    Ok(hash)
-}
-
-/// The new entry's name: one try.
-pub fn trial(generation: u64, hash: &str) -> String {
-    format!("{LINUX}wrenway-{generation}-{hash}+1.efi")
-}
-
-/// Writes the stick `image` (the disk the box booted) into the installed `disk`'s inactive slot, with
-/// one trial boot.
-#[cfg(target_os = "linux")]
-pub async fn stage(image: &str, disk: &str) -> Result<String, String> {
-    use std::{
-        fs::OpenOptions,
-        os::unix::fs::{FileTypeExt, OpenOptionsExt},
-    };
-
-    use crate::tools::run;
-
-    let block = |path: &str| std::fs::metadata(path).is_ok_and(|m| m.file_type().is_block_device());
-    if !block(image) || !block(disk) || std::fs::canonicalize(image).ok() == std::fs::canonicalize(disk).ok() {
-        return Err("the stick and the installed disk must be two disks".into());
-    }
-    if run("blockdev", &["--getss", disk]).await?.trim() != "512" {
-        return Err("the installed disk doesn't have 512-byte sectors".into());
-    }
-    // Linux refuses O_EXCL while a partition of the disk is mounted or otherwise in use.
-    let mut dst = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_EXCL)
-        .open(disk)
-        .map_err(|e| format!("{disk} is in use or can't be opened: {e}"))?;
-    let tmp = tempdir()?;
-    let result = staged(image, disk, &mut dst, &tmp).await;
-    let _ = std::fs::remove_dir_all(&tmp);
-    result
-}
-
-#[cfg(target_os = "linux")]
-async fn staged(image: &str, disk: &str, dst: &mut std::fs::File, tmp: &std::path::Path) -> Result<String, String> {
-    use crate::tools::run;
-
-    let stick = layout(&partitions(image).await?, &[ESP, USR, VERITY], "the stick")?;
-    let parts = installed(&partitions(disk).await?)?;
-    let hashes = [root_hash(&parts[1], &parts[2]), root_hash(&parts[3], &parts[4])];
-    let fat = format!("{disk}@@{}", parts[0].start);
-
-    let listed = run("mdir", &["-b", "-i", &fat, LINUX]).await?;
-    let names: Vec<&str> =
-        listed.lines().filter_map(|l| l.trim().rsplit('/').next()).filter(|n| !n.is_empty()).collect();
-    let slots = slots(&names, [&hashes[0], &hashes[1]])?;
-    let target = &parts[1 + 2 * slots.target..3 + 2 * slots.target];
-
-    let read = |name: &str| std::fs::read(tmp.join(name)).map_err(|e| format!("{name}: {e}"));
-    let active = tmp.join("active.efi");
-    run("mcopy", &["-i", &fat, &format!("{LINUX}{}", slots.active_entry), path(&active)?]).await?;
-    let active_kernel = kernel_command_line(&read("active.efi")?)?;
-    if !active_kernel.contains(&format!("usrhash={}", slots.active)) {
-        return Err("the running slot's entry boots another slot".into());
-    }
-    let media = format!("{image}@@{}", stick[0].start);
-    let stick_entries = run("mdir", &["-b", "-i", &media, LINUX]).await?;
-    let [stick_entry] = stick_entries.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>()[..] else {
-        return Err("the stick doesn't have exactly one boot entry".into());
-    };
-    let kernel = tmp.join("new.efi");
-    run("mcopy", &["-i", &media, stick_entry, path(&kernel)?]).await?;
-    let new_kernel = kernel_command_line(&read("new.efi")?)?;
-    let booted: Vec<String> = std::fs::read_to_string("/proc/cmdline")
-        .map_err(|e| format!("/proc/cmdline: {e}"))?
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
-    let hash = check(&stick[1..3], &parts, target, &booted, &new_kernel, &active_kernel)?;
-
-    // The slot's entry goes before its partitions are touched: no entry may name a half-written slot.
-    if let Some(previous) = &slots.previous {
-        run("mdel", &["-i", &fat, &format!("{LINUX}{previous}")]).await?;
-        dst.sync_all().map_err(|e| format!("{disk}: {e}"))?;
-    }
-    let mut src = std::fs::File::open(image).map_err(|e| format!("{image}: {e}"))?;
-    let mut gpt = Vec::new();
-    for (from, to) in stick[1..3].iter().zip(target) {
-        copy_partition(&mut src, dst, from, to)?;
-        gpt.extend([
-            format!("-u{}:{}", to.number, from.guid),
-            format!("-c{}:{}", to.number, from.name),
-            format!("-A{}:set:60", to.number),
-        ]);
-    }
-    gpt.push(disk.to_string());
-    run("sgdisk", &gpt).await?;
-    let updated = installed(&partitions(disk).await?)?;
-    for (old, new) in parts.iter().zip(&updated) {
-        match target.iter().position(|t| t == old) {
-            Some(i) => {
-                if (old.start, old.size, &stick[1 + i].guid) != (new.start, new.size, &new.guid) {
-                    return Err("the slot's partition table didn't update as written".into());
-                }
-            }
-            None if old != new => return Err("a partition outside the slot changed".into()),
-            None => {}
-        }
-    }
-    dst.sync_all().map_err(|e| format!("{disk}: {e}"))?;
-
-    // Published last: copied under a name that can't boot, read back, then renamed.
-    run("mcopy", &["-o", "-i", &fat, path(&kernel)?, PENDING]).await?;
-    dst.sync_all().map_err(|e| format!("{disk}: {e}"))?;
-    let check = tmp.join("check.efi");
-    run("mcopy", &["-i", &fat, PENDING, path(&check)?]).await?;
-    if read("check.efi")? != read("new.efi")? {
-        return Err("the new kernel image didn't read back as written".into());
-    }
-    let trial = trial(slots.generation, &hash);
-    run("mren", &["-i", &fat, PENDING, &trial]).await?;
-    dst.sync_all().map_err(|e| format!("{disk}: {e}"))?;
-    tracing::info!("staged one trial boot: {trial}");
-    Ok(trial)
-}
-
-/// Copies one partition of the stick onto one of the disk, synced, then reads it back and compares
-/// the two by their SHA-256.
-/// What `partx` lists of a disk's partitions.
-#[cfg(target_os = "linux")]
-async fn partitions(path: &str) -> Result<String, String> {
-    crate::tools::run("partx", &["-gr", "-o", "NR,START,SECTORS,UUID,TYPE,NAME", path]).await
-}
-
-#[cfg(target_os = "linux")]
-fn copy_partition(
-    src: &mut std::fs::File,
-    dst: &mut std::fs::File,
-    from: &Partition,
-    to: &Partition,
-) -> Result<(), String> {
-    use std::io::{Read, Seek, SeekFrom, Write};
-
-    use ring::digest::{Context, SHA256};
-
-    let failed = |e: std::io::Error| format!("copying partition {} onto {}: {e}", from.number, to.number);
-    src.seek(SeekFrom::Start(from.start)).map_err(failed)?;
-    dst.seek(SeekFrom::Start(to.start)).map_err(failed)?;
-    let mut buffer = vec![0; MIB as usize];
-    let mut written = Context::new(&SHA256);
-    let mut left = from.size;
-    while left > 0 {
-        let chunk = &mut buffer[..left.min(MIB) as usize];
-        src.read_exact(chunk).map_err(failed)?;
-        dst.write_all(chunk).map_err(failed)?;
-        written.update(chunk);
-        left -= chunk.len() as u64;
-    }
-    dst.sync_all().map_err(failed)?;
-    dst.seek(SeekFrom::Start(to.start)).map_err(failed)?;
-    let mut back = Context::new(&SHA256);
-    let mut left = from.size;
-    while left > 0 {
-        let chunk = &mut buffer[..left.min(MIB) as usize];
-        dst.read_exact(chunk).map_err(failed)?;
-        back.update(chunk);
-        left -= chunk.len() as u64;
-    }
-    if written.finish().as_ref() != back.finish().as_ref() {
-        return Err(format!("partition {} didn't read back as written", to.number));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn tempdir() -> Result<std::path::PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!("wrenway-upgrade-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir)
-}
-
-#[cfg(target_os = "linux")]
-fn path(path: &std::path::Path) -> Result<&str, String> {
-    path.to_str().ok_or_else(|| format!("{} isn't UTF-8", path.display()))
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const A: &str = "db68c4d742d79ce4c41f67b7681343fa184ea977864463150089185a2c8af859";
     const B: &str = "a78c0b85ec9ab1e39484eb23d8910292f46ae5c8e078de6281ee8e642a6b8dc8";
 
-    fn listing() -> String {
+    pub(crate) fn listing() -> String {
         [
             format!("1 2048 1048576 af0bec96-a4ca-4d2d-b475-cb0e33387205 {ESP} esp"),
             format!("2 1050624 4194304 db68c4d7-42d7-9ce4-c41f-67b7681343fa {USR} wrenway_0.1.0"),
@@ -499,44 +278,5 @@ mod tests {
         let line = kernel_command_line(&pe(&format!("usrhash={B} wrenway.ab=1 quiet"))).unwrap();
         assert_eq!(line, [format!("usrhash={B}"), "wrenway.ab=1".into(), "quiet".into()]);
         assert!(kernel_command_line(b"MZ not a pe").is_err());
-    }
-
-    #[test]
-    fn the_stick_must_be_the_booted_image_with_trial_boots_and_the_same_profile() {
-        let parts = installed(&listing()).unwrap();
-        let mut pair = parts[3..5].to_vec();
-        pair[0].guid = "a78c0b85-ec9a-b1e3-9484-eb23d8910292".into();
-        pair[1].guid = "f46ae5c8-e078-de62-81ee-8e642a6b8dc8".into();
-        pair[0].size -= MIB;
-        let target = &parts[3..5];
-        let booted = vec![format!("usrhash={B}")];
-        let new = vec![format!("usrhash={B}"), "wrenway.ab=1".into()];
-        let active = vec![format!("usrhash={A}")];
-        assert_eq!(check(&pair, &parts, target, &booted, &new, &active).unwrap(), B);
-        assert!(check(&pair, &parts, target, &[format!("usrhash={A}")], &new, &active).is_err());
-        assert!(check(&pair, &parts, target, &booted, &[format!("usrhash={B}")], &active).is_err());
-        let debug: Vec<String> = [active.clone(), vec!["systemd.getty_auto=1".into()]].concat();
-        assert!(check(&pair, &parts, target, &booted, &new, &debug).is_err());
-        let installed_already = &parts[1..3];
-        let same = installed_already.to_vec();
-        assert!(
-            check(
-                &same,
-                &parts,
-                target,
-                &[format!("usrhash={A}")],
-                &[format!("usrhash={A}"), "wrenway.ab=1".into()],
-                &active
-            )
-            .is_err()
-        );
-        let mut large = pair.clone();
-        large[0].size += 2 * MIB;
-        assert!(check(&large, &parts, target, &booted, &new, &active).is_err());
-    }
-
-    #[test]
-    fn the_trial_entry_has_one_try() {
-        assert_eq!(trial(1_000_001, B), format!("::/EFI/Linux/wrenway-1000001-{B}+1.efi"));
     }
 }

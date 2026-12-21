@@ -863,9 +863,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read what the appliance knows about itself: the installed firmware's version, and whether the box
-         *     runs live, from the install stick. Whether an update exists is not known yet; it needs signed
-         *     release metadata, which comes later.
+         * Read what the appliance knows about itself: the version it runs, and whether the box runs live,
+         *     from the install stick. Whether an update exists is not known yet; it needs signed release
+         *     metadata, which comes later. `GET /system/firmware` says what the USB sticks hold.
          */
         get: operations["get_system"];
         put?: never;
@@ -917,6 +917,82 @@ export interface paths {
          */
         post: operations["factory_reset"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/firmware": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the box's system version and its upgrades: the version it runs and whether it is on trial,
+         *     what its other slot holds (the previous version, one that failed its trial, or one the owner went
+         *     back from), the upgrade files on the USB sticks plugged in now, each taken or with why not, and
+         *     the upgrade running, as its job. The HAL doesn't say when a stick comes or goes: a page asks again
+         *     every few seconds.
+         */
+        get: operations["get_firmware"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/firmware/back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Go back to the version the box ran before, with its configuration as it was then: changes made
+         *     since are lost. The box restarts into it on trial, as after an upgrade. While the version running
+         *     is on trial, it is a restart, which falls back. It answers once the box has started going down:
+         *     every client then loses the appliance until it is back. Only the root account may. It is no
+         *     revision.
+         */
+        post: operations["go_back"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/firmware/upgrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upgrade the box from an upgrade file on a USB stick: it writes the file's version into its other
+         *     slot, checking it as it writes, then restarts into it on trial, keeping it once the trial passes
+         *     and falling back to the version it runs now otherwise. It is a job (`kind: upgrade`, `version`
+         *     the file's): it answers once writing has started, and `progress` counts the percent written, of
+         *     100, on the `jobs` topic. At 100 the job is done and the box restarts: every client loses the
+         *     appliance until it is back. A failure fails the job, and the box runs on as it was. Only the root
+         *     account may. It is no revision.
+         */
+        post: operations["upgrade"];
+        /**
+         * Cancel the upgrade being written: the router stops writing soon after, and its job ends
+         *     `cancelled`; the box runs on as it was, the other slot empty. Once the new version is written
+         *     whole the box restarts into it, and it is too late. Only the root account may.
+         */
+        delete: operations["cancel_upgrade"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1091,23 +1167,6 @@ export interface paths {
          *     doesn't open the file.
          */
         post: operations["restore"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/system/upgrade": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Stage the stick in the unused slot. Follow the job until remove_stick. */
-        post: operations["upgrade"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2151,6 +2210,46 @@ export interface components {
             password: string;
         };
         /**
+         * @description Why the box doesn't take an upgrade file.
+         * @enum {string}
+         */
+        FileRefusal: "unreadable" | "not_signed" | "another_platform" | "another_profile" | "another_layout" | "older" | "running";
+        /**
+         * @description The box's system version and its upgrades (`docs/design/upgrades.md`): what each of its two
+         *     slots holds, and the upgrade files on the USB sticks plugged in. There is one and nobody sets
+         *     anything on it, so it has only its `status`, at its own path.
+         */
+        Firmware: {
+            status: components["schemas"]["FirmwareStatus"];
+        };
+        /** @description What the box runs and could run, as its HAL tells it now. Only the appliance writes it. */
+        FirmwareStatus: {
+            /** @description The upgrade files on the USB sticks plugged in now, each taken or with why not. */
+            files: components["schemas"]["UpgradeFile"][];
+            other?: components["schemas"]["OtherSlot"] | null;
+            /**
+             * @description Whether the running version is on trial: the box falls back to the other slot's version when
+             *     it restarts before the trial keeps it.
+             */
+            trial: boolean;
+            upgrade?: components["schemas"]["Job"] | null;
+            /**
+             * @description Whether the box takes upgrade files: it is installed, with two slots. `false` on a box that
+             *     runs live, and on one laid out before it could.
+             */
+            upgradeable: boolean;
+            /**
+             * @description The version the box runs; empty when it can't tell.
+             * @example 1.1.0
+             */
+            version: string;
+            /**
+             * @description The versions the box fell back from, or went back from: automatic upgrades will skip them
+             *     until a newer one exists.
+             */
+            withheld: string[];
+        };
+        /**
          * @description An access group: a named set of devices that share the same network rules. Every device is in
          *     exactly one.
          */
@@ -2614,8 +2713,6 @@ export interface components {
              * @example /dev/nvme0n1 · pci-0000:01:00.0-nvme-1 · serial EX123
              */
             technical: string;
-            /** @description An existing installation that can be upgraded without erasing its setup. */
-            upgradeable?: boolean;
         };
         /**
          * @description How far an install has come, in order. It runs until the box restarts from its disk: the job
@@ -2661,13 +2758,13 @@ export interface components {
          * @description What a job does.
          * @enum {string}
          */
-        JobKind: "install" | "adopt";
+        JobKind: "install" | "adopt" | "upgrade";
         /** @description Jobs, oldest first. */
         JobList: {
             items: components["schemas"]["Job"][];
         };
         /** @enum {string} */
-        JobState: "running" | "done" | "failed";
+        JobState: "running" | "done" | "failed" | "cancelled";
         JobStatus: {
             /** @description Why it failed, when it did. */
             error?: string | null;
@@ -2695,6 +2792,11 @@ export interface components {
             step_label?: string | null;
             /** @description The steps of an adoption job, in order, declared by its driver; empty for any other job. */
             steps: components["schemas"]["JobStep"][];
+            /**
+             * @description The version an upgrade writes, as its file says: null for any other job.
+             * @example 1.2.0
+             */
+            version?: string | null;
         };
         /** @description One step of an adoption job, declared by the device's driver. */
         JobStep: {
@@ -2994,6 +3096,17 @@ export interface components {
             op: "update_anomaly";
             spec: components["schemas"]["AnomalySpecPatch"];
         };
+        /** @description The other slot: the version it holds and what it is to the box. */
+        OtherSlot: {
+            state: components["schemas"]["OtherState"];
+            /** @example 1.1.0 */
+            version: string;
+        };
+        /**
+         * @description What the other slot's version is to the box.
+         * @enum {string}
+         */
+        OtherState: "previous" | "failed" | "left";
         /**
          * @description What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
          *     run. `delay`: a block that hasn't started starts 30 minutes later, and one that runs stops now
@@ -3090,7 +3203,10 @@ export interface components {
              */
             warnings: components["schemas"]["Warning"][];
         };
-        /** @description How far a job has come: `done` of `total` steps. An install's are its phases. */
+        /**
+         * @description How far a job has come: `done` of `total` steps. An install's are its phases; an upgrade's, the
+         *     percent of the new version written, of 100.
+         */
         Progress: {
             /** Format: int32 */
             done: number;
@@ -3504,9 +3620,9 @@ export interface components {
              */
             live: boolean;
             /**
-             * @description The installed firmware's version, such as `0.1.0`. Until there are firmware images, the
-             *     core's own. Nothing says yet whether an update exists: that needs signed release metadata,
-             *     which comes later.
+             * @description The version the box runs, such as `0.1.0`: its image's, as the HAL tells it, and the core's
+             *     own while the HAL tells none. Nothing says yet whether an update exists: that needs signed
+             *     release metadata, which comes later; `GET /system/firmware` says what the USB sticks hold.
              * @example 0.1.0
              */
             version: string;
@@ -3530,10 +3646,32 @@ export interface components {
          * @enum {string}
          */
         UntestedKind: "untested_model" | "untested_firmware";
-        /** @description Upgrade an existing installation from the live stick, keeping its configuration. */
+        /** @description Which upgrade file to upgrade from. */
         Upgrade: {
-            disk: string;
-            password?: string;
+            /**
+             * @description The `id` of one of `GET /system/firmware`'s `files`.
+             * @example 1
+             */
+            file: string;
+        };
+        /** @description An upgrade file on a USB stick. */
+        UpgradeFile: {
+            /**
+             * @description Which file it is, as `POST /system/firmware/upgrade` takes it, for as long as its stick is in.
+             * @example 1
+             */
+            id: string;
+            /**
+             * @description Its name on the stick.
+             * @example wrenway-1.2.0-rpi5.wwupdate
+             */
+            name: string;
+            refused?: components["schemas"]["FileRefusal"] | null;
+            /**
+             * @description The version it holds; empty when it can't be read.
+             * @example 1.2.0
+             */
+            version: string;
         };
         /**
          * @description An image of one's own, uploaded to be a device's or an access group's icon (#225), as the router
@@ -5654,6 +5792,202 @@ export interface operations {
             };
         };
     };
+    get_firmware: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Firmware"];
+                };
+            };
+            /** @description The appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    go_back: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The box is going back */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may go back (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no previous version (`no_previous`), or an upgrade runs (`upgrading`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Upgrade"];
+            };
+        };
+        responses: {
+            /** @description The upgrade, running */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may upgrade (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The box takes no upgrade files (`not_upgradeable`), the version running is on trial (`on_trial`), or an upgrade runs already (`upgrading`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No stick holds that file (`no_such_file`), the box doesn't take it (`file_refused`), the HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    cancel_upgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The upgrade stops: its job ends `cancelled` */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may cancel an upgrade (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No upgrade is being written (`not_writing`): none runs, or it is written and the box restarts into it */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     install: {
         parameters: {
             query?: never;
@@ -5912,53 +6246,6 @@ export interface operations {
                 };
             };
             /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); or the appliance can't reach its hardware right now (`no_hal`) */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-        };
-    };
-    upgrade: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Upgrade"];
-            };
-        };
-        responses: {
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Job"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
             422: {
                 headers: {
                     [name: string]: unknown;

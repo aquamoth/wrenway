@@ -1,5 +1,6 @@
 //! The engine's tests: the household's Wi-Fi.
 
+use super::groups::rename_group;
 use super::*;
 use crate::resources::{AnomalyKind, BuiltInRadio};
 
@@ -181,7 +182,7 @@ async fn unconfirmed_activation_on_the_router_radio_restores_setup_and_can_be_re
     let pending = engine.confirm_window().unwrap().unwrap();
     assert_eq!(pending.id, first.id);
     assert_eq!(engine.revisions().unwrap().len(), 1);
-    engine.check_window(first.status.made_at + CONFIRM_WITHIN).unwrap();
+    engine.check_window(first.status.made_at + ACTIVATE_WITHIN).unwrap();
     assert_eq!(engine.setup().unwrap(), setup);
     assert_eq!(engine.wifi().unwrap(), wifi);
     assert!(engine.revisions().unwrap().is_empty());
@@ -226,15 +227,29 @@ async fn on_a_radio_that_serves_one_network_an_unconfirmed_activate_brings_the_s
     let (setup, wifi) = (engine.setup().unwrap(), engine.wifi().unwrap());
     let first = engine.activate(root()).await.unwrap();
     assert_eq!(mock.wifi(), Some(Some(wifi.as_ref().unwrap().spec.name.clone())));
+    let window = engine.confirm_window().unwrap().expect("open");
+    assert_eq!(window.status.confirm_seconds, 390, "time to join the household Wi-Fi by hand");
 
+    // A change that joins the window, and a reading of the clock, leave it its 6½ minutes.
+    engine.update_group(&GroupId::home(), &rename_group("Family"), root(), None).await.unwrap();
     clock_at(&engine, &mock, "2030-01-01T00:01:30Z").await;
+    assert!(engine.activated().unwrap(), "after the 90 seconds of other changes, it is still pending");
+    assert_eq!(
+        engine.confirm_window().unwrap().expect("open").status.deadline.0.timestamp(),
+        "2030-01-01T00:06:30Z".parse().unwrap()
+    );
+
+    clock_at(&engine, &mock, "2030-01-01T00:06:30Z").await;
 
     assert_eq!(mock.wifi(), Some(None), "the setup Wi-Fi is back");
     assert!(!engine.activated().unwrap());
     assert_eq!((engine.setup().unwrap(), engine.wifi().unwrap()), (setup, wifi), "with the settings kept");
     assert!(engine.revisions().unwrap().is_empty());
     let notice = engine.revert_notice().expect("the revert says so");
-    assert_eq!((notice.status.summary.as_str(), notice.status.wifi_refused), ("Activated", None));
+    assert_eq!(
+        (notice.status.summary.as_str(), notice.status.wifi_refused, notice.status.confirm_seconds),
+        ("Activated, Renamed access group \"Home\" to \"Family\"", None, 390)
+    );
     let retry = engine.activate(root()).await.unwrap();
     assert_ne!(retry.id, first.id);
     engine.confirm(retry.id, retry.id, root()).await.unwrap();
@@ -262,7 +277,7 @@ async fn a_radio_that_refuses_the_household_wifi_is_an_anomaly_and_the_revert_of
     };
     assert_eq!(refusal.code(), "applying");
 
-    clock_at(&engine, &mock, "2030-01-01T00:01:30Z").await;
+    clock_at(&engine, &mock, "2030-01-01T00:06:30Z").await;
 
     assert!(!engine.activated().unwrap());
     assert_eq!(mock.wifi(), Some(None), "the setup Wi-Fi is back");

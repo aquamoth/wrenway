@@ -103,7 +103,7 @@ impl Engine {
             // The box's own radio serves the setup Wi-Fi: the household's takes its place, which may cut
             // off the device that activates, so Activate reverts unless it is confirmed.
             let window = if self.onboard() {
-                WindowAfter::Activation { deadline: made_at + CONFIRM_WITHIN }
+                WindowAfter::Activation { deadline: made_at + ACTIVATE_WITHIN }
             } else {
                 WindowAfter::Unchanged
             };

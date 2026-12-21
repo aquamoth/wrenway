@@ -1,8 +1,15 @@
 #!/bin/sh
-# Called once, before the core or its SQLite migrations. Never follow a symlink
-# out of the private state directory. A failed copy leaves the source untouched.
+# Called once, on a trial boot, before the core or its SQLite migrations: an upgrade's new slot
+# starts from the running slot's configuration, copied over its own. Going back copies nothing: the
+# slot gone back to starts from its own configuration, as it was (the upgrade record says which,
+# /var/lib/wrenway-upgrade/record.json, as wrenway-upgrade writes it). Never follow a symlink out
+# of the private state directory. A failed copy leaves the source untouched.
 set -eu
 [ "$(stat -f -c %T /var)" != tmpfs ]
+if grep -q '"kind": *"back"' /var/lib/wrenway-upgrade/record.json 2>/dev/null; then
+    echo "going back: slot $SLOT keeps its own configuration"
+    exit 0
+fi
 cd /var/lib/private
 case "$SLOT" in
     A) from=wrenway-b to=wrenway ;;

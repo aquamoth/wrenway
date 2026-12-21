@@ -60,6 +60,14 @@ impl Window {
     pub fn activates(&self) -> bool {
         self.reverts_to == RevisionId(0)
     }
+
+    /// How long it gives to confirm: Activate's is longer ([`crate::resources::ACTIVATE_WITHIN`]).
+    pub fn within(&self) -> jiff::SignedDuration {
+        match self.activates() {
+            true => crate::resources::ACTIVATE_WITHIN,
+            false => crate::resources::CONFIRM_WITHIN,
+        }
+    }
 }
 
 /// What the box heard of a switch or an access point it never read over SNMP (#207): the name and

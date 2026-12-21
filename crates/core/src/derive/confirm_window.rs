@@ -18,7 +18,7 @@ pub fn confirm_window(window: &Window, revisions: Vec<Revision>, now: Option<&Zo
     ConfirmWindow {
         id,
         status: ConfirmWindowStatus {
-            confirm_seconds: crate::resources::CONFIRM_WITHIN.as_secs(),
+            confirm_seconds: window.within().as_secs(),
             revisions,
             reverts_to: window.reverts_to,
             deadline,

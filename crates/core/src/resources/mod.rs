@@ -21,8 +21,8 @@ mod wifi;
 pub use accounts::{Account, AccountSpec, AccountStatus};
 pub use anomalies::{Anomaly, AnomalyKind, AnomalySpec, AnomalySpecPatch, AnomalyStatus};
 pub use changesets::{
-    AppliedChangeset, AppliedStatus, CONFIRM_WITHIN, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference,
-    Preview, PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
+    ACTIVATE_WITHIN, AppliedChangeset, AppliedStatus, CONFIRM_WITHIN, ChangesetSpec, ConfirmWindow,
+    ConfirmWindowStatus, Difference, Preview, PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
 pub use devices::{AttachmentPoint, Device, DeviceStatus, Lockout, Moving};
 pub use groups::{Access, Group, GroupStatus};
@@ -38,7 +38,8 @@ pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionSt
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
 pub use system::{
-    CardProblem, InstallDisk, OldAddress, OldAddressStatus, Recovery, RecoveryStatus, System, SystemStatus,
+    CardProblem, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot,
+    OtherState, Recovery, RecoveryStatus, System, SystemStatus, UpgradeFile,
 };
 pub use wans::{HeldAddress, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus};
 pub use wifi::{BuiltInRadio, Wifi, WifiStatus};

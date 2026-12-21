@@ -61,8 +61,7 @@ pub struct Request {
     pub disk: String,
     /// The directory the core wrote its snapshot into, on the live `/var`: the same place on the new
     /// `/var` gets it.
-    /// Absent for an upgrade, which must never enter the erase path.
-    pub carry: Option<String>,
+    pub carry: String,
 }
 
 /// `systemd-repart`'s arguments: the disk erased whole and laid out from the image's definitions, every

@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
-    Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
 };
 
 /// `Arc<dyn Hal>`, each call of which fails when the HAL panics in it. The observation stream ends
@@ -128,7 +128,7 @@ impl Hal for Guarded {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         let stream = guarded("the install", self.0.install(disk, carry)).await?;
         // A panic in the stream ends it with an error, as a failed install does.
@@ -143,5 +143,32 @@ impl Hal for Guarded {
             })))
         });
         Ok(until_a_panic.boxed())
+    }
+
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        guarded("the firmware", self.0.firmware()).await
+    }
+
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        let stream = guarded("the upgrade", self.0.upgrade(file)).await?;
+        let until_a_panic = AssertUnwindSafe(stream).catch_unwind().scan(false, |panicked, item| {
+            if *panicked {
+                return std::future::ready(None);
+            }
+            std::future::ready(Some(item.unwrap_or_else(|_| {
+                *panicked = true;
+                tracing::error!("the HAL panicked in the upgrade");
+                Err(HalError::Failed("the HAL panicked in the upgrade".into()))
+            })))
+        });
+        Ok(until_a_panic.boxed())
+    }
+
+    async fn go_back(&self) -> Result<(), HalError> {
+        guarded("going back", self.0.go_back()).await
+    }
+
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        guarded("cancelling the upgrade", self.0.cancel_upgrade()).await
     }
 }

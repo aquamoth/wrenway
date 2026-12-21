@@ -136,7 +136,7 @@ test('after Activate the phone that lost the router is told to join the househol
   await expect(page.getByRole('heading', { name: `Join ${name}` })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByText(password, { exact: true })).toBeVisible()
   await expect(page.getByText('Then come back to this page')).toBeVisible()
-  const left = page.getByText(/^[01]:\d\d left$/)
+  const left = page.getByText(/^6:[0-3]\d left$/)
   await expect(left).toBeInViewport({ ratio: 1 })
   // It covers the page: the tabs at the bottom are under it.
   expect(await page.evaluate(() => document.elementFromPoint(180, 760)?.closest('nav'))).toBeNull()

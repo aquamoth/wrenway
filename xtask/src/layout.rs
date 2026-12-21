@@ -1,7 +1,9 @@
 //! A disk image's partition table, read from its GPT; the check that the image is laid out as the
 //! install stick: the EFI system partition and slot A's `/usr` and its verity hashes, minimized,
-//! on a 1 GB stick; the Raspberry Pi image's boot partition, which the board's firmware reads in
-//! place of the EFI system partition; and whether a disk holds an install (the hands-on lab's box).
+//! on a 1 GB stick; the check that the Raspberry Pi image is laid out as its card as flashed (the
+//! selector, boot A and boot B, which the board's firmware reads in place of the EFI system
+//! partition, slot A's verity hashes and slot A's `/usr`, last) and that boot A holds what the
+//! firmware loads; and whether a disk holds an install (the hands-on lab's box).
 
 use std::fmt;
 
@@ -64,6 +66,8 @@ impl fmt::Display for Kind {
 /// One partition of the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Partition {
+    /// Its number, from 1: its entry's place in the table.
+    pub number: u32,
     pub kind: Kind,
     pub label: String,
     pub uuid: String,
@@ -96,6 +100,7 @@ pub fn read(disk: &[u8], arch: Arch) -> Result<Vec<Partition>, String> {
         let name: Vec<u16> = entry[56..128].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let label = String::from_utf16_lossy(&name).trim_end_matches('\0').to_string();
         partitions.push(Partition {
+            number: n as u32 + 1,
             kind: Kind::of(arch, &guid(&entry[..16])),
             label,
             uuid: guid(&entry[16..32]),
@@ -135,6 +140,42 @@ pub fn check(partitions: &[Partition], size: u64) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Whether the Raspberry Pi image is laid out as its card as flashed (`docs/design/upgrades.md`, "The
+/// card's layout"), with what is wrong if it isn't: the selector, boot A and boot B, all three of
+/// the EFI system partition's type and labelled as the box finds them, slot A's verity hashes at
+/// the slot's full size, and slot A's `/usr`, last, so the first boot can grow it, no bigger than
+/// the slot; slot A's halves both named for the image.
+pub fn check_card(partitions: &[Partition]) -> Result<(), String> {
+    let kinds: Vec<Kind> = partitions.iter().map(|p| p.kind).collect();
+    let expected = [Kind::Esp, Kind::Esp, Kind::Esp, Kind::UsrVerity, Kind::Usr];
+    if kinds != expected {
+        let list = |kinds: &[Kind]| kinds.iter().map(Kind::to_string).collect::<Vec<_>>().join(", ");
+        return Err(format!("the partitions are {}, not {}", list(&kinds), list(&expected)));
+    }
+    let labels: Vec<&str> = partitions[..3].iter().map(|p| p.label.as_str()).collect();
+    if labels != CARD_LABELS {
+        return Err(format!("the FAT partitions are labelled {labels:?}, not {CARD_LABELS:?}"));
+    }
+    let (a_verity, a) = (&partitions[3], &partitions[4]);
+    if a.label == EMPTY || a.label.is_empty() || a_verity.label != a.label {
+        return Err(format!(
+            "slot A is labelled {:?} and its hashes {:?}: both should name the image",
+            a.label, a_verity.label
+        ));
+    }
+    if a_verity.size != SLOT_VERITY {
+        return Err(format!("slot A's verity hashes are {} bytes, not the slot's {SLOT_VERITY}", a_verity.size));
+    }
+    if a.size > SLOT {
+        return Err(format!("slot A's /usr ({} bytes) is bigger than the slot ({SLOT} bytes)", a.size));
+    }
+    Ok(())
+}
+
+/// The labels of the card's three FAT partitions, the selector's and the two boot partitions', as
+/// the box finds them (`crates/debian-hal/src/firmware.rs`).
+pub const CARD_LABELS: [&str; 3] = ["wrenway-select", "wrenway-boot-a", "wrenway-boot-b"];
 
 /// Whether the Raspberry Pi image's boot partition holds what the Pi 5's firmware loads, with what is
 /// missing or wrong if it doesn't: `files`, every file on it (`overlays/vc4-kms-v3d.dtbo`), and
@@ -281,6 +322,7 @@ mod tests {
         assert_eq!(
             partitions[1],
             Partition {
+                number: 2,
                 kind: Kind::Usr,
                 label: "wrenway_0.1.0".into(),
                 uuid: "00000000-0000-4000-8000-000000000001".into(),
@@ -358,18 +400,20 @@ mod tests {
         assert!(!holds_install(&disk(&stick())));
         assert!(!holds_install(&vec![0u8; 34 * SECTOR]), "an empty disk");
     }
-    /// The Raspberry Pi image as built: its boot partition and slot A, for arm64.
+    /// The Raspberry Pi image as built: the selector, boot A and B, and slot A, for arm64.
     fn card() -> Vec<(&'static str, &'static str, u64)> {
         vec![
-            (ESP, "ESP", 256 * MIB),
+            (ESP, "wrenway-select", 8 * MIB),
+            (ESP, "wrenway-boot-a", 256 * MIB),
+            (ESP, "wrenway-boot-b", 256 * MIB),
+            (USR_VERITY_ARM64, "wrenway_0.1.0", 64 * MIB),
             (USR_ARM64, "wrenway_0.1.0", 240 * MIB),
-            (USR_VERITY_ARM64, "wrenway_0.1.0", 2 * MIB),
         ]
     }
 
-    /// Slot A's partition UUIDs on [`card`], as the test's table gives them, and the root hash they
-    /// are the halves of.
-    const CARD_HASH: &str = "0000000000004000800000000000000100000000000040008000000000000002";
+    /// Slot A's partition UUIDs on [`card`] (`/usr` the fifth, its hashes the fourth), as the
+    /// test's table gives them, and the root hash they are the halves of.
+    const CARD_HASH: &str = "0000000000004000800000000000000400000000000040008000000000000003";
 
     fn boot_files() -> Vec<String> {
         ["config.txt", "cmdline.txt", "kernel8.img", "initramfs8", "bcm2712-rpi-5-b.dtb", "bcm2712d0-rpi-5-b.dtb"]
@@ -380,21 +424,63 @@ mod tests {
     }
 
     #[test]
-    fn the_raspberry_pi_image_reads_as_its_boot_partition_and_slot_a_and_passes() {
+    fn the_raspberry_pi_image_reads_as_its_card_as_flashed_and_passes() {
         let partitions = read(&disk(&card()), Arch::Arm64).unwrap();
 
         let kinds: Vec<Kind> = partitions.iter().map(|p| p.kind).collect();
-        assert_eq!(kinds, [Kind::Esp, Kind::Usr, Kind::UsrVerity]);
-        assert_eq!(check(&partitions, image_size(&card())), Ok(()));
+        assert_eq!(kinds, [Kind::Esp, Kind::Esp, Kind::Esp, Kind::UsrVerity, Kind::Usr]);
+        assert_eq!(partitions.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        assert_eq!(check_card(&partitions), Ok(()));
     }
 
     #[test]
     fn slot_a_of_the_other_architecture_is_no_slot_a() {
-        let x86_64 = check(&read(&disk(&card()), Arch::X86_64).unwrap(), image_size(&card())).unwrap_err();
+        let x86_64 = check_card(&read(&disk(&card()), Arch::X86_64).unwrap()).unwrap_err();
         let arm64 = check(&read(&disk(&stick()), Arch::Arm64).unwrap(), image_size(&stick())).unwrap_err();
 
-        assert_eq!(x86_64, "the partitions are esp, other, other, not esp, usr, usr-verity");
+        assert_eq!(x86_64, "the partitions are esp, esp, esp, other, other, not esp, esp, esp, usr-verity, usr");
         assert_eq!(arm64, "the partitions are esp, other, other, not esp, usr, usr-verity");
+    }
+
+    #[test]
+    fn a_card_with_one_boot_partition_or_its_usr_before_its_hashes_fails() {
+        let old = vec![
+            (ESP, "ESP", 256 * MIB),
+            (USR_ARM64, "wrenway_0.1.0", 240 * MIB),
+            (USR_VERITY_ARM64, "wrenway_0.1.0", 2 * MIB),
+        ];
+        let mut swapped = card();
+        swapped.swap(3, 4);
+
+        let old = check_card(&read(&disk(&old), Arch::Arm64).unwrap()).unwrap_err();
+        let swapped = check_card(&read(&disk(&swapped), Arch::Arm64).unwrap()).unwrap_err();
+
+        assert_eq!(old, "the partitions are esp, usr, usr-verity, not esp, esp, esp, usr-verity, usr");
+        assert_eq!(swapped, "the partitions are esp, esp, esp, usr, usr-verity, not esp, esp, esp, usr-verity, usr");
+    }
+
+    #[test]
+    fn a_card_whose_fat_partitions_the_box_cant_tell_apart_fails() {
+        let mut card = card();
+        card[2].1 = "ESP";
+
+        let error = check_card(&read(&disk(&card), Arch::Arm64).unwrap()).unwrap_err();
+
+        assert!(error.starts_with("the FAT partitions are labelled"), "{error}");
+    }
+
+    #[test]
+    fn a_card_whose_hashes_arent_reserved_at_full_size_or_whose_usr_outgrew_the_slot_fails() {
+        let mut small = card();
+        small[3].2 = 2 * MIB;
+        let mut big = card();
+        big[4].2 = 2049 * MIB;
+
+        let small = check_card(&read(&disk(&small), Arch::Arm64).unwrap()).unwrap_err();
+        let big = check_card(&read(&disk(&big), Arch::Arm64).unwrap()).unwrap_err();
+
+        assert!(small.starts_with("slot A's verity hashes are 2097152 bytes"), "{small}");
+        assert!(big.starts_with("slot A's /usr (2148532224 bytes)"), "{big}");
     }
 
     #[test]

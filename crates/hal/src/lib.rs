@@ -68,6 +68,7 @@
 pub mod areas;
 mod error;
 mod factory;
+mod firmware;
 mod install;
 mod observation;
 pub mod restart;
@@ -83,6 +84,7 @@ pub use areas::{
 };
 pub use error::HalError;
 pub use factory::{FactoryAnswer, Relay, probable_factory_address};
+pub use firmware::{FileRefusal, Firmware, OtherSlot, OtherState, UpgradeFile, UpgradeProgress};
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
     DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, HeldAddress, HeldAddresses, Lease,
@@ -96,7 +98,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 47;
+pub const CONTRACT_VERSION: u32 = 48;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -303,10 +305,7 @@ pub trait Hal: Send + Sync {
     /// runs from: it never guesses.
     async fn disks(&self) -> Result<Vec<Disk>, HalError>;
 
-    /// With no carry, upgrade only the inactive slot of an upgradeable disk. Never erase
-    /// or repartition the disk in this mode. Skip the erasing phase.
-    ///
-    /// With a carry, install the system onto `disk` (a [`Disk::id`] from [`Hal::disks`]), erasing it whole, in the
+    /// Installs the system onto `disk` (a [`Disk::id`] from [`Hal::disks`]), erasing it whole, in the
     /// layout of ADR 0001: a fresh EFI system partition, slot A copied from the install media, an
     /// empty slot B and a fresh `/var`, every partition with a fresh id but slot A's. `carry` names
     /// the directory the core wrote its snapshot into: the HAL puts it at the same place on the new
@@ -319,8 +318,39 @@ pub trait Hal: Send + Sync {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError>;
+
+    /// The box's system version and its upgrades now: what each slot holds, and the upgrade files on
+    /// the USB sticks plugged in ([`Firmware`]). A HAL without upgrades says the box isn't upgradeable.
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        Ok(Firmware::default())
+    }
+
+    /// Writes the upgrade file `file` (an [`UpgradeFile::id`] from [`Hal::firmware`]) into the other
+    /// slot, checked as it is written, and restarts the box into it once, on trial (`docs/design/upgrades.md`).
+    /// It streams how much is written, and ends as the box restarts. A failure ends the stream with an
+    /// error and leaves the box running as it was, the other slot empty. Refused for a file the box
+    /// doesn't take, while the box runs a trial, and on a box that isn't upgradeable.
+    async fn upgrade(&self, _file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        Err(HalError::Failed("not_upgradeable: this box takes no upgrades".into()))
+    }
+
+    /// Goes back to the version the box ran before, with its configuration as it was then: the
+    /// other slot's, while it is [`OtherState::Previous`]. On a box running a trial it is a restart,
+    /// which falls back; otherwise the box restarts into the other slot on trial, as an upgrade does,
+    /// without copying its configuration over. It answers once the box has started going down.
+    /// Refused when there is no previous version.
+    async fn go_back(&self) -> Result<(), HalError> {
+        Err(HalError::Failed("no_previous: there is no previous version".into()))
+    }
+
+    /// Cancels the upgrade being written: it stops soon after, its stream ending with an error, and
+    /// the box runs on as it was, the other slot empty, as after any failure. Refused once the new
+    /// version is written whole, as the box restarts into it, and while no upgrade is written.
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        Err(HalError::Failed("not_writing: no upgrade is being written".into()))
+    }
 }
 
 #[cfg(test)]

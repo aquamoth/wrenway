@@ -8,14 +8,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::control::snmp::Answering;
+use crate::{control::snmp::Answering, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, Heard, HeardAddress,
-    HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed,
-    Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease,
-    VlanServer, VlanServers,
+    Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, FileRefusal,
+    Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour, LldpNeighbours,
+    Networks, Observation, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, Time,
+    Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -249,6 +249,8 @@ struct Inner {
     installing: Option<String>,
     /// The disk the box was installed on, once it restarted from it.
     installed_on: Option<String>,
+    /// The box's two slots and the upgrade files on its sticks (`upgrade-stick`, `trial`).
+    slots: Slots,
     /// The devices at each factory address, by the address. None yet: fake OpenWrt switches at
     /// `192.168.1.1` go here, each with its web server's listeners (`wrenway-sim openwrt`, #213).
     factory: BTreeMap<String, Vec<AtFactory>>,
@@ -296,6 +298,7 @@ impl Default for Inner {
             disks: Vec::new(),
             installing: None,
             installed_on: None,
+            slots: Slots::running(env!("CARGO_PKG_VERSION")),
             factory: BTreeMap::new(),
             probed: BTreeMap::new(),
             openwrt: Vec::new(),
@@ -1445,7 +1448,7 @@ impl World {
 
     /// A disk is put in the box (`disk`): an NVMe disk, in the next slot on the board. It gives the
     /// disk as the HAL lists it.
-    pub fn add_disk(&self, model: String, size_bytes: u64, serial: Option<String>, installed: bool) -> Disk {
+    pub fn add_disk(&self, model: String, size_bytes: u64, serial: Option<String>) -> Disk {
         let mut inner = self.lock();
         let n = inner.disks.len();
         let disk = Disk {
@@ -1457,8 +1460,8 @@ impl World {
             bus_position: format!("pci-0000:{:02x}:00.0-nvme-1", n + 1),
             device_path: format!("/dev/nvme{n}n1"),
             removable: false,
-            upgradeable: installed,
-            has_partitions: installed,
+            upgradeable: false,
+            has_partitions: false,
             boot: false,
         };
         inner.disks.push(disk.clone());
@@ -1477,11 +1480,11 @@ impl World {
 
     /// An install onto `disk` started: refused unless the box runs live and the disk can take it.
     /// From then on `stick out` restarts the box from that disk.
-    pub fn install(&self, disk: &str, upgrade: bool) -> Result<(), String> {
+    pub fn install(&self, disk: &str) -> Result<(), String> {
         if !self.live() {
             return Err("not_live: the box doesn't run live".into());
         }
-        if !self.disks().iter().any(|d| d.id == disk && d.can_take_an_install() && (!upgrade || d.upgradeable)) {
+        if !self.disks().iter().any(|d| d.id == disk && d.can_take_an_install()) {
             return Err(format!("no_such_disk: no disk {disk} can take an install"));
         }
         self.lock().installing = Some(disk.to_owned());
@@ -1505,6 +1508,71 @@ impl World {
     /// The disk the last install was made onto, once the box restarted from it.
     pub fn installed_on(&self) -> Option<String> {
         self.lock().installed_on.clone()
+    }
+
+    // ---- upgrades: the box's two slots and the upgrade files on its sticks ----
+
+    /// The box runs `version` (`run --firmware`), kept, with nothing in its other slot.
+    pub fn set_firmware(&self, version: &str) {
+        self.lock().slots = Slots::running(version);
+    }
+
+    /// The box's firmware, as its HAL tells it: upgradeable unless it runs live.
+    pub fn firmware(&self) -> Firmware {
+        let inner = self.lock();
+        inner.slots.firmware(inner.live)
+    }
+
+    /// A stick holding one upgrade file is plugged in (`upgrade-stick in`).
+    pub fn plug_upgrade(&self, version: &str, name: Option<String>, refused: Option<FileRefusal>) -> Firmware {
+        self.lock().slots.plug(version, name, refused);
+        self.firmware()
+    }
+
+    /// Every stick holding upgrade files is pulled (`upgrade-stick out`).
+    pub fn unplug_upgrades(&self) -> Firmware {
+        self.lock().slots.unplug();
+        self.firmware()
+    }
+
+    /// An upgrade from `file` starts: refused as a HAL refuses it, otherwise the version it writes.
+    pub fn start_upgrade(&self, file: &str) -> Result<String, String> {
+        let mut inner = self.lock();
+        let live = inner.live;
+        inner.slots.start_upgrade(file, live)
+    }
+
+    /// The upgrade being written is cancelled; refused while none is.
+    pub fn cancel_upgrade(&self) -> Result<(), String> {
+        self.lock().slots.cancel()
+    }
+
+    /// Whether an upgrade is being written: not once cancelled.
+    pub fn writing_upgrade(&self) -> bool {
+        self.lock().slots.writing()
+    }
+
+    /// The upgrade running is written whole: the box restarts into it, on trial.
+    pub fn upgrade_written(&self) {
+        self.lock().slots.written();
+        self.power(Power::Reboot(0));
+    }
+
+    /// The owner goes back: the box restarts, into the previous version or, on trial, falling back.
+    pub fn go_back(&self) -> Result<(), String> {
+        self.lock().slots.go_back()?;
+        self.power(Power::Reboot(0));
+        Ok(())
+    }
+
+    /// The trial ends (`trial passed`, `trial failed`): passed, the version is kept; failed, the box
+    /// restarts, back on the other slot's version. Refused while no trial runs.
+    pub fn end_trial(&self, passed: bool) -> Result<Firmware, String> {
+        let restarts = self.lock().slots.end_trial(passed)?;
+        if restarts {
+            self.power(Power::Reboot(0));
+        }
+        Ok(self.firmware())
     }
 
     // ---- the box's power ----
@@ -1538,10 +1606,13 @@ impl World {
     /// world around it (the devices and their leases, the upstreams, the clock, what answers SNMP)
     /// is as it was.
     /// It booted just now, and its HAL hears again every device, switch and access point on the
-    /// network, since they go on talking.
+    /// network, since they go on talking. It runs the version an upgrade wrote or going back asked
+    /// for, on trial; or, restarted on trial, falls back.
     pub fn booted(&self) {
         let mut inner = self.lock();
         inner.areas = Areas::default();
+        // Into a version on trial, or back from one (`docs/design/upgrades.md`).
+        inner.slots.boot();
         inner.since_boot = (SignedDuration::ZERO, Instant::now());
         let was = std::mem::take(&mut inner.heard);
         inner.heard = inner

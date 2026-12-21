@@ -1,0 +1,29 @@
+# Lists the upgrade files on the box's USB sticks, each with whether the box takes it, for the HAL
+# (wrenway-upgrade scan, crates/debian-hal/src/bin/): at boot, and again whenever a FAT file system
+# appears on a USB disk (/usr/lib/udev/rules.d/60-wrenway-upgrade.rules). The sticks are read with
+# mtools in this sandboxed process: their file systems are never mounted.
+[Unit]
+Description=Wrenway: upgrade files on the USB sticks
+After=wrenway-upgrade-boot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/wrenway/wrenway-upgrade scan
+TimeoutStartSec=120
+RuntimeDirectory=wrenway-upgrade
+RuntimeDirectoryPreserve=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

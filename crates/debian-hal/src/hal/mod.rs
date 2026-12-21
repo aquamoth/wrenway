@@ -49,13 +49,14 @@ use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
-    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, InstallPhase,
-    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
 };
 
 use crate::{
     clock::Clock,
     drift::Part,
+    firmware,
     hearing::Hearing,
     holding::Holding,
     install, interfaces,
@@ -81,7 +82,18 @@ mod wifi;
 
 pub use areas::RETRY_EVERY;
 use areas::{Areas, QUIET_FIRST, TRAFFIC, WITH_THE_NETWORKS};
-use system::{follow_install, go_down, start_install};
+use system::{follow_install, follow_upgrade, go_down, start_install, start_upgrade};
+
+/// What the upgrade program last left for the HAL: the slots, and the files on the sticks still
+/// plugged in.
+fn firmware_now() -> Firmware {
+    let read = |path: &str| std::fs::read(path).ok();
+    firmware::view(
+        read(firmware::SLOTS).and_then(|b| serde_json::from_slice(&b).ok()),
+        read(firmware::FILES).and_then(|b| serde_json::from_slice(&b).ok()),
+        |device| std::path::Path::new("/sys/class/block").join(device).exists(),
+    )
+}
 
 /// What the HAL tells the core it is.
 pub const PRODUCT: &str = "wrenway-debian-hal";
@@ -525,21 +537,61 @@ impl Hal for DebianHal {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         if !self.live {
             return Err(failed("not_live: the box doesn't run live from the install stick".into()));
         }
         let disks = tools::disks().await.map_err(failed)?;
-        if !disks.iter().any(|d| d.id == disk && d.can_take_an_install() && (carry.is_some() || d.upgradeable)) {
+        if !disks.iter().any(|d| d.id == disk && d.can_take_an_install()) {
             return Err(failed(format!("no_such_disk: no disk {disk:?} can take an install")));
         }
-        let request = install::Request { disk: disk.to_owned(), carry: carry.map(str::to_owned) };
+        let request = install::Request { disk: disk.to_owned(), carry: carry.to_owned() };
         let json = serde_json::to_string(&request).map_err(|e| failed(e.to_string()))?;
         std::fs::write(install::REQUEST, json).map_err(|e| failed(format!("{}: {e}", install::REQUEST)))?;
         let (before, _, _) = tools::unit_state(install::UNIT).await.map_err(failed)?;
         start_install().await?;
         tracing::warn!("installing onto {disk}, as the core asked");
         Ok(follow_install(before))
+    }
+
+    /// The slots and the upgrade files, as the upgrade program last left them ([`crate::firmware`]).
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        Ok(firmware_now())
+    }
+
+    /// Starts the image's upgrade unit through PID 1 with the file to write, and follows its status.
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        if let Some(why) = firmware::refuse_upgrade(&firmware_now(), file) {
+            return Err(failed(why));
+        }
+        let before = start_upgrade(&firmware::Request::Upgrade { file: file.to_owned() }).await?;
+        tracing::warn!("upgrading from {file}, as the core asked");
+        Ok(follow_upgrade(before))
+    }
+
+    /// Asks the upgrade program to stop, while it writes.
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        system::cancel_upgrade().await
+    }
+
+    /// Starts the image's upgrade unit through PID 1 to go back, and answers once it has asked the
+    /// box to restart.
+    async fn go_back(&self) -> Result<(), HalError> {
+        if let Some(why) = firmware::refuse_going_back(&firmware_now()) {
+            return Err(failed(why));
+        }
+        let before = start_upgrade(&firmware::Request::Back).await?;
+        tracing::warn!("going back to the previous version, as the core asked");
+        use futures_util::StreamExt;
+        let mut following = follow_upgrade(before);
+        loop {
+            match tokio::time::timeout(Duration::from_secs(60), following.next()).await {
+                Ok(Some(Ok(_))) => continue,
+                Ok(Some(Err(e))) => return Err(e),
+                Ok(None) => return Ok(()),
+                Err(_) => return Err(failed("going back took too long".into())),
+            }
+        }
     }
 }

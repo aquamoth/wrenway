@@ -9,6 +9,11 @@ use crate::{
 /// The time allowed for confirmation after each change.
 pub const CONFIRM_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(90);
 
+/// The time allowed to confirm Activate over the box's own Wi-Fi: the phone that activated joins the
+/// household Wi-Fi by hand, in its settings, before it can confirm (#315, the owner's call, after a
+/// real board left 40 seconds of the 90 to someone quick).
+pub const ACTIVATE_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(390);
+
 fn confirm_seconds() -> i64 {
     CONFIRM_WITHIN.as_secs()
 }

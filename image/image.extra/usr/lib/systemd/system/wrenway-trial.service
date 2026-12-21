@@ -1,14 +1,16 @@
+# The trial of a version the box restarted into once (wrenway-trial, /usr/libexec/wrenway/):
+# wrenway-var-generator starts it on a trial boot only, and masks systemd-bless-boot.service, which
+# would keep the version as soon as the system started. It runs for as long as the trial takes, as
+# a service of its own, so the boot doesn't wait on it; it keeps the version itself at its end
+# (wrenway-upgrade commit). Its failure restarts the box, which falls back: the boot loader, or the
+# Pi's firmware, tried the version once.
 [Unit]
-Description=Keep the trial image only after Wrenway stays healthy
+Description=Wrenway: keep the version on trial once it is healthy and routes
 Wants=wrenway-core.service
-After=wrenway-copy-state.service
+After=wrenway-copy-state.service wrenway-upgrade-boot.service
 FailureAction=reboot
-JobTimeoutSec=5min
-JobTimeoutAction=reboot
 
 [Service]
-Type=oneshot
+Type=exec
 RemainAfterExit=yes
-TimeoutStartSec=270
 ExecStart=/usr/libexec/wrenway/wrenway-trial
-ExecStart=/usr/lib/systemd/systemd-bless-boot good

@@ -1,0 +1,3 @@
+# A FAT file system on a USB disk came or went: the upgrade files on the sticks are listed again
+# (wrenway-upgrade-scan.service). A restart, so the last event's scan sees every stick as it is.
+SUBSYSTEM=="block", ACTION=="add|change|remove", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat", RUN+="/usr/bin/systemctl --no-block restart wrenway-upgrade-scan.service"

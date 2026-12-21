@@ -1,6 +1,7 @@
 [Unit]
 Description=Copy the last working configuration before the trial core can migrate it
 RequiresMountsFor=/var/lib/private
+After=wrenway-upgrade-boot.service
 Before=wrenway-core.service
 FailureAction=reboot
 

@@ -79,6 +79,7 @@ mod accounts;
 mod adopting;
 mod changesets;
 mod factory;
+mod firmware;
 mod following;
 mod hal;
 mod heard;
@@ -123,9 +124,9 @@ use crate::{
     refusal::Refusal,
     resources::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, BuiltInRadio, ChangesetSpec,
-        ConfirmWindow, Device, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId, JobKind, JobState,
-        JobStatus, Link, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus,
-        Revision, RevisionId, RevisionStatus, Schedule, Setup, System, Via, Wan, WanId, Wifi,
+        ConfirmWindow, Device, Firmware, FirmwareStatus, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId,
+        JobKind, JobState, JobStatus, Link, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice,
+        RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, System, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
@@ -191,7 +192,7 @@ pub enum Changed {
     RevertNotice(Option<RevertNotice>),
 }
 
-pub use crate::resources::CONFIRM_WITHIN;
+pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
 
 pub struct Engine {
     store: Mutex<Box<dyn Store>>,
@@ -284,6 +285,10 @@ pub struct Engine {
     wifi_refused: Mutex<Option<String>>,
     /// Whether an install runs: one at a time.
     installing: std::sync::atomic::AtomicBool,
+    /// Whether an upgrade runs, or is starting: one at a time.
+    upgrading: std::sync::atomic::AtomicBool,
+    /// Whether the upgrade running was cancelled: its job then ends `cancelled`, not failed.
+    upgrade_cancelled: std::sync::atomic::AtomicBool,
     /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
     /// read from there once the core names its files.
     revert_notice: Mutex<Option<RevertNotice>>,
@@ -409,6 +414,8 @@ impl Engine {
             built_in: Mutex::new(None),
             wifi_refused: Mutex::new(None),
             installing: std::sync::atomic::AtomicBool::new(false),
+            upgrading: std::sync::atomic::AtomicBool::new(false),
+            upgrade_cancelled: std::sync::atomic::AtomicBool::new(false),
             revert_notice: Mutex::new(None),
             handoffs: Mutex::new(BTreeMap::new()),
             adoptions: Mutex::new(Adoptions::default()),

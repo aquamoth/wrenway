@@ -24,9 +24,10 @@
 #   on the card, which this names to it, and restarts the box, which comes up installed. Meanwhile,
 #   and for as long as making them fails, /var is in memory as on a live box, the journal too, but
 #   the card stays writable; the service leaves why it failed for the HAL and the screen.
-# - Its /boot is the card's boot partition, the firmware's (the partition of the EFI system
-#   partition's type, which repart labels "esp"), found on the disk /usr came from, not by an EFI
-#   variable: there is no UEFI. It is mounted on first use, read-write, checked first, as gpt-auto
+# - Its /boot is the booted slot's boot partition, the one the firmware started (labelled
+#   wrenway-boot-a or wrenway-boot-b; on a card of the layout before the selector, its one boot
+#   partition, labelled "esp"), found on the disk /usr came from, not by an EFI variable: there is
+#   no UEFI. The selector (wrenway-select) is never mounted. It is mounted on first use, read-write, checked first, as gpt-auto
 #   mounts an installed box's.
 #
 # Everything else reads the one fact this leaves: /var is a tmpfs on a box that runs live, or on a
@@ -137,14 +138,28 @@ Type=ext4
 $options
 EOF
     journal persistent "the box is installed, and the journal is kept on /var"
-    # Installed x86 disks have two /usr + verity pairs. Either slave of
-    # dm-verity identifies the slot. Keep A's original path for older installs.
+    # Two slots, each a /usr + verity pair (and on a card a boot partition of its own), found by
+    # position: on an installed x86 disk A is 2 and 3, B 4 and 5 (either slave of dm-verity names
+    # the slot); on a card A is 4 and 5, B 6 and 7, after the selector and the two boot partitions
+    # (docs/design/upgrades.md). Slot A's core keeps its state where it always has, slot B's in
+    # wrenway-b. A card of the layout before the selector has one slot and takes no upgrades.
+    slot=
+    partition=$(cat "$device/partition")
     if [ -z "$card" ]; then
-        case "$(cat "$device/partition")" in
-            2|3) slot=A inactive=wrenway-b ;;
-            4|5) slot=B inactive=wrenway ;;
+        case "$partition" in
+            2|3) slot=A ;;
+            4|5) slot=B ;;
             *) warn "unknown system partition"; exit 1 ;;
         esac
+    elif [ -n "$(labelled wrenway-select)" ]; then
+        case "$partition" in
+            4|5) slot=A ;;
+            6|7) slot=B ;;
+            *) warn "unknown system partition: the card's slots aren't kept apart" ;;
+        esac
+    fi
+    if [ -n "$slot" ]; then
+        if [ "$slot" = A ]; then inactive=wrenway-b; else inactive=wrenway; fi
         mkdir -p "$normal/wrenway-core.service.d" "$normal/wrenway-factory-reset.service.d"
         if [ "$slot" = B ]; then
             cat > "$normal/wrenway-core.service.d/slot.conf" <<EOF
@@ -160,9 +175,16 @@ ReadWritePaths=-/var/lib/private
 CapabilityBoundingSet=CAP_DAC_OVERRIDE
 ExecStartPre=/usr/bin/rm -rf /var/lib/private/$inactive
 EOF
-        # The boot loader sets this only on a counted boot. Its standard
-        # blessing would accept an image as soon as userspace starts.
-        if [ -e /sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f ]; then
+        # A trial boot: on x86 the boot loader sets this variable only on a counted boot; on a card
+        # the Pi's firmware says so in the device tree (32 bits, big-endian). systemd-boot's own
+        # blessing would keep the version as soon as the system started: wrenway-trial keeps it.
+        trial=
+        if [ -z "$card" ]; then
+            [ -e /sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f ] && trial=yes
+        elif [ "$(od -An -tx1 /proc/device-tree/chosen/bootloader/tryboot 2>/dev/null | tr -d ' \n')" = 00000001 ]; then
+            trial=yes
+        fi
+        if [ -n "$trial" ]; then
             mkdir -p "$early" "$normal/multi-user.target.wants" "$normal/wrenway-copy-state.service.d"
             ln -sf /dev/null "$early/systemd-bless-boot.service"
             printf '[Service]\nEnvironment=SLOT=%s\n' "$slot" > "$normal/wrenway-copy-state.service.d/slot.conf"
@@ -228,8 +250,16 @@ ln -sf ../var.mount "$normal/local-fs.target.requires/var.mount"
 # The card's boot partition on /boot, mounted on first use and unmounted when idle, read-write and
 # checked first, as systemd-gpt-auto-generator mounts an installed box's EFI system partition (it
 # is off on this platform: systemd.gpt_auto=0).
+# On a card of two slots, the booted slot's own boot partition; on one of the layout before, its one.
 boot=
-[ -n "$card" ] && boot=$(labelled esp)
+if [ -n "$card" ]; then
+    case "${slot:-}" in
+        A) boot=$(labelled wrenway-boot-a) ;;
+        B) boot=$(labelled wrenway-boot-b) ;;
+        # The first boot, before the card has its /var, is slot A's.
+        *) boot=$(labelled wrenway-boot-a); [ -n "$boot" ] || boot=$(labelled esp) ;;
+    esac
+fi
 if [ -n "$boot" ]; then
     fsck=systemd-fsck@$(systemd-escape --path "/dev/$boot").service
     cat > "$normal/boot.mount" <<EOF

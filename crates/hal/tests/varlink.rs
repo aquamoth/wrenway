@@ -8,10 +8,10 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer, GroupNetwork,
-    GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks,
-    Observation, PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Relay, Time,
-    Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer, FileRefusal,
+    Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
+    InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PortSpeed, Presence, Radius, RadiusDevice,
+    RadiusRequest, RateLimits, Reachability, Relay, Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -815,7 +815,7 @@ async fn an_install_streams_its_phases_and_ends_as_the_box_restarts_once_the_med
     mock.set_disks(vec![disk("sda", true), disk("nvme0n1", false)]);
     let mut served = Served::start(mock.clone());
 
-    let mut stream = served.client().install("nvme0n1", Some("/var/lib/wrenway/snapshot")).await.unwrap();
+    let mut stream = served.client().install("nvme0n1", "/var/lib/wrenway/snapshot").await.unwrap();
 
     let mut phases = vec![];
     for _ in 0..4 {
@@ -827,7 +827,7 @@ async fn an_install_streams_its_phases_and_ends_as_the_box_restarts_once_the_med
     );
     assert_eq!(
         mock.calls().last(),
-        Some(&Call::Install { disk: "nvme0n1".into(), carry: Some("/var/lib/wrenway/snapshot".into()) })
+        Some(&Call::Install { disk: "nvme0n1".into(), carry: "/var/lib/wrenway/snapshot".into() })
     );
     let waiting = tokio::time::timeout(Duration::from_millis(200), stream.next()).await;
     assert!(waiting.is_err(), "it waits for the media to be pulled");
@@ -845,7 +845,7 @@ async fn an_install_that_fails_ends_its_stream_with_the_error() {
     mock.set_failing(true);
     let served = Served::start(mock.clone());
 
-    let stream = served.client().install("nvme0n1", Some("/var/lib/wrenway/snapshot")).await.unwrap();
+    let stream = served.client().install("nvme0n1", "/var/lib/wrenway/snapshot").await.unwrap();
     let items: Vec<_> = stream.collect().await;
 
     assert_eq!(items.len(), 2, "{items:?}");
@@ -864,12 +864,128 @@ async fn an_install_is_refused_unless_the_box_runs_live_and_onto_a_disk_that_can
         stream.next().await
     };
 
-    let not_live = first(client.install("nvme0n1", Some("/carry")).await.unwrap()).await;
+    let not_live = first(client.install("nvme0n1", "/carry").await.unwrap()).await;
     mock.set_live(true);
-    let the_stick = first(client.install("sda", Some("/carry")).await.unwrap()).await;
+    let the_stick = first(client.install("sda", "/carry").await.unwrap()).await;
 
     assert!(matches!(&not_live, Some(Err(HalError::Failed(m))) if m.contains("not_live")), "{not_live:?}");
     assert!(matches!(&the_stick, Some(Err(HalError::Failed(m))) if m.contains("no_such_disk")), "{the_stick:?}");
+}
+
+/// A box with two slots, running `0.2.0` kept, `0.1.0` before it, and two files on a stick: one it
+/// takes, one for another router.
+fn two_slots() -> Firmware {
+    Firmware {
+        upgradeable: true,
+        version: "0.2.0".into(),
+        trial: false,
+        other: Some(OtherSlot { version: "0.1.0".into(), state: OtherState::Previous }),
+        files: vec![
+            UpgradeFile {
+                id: "1".into(),
+                name: "wrenway-0.3.0-rpi5.wwupdate".into(),
+                version: "0.3.0".into(),
+                refused: None,
+            },
+            UpgradeFile {
+                id: "2".into(),
+                name: "wrenway-0.3.0-x86-64.wwupdate".into(),
+                version: "0.3.0".into(),
+                refused: Some(FileRefusal::AnotherPlatform),
+            },
+        ],
+        withheld: vec!["0.1.5".into()],
+    }
+}
+
+#[tokio::test]
+async fn the_firmware_crosses_the_socket_whole() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+    let none = client.firmware().await.unwrap();
+    mock.set_firmware(two_slots());
+
+    let firmware = client.firmware().await.unwrap();
+
+    assert_eq!(none, Firmware::default(), "a box with no upgrades");
+    assert_eq!(firmware, two_slots(), "every fact crosses the socket");
+}
+
+#[tokio::test]
+async fn an_upgrade_streams_how_much_is_written_and_ends_as_the_box_restarts() {
+    let mock = MockHal::new();
+    mock.set_firmware(two_slots());
+    let mut served = Served::start(mock.clone());
+
+    let mut stream = served.client().upgrade("1").await.unwrap();
+
+    let mut written = vec![];
+    for _ in 0..2 {
+        written.push(stream.next().await.unwrap().unwrap().percent);
+    }
+    assert_eq!(written, [10, 40]);
+    assert_eq!(mock.calls().last(), Some(&Call::Upgrade { file: "1".into() }));
+    let waiting = tokio::time::timeout(Duration::from_millis(200), stream.next()).await;
+    assert!(waiting.is_err(), "it goes on writing");
+    mock.finish_upgrade();
+    assert_eq!(stream.next().await, Some(Ok(UpgradeProgress { percent: 100 })));
+    // The box goes down into the new version: the HAL with it.
+    served.stop();
+    assert_eq!(stream.next().await, None, "the box restarts");
+}
+
+#[tokio::test]
+async fn an_upgrade_that_fails_ends_its_stream_with_the_error() {
+    let mock = MockHal::new();
+    mock.set_firmware(two_slots());
+    mock.set_failing(true);
+    let served = Served::start(mock.clone());
+
+    let items: Vec<_> = served.client().upgrade("1").await.unwrap().collect().await;
+
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[0], Ok(UpgradeProgress { percent: 10 }));
+    assert!(matches!(&items[1], Err(HalError::Failed(m)) if m.contains("org.wrenway.hal.Install")), "{items:?}");
+}
+
+#[tokio::test]
+async fn an_upgrade_is_refused_with_why_in_its_first_reply() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+    let first = |stream: futures_util::stream::BoxStream<'static, Result<UpgradeProgress, HalError>>| async move {
+        let mut stream = stream;
+        stream.next().await
+    };
+
+    let not_upgradeable = first(client.upgrade("1").await.unwrap()).await;
+    mock.set_firmware(two_slots());
+    let another_router = first(client.upgrade("2").await.unwrap()).await;
+    let no_such_file = first(client.upgrade("9").await.unwrap()).await;
+    mock.set_firmware(Firmware { trial: true, ..two_slots() });
+    let on_trial = first(client.upgrade("1").await.unwrap()).await;
+
+    let says = |item: &Option<Result<UpgradeProgress, HalError>>, code: &str| matches!(item, Some(Err(HalError::Failed(m))) if m.contains(&format!("{code}:")));
+    assert!(says(&not_upgradeable, "not_upgradeable"), "{not_upgradeable:?}");
+    assert!(says(&another_router, "refused"), "{another_router:?}");
+    assert!(says(&no_such_file, "no_such_file"), "{no_such_file:?}");
+    assert!(says(&on_trial, "trial"), "{on_trial:?}");
+}
+
+#[tokio::test]
+async fn going_back_answers_once_the_box_goes_down_and_is_refused_with_no_previous_version() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+
+    let refused = client.go_back().await;
+    mock.set_firmware(two_slots());
+    let went = client.go_back().await;
+
+    assert!(matches!(&refused, Err(HalError::Failed(m)) if m.contains("no_previous:")), "{refused:?}");
+    assert_eq!(went, Ok(()));
+    assert_eq!(mock.calls().iter().filter(|c| **c == Call::GoBack).count(), 2);
 }
 
 /// Calls `method` on `endpoint` with `parameters`, outside the contract, and gives its reply's

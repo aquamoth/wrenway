@@ -1,0 +1,30 @@
+# At each boot, before the core: brings the upgrade record up to date with how the box booted (a
+# trial kept, or fallen back from) and leaves the slots for the HAL (wrenway-upgrade boot,
+# crates/debian-hal/src/bin/).
+[Unit]
+Description=Wrenway: the slots, as the box booted
+RequiresMountsFor=/var/lib
+Before=wrenway-copy-state.service wrenway-hal.service wrenway-core.service wrenway-trial.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/wrenway/wrenway-upgrade boot
+StateDirectory=wrenway-upgrade
+RuntimeDirectory=wrenway-upgrade
+RuntimeDirectoryPreserve=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

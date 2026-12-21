@@ -21,5 +21,5 @@ Wrenway runs on a bare Raspberry Pi 5 ([#261](https://github.com/aquamoth/wrenwa
 ## Consequences
 
 - A new Raspberry Pi kernel changes the image's package name and the lab's virtio modules together (`xtask/src/lab/pi.rs`); the lab refuses an image whose kernel its modules weren't built for.
-- `/usr` and its verity hashes are the first platform's slot A, for arm64; the boot partition stands where the EFI system partition is. How the card's layout takes updates (the firmware's `tryboot`) is left until updates exist on any platform.
+- `/usr` and its verity hashes are the first platform's slot A, for arm64; the boot partition stands where the EFI system partition is. How the card's layout takes updates (the firmware's `tryboot`) is left until updates exist on any platform. _Note, 2026-12-20:_ settled by [ADR 0014](0014-upgrades-are-signed-files-tried-once-by-the-platforms-own-boot.md) ([#315](https://github.com/aquamoth/wrenway/issues/315)): `autoboot.txt` on a partition of its own picks one of two boot partitions, one per slot, on a card flashed again for it.
 - The bring-up on the board confirms what emulation can't: that the firmware boots the card, and that the Ethernet port and the radio come up.

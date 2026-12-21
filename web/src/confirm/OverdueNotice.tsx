@@ -15,6 +15,7 @@ import { useEffect, useState } from 'react'
 import { useLive } from '../api/live'
 import { useUnreachable } from '../api/reach'
 import { useStickySlot } from '../ui/Refusal'
+import { within } from './confirm'
 
 /** The confirmation period in seconds, available once the deadline passes by this page’s clock. */
 function useOverdue(): number | undefined {
@@ -39,7 +40,7 @@ export function OverdueNotice() {
   if (!slot || !lost || seconds === undefined) return null
   return createPortal(
     <div role="alert" className="pointer-events-auto rounded-2xl border border-amber-300 bg-amber-100 px-4 py-3 text-sm text-amber-950 shadow-lg">
-      <span className="font-semibold">Not confirmed within {seconds} seconds.</span> The router reverts the change.
+      <span className="font-semibold">Not confirmed within {within(seconds)}.</span> The router reverts the change.
     </div>,
     slot,
   )

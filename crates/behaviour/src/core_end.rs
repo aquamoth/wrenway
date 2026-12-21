@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
-    Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
     varlink::{Endpoint, VarlinkHal},
 };
 
@@ -258,7 +258,7 @@ impl Hal for Core {
     async fn install(
         &self,
         disk: &str,
-        carry: Option<&str>,
+        carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         let result = self.hal.install(disk, carry).await;
         self.record.call(
@@ -267,5 +267,21 @@ impl Hal for Core {
             result.as_ref().map(|_| Value::Null),
         );
         result
+    }
+
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        let result = self.hal.firmware().await;
+        self.recorded("firmware", None, result)
+    }
+
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        let result = self.hal.upgrade(file).await;
+        self.record.call("upgrade", Some(json!({ "file": file })), result.as_ref().map(|_| Value::Null));
+        result
+    }
+
+    async fn go_back(&self) -> Result<(), HalError> {
+        let result = self.hal.go_back().await;
+        self.recorded("go_back", None, result)
     }
 }
