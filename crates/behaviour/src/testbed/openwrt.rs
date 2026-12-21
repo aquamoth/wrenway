@@ -11,6 +11,10 @@
 //! ([`Testbed::plug_dhcp_client_into_openwrt`]). Each must exist before OpenWrt boots, so the
 //! container waits for them before it runs its init.
 //!
+//! OpenWrt's router build, as an access point at its factory settings runs it, boots the same way
+//! ([`Testbed::plug_openwrt_router`], #316): the same root filesystem kept whole, so its dnsmasq
+//! hands out addresses on that LAN.
+//!
 //! Its web server is reached out of band, as a bench's management cable would: the container's own
 //! network (podman's), outside `switch`, its HTTP and HTTPS published on the host's loopback
 //! ([`OpenWrtSwitch::http_port`], [`OpenWrtSwitch::https_port`]). What it does on its ports is all
@@ -77,6 +81,61 @@ pub struct OpenWrtSwitch {
 }
 
 impl OpenWrtSwitch {
+    /// Give the container a router build's initial bridge and server settings.
+    /// The radio is a disabled UCI section. Actual association runs in the VM lab.
+    pub async fn as_factory_ap(&self) {
+        exec(
+            &self.container,
+            r#"
+            set -e
+            uci delete network.lan_vlan
+            uci set network.switch.name=br-lan
+            uci add_list network.switch.ports=lan4
+            uci delete network.@device[1]
+            uci set network.lan.device=br-lan
+            uci commit network
+            printf '%s\n' 'config wifi-device radio0' ' option type mac80211' \
+                'config wifi-iface default_radio0' ' option device radio0' ' option mode ap' \
+                ' option ssid OpenWrt' ' option disabled 1' > /etc/config/wireless
+            printf '%s\n' 'config dhcp lan' ' option interface lan' 'config dnsmasq' ' option port 53' >/etc/config/dhcp
+            printf '%s\n' 'config defaults' ' option forward ACCEPT' >/etc/config/firewall
+            ubus call network reload
+        "#,
+        )
+        .await
+        .expect("router bridge and disabled radio");
+    }
+
+    /// Stand in for a radio on a guest without a wireless driver. The first
+    /// veth is the station interface and the fourth is the AP's sole uplink.
+    pub async fn attach_station(&self, vlan: u16) {
+        exec(
+            &self.container,
+            &format!(
+                r#"
+            set -e
+            uci set network.radio=device
+            uci set network.radio.name=br-station
+            uci set network.radio.type=bridge
+            uci add_list network.radio.ports=br-lan.{vlan}
+            uci add_list network.radio.ports=lan1
+            uci set network.station=interface
+            uci set network.station.device=br-station
+            uci set network.station.proto=none
+            uci commit network
+            ubus call network reload
+        "#
+            ),
+        )
+        .await
+        .expect("station bridge");
+    }
+
+    /// A hand edit to the live firewall alone, leaving its saved include intact.
+    pub async fn remove_guard(&self) {
+        exec(&self.container, "nft delete table bridge wrenway").await.expect("remove the guard");
+    }
+
     /// The IPv4 address it holds on its interface `device` now (`switch.99`), if any.
     pub async fn address_on(&self, device: &str) -> Option<String> {
         let out =
@@ -133,10 +192,29 @@ impl Testbed {
     pub async fn plug_openwrt_at(&self, port: u32, hardware_address: &str) -> OpenWrtSwitch {
         let tag = format!("ow{port}");
         self.boot_openwrt(
+            &prepared().openwrt,
             &format!("{}-openwrt{port}", self.container),
             &tag,
             port,
             hardware_address,
+            &format!("cable{port}"),
+        )
+        .await
+    }
+
+    /// Plugs OpenWrt's router build into `port` as [`Testbed::plug_openwrt`] plugs its switch build
+    /// (#316), as an access point at its factory settings, with no radios: the same board and the
+    /// same LAN at `192.168.1.1/24`, but its dnsmasq hands out `192.168.1.100` to `192.168.1.249`
+    /// there, for twelve hours, as OpenWrt's router build does at its first boot. Its offers come
+    /// from [`OPENWRT_HARDWARE`]. Laid out as a switch, the core's driver reads it as one.
+    pub async fn plug_openwrt_router(&self, port: u32) -> OpenWrtSwitch {
+        let tag = format!("ow{port}");
+        self.boot_openwrt(
+            &prepared().openwrt_router,
+            &format!("{}-openwrt{port}", self.container),
+            &tag,
+            port,
+            OPENWRT_HARDWARE,
             &format!("cable{port}"),
         )
         .await
@@ -153,14 +231,24 @@ impl Testbed {
     ) -> OpenWrtSwitch {
         let tag = format!("{}x{lan}", upstream.tag);
         let container = format!("{}-openwrt-{tag}", self.container);
-        self.boot_openwrt(&container, &tag, upstream.port, hardware_address, &cable(&upstream.tag, lan)).await
+        self.boot_openwrt(
+            &prepared().openwrt,
+            &container,
+            &tag,
+            upstream.port,
+            hardware_address,
+            &cable(&upstream.tag, lan),
+        )
+        .await
     }
 
-    /// Boots an OpenWrt switch in `container`, the cable `uplink` (in the box's container, its
-    /// namespace of unplugged cables, or the box's own cable to its port) as its `lan4`, and its
-    /// `lan1` to `lan3` cables named after `tag` waiting unplugged in the box's container.
+    /// Boots OpenWrt's `image` as a switch in `container`, the cable `uplink` (in the box's
+    /// container, its namespace of unplugged cables, or the box's own cable to its port) as its
+    /// `lan4`, and its `lan1` to `lan3` cables named after `tag` waiting unplugged in the box's
+    /// container.
     async fn boot_openwrt(
         &self,
+        image: &str,
         container: &str,
         tag: &str,
         port: u32,
@@ -177,7 +265,7 @@ impl Testbed {
             "--cap-add", "NET_ADMIN,NET_RAW",
             "--publish", "127.0.0.1::80", "--publish", "127.0.0.1::443",
             "--env", &board,
-            &prepared().openwrt,
+            image,
             "sh", "-c",
             "while [ ! -e /tmp/ports ]; do sleep 0.1; done; printf %s \"$BOARD\" > /etc/board.json; \
              /bin/config_generate > /dev/null; exec /sbin/init",

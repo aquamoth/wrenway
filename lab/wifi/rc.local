@@ -1,0 +1,20 @@
+#!/bin/sh
+# The third NIC carries simulated radio frames only. Both other NICs stay stock.
+n=$(cat /sys/class/net/eth2/address | cut -d: -f6)
+ip link set eth2 up
+ip addr add 192.0.2.$((n + 1))/29 dev eth2
+/vwifi-client 192.0.2.1 -n 1 -m "02:00:00:00:20:$n" >/tmp/medium.log 2>&1 &
+sleep 2
+if ! uci -q get wireless.radio0.lab_initialized >/dev/null; then
+    # hwsim advertises modes the virtual station cannot use.
+    rm -f /etc/config/wireless
+    wifi config
+    uci set wireless.radio0.band=2g
+    uci set wireless.radio0.htmode=HT20
+    uci set wireless.radio0.channel=1
+    uci set wireless.radio0.country=US
+    uci set wireless.radio0.lab_initialized=1
+    uci commit wireless
+fi
+iw reg set US
+wifi reload

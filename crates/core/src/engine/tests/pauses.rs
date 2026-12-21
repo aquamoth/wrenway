@@ -120,7 +120,7 @@ pub(super) async fn after_activate_a_lease_on_another_port_does_not_move_the_wan
     assert_eq!(wan_port(&mock), Some(1));
     assert_eq!(engine.wans().unwrap()[0].spec.port, Some(1));
     assert_eq!(engine.wans().unwrap()[0].status.other_routers, vec![2]);
-    assert_eq!(dhcp_ports(&mock), vec![3, 4], "another router on port 2 gets no DHCP");
+    assert_eq!(dhcp_ports(&mock), vec![2, 3, 4], "another router on port 2 is blocked, and port 2 still served (#312)");
 }
 
 #[tokio::test]

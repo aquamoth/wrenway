@@ -71,7 +71,6 @@ pub mod locating;
 pub mod moves;
 pub mod observations;
 pub mod plan;
-pub mod profiles;
 pub mod radius;
 pub mod random;
 pub mod readings;

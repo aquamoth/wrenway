@@ -7,17 +7,22 @@
 #
 #   wrenway-deployed bind    binds the last deploy that ran, if there is one: at boot
 #                            (wrenway-deployed.service), so an installed box keeps it
-#   wrenway-deployed apply   takes a deploy on its input (a gzipped tar: libexec/<program> for each
+#   wrenway-deployed apply [PATIENCE]
+#                            takes a deploy on its input (a gzipped tar: libexec/<program> for each
 #                            program, and web/), and runs the HAL and the core on it. On any step
-#                            that fails it says which, and puts back what the box ran.
+#                            that fails it says which, and puts back what the box ran. Each step may
+#                            take PATIENCE times as long (1 by default): the hands-on lab's
+#                            Raspberry Pi box runs under emulation.
 #
 # Exit codes: 0 when done, 1 when not (it says why), 2 when the command line is wrong.
 set -u
 
 deployed=/var/lib/wrenway-deployed
-programs="wrenway-core wrenway-debian-hal wrenway-install wrenway-mdns"
+programs="wrenway-core wrenway-debian-hal wrenway-install wrenway-mdns wrenway-upgrade"
 libexec=/usr/libexec/wrenway
 web=/usr/share/wrenway/web
+# How many times as long each step may take (`apply PATIENCE`).
+patience=1
 # While a deploy runs, a core that fails doesn't reboot the box (its FailureAction=): the deploy
 # puts back what ran instead.
 dropin=/run/systemd/system/wrenway-core.service.d/50-wrenway-deploying.conf
@@ -53,9 +58,14 @@ bind_deployed() {
     mount --bind "$deployed/web" "$web"
 }
 
+# Each step's time limit, in seconds: $1 times the patience.
+limit() {
+    echo $(($1 * patience))
+}
+
 # Whether the core answers on its HTTPS port, within 30 seconds. It fails at once if the core does.
 answers() {
-    until=$(($(date +%s) + 30))
+    until=$(($(date +%s) + $(limit 30)))
     while [ "$(date +%s)" -lt "$until" ]; do
         code=$(curl --silent --insecure --output /dev/null --write-out '%{http_code}' --max-time 2 \
             https://127.0.0.1/api/v1/system/recovery)
@@ -66,13 +76,13 @@ answers() {
         fi
         sleep 1
     done
-    say "the core didn't answer within 30 seconds"
+    say "the core didn't answer within $(limit 30) seconds"
     return 1
 }
 
 stop_both() {
-    timeout 60 systemctl --no-warn stop wrenway-core.service || { say "the core didn't stop"; return 1; }
-    timeout 60 systemctl --no-warn stop wrenway-hal.service || { say "the HAL didn't stop"; return 1; }
+    timeout "$(limit 60)" systemctl --no-warn stop wrenway-core.service || { say "the core didn't stop"; return 1; }
+    timeout "$(limit 60)" systemctl --no-warn stop wrenway-hal.service || { say "the HAL didn't stop"; return 1; }
 }
 
 # The HAL first, so the core's first call finds it running; then router.local's responder, which
@@ -83,11 +93,11 @@ stop_both() {
 start_both() {
     bind_deployed || { say "can't bind $deployed"; return 1; }
     systemctl reset-failed wrenway-core.service wrenway-https.socket wrenway-http.socket 2>/dev/null
-    timeout 60 systemctl start wrenway-https.socket wrenway-http.socket || { say "the core's ports didn't open"; return 1; }
-    timeout 60 systemctl restart wrenway-hal.service || { say "the HAL didn't start"; return 1; }
-    timeout 60 systemctl restart wrenway-core.service || { say "the core didn't start"; return 1; }
+    timeout "$(limit 60)" systemctl start wrenway-https.socket wrenway-http.socket || { say "the core's ports didn't open"; return 1; }
+    timeout "$(limit 60)" systemctl restart wrenway-hal.service || { say "the HAL didn't start"; return 1; }
+    timeout "$(limit 60)" systemctl restart wrenway-core.service || { say "the core didn't start"; return 1; }
     answers || return 1
-    timeout 60 systemctl try-restart wrenway-mdns.service || { say "router.local's responder didn't start"; return 1; }
+    timeout "$(limit 60)" systemctl try-restart wrenway-mdns.service || { say "router.local's responder didn't start"; return 1; }
 }
 
 finish() {
@@ -160,10 +170,17 @@ bind)
     exit 1
     ;;
 apply)
+    case "${2:-1}" in
+    '' | 0* | *[!0-9]*)
+        echo "usage: wrenway-deployed apply [PATIENCE]" >&2
+        exit 2
+        ;;
+    esac
+    patience=${2:-1}
     apply
     ;;
 *)
-    echo "usage: wrenway-deployed bind|apply" >&2
+    echo "usage: wrenway-deployed bind|apply [PATIENCE]" >&2
     exit 2
     ;;
 esac

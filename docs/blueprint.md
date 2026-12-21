@@ -68,7 +68,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 ### Appliance image
 
 - **Job:** what ships on a box: the OS, the HAL, the core and the built web UI, updated as a whole.
-- **Boundaries:** for the first platform, Debian 13 built with mkosi on read-only A/B partitions with dm-verity, sysupdate and boot counting. A new image boots on trial and falls back unless it proves healthy, and a boot counts as good only once the core has converged. The image boots closed, with nothing routed until the core hands the HAL the last confirmed revision.
+- **Boundaries:** for the first platform, Debian 13 built with mkosi on read-only A/B partitions with dm-verity and boot counting (the Raspberry Pi 5: its firmware's `tryboot`). A new image boots on trial and falls back unless it proves healthy and routes ([`docs/design/upgrades.md`](design/upgrades.md)), and a boot counts as good only once the core has converged. The image boots closed, with nothing routed until the core hands the HAL the last confirmed revision.
 - **Contracts:** [ADR 0001](adr/0001-debian-ab-images-for-the-first-platform.md), the Boot section of [`design/hal.md`](design/hal.md), Fallback and Factory reset in [`CONTEXT.md`](../CONTEXT.md).
 - **Open:** maps 3, 4 and 6.
 
@@ -159,12 +159,12 @@ The decisions the first build doesn't need. Too much for one map, so it is split
   - a short-lived QR code on a signed-in device that signs in another device;
   - session length and the list of signed-in devices per account.
 - **Updates and releases**, one path from a release to a healthy box:
-  - an A/B update spike in QEMU, and writing new builds into slot B with `systemd-sysupdate`;
+  - upgrades as signed files written into the other slot by the running box, tried once by the platform's own boot ([`docs/design/upgrades.md`](design/upgrades.md), [ADR 0014](adr/0014-upgrades-are-signed-files-tried-once-by-the-platforms-own-boot.md)). The [USB upgrade](development/image.md#usb-upgrades-on-x86-64) already stages the new image from the live welcome page and tests acceptance and fallback in QEMU;
   - the slots' sizes, which must be settled before boxes get A/B updates, since they are fixed on a box's disk from then on;
   - release metadata, probably a signed manifest per release (version, severity, image hashes), which also brings back the firmware row's update status ([#42](https://github.com/aquamoth/wrenway/issues/42));
-  - release channels and offline update media;
+  - release channels and signed update media;
   - patch duty: which advisories we watch, how fast a rebuilt image ships, which packages we rebuild ourselves;
-  - the exact health timings, and the power-cycle gesture's count and timing.
+  - the exact health timings.
 
   Automatic security patches and scheduled feature upgrades are required in some form.
 - **Secure Boot:** signing the kernel image and systemd-boot with mkosi, then our own keys enrolled in the firmware or Debian's shim, and who holds the keys; a debug shell as a separate, signed boot entry ([Grilling: the alpha's image and how it gets onto the box](https://github.com/aquamoth/wrenway/issues/73)).
@@ -198,7 +198,7 @@ Open on this map:
 
 ### 6. Further platforms
 
-- Raspberry Pi 5: Debian 13's stock kernel can't run it, and the 7.2 kernel in trixie-backports has the drivers but an untested boot.
+- Raspberry Pi 5: the second platform, a tested one for advanced testing rather than the main target ([#261](https://github.com/aquamoth/wrenway/issues/261), [ADR 0013](adr/0013-the-raspberry-pi-5-is-the-second-platform.md)). Debian 13's userland and the same Debian HAL, on Raspberry Pi's own 4K-page kernel (Debian's can't run it), booted by the board's own firmware from the card; the hands-on lab boots it under emulation.
 - One-port boxes, which probably start offline with a first basic configuration.
 - On-board Wi-Fi, with lab topologies using `mac80211_hwsim` and `vwifi`.
 - FreeBSD as a possible base for a wired-only platform ([Research: what router systems run on, and FreeBSD as a base](https://github.com/aquamoth/wrenway/issues/24)).

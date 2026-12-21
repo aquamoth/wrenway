@@ -7,7 +7,8 @@ use crate::support::{PASSWORD, TestCore};
 async fn the_system_names_the_installed_version_and_nothing_about_updates() {
     let core = TestCore::start().await;
 
-    let expected = json!({ "status": { "version": env!("CARGO_PKG_VERSION"), "live": false, "disks": [] } });
+    let expected =
+        json!({ "status": { "version": env!("CARGO_PKG_VERSION"), "live": false, "disks": [], "card": null } });
     assert_eq!(core.get("/api/v1/system").await, (200, expected));
 }
 
@@ -18,6 +19,17 @@ async fn the_system_says_it_runs_live_when_its_hal_says_the_box_runs_from_the_in
     let (status, system) = core.get("/api/v1/system").await;
 
     assert_eq!((status, &system["status"]["live"]), (200, &json!(true)));
+}
+
+#[tokio::test]
+async fn the_system_says_why_the_card_couldnt_take_its_layout_and_that_it_isnt_live() {
+    let core = TestCore::on_box(|hal| hal.set_card(Some(wrenway_hal::CardProblem::TooSmall))).await;
+
+    let (status, system) = core.get("/api/v1/system").await;
+
+    assert_eq!(status, 200);
+    assert_eq!(system["status"]["card"], json!("too_small"));
+    assert_eq!((&system["status"]["live"], &system["status"]["disks"]), (&json!(false), &json!([])));
 }
 
 #[tokio::test]

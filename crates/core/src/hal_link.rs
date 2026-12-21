@@ -9,6 +9,7 @@ use wrenway_hal::{CONTRACT_VERSION, Hal, HalError, Observation};
 use crate::{
     configuration::Origin,
     engine::{Engine, Error},
+    resources::BuiltInRadio,
 };
 
 /// Why the core won't work with a HAL. The core stops: a person has to install a matching HAL.
@@ -63,6 +64,24 @@ async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static
         }));
     }
     engine.handshake_says_live(handshake.live);
+    engine.handshake_says_card(handshake.card);
+    if let Some(problem) = handshake.card {
+        tracing::warn!(
+            "the card the box runs from couldn't take its /var and its second slot ({problem:?}): nothing is kept after power off"
+        );
+    }
+    let built_in = handshake
+        .radio
+        .then_some(BuiltInRadio { one_network: !handshake.setup_radio, fast_handover: handshake.fast_handover });
+    if handshake.radio {
+        tracing::info!(
+            "the box's own radio serves {}, {}, {}",
+            if handshake.setup_radio { "two networks at once" } else { "one network at a time" },
+            if handshake.channel_survey { "on a channel it picks" } else { "on a fixed channel" },
+            if handshake.fast_handover { "with fast handover" } else { "without fast handover" },
+        );
+    }
+    engine.handshake_has_radio(built_in);
     let observations = hal.observe().await.map_err(|e| ConnectError::Failed(e.into()))?;
     engine.is_on_box(Origin {
         id: handshake.box_id.clone(),

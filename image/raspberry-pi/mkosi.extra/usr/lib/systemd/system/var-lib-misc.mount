@@ -1,0 +1,16 @@
+# A box that runs from its card writes to it sparingly (#280): dnsmasq writes its lease file again,
+# and syncs it, at every lease it grants, a renewal too, so on the card that file is kept in memory.
+# A restart forgets dnsmasq's leases: a device renews the address it holds, which dnsmasq grants
+# again where the device is served from, and the core keeps every device's latest lease in its store.
+[Unit]
+Description=dnsmasq's leases, in memory
+DefaultDependencies=no
+Conflicts=umount.target
+Before=local-fs.target umount.target
+RequiresMountsFor=/var
+
+[Mount]
+What=tmpfs
+Where=/var/lib/misc
+Type=tmpfs
+Options=mode=0755,size=1M,nosuid,nodev,noexec

@@ -11,8 +11,9 @@ What a plugin is and when the appliance gets one, as settled by [Grilling: the p
 
 ## When plugins arrive
 
-- **None yet.** Tailscale, WireGuard and the first adoption code start in the core. tailscaled is still an OS component that the HAL installs and runs in its own network namespace (see [`hal.md`](hal.md)).
-- **The first plugin is an adoption plugin**, well before 1.0. The plugin host is built then, with the hooks an adoption plugin needs.
+- **None at runtime yet.** Tailscale and WireGuard start in the core. tailscaled is still an OS component that the HAL installs and runs in its own network namespace (see [`hal.md`](hal.md)).
+- **Adoption drivers already live in crates of their own** (`crates/drivers/*`), behind the model-agnostic, serialisable `wrenway-adoption` interface ([ADR 0011](../adr/0011-adoption-drivers-live-in-their-own-crates.md)). They are still compiled into `wrenway-core`'s binary at startup for now; when the plugin host arrives, each driver crate can wrap its `Driver` implementation in an `Adoption1` Varlink service without being redesigned.
+- **The first runtime plugin is an adoption plugin**, well before 1.0. The plugin host is built then, with the hooks an adoption plugin needs.
 - **Third-party plugins** come later, once the hooks have settled.
 
 ## What is already fixed

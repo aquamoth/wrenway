@@ -21,6 +21,8 @@ pub enum RefusalKind {
     WrongPassword,
     /// The request needs a signed-in account, and it comes from none (401).
     NotSignedIn,
+    /// The account signed in may not do it: only the root account may (403).
+    Forbidden,
 }
 
 impl Refusal {
@@ -55,6 +57,15 @@ impl Refusal {
             kind: RefusalKind::NotSignedIn,
             code: "not_signed_in",
             message: "Sign in with the admin password first.".into(),
+        }
+    }
+
+    /// Only the root account, the owner who set the box up, may do `what` ("upgrade the router").
+    pub fn root_only(what: &str) -> Self {
+        Refusal {
+            kind: RefusalKind::Forbidden,
+            code: "root_only",
+            message: format!("Only the root account may {what}."),
         }
     }
 

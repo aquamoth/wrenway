@@ -14,6 +14,8 @@
 // offers none before either. Trusted, until the check has passed the sheet lists every step it needs
 // between them, VLANs and RADIUS included (HandSetupSteps). Once it has, the steps are a row that
 // opens a sheet of their own (HandSetupSheet).
+// Before Activate, one that hands out addresses on the LAN says to turn that off, or adopt it, under its
+// name (#318).
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
 // One with more than one port for a cable shows its port panel first, right under its name (PortPanel,
 // #172), so a cable followed to it shows the port it arrives on. Under the rest, its anomalies
@@ -59,7 +61,6 @@ import { FollowLink } from './FollowLink'
 import { ItemLinks, speedText } from './ItemLinks'
 import { hasPanel } from './ports'
 import { PortPanel } from './PortPanel'
-import { waitsFor } from './trust'
 import { TrustBar } from './TrustBar'
 import { onePort, connectedTo } from './connectedTo'
 import { WifiClients } from './WifiClients'
@@ -76,7 +77,6 @@ async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPat
 
 export function InfrastructureSheet({ id, open, onClose, onSettings, port, follow }: SheetProps & { id: string; onSettings?: () => void; port?: number; follow?: Follow }) {
   const infrastructure = useLive('infrastructure')
-  const links = useLive('links')
   const item = infrastructure?.find((i) => i.id === id)
   // The bar at its foot and its anomalies are Set up by hand's alone: Adoption has neither.
   const [tab, pickTab] = useSetupTab(item)
@@ -90,7 +90,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
     : [{ label: 'Move to the Black hole', onClick: () => change(item, { black_hole: true }) }, { label: 'Untrust', away: !item.spec.trusted, onClick: () => change(item, { trusted: false }) }]
   // Out of the Black hole and on Set up by hand, Trust or Open settings, and Check settings, pinned above the rest.
   const byHand = holed || tab === 'hand'
-  const bar = holed || tab !== 'hand' ? undefined : <TrustBar item={item} blocker={waitsFor(item, infrastructure ?? [], links ?? [])} />
+  const bar = holed || tab !== 'hand' ? undefined : <TrustBar item={item} blocker={infrastructure?.find((i) => i.id === item.status.waits_for)} />
 
   return (
     <BottomSheet open={open} onClose={onClose} label={item.spec.name} actions={actions} bar={bar}>
@@ -98,6 +98,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
         <Disc item={item} />
         <InlineField label="Name" value={item.spec.name} save={(name) => change(item, { name })} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
+      {item.status.dhcp_server && <p className="mt-4 rounded-2xl bg-amber-50 p-4 text-amber-900">{item.status.adoptable ? 'Turn off its DHCP server, or adopt it.' : 'Turn off its DHCP server.'}</p>}
       {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} />}
       {holed ? (
         <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">

@@ -253,7 +253,7 @@ impl Engine {
                 "the admin password is saved: account {root} signed in {}",
                 on(caller.map(|device| &device.id))
             );
-            let setup = derive::setup(&state, &store.wizard_place()?);
+            let setup = derive::setup(&state, &store.wizard_place()?, self.lan_ports());
             (account, token, before, state, setup)
         };
         self.keep_readable(&AccountId::root(), password);

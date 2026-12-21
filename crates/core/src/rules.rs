@@ -11,8 +11,8 @@ use crate::{
     derive,
     observations::SeenDevice,
     refusal::Refusal,
-    resources::Warning,
-    state::{DeviceSpec, GroupId, State},
+    resources::{Group, Lockout, Warning},
+    state::{DeviceSpec, GroupId, GroupSpec, State, WifiSpec},
 };
 
 /// A change someone asks for: the whole state before it and after it.
@@ -63,8 +63,7 @@ pub fn check(change: &Change) -> Result<Verdict, Refusal> {
 /// cut the device off, such as turning off its group's management access, are risky too, not refused.
 /// From no device the appliance can tell (`caller` is `None`), nothing is refused for this.
 ///
-/// The web UI tells the same from what the API says and never offers these changes
-/// (`web/src/devices/lockout.ts`, in these words): keep the two in step.
+/// Clients read the same refusals from the caller’s device status (see [`lockouts`]).
 ///
 /// A rollback is never refused for it: it returns the appliance to a revision that worked, so it may
 /// move or pause the caller's own device too. It is risky like every rollback, so if it does cut the
@@ -73,46 +72,99 @@ fn lockout(change: &Change) -> Result<(), Refusal> {
     let Change { before, after, caller, rollback } = *change;
     let Some(device) = caller.filter(|_| !rollback) else { return Ok(()) };
     let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
-    let name = &was.name;
-    if derive::forgot_device(after, device) && !derive::forgot_device(before, device) {
-        // Forgotten, it is heard again at once, as a new device: in Untrusted, with nothing set for it.
-        let mut as_new = State { activated: true, ..after.clone() };
-        as_new.forgotten_devices.remove(&device.id);
-        as_new.devices.remove(&device.id);
-        if !reaches_management(&as_new, device) {
-            return Err(locked_out(format!(
-                "\"{name}\" is the device you are using: forgetting it could cut you off, so you can't forget it."
-            )));
-        }
-        return Ok(());
+    let group = |state: &State, id| derive::group(state, id, None).map(|g| g.spec);
+    let forgotten = derive::forgot_device(after, device) && !derive::forgot_device(before, device);
+    // Merged into another machine, or split off the one it was part of (#287): it takes that one's
+    // spec, or a spec of its own.
+    let (machine_before, machine_after) = (derive::machine(before, &device.id), derive::machine(after, &device.id));
+    let reason = if forgotten {
+        forgetting(&was, group(after, &GroupId::untrusted()).as_ref())
+    } else if machine_before != machine_after && !management(group(after, &is.group).as_ref()) {
+        let to = group(after, &is.group).map_or(is.group.0.clone(), |g| g.name);
+        Some(match machine_after == &device.id {
+            true => format!(
+                "\"{}\" is the device you are using: split off, its hardware address would be in access group \"{to}\", which could cut you off, so you can't split it off.",
+                was.name
+            ),
+            false => format!(
+                "\"{}\" is the device you are using: as one machine with \"{}\" it would be in access group \"{to}\", which could cut you off, so you can't merge them.",
+                was.name, is.name
+            ),
+        })
+    } else {
+        moving(&was, &is.group, group(after, &is.group).as_ref(), is.paused)
+            .or_else(|| if is.paused { pausing(&was) } else { None })
+            .or_else(|| {
+                group(after, &was.group).filter(|g| g.paused)?;
+                pausing_group(&was, group(before, &was.group).as_ref()?)
+            })
+    };
+    match reason {
+        Some(message) => Err(Refusal::invalid("cuts_your_own_access", message)),
+        None => Ok(()),
     }
-    if is.group != was.group && !reaches_management(&State { activated: true, ..after.clone() }, device) {
-        let to = derive::group(after, &is.group, None).map_or(is.group.0.clone(), |group| group.spec.name);
-        return Err(locked_out(format!(
-            "\"{name}\" is the device you are using: moving it to access group \"{to}\" could cut you off, so you can't move it."
-        )));
-    }
-    if is.paused && !was.paused {
-        return Err(locked_out(format!(
-            "\"{name}\" is the device you are using: pausing it would cut you off, so you can't pause it."
-        )));
-    }
-    let group_spec = |state| derive::group(state, &was.group, None).map(|group| group.spec);
-    if let (Some(group), Some(now)) = (group_spec(before), group_spec(after))
-        && now.paused
-        && !group.paused
-    {
-        return Err(locked_out(format!(
-            "The device you are using, \"{name}\", is in access group \"{}\": pausing the group would cut you off, so \
-             you can't pause it.",
-            group.name
-        )));
-    }
-    Ok(())
 }
 
-fn locked_out(message: String) -> Refusal {
-    Refusal::invalid("cuts_your_own_access", message)
+/// The same rules for each single action a client can offer. Keep these with the device so
+/// group changes also announce new reasons. The API keeps them only for the caller's device.
+pub(crate) fn lockouts(groups: &[Group], device: &DeviceSpec) -> Lockout {
+    let untrusted = groups.iter().find(|g| g.id == GroupId::untrusted());
+    let mut result = Lockout {
+        pause: pausing(device),
+        forget: forgetting(device, untrusted.map(|g| &g.spec)),
+        move_to: Default::default(),
+        pause_group: Default::default(),
+    };
+    for group in groups {
+        if let Some(reason) = moving(device, &group.id, Some(&group.spec), device.paused) {
+            result.move_to.insert(group.id.clone(), reason);
+        }
+        if group.id == device.group
+            && let Some(reason) = pausing_group(device, &group.spec)
+        {
+            result.pause_group.insert(group.id.clone(), reason);
+        }
+    }
+    result
+}
+
+// Judge moves and forgetting as they will be routed after Activate. A forgotten device
+// comes back in Untrusted with no pause of its own.
+fn management(group: Option<&GroupSpec>) -> bool {
+    group.is_some_and(|group| group.management && !group.paused)
+}
+
+fn forgetting(device: &DeviceSpec, untrusted: Option<&GroupSpec>) -> Option<String> {
+    (!management(untrusted)).then(|| {
+        format!(
+            "\"{}\" is the device you are using: forgetting it could cut you off, so you can't forget it.",
+            device.name
+        )
+    })
+}
+
+fn moving(device: &DeviceSpec, to: &GroupId, group: Option<&GroupSpec>, paused: bool) -> Option<String> {
+    if to == &device.group || (!paused && management(group) && to.reach().is_some()) {
+        return None;
+    }
+    let name = group.map_or(&to.0, |g| &g.name);
+    Some(format!(
+        "\"{}\" is the device you are using: moving it to access group \"{name}\" could cut you off, so you can't move it.",
+        device.name
+    ))
+}
+
+fn pausing(device: &DeviceSpec) -> Option<String> {
+    (!device.paused).then(|| {
+        format!("\"{}\" is the device you are using: pausing it would cut you off, so you can't pause it.", device.name)
+    })
+}
+
+fn pausing_group(device: &DeviceSpec, group: &GroupSpec) -> Option<String> {
+    (!group.paused).then(|| format!(
+        "The device you are using, \"{}\", is in access group \"{}\": pausing the group would cut you off, so you can't pause it.",
+        device.name, group.name
+    ))
 }
 
 /// What a change may cut off, each a reason it is risky: the caller's own management access (when
@@ -135,6 +187,17 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
         return vec![];
     }
     let mut warnings = Vec::new();
+    // The screen alone changes nothing on the radio.
+    let radio = |wifi: &Option<WifiSpec>| wifi.as_ref().map(|w| WifiSpec { on_screen: true, ..w.clone() });
+    if before.wifi.is_some() && radio(&before.wifi) != radio(&after.wifi) {
+        // The country alone changes nothing a device joins with, though the box's own radio restarts.
+        let same_details = before.wifi.as_ref().map(WifiSpec::for_access_points)
+            == after.wifi.as_ref().map(WifiSpec::for_access_points);
+        warnings.push(warning("changes_wifi", match same_details {
+            true => "Devices on the router's own Wi-Fi reconnect. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.",
+            false => "If your connection uses Wi-Fi, even through an extender, reconnect with the new details. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.",
+        }));
+    }
     if let Some(device) = caller
         && reaches_management(before, device)
         && !reaches_management(after, device)

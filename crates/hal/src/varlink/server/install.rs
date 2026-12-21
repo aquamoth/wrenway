@@ -4,7 +4,10 @@ use futures_util::{Stream, StreamExt};
 use serde::Serialize;
 use zlink::Reply;
 
-use crate::{Disk, Hal, HalError, InstallPhase, InstallProgress, Transport};
+use crate::{
+    Disk, FileRefusal, Firmware, Hal, HalError, InstallPhase, InstallProgress, OtherSlot, OtherState, Transport,
+    UpgradeFile, UpgradeProgress,
+};
 
 pub(super) struct InstallInterface(pub(super) Arc<dyn Hal>);
 
@@ -14,7 +17,10 @@ pub(super) struct Disks {
     disks: Vec<Disk>,
 }
 
-#[zlink::interface("org.wrenway.hal.Install", types = [Disk, Transport, InstallProgress, InstallPhase])]
+#[zlink::interface(
+    "org.wrenway.hal.Install",
+    types = [Disk, Transport, InstallProgress, InstallPhase, Firmware, OtherSlot, OtherState, UpgradeFile, FileRefusal, UpgradeProgress]
+)]
 impl InstallInterface {
     /// The disks of the box an install could use, the one it runs from among them. None unless the
     /// box runs live.
@@ -43,6 +49,41 @@ impl InstallInterface {
                 .boxed(),
             Err(e) => futures_util::stream::iter([Err(e.into())]).boxed(),
         }
+    }
+
+    /// The box's system version and its upgrades now: each slot, and the upgrade files plugged in.
+    async fn firmware_now(&self) -> Result<Firmware, InstallError> {
+        Ok(self.0.firmware().await?)
+    }
+
+    /// Writes the upgrade file `file` into the other slot and restarts into it on trial. Call it with
+    /// `more`: it streams how much is written, and ends as the box restarts, or with an error.
+    #[zlink(more)]
+    async fn upgrade(
+        &self,
+        more: bool,
+        file: String,
+    ) -> impl Stream<Item = Result<Reply<UpgradeProgress>, InstallError>> + Unpin + use<> {
+        let _ = more;
+        match self.0.upgrade(&file).await {
+            Ok(stream) => stream
+                .map(|progress| match progress {
+                    Ok(progress) => Ok(Reply::new(Some(progress)).set_continues(Some(true))),
+                    Err(e) => Err(e.into()),
+                })
+                .boxed(),
+            Err(e) => futures_util::stream::iter([Err(e.into())]).boxed(),
+        }
+    }
+
+    /// Goes back to the version the box ran before. It answers once the box has started going down.
+    async fn go_back(&self) -> Result<(), InstallError> {
+        Ok(self.0.go_back().await?)
+    }
+
+    /// Cancels the upgrade being written: its stream then ends with an error.
+    async fn cancel_upgrade(&self) -> Result<(), InstallError> {
+        Ok(self.0.cancel_upgrade().await?)
     }
 }
 

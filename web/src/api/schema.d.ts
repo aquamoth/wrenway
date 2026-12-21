@@ -18,7 +18,9 @@ export interface paths {
          * Save the admin password. It creates the root account, and signs this browser in: the answer
          *     sets the session cookie. From then on every request needs a session. The device it is saved
          *     from drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it
-         *     alone has the internet. The browser's time zone, sent with it, becomes the appliance's.
+         *     alone has the internet. Saved from an address the appliance knows no device at yet, it waits up
+         *     to 10 seconds for that device's lease (#299). The browser's time zone, sent with it, becomes the
+         *     appliance's.
          */
         post: operations["create_account"];
         delete?: never;
@@ -193,8 +195,8 @@ export interface paths {
         /**
          * Confirm the confirm window: every change in it stays, and it no longer reverts. The client that
          *     made a risky change confirms once it reaches the appliance again under the new state: the web UI
-         *     when its live socket reconnects. Name the window by its id, so that a confirm never keeps another
-         *     window's changes than the one the client saw. Every live subscriber hears the window close.
+         *     opens a new connection after reading the window with `for_probe=true`. Name the window and
+         *     the latest revision seen before probing. Every live subscriber hears the window close.
          */
         post: operations["confirm"];
         delete?: never;
@@ -297,6 +299,51 @@ export interface paths {
          *     subscriber hears the device as it is now.
          */
         patch: operations["update_device"];
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say this device and another are one machine (#287): the one the appliance knew first keeps its
+         *     name, access group, icon and everything else set for it, whichever is named in the path, and the
+         *     other's hardware addresses become its own, each placed in its access group. What was set for the
+         *     other goes, and it is listed nowhere of its own. It is a revision like any change, so a rollback to
+         *     before it has both back as they were. Nothing merges two devices by itself, not even by their
+         *     names.
+         */
+        post: operations["merge_device"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say a hardware address of this device is not this machine (#287): the device it came with when
+         *     it was merged into this one is a device of its own again, with nothing set for it, in Home before
+         *     Activate and in Untrusted from Activate on. It is a revision like any change.
+         */
+        post: operations["split_device"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/events": {
@@ -466,9 +513,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The admin password the router gave a switch it adopted (#205), which it keeps so the owner can
-         *     still sign in to the switch's own settings page. It is in no status, so on no page until the
-         *     owner asks to see or copy it; never cached.
+         * The admin password the router gave a switch or access point it adopted, or, while an adoption
+         *     that changed it hasn't finished (`recovery_password_available`), the one that adoption set or was
+         *     setting, kept from before it was sent (#309).
+         *     Only an explicit request returns the password. It is never cached.
          */
         get: operations["admin_password"];
         put?: never;
@@ -489,19 +537,24 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only
-         *     for a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory
-         *     settings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and
-         *     `status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`
-         *     topic), step by step (`status.step`), each read back before the next: the router's port toward
-         *     it carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin
-         *     password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
-         *     management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
-         *     only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
-         *     saved on the switch, which the router brings back to its factory settings where it can, and where
-         *     it can't, the error says what the owner does instead (a power cycle, or a factory reset for one
-         *     whose password holds through a restart). Once adopted, the router keeps the admin password it gave
-         *     it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
+         * Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
+         *     hand. Offered for a trusted device reached by cable whose model has a registered driver and is
+         *     at its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).
+         *     Models or firmware not yet tested carry `status.adoption.untested` and require
+         *     `{ "confirm_untested": true }`.
+         * @description It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step
+         *     (`status.steps`, `status.step`, `status.step_label`), committing only once the device answers
+         *     on the management network. A step that fails stops it with why (`status.error`) and recovers
+         *     where the driver can. Once adopted, the router keeps the admin password it gave it
+         *     (`GET /infrastructure/{id}/admin-password`), and checks it.
+         *
+         *     **Try again** (#258): where the last adoption failed after it changed the device
+         *     (`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label
+         *     password needed: a step `resume` ("Sign in again") signs in with the admin password that
+         *     adoption set, wherever the router knew the device, and the steps it finds done on the device are
+         *     skipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't
+         *     recognise, or a step that may have run be neither readable nor safe to repeat, it stops there and
+         *     isn't offered again: a factory reset is the way out.
          */
         post: operations["adopt"];
         delete?: never;
@@ -792,7 +845,8 @@ export interface paths {
          *     back to Untrusted, loses its internet and is signed out, and its live sockets close; this one is
          *     placed in Home and, once the password is saved, alone has the internet until Activate. After a
          *     takeover from another device the wizard starts again at its first step, with everything saved
-         *     kept. Asked from the device driving setup already, nothing changes.
+         *     kept. Asked from the device driving setup already, nothing changes. Asked from an address the
+         *     appliance knows no device at yet, it waits up to 10 seconds for that device's lease (#299).
          */
         post: operations["take_over"];
         delete?: never;
@@ -809,9 +863,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read what the appliance knows about itself: the installed firmware's version, and whether the box
-         *     runs live, from the install stick. Whether an update exists is not known yet; it needs signed
-         *     release metadata, which comes later.
+         * Read what the appliance knows about itself: the version it runs, and whether the box runs live,
+         *     from the install stick. Whether an update exists is not known yet; it needs signed release
+         *     metadata, which comes later. `GET /system/firmware` says what the USB sticks hold.
          */
         get: operations["get_system"];
         put?: never;
@@ -868,6 +922,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/firmware": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the box's system version and its upgrades: the version it runs and whether it is on trial,
+         *     what its other slot holds (the previous version, one that failed its trial, or one the owner went
+         *     back from), the upgrade files on the USB sticks plugged in now, each taken or with why not, and
+         *     the upgrade running, as its job. The HAL doesn't say when a stick comes or goes: a page asks again
+         *     every few seconds.
+         */
+        get: operations["get_firmware"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/firmware/back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Go back to the version the box ran before, with its configuration as it was then: changes made
+         *     since are lost. The box restarts into it on trial, as after an upgrade. While the version running
+         *     is on trial, it is a restart, which falls back. It answers once the box has started going down:
+         *     every client then loses the appliance until it is back. Only the root account may. It is no
+         *     revision.
+         */
+        post: operations["go_back"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/firmware/upgrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upgrade the box from an upgrade file on a USB stick: it writes the file's version into its other
+         *     slot, checking it as it writes, then restarts into it on trial, keeping it once the trial passes
+         *     and falling back to the version it runs now otherwise. It is a job (`kind: upgrade`, `version`
+         *     the file's): it answers once writing has started, and `progress` counts the percent written, of
+         *     100, on the `jobs` topic. At 100 the job is done and the box restarts: every client loses the
+         *     appliance until it is back. A failure fails the job, and the box runs on as it was. Only the root
+         *     account may. It is no revision.
+         */
+        post: operations["upgrade"];
+        /**
+         * Cancel the upgrade being written: the router stops writing soon after, and its job ends
+         *     `cancelled`; the box runs on as it was, the other slot empty. Once the new version is written
+         *     whole the box restarts into it, and it is too late. Only the root account may.
+         */
+        delete: operations["cancel_upgrade"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/install": {
         parameters: {
             query?: never;
@@ -892,6 +1022,30 @@ export interface paths {
          *     again; before, anyone may install, with the file's password when bringing one.
          */
         post: operations["install"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/old-address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read whether this request came to the router's old address (#320): the address it
+         *     holds in another DHCP server's range, once that server is silenced, and how long that address
+         *     lasts. A browser there is on a device still in the old range, which reconnecting moves into the
+         *     router's own; the web UI says so on every page, counting down. It goes by the address the request
+         *     reached, whatever name it came by. It answers before sign-in, since such a browser may have no
+         *     session yet.
+         */
+        get: operations["get_old_address"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1067,9 +1221,8 @@ export interface paths {
         };
         /**
          * Read the household's Wi-Fi: its name and its password, to share them, and the access points that
-         *     serve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access
-         *     point is trusted and isn't in the Black hole, which brings it in with a suggested name and
-         *     password. Once it is in, it stays.
+         *     serve it. A built-in radio or a trusted access point outside the Black hole brings it in
+         *     with a suggested name and password. Once it is in, it stays.
          */
         get: operations["get_wifi"];
         put?: never;
@@ -1078,11 +1231,31 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change the household's Wi-Fi: its name, its password, or both. It applies at once, and every live
-         *     subscriber hears it. The access points that serve it are set up by hand, so the router can't change
-         *     them: set the same name and password on each of them.
+         * Change the household's Wi-Fi: its name, its password, the country the box is in, or more than one.
+         *     Live subscribers hear the saved settings. The box's own radio follows the country's rules.
+         *     Managed radios start broadcasting them at activation. Later changes apply to reachable radios
+         *     immediately and open or join the 90-second confirm window. Offline radios catch up on return.
+         *     A signed-in client must confirm it from management or it reverts. Update manually managed
+         *     access points separately.
          */
         patch: operations["update_wifi"];
+        trace?: never;
+    };
+    "/api/v1/wifi/countries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The countries the box can be in, by name, for a client that asks which (`country` in `PATCH /wifi`). */
+        get: operations["countries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/wifi/suggestion": {
@@ -1158,20 +1331,60 @@ export interface components {
             /** @description Its admin password, as its model's user (`Adoption.user`), for its own settings page. */
             admin_password: string;
         };
+        /** @description Optional body for `POST /infrastructure/{id}/adopt`. */
+        AdoptRequest: {
+            /** @description Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set). */
+            confirm_untested?: boolean;
+            /**
+             * @description The password on the device's label, for a model whose adoption asks for it
+             *     (`status.adoption.asks_label_password`). Used once, to sign in; never kept.
+             */
+            label_password?: string | null;
+        };
         /**
-         * @description Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than
-         *     the owner by hand, by the same steps, each read back, and saves only once the switch answers
-         *     through the router on the Infrastructure VLAN.
+         * @description Adoption of a switch or access point the appliance can adopt (#205): it sets the device up
+         *     itself, rather than the owner by hand, step by step through its driver, and commits only once
+         *     the router reaches it on the Infrastructure network.
          */
         Adoption: {
+            /** @description Adopt asks for the password on its label (`label_password`): each unit has its own. */
+            asks_label_password?: boolean;
             /**
-             * @description Its firmware, as it tells it over SNMP, where it does.
+             * @description Its firmware, as it tells it, where it does.
              * @example V2.90(AAZI.3)
              */
             firmware?: string | null;
+            /** @description The driver has no usable DHCP and IPv6 router advertisement guard on this device. */
+            guard_unavailable?: boolean;
+            /**
+             * Format: int32
+             * @description Only this uplink accepts DHCP server replies and router advertisements on the bridge.
+             *     Absent when the driver cannot verify the guard against the current wiring.
+             */
+            guarded_uplink?: number | null;
             /** @description The adoption under way, or the last one since the appliance started, by its job's id. */
             job?: string | null;
+            /**
+             * @description What the router last saw of it while the last adoption waited for it, for people: where it
+             *     answered, on which VLANs.
+             * @example Last seen on VLAN 99, at 192.0.2.40, not answering the router there.
+             */
+            last_seen?: string | null;
+            ports?: components["schemas"]["PortsStatus"] | null;
+            radio?: components["schemas"]["RadioStatus"] | null;
+            /**
+             * @description An adoption that changed it didn't finish: it has the password the router set, or still its
+             *     factory one. The owner gets it from the admin-password endpoint, across restarts, until it is
+             *     adopted or found back at its factory settings (#309).
+             */
+            recovery_password_available?: boolean;
+            /**
+             * @description Try again (#258): the last adoption failed part-way, and another `adopt` picks it up where it
+             *     failed, signed in with the admin password it set, skipping each step it finds done.
+             */
+            retry?: boolean;
             state: components["schemas"]["AdoptionState"];
+            untested?: components["schemas"]["UntestedAdoption"] | null;
             /**
              * @description The user the admin password the router gives it signs in as, on its own settings page:
              *     `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
@@ -1181,21 +1394,15 @@ export interface components {
             /**
              * @description Why it isn't offered, or why the last adoption failed and what to do, for people; null while
              *     it is offered, under way or adopted.
-             * @example It isn't at its factory settings: it has another SNMP community.
+             * @example It isn't at its factory settings.
              */
             why?: string | null;
         };
         /**
-         * @description Where a switch stands with adoption.
+         * @description Where a device stands with adoption.
          * @enum {string}
          */
-        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "untested_firmware" | "placing" | "after_another";
-        /**
-         * @description How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back
-         *     before the next, and nothing is saved on the switch before the last.
-         * @enum {string}
-         */
-        AdoptionStep: "way_up" | "inspect" | "vlans" | "ports" | "password" | "snmp" | "management" | "reached" | "save";
+        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "placing" | "after_another";
         /**
          * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
          *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
@@ -1221,7 +1428,7 @@ export interface components {
          *     it keeps ([`AnomalyKind::keep`]), or a fault, which can't be accepted and clears itself once fixed.
          * @enum {string}
          */
-        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link" | "dropped_vlan" | "management_vlan";
+        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link" | "dropped_vlan" | "management_vlan" | "wifi_refused";
         /** @description Every anomaly the appliance worked out. */
         AnomalyList: {
             items: components["schemas"]["Anomaly"][];
@@ -1285,6 +1492,27 @@ export interface components {
             pending?: components["schemas"]["ConfirmWindow"] | null;
             revision?: components["schemas"]["Revision"] | null;
         };
+        /** @description One place a device is on the network now (#256), and how it is there. */
+        AttachmentPoint: {
+            /**
+             * @description Where: one of the appliance's ports, its own Wi-Fi (the appliance with no port), or a switch,
+             *     an access point or an inferred switch, with the port where the appliance can tell.
+             */
+            at: components["schemas"]["ItemPort"];
+            /**
+             * Format: int32
+             * @description The speed of the cable it is on there, in Mbit/s, where the appliance can tell.
+             */
+            link_speed_mbps?: number | null;
+            /** @description How strongly it is kept apart from other access groups' devices there. */
+            separation: components["schemas"]["Separation"];
+            /**
+             * Format: int32
+             * @description Its Wi-Fi signal there, in dBm, while it is online, where the access point tells.
+             * @example -62
+             */
+            signal_dbm?: number | null;
+        };
         /** @description Who made a change: the account, and the kind of client it came through. */
         Author: {
             account: components["schemas"]["AccountId"];
@@ -1328,6 +1556,21 @@ export interface components {
              */
             start: string;
         };
+        /** @description What the box's own radio can do, as its hardware tells. */
+        BuiltInRadio: {
+            /** @description Its household Wi-Fi offers fast handover (802.11r). */
+            fast_handover: boolean;
+            /**
+             * @description It serves one network at a time: the household's, and before Activate the setup Wi-Fi as one
+             *     open network.
+             */
+            one_network: boolean;
+        };
+        /**
+         * @description Why the card the box runs from couldn't take its `/var` and its second slot at this boot.
+         * @enum {string}
+         */
+        CardProblem: "too_small" | "failed";
         /**
          * @description A changeset: several operations, made in order, all or none, and saved as one revision. A
          *     single write is a changeset with one operation.
@@ -1365,7 +1608,7 @@ export interface components {
          *     then its ports, then its management.
          * @enum {string}
          */
-        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan" | "certificate" | "password";
+        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan" | "pin" | "password";
         /** @description What a client sends on the socket. */
         ClientMessage: {
             topic: components["schemas"]["Topic"];
@@ -1677,8 +1920,8 @@ export interface components {
         } | {
             /**
              * @description The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its
-             *     path names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access
-             *     point is trusted and isn't in the Black hole. Once it is in, it stays.
+             *     path names it. A local radio or trusted access point outside the Black hole brings it in.
+             *     Once it is in, it stays.
              */
             item: {
                 spec: components["schemas"]["WifiSpec"];
@@ -1695,6 +1938,7 @@ export interface components {
         /** @description A confirm: the window it confirms, by its id. */
         Confirm: {
             id: components["schemas"]["RevisionId"];
+            revision?: components["schemas"]["RevisionId"] | null;
         };
         /**
          * @description The confirm window: a risky change was applied at once, and it reverts unless the client that
@@ -1714,6 +1958,11 @@ export interface components {
         };
         ConfirmWindowStatus: {
             /**
+             * Format: int64
+             * @description Time allowed for confirmation after the latest change, in seconds.
+             */
+            confirm_seconds: number;
+            /**
              * @description When every change in it reverts unless it is confirmed, by the appliance's clock: 90 seconds
              *     after the latest of them was made.
              */
@@ -1722,6 +1971,19 @@ export interface components {
             reverts_to: components["schemas"]["RevisionId"];
             /** @description The revisions pending in it, oldest first: applied, and reverted together unless confirmed. */
             revisions: components["schemas"]["Revision"][];
+        };
+        /** @description A country the owner can say the box is in. */
+        Country: {
+            /**
+             * @description Its ISO 3166-1 code: two capital letters.
+             * @example NZ
+             */
+            code: string;
+            /**
+             * @description Its name, in English.
+             * @example New Zealand
+             */
+            name: string;
         };
         /**
          * @description A day of the week.
@@ -1742,6 +2004,14 @@ export interface components {
         /** @description Every device the appliance has seen. */
         DeviceList: {
             items: components["schemas"]["Device"][];
+        };
+        /** @description Which device is one machine with this one (#287). */
+        DeviceMerge: {
+            /**
+             * @description The other device, by its id.
+             * @example 2
+             */
+            with: string;
         };
         /** @description What people set for a device. */
         DeviceSpec: {
@@ -1792,9 +2062,30 @@ export interface components {
             /** @description `true` pauses the device, `false` resumes it. Its access group is untouched. */
             paused?: boolean | null;
         };
+        /** @description Which hardware address of a device is not this machine (#287). */
+        DeviceSplit: {
+            /**
+             * @description One of the device's hardware addresses that came with a device merged into it.
+             * @example 02:00:00:00:00:05
+             */
+            hardware_address: string;
+        };
         /** @description What the appliance observes about a device. Only the appliance writes it. */
         DeviceStatus: {
             attachment_point?: components["schemas"]["ItemPort"] | null;
+            /**
+             * @description Every place it is on the network now, `attachment_point`'s first (#256): a laptop with its
+             *     cable and its Wi-Fi both up is on a port and on an access point's Wi-Fi. One for each of its
+             *     hardware addresses online, by where that was last heard (two at one place are one); with none
+             *     online, where its newest was last heard. Empty with no attachment point.
+             */
+            attachment_points: components["schemas"]["AttachmentPoint"][];
+            /**
+             * @description Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+             *     hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+             *     untagged, and Activate waits until its DHCP is off.
+             */
+            dhcp_server: boolean;
             /**
              * Format: date-time
              * @description When the appliance first saw it.
@@ -1823,21 +2114,35 @@ export interface components {
             /**
              * Format: int32
              * @description The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
-             *     appliance's ports, the speed that port runs at.
+             *     appliance's ports, the speed that port runs at. In several places, at `attachment_point`.
              */
             link_speed_mbps?: number | null;
+            lockout?: components["schemas"]["Lockout"] | null;
             moving?: components["schemas"]["Moving"] | null;
+            /**
+             * @description Whether it is still on an old IP (#321): online at an address in another DHCP server's
+             *     range, the subnet of an address the appliance holds there (the WAN's `held_addresses`, #318),
+             *     while the appliance serves its own range on the LAN untagged: before Activate once that server
+             *     is silenced, and from Activate on until the appliance's lease there ends. It got its address
+             *     from that server, and gets one of the appliance's once it asks again, as it does when it is
+             *     unplugged and plugged in again. False once it has, while it is offline, and while another DHCP
+             *     server still hands out addresses on the LAN.
+             */
+            old_ip: boolean;
             /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
              *     reach its hardware, since then it sees nothing.
              */
             online: boolean;
             separation?: components["schemas"]["Separation"] | null;
+            /** @description Include in lists and maps. A hidden device remains available by id. */
+            shown: boolean;
             /**
              * Format: int32
              * @description Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the
              *     access point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every
-             *     few minutes; null on a cable, offline, or where the access point doesn't tell.
+             *     few minutes; null on a cable, offline, or where the access point doesn't tell. In several
+             *     places, at `attachment_point`.
              * @example -62
              */
             signal_dbm?: number | null;
@@ -1911,6 +2216,46 @@ export interface components {
         FactoryReset: {
             /** @example otter-maple-canyon-ember-417 */
             password: string;
+        };
+        /**
+         * @description Why the box doesn't take an upgrade file.
+         * @enum {string}
+         */
+        FileRefusal: "unreadable" | "not_signed" | "another_platform" | "another_profile" | "another_layout" | "older" | "running";
+        /**
+         * @description The box's system version and its upgrades (`docs/design/upgrades.md`): what each of its two
+         *     slots holds, and the upgrade files on the USB sticks plugged in. There is one and nobody sets
+         *     anything on it, so it has only its `status`, at its own path.
+         */
+        Firmware: {
+            status: components["schemas"]["FirmwareStatus"];
+        };
+        /** @description What the box runs and could run, as its HAL tells it now. Only the appliance writes it. */
+        FirmwareStatus: {
+            /** @description The upgrade files on the USB sticks plugged in now, each taken or with why not. */
+            files: components["schemas"]["UpgradeFile"][];
+            other?: components["schemas"]["OtherSlot"] | null;
+            /**
+             * @description Whether the running version is on trial: the box falls back to the other slot's version when
+             *     it restarts before the trial keeps it.
+             */
+            trial: boolean;
+            upgrade?: components["schemas"]["Job"] | null;
+            /**
+             * @description Whether the box takes upgrade files: it is installed, with two slots. `false` on a box that
+             *     runs live, and on one laid out before it could.
+             */
+            upgradeable: boolean;
+            /**
+             * @description The version the box runs; empty when it can't tell.
+             * @example 1.1.0
+             */
+            version: string;
+            /**
+             * @description The versions the box fell back from, or went back from: automatic upgrades will skip them
+             *     until a newer one exists.
+             */
+            withheld: string[];
         };
         /**
          * @description An access group: a named set of devices that share the same network rules. Every device is in
@@ -2072,14 +2417,16 @@ export interface components {
             extender: boolean;
             /**
              * @description The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
-             *     from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+             *     from (recommended), or which a fixed address is in. Null until the appliance has picked it, and
+             *     for a model managed on the LAN (#292).
              * @example 192.168.61.0/24
              */
             infrastructure_subnet?: string | null;
             /**
              * Format: int32
              * @description The Infrastructure network's VLAN, which its management address goes on: the network of the
-             *     switches and access points the owner trusted. Null until the appliance has picked it.
+             *     switches and access points the owner trusted. Null until the appliance has picked it, and for a
+             *     model managed on the LAN, untagged, whose management stays there (#292).
              * @example 99
              */
             infrastructure_vlan?: number | null;
@@ -2139,6 +2486,25 @@ export interface components {
             lasts_seconds: number;
             /** @example 6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d */
             token: string;
+        };
+        /** @description An address the appliance holds in another DHCP server's range. */
+        HeldAddress: {
+            /**
+             * @description The address.
+             * @example 192.168.1.152
+             */
+            address: string;
+            /**
+             * Format: int32
+             * @description The port that DHCP server is on.
+             * @example 3
+             */
+            port: number;
+            /**
+             * Format: date-time
+             * @description When the appliance drops it: when its lease there ends, unless it renews it first.
+             */
+            until: string;
         };
         /**
          * Format: binary
@@ -2243,6 +2609,12 @@ export interface components {
             check?: components["schemas"]["Check"] | null;
             check_failure?: components["schemas"]["CheckFailure"] | null;
             /**
+             * @description Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+             *     hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+             *     untagged, and Activate waits until its DHCP is off: adopting it turns it off.
+             */
+            dhcp_server: boolean;
+            /**
              * Format: date-time
              * @description When a switch or an access point was first found.
              */
@@ -2271,7 +2643,8 @@ export interface components {
             model?: string | null;
             /**
              * @description Whether it is reachable now: the appliance sees a switch's or an access point's hardware
-             *     address on the network, as it sees a device's (`online` of a device); an inferred switch while
+             *     address on the network, as it sees a device's (`online` of a device), or, for one at no
+             *     address, hears it on a box port by its LLDP or its tagged frames; an inferred switch while
              *     any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
              *     is connected, since then the appliance sees nothing.
              */
@@ -2292,6 +2665,9 @@ export interface components {
              *     inferred switch's can't be told.
              */
             ports: components["schemas"]["Port"][];
+            /** @description Whether to include this item in lists and maps. Hidden items still have a resource. */
+            shown: boolean;
+            waits_for?: components["schemas"]["InfrastructureId"] | null;
         };
         /**
          * @description A change to a switch or an access point: the fields of its `spec` to change. Fields left out stay
@@ -2390,13 +2766,13 @@ export interface components {
          * @description What a job does.
          * @enum {string}
          */
-        JobKind: "install" | "adopt";
+        JobKind: "install" | "adopt" | "upgrade";
         /** @description Jobs, oldest first. */
         JobList: {
             items: components["schemas"]["Job"][];
         };
         /** @enum {string} */
-        JobState: "running" | "done" | "failed";
+        JobState: "running" | "done" | "failed" | "cancelled";
         JobStatus: {
             /** @description Why it failed, when it did. */
             error?: string | null;
@@ -2415,7 +2791,29 @@ export interface components {
             started_by?: components["schemas"]["Author"] | null;
             /** @description Whether it runs, is done, or failed. */
             state: components["schemas"]["JobState"];
-            step?: components["schemas"]["AdoptionStep"] | null;
+            /**
+             * @description The id of the step an adoption is at, or failed at: null for any other job. `progress.done`
+             *     counts the steps done.
+             */
+            step?: string | null;
+            /** @description Plain-words label of the step an adoption is at, or failed at: null for any other job. */
+            step_label?: string | null;
+            /** @description The steps of an adoption job, in order, declared by its driver; empty for any other job. */
+            steps: components["schemas"]["JobStep"][];
+            /**
+             * @description The version an upgrade writes, as its file says: null for any other job.
+             * @example 1.2.0
+             */
+            version?: string | null;
+        };
+        /** @description One step of an adoption job, declared by the device's driver. */
+        JobStep: {
+            /** @description Try again (#258) found it done on the device already, and skipped it. */
+            found_done?: boolean;
+            /** @description Stable identifier within the job (e.g. `way_up`, `inspect`, `save`). */
+            id: string;
+            /** @description Plain-words label shown in the UI and logs. */
+            label: string;
         };
         /**
          * @description The operating system a device likely runs, as the appliance guesses it from what the device sent.
@@ -2479,9 +2877,25 @@ export interface components {
             speed_mbps?: number | null;
         };
         /**
+         * @description Reasons for disabling individual actions. Each is the refusal a write would receive.
+         *     Missing reasons and missing group ids mean the lockout rules allow that action.
+         */
+        Lockout: {
+            forget?: string | null;
+            /** @description Refused moves by destination group id. */
+            move_to: {
+                [key: string]: string;
+            };
+            pause?: string | null;
+            /** @description Refused group pauses by group id. */
+            pause_group: {
+                [key: string]: string;
+            };
+        };
+        /**
          * @description Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
-         *     appliance knows. No standard MIB tells it, so it comes from a short list of known models
-         *     ([`crate::profiles`]).
+         *     appliance knows. No standard MIB tells it, so it comes from the registered adoption drivers'
+         *     declared model profiles ([`crate::adoption::Catalog`]).
          * @enum {string}
          */
         MacAuthentication: "unknown" | "unsupported";
@@ -2568,6 +2982,30 @@ export interface components {
             spec: components["schemas"]["ScheduleSpec"];
         };
         /**
+         * @description The router's old address, as the request asking sees it (#320): whether it came to the address the
+         *     appliance holds in another DHCP server's range once that server is silenced, and how long that
+         *     address lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has
+         *     only its `status`, at its own path.
+         */
+        OldAddress: {
+            status: components["schemas"]["OldAddressStatus"];
+        };
+        /** @description Whether the request came to the router's old address. Only the appliance writes it. */
+        OldAddressStatus: {
+            /**
+             * Format: int64
+             * @description Seconds until the appliance drops the address the request came to, when that is one it holds
+             *     in another DHCP server's range (#318) and that server is silenced: the appliance serves its own
+             *     range again, so the device asking gets an address there once it reconnects, and this one stops
+             *     working when the appliance's own lease there would have ended. The appliance can't see the
+             *     device's lease, so its own stands in. A request goes by the address it reached, whatever name
+             *     it came by (`router.local` over mDNS reaches that address too). `null` for a request that
+             *     reached any other address, and while that server still hands out addresses.
+             * @example 342
+             */
+            stops_in_seconds?: number | null;
+        };
+        /**
          * @description One change in a changeset: what one single write does, with what it names (the path's id) and
          *     what it sends (its body).
          */
@@ -2582,6 +3020,20 @@ export interface components {
             id: string;
             /** @enum {string} */
             op: "forget_device";
+        } | {
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "merge_devices";
+            /** @example 2 */
+            with: string;
+        } | {
+            /** @example 02:00:00:00:00:05 */
+            hardware_address: string;
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "split_device";
         } | {
             /** @enum {string} */
             op: "create_group";
@@ -2652,6 +3104,17 @@ export interface components {
             op: "update_anomaly";
             spec: components["schemas"]["AnomalySpecPatch"];
         };
+        /** @description The other slot: the version it holds and what it is to the box. */
+        OtherSlot: {
+            state: components["schemas"]["OtherState"];
+            /** @example 1.1.0 */
+            version: string;
+        };
+        /**
+         * @description What the other slot's version is to the box.
+         * @enum {string}
+         */
+        OtherState: "previous" | "failed" | "left";
         /**
          * @description What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
          *     run. `delay`: a block that hasn't started starts 30 minutes later, and one that runs stops now
@@ -2698,6 +3161,24 @@ export interface components {
          */
         PortRole: "trunk" | "mab" | "untagged" | "disabled";
         /**
+         * @description How an adopted switch's ports follow the plan (#259): the router sets them itself whenever the
+         *     plan for it changes, and puts back a port set otherwise by hand.
+         */
+        PortsStatus: {
+            /**
+             * @description Why the router couldn't set its ports to the plan, though it answered: the anomaly on each
+             *     port that differs says what to do by hand.
+             */
+            failure?: string | null;
+            /** @description Its ports whose VLAN settings, as last read back, differ from the plan. */
+            ports: number[];
+            /**
+             * @description Its ports differ from the plan, or the router hasn't set them to it yet, and setting them is
+             *     under way: no failure. One that doesn't answer is set once it does.
+             */
+            updating: boolean;
+        };
+        /**
          * @description A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`
          *     is the changeset with `base` filled in, ready to apply as it is.
          */
@@ -2730,12 +3211,31 @@ export interface components {
              */
             warnings: components["schemas"]["Warning"][];
         };
-        /** @description How far a job has come: `done` of `total` steps. An install's are its phases. */
+        /**
+         * @description How far a job has come: `done` of `total` steps. An install's are its phases; an upgrade's, the
+         *     percent of the new version written, of 100.
+         */
         Progress: {
             /** Format: int32 */
             done: number;
             /** Format: int32 */
             total: number;
+        };
+        /**
+         * @description The last attempt to apply the shared Wi-Fi. A stale access point can still
+         *     be broadcasting the previous password.
+         */
+        RadioStatus: {
+            capabilities?: components["schemas"]["WifiCapabilities"] | null;
+            /** @description It broadcasts the shared Wi-Fi as it is now. */
+            current: boolean;
+            /** @description Why the last attempt to set the shared Wi-Fi on it failed, if it did. */
+            failure?: string | null;
+            fast_handover?: boolean | null;
+            group_vlans?: boolean | null;
+            restored: boolean;
+            /** @description The shared Wi-Fi changed, or was never set on it, and setting it is under way: no failure. */
+            updating: boolean;
         };
         /**
          * @description The recovery, as the device asking sees it: whether it may regain access with proof that someone
@@ -2748,12 +3248,18 @@ export interface components {
         /** @description Whether the recovery is open to the device asking. Only the appliance writes it. */
         RecoveryStatus: {
             /**
+             * @description Whether the device the recovery is open to is on the router's own Wi-Fi, not on a cable, so a
+             *     page says what to do on that device. `false` while the recovery isn't open to it.
+             */
+            on_wifi: boolean;
+            /**
              * @description Whether the device asking is alone with the router, soon after it started: the router booted
              *     less than 10 minutes ago, and for a minute at least it has heard this device on one of its
-             *     ports and nothing else (no other device, no switch talking, no router upstream). While it is,
-             *     signing in on it moves it into Home whatever its access group, and it may factory reset the
-             *     router without the admin password. Always `false` before the admin password exists, and for a
-             *     request from no device the appliance can tell.
+             *     ports and nothing else (no other device, no switch talking, no router upstream); or, on a
+             *     router with one port that started with nothing in it, on the setup Wi-Fi it brought back.
+             *     While it is, signing in on it moves it into Home whatever its access group, and it may factory
+             *     reset the router without the admin password. Always `false` before the admin password exists,
+             *     and for a request from no device the appliance can tell.
              */
             open: boolean;
         };
@@ -2808,6 +3314,11 @@ export interface components {
         };
         RevertNoticeStatus: {
             /**
+             * Format: int64
+             * @description Time allowed for confirmation when the window reverted. Older notices omit it.
+             */
+            confirm_seconds: number;
+            /**
              * Format: date-time
              * @description When it reverted, by the appliance's clock.
              */
@@ -2818,6 +3329,12 @@ export interface components {
              * @example Restored a configuration
              */
             summary: string;
+            /**
+             * @description What the box's own radio refused, when it didn't take the household's Wi-Fi as the window
+             *     reverted (#273): why nobody could confirm it over that Wi-Fi. Null otherwise, and in older
+             *     notices.
+             */
+            wifi_refused: string | null;
         };
         /**
          * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
@@ -3057,7 +3574,8 @@ export interface components {
             /**
              * @description The steps the wizard has, in its order. The Wi-Fi step (`wifi`) is among them once there is
              *     Wi-Fi to configure (the first access point trusted, out of the Black hole, brings it), and from
-             *     then on for good; a step not listed can't be moved to.
+             *     then on for good. Your network (`scan`) is not among them on a box with one port, whose LAN side
+             *     is its own radio (#278). A step not listed can't be moved to.
              */
             steps: components["schemas"]["Step"][];
         };
@@ -3096,6 +3614,7 @@ export interface components {
         };
         /** @description What the appliance knows about itself. Only the appliance writes it. */
         SystemStatus: {
+            card?: components["schemas"]["CardProblem"] | null;
             /**
              * @description The disks "Install on this box" may erase and install onto, while the box runs live: each
              *     named as people tell them apart. Never the install stick, a USB disk, or one too small. Empty
@@ -3109,9 +3628,9 @@ export interface components {
              */
             live: boolean;
             /**
-             * @description The installed firmware's version, such as `0.1.0`. Until there are firmware images, the
-             *     core's own. Nothing says yet whether an update exists: that needs signed release metadata,
-             *     which comes later.
+             * @description The version the box runs, such as `0.1.0`: its image's, as the HAL tells it, and the core's
+             *     own while the HAL tells none. Nothing says yet whether an update exists: that needs signed
+             *     release metadata, which comes later; `GET /system/firmware` says what the USB sticks hold.
              * @example 0.1.0
              */
             version: string;
@@ -3121,6 +3640,47 @@ export interface components {
          * @enum {string}
          */
         Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice";
+        /** @description Warning for an untested model or firmware offered with an explicit go-ahead. */
+        UntestedAdoption: {
+            kind: components["schemas"]["UntestedKind"];
+            /**
+             * @description Plain one-line warning for the owner.
+             * @example Untested firmware (V2.80): adopt anyway, or set it up by hand.
+             */
+            warning: string;
+        };
+        /**
+         * @description Why an offered adoption is untested and needs an explicit go-ahead.
+         * @enum {string}
+         */
+        UntestedKind: "untested_model" | "untested_firmware";
+        /** @description Which upgrade file to upgrade from. */
+        Upgrade: {
+            /**
+             * @description The `id` of one of `GET /system/firmware`'s `files`.
+             * @example 1
+             */
+            file: string;
+        };
+        /** @description An upgrade file on a USB stick. */
+        UpgradeFile: {
+            /**
+             * @description Which file it is, as `POST /system/firmware/upgrade` takes it, for as long as its stick is in.
+             * @example 1
+             */
+            id: string;
+            /**
+             * @description Its name on the stick.
+             * @example wrenway-1.2.0-rpi5.wwupdate
+             */
+            name: string;
+            refused?: components["schemas"]["FileRefusal"] | null;
+            /**
+             * @description The version it holds; empty when it can't be read.
+             * @example 1.2.0
+             */
+            version: string;
+        };
         /**
          * @description An image of one's own, uploaded to be a device's or an access group's icon (#225), as the router
          *     keeps it: a square PNG of at most 256 pixels a side that it encoded itself. Nobody sets it: it is
@@ -3147,6 +3707,21 @@ export interface components {
          * @enum {string}
          */
         Via: "web" | "agent" | "cli";
+        /** @description A DHCP server heard on one VLAN behind one port. */
+        VlanServer: {
+            /**
+             * Format: int32
+             * @description The port it is behind.
+             * @example 3
+             */
+            port: number;
+            /**
+             * Format: int32
+             * @description The VLAN ID it answers on.
+             * @example 20
+             */
+            vlan: number;
+        };
         /**
          * @description A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`
          *     is a collection so that a second isn't ruled out.
@@ -3209,12 +3784,21 @@ export interface components {
              *     `lease` and `internet` then say nothing.
              */
             checking: boolean;
+            /**
+             * @description The appliance's own addresses on the LAN side in another DHCP server's range (#318): before
+             *     Activate, while that server hands out addresses on a port that isn't the WAN, from private
+             *     space only, so that a device on its network reaches setup there; and once it is silenced,
+             *     until the appliance's lease there ends.
+             */
+            held_addresses: components["schemas"]["HeldAddress"][];
             /** @description Whether the internet check passes over the WAN: DNS resolves and HTTPS opens. */
             internet: boolean;
             lease?: components["schemas"]["WanLease"] | null;
             /**
              * @description The ports, other than the WAN's, where another router hands out addresses, such as an old
-             *     router left on the LAN side. The appliance's own DHCP server serves nothing there.
+             *     router left on the LAN side, or an access point at its factory settings. Until Activate the
+             *     appliance's own DHCP server serves nobody on the LAN untagged while one is there, and
+             *     Activate waits until it stops (#318); from Activate on it is blocked (#312).
              * @example [
              *       3
              *     ]
@@ -3231,6 +3815,13 @@ export interface components {
              *     ]
              */
             ports: number[];
+            /**
+             * @description Each DHCP server heard on a VLAN the appliance uses, tagged, on a port that isn't the WAN,
+             *     before Activate (#319): the box is likely plugged into someone else's network. Meanwhile the
+             *     appliance's own DHCP server serves nobody at all, and Activate waits until none has been heard
+             *     for a while. Empty from Activate on.
+             */
+            vlan_servers: components["schemas"]["VlanServer"][];
         };
         /** @description A change to a WAN: the fields of its `spec` to change. Fields left out stay as they are. */
         WanUpdate: {
@@ -3248,13 +3839,29 @@ export interface components {
         };
         /**
          * @description The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its
-         *     path names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access
-         *     point is trusted and isn't in the Black hole. Once it is in, it stays.
+         *     path names it. A local radio or trusted access point outside the Black hole brings it in.
+         *     Once it is in, it stays.
          */
         Wifi: {
             spec: components["schemas"]["WifiSpec"];
             status: components["schemas"]["WifiStatus"];
         };
+        /** @description What Wi-Fi features an adopted access point's model supports, from its driver manifest. */
+        WifiCapabilities: {
+            /** @description Fast handover between access points (802.11r). */
+            fast_handover: components["schemas"]["WifiFeatureSupport"];
+            /** @description Per-device group separation over Wi-Fi. */
+            group_vlans: components["schemas"]["WifiFeatureSupport"];
+            /** @description Whether the router reads connected Wi-Fi clients and signal from the access point. */
+            reads_clients: boolean;
+            /** @description Whether the router restores hand edits made directly on the access point. */
+            restores_hand_edits: boolean;
+        };
+        /**
+         * @description Whether an access point model supports a Wi-Fi capability.
+         * @enum {string}
+         */
+        WifiFeatureSupport: "supported" | "depends_on_device" | "unsupported";
         /**
          * @description The household's Wi-Fi as people set it: what every device sees in its list of networks, and the
          *     password it joins with. The password is a secret the owner must be able to read and share, so it
@@ -3262,11 +3869,23 @@ export interface components {
          */
         WifiSpec: {
             /**
+             * @description The country the box is in, by its ISO 3166-1 code, such as `NZ`: the box's own radio follows
+             *     its rules, and serves on 5 GHz where it can. Null until the owner says which; the radio stays on
+             *     2.4 GHz until then. Access points the router adopted keep what they have.
+             * @example NZ
+             */
+            country?: string | null;
+            /**
              * @description The name every device sees in its list of Wi-Fi networks: 1 to 32 bytes, so 32 plain
              *     characters, fewer with accents or emoji.
              * @example Copper Den
              */
             name: string;
+            /**
+             * @description Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name. On until
+             *     the owner turns it off. The access points the router adopted have nothing of it.
+             */
+            on_screen?: boolean;
             /**
              * @description The password every device joins with: 8 to 63 characters, each a letter without an accent, a
              *     digit, a space or a punctuation mark (printable ASCII), as WPA2 and WPA3 take it.
@@ -3277,21 +3896,35 @@ export interface components {
         /** @description A change to the Wi-Fi, as a client writes it. A field left out stays as it is. */
         WifiSpecPatch: {
             /**
-             * @description A new name: 1 to 32 bytes, without leading or trailing spaces.
+             * @description The country the box is in: an ISO 3166-1 code, such as `NZ`. Once set, it is changed, not
+             *     cleared.
+             * @example NZ
+             */
+            country?: string | null;
+            /**
+             * @description A new name: 1 to 32 bytes, without leading or trailing spaces, line breaks or tabs.
              * @example Copper Den
              */
             name?: string | null;
+            /** @description Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name. */
+            on_screen?: boolean | null;
             /** @description A new password: 8 to 63 printable ASCII characters, kept exactly as written. */
             password?: string | null;
         };
         /** @description What the appliance knows about the Wi-Fi. Only the appliance writes it. */
         WifiStatus: {
             /**
-             * @description The access points that serve it, by their ids, in the order they were first found: every
-             *     trusted access point that isn't in the Black hole. Each is set up by hand, so the router
-             *     can't change its Wi-Fi: the owner sets this name and password on each of them.
+             * @description The appliance if it has a radio, followed by trusted access points outside the Black hole
+             *     in discovery order. Check each access point's adoption status for managed radio progress.
              */
             access_points: components["schemas"]["InfrastructureId"][];
+            built_in: components["schemas"]["BuiltInRadio"] | null;
+            /**
+             * @description The country the appliance's time zone suggests the box is in (ISO 3166-1), for the owner to
+             *     answer with; null where the time zone is of no country, or none is saved.
+             * @example NZ
+             */
+            suggested_country: string | null;
         };
         /** @description A change to the Wi-Fi: the fields of its `spec` to change. Fields left out stay as they are. */
         WifiUpdate: {
@@ -3659,7 +4292,10 @@ export interface operations {
     };
     get_pending: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Require the HAL to have taken the changes before opening a fresh connection. */
+                for_probe?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3676,6 +4312,15 @@ export interface operations {
             };
             /** @description No change is pending */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Still applying the changes. Try again before probing. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3707,6 +4352,15 @@ export interface operations {
             };
             /** @description That window isn't open: it was confirmed or reverted already */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Still applying or a later revision joined. Probe again. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3952,6 +4606,95 @@ export interface operations {
                 };
             };
             /** @description The change can't be made, such as an empty name, an icon not named as one (`invalid_icon`), or it would pause or move the device the request comes from (`cuts_your_own_access`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    merge_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceMerge"];
+            };
+        };
+        responses: {
+            /** @description The machine: the device the appliance knew first, with every hardware address of both */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Device"];
+                };
+            };
+            /** @description Either device doesn't exist, or was merged into another already */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It names the device itself (`same_device`), or the machine's access group would cut off the device the request comes from (`cuts_your_own_access`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    split_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceSplit"];
+            };
+        };
+        responses: {
+            /** @description The device split off */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Device"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The device has no such hardware address (`no_such_hardware_address`), it is the one the appliance first knew the device by (`own_hardware_address`), or splitting it off would cut off the device the request comes from (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4359,7 +5102,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminPassword"];
                 };
             };
-            /** @description No such switch, or it wasn't adopted (`not_adopted`) */
+            /** @description No such switch or no password available (`not_adopted`) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4375,12 +5118,17 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The switch's id */
+                /** @description The switch's or access point's id */
                 id: string;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional confirmation for an untested model or firmware, and the password on its label where it asks for one */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AdoptRequest"] | null;
+            };
+        };
         responses: {
             /** @description The adoption, running */
             202: {
@@ -4408,7 +5156,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It isn't offered for adoption, with why (`not_adoptable`), it waits while the appliance finds where it or another switch on its port is cabled (`placing`), a switch nearer the router is to be adopted or set up first, named in the message (`out_of_order`), or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5052,6 +5800,202 @@ export interface operations {
             };
         };
     };
+    get_firmware: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Firmware"];
+                };
+            };
+            /** @description The appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    go_back: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The box is going back */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may go back (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no previous version (`no_previous`), or an upgrade runs (`upgrading`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Upgrade"];
+            };
+        };
+        responses: {
+            /** @description The upgrade, running */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may upgrade (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The box takes no upgrade files (`not_upgradeable`), the version running is on trial (`on_trial`), or an upgrade runs already (`upgrading`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No stick holds that file (`no_such_file`), the box doesn't take it (`file_refused`), the HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    cancel_upgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The upgrade stops: its job ends `cancelled` */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may cancel an upgrade (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No upgrade is being written (`not_writing`): none runs, or it is written and the box restarts into it */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     install: {
         parameters: {
             query?: never;
@@ -5099,6 +6043,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_old_address: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OldAddress"];
                 };
             };
         };
@@ -5453,13 +6416,32 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`) */
+            /** @description The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`), or a country the appliance doesn't know (`unknown_country`) */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    countries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Country"][];
                 };
             };
         };

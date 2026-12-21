@@ -8,7 +8,8 @@
 //   facing the line; at a device, at its centre.
 // - **Lines.** As thick as the speed the cable runs at, by the focus's size where it runs; orange where
 //   an open anomaly is, the Internet's blue, Wi-Fi light blue, a cable grey; faded to an offline device,
-//   and greyed to a switch or an access point that waits for trust (`greyed`, #175).
+//   and greyed to a switch or an access point that waits for trust (`greyed`, #175). A device on the
+//   network in several places at once has a line from each (#256), keyed by `elsewhereKey`.
 // - **Badges.** A Wi-Fi device's signal and a slow cable's speed go on a free stretch of their line:
 //   from the item at its end outwards, the first spot where the badge covers no icon, disc, name or
 //   group mark and nothing covers it (`placeBadge`). Where there is none, it is left out.
@@ -37,8 +38,8 @@ export const DEVICE_LABEL = { size: 11.5, name: 35, mark: 47 }
 /** A quiet mark's type size: a device's access group, or the group of a switch or an access point apart. */
 export const MARK = 9.5
 
-/** A quiet mark: the access group's icon (drawn as `GroupIcon` draws it, by the group's id) and words after it, its name and, for a device on its way to the group's subnet, that it moves. */
-export type Mark = { group: string; text: string }
+/** A quiet mark: the access group's icon (drawn as `GroupIcon` draws it, by the group's id) and words after it, its name and, for a device on its way to the group's subnet, that it moves; orange (`warn`) for a device still on an old IP (#321), and that it is. */
+export type Mark = { group: string; text: string; warn?: boolean }
 
 /** A quiet mark's width: its icon, a gap, its words. */
 export const markWidth = (mark: Mark) => MARK + 2 + textWidth(mark.text, MARK)
@@ -50,7 +51,7 @@ export const markWidth = (mark: Mark) => MARK + 2 + textWidth(mark.text, MARK)
  */
 export function hubLabel(node: Node): string {
   if (node.kind !== 'inferred_switch') return node.name
-  const n = node.children.length
+  const n = node.children.length + (node.alsoHere ?? 0)
   return n === 1 ? '1 device' : `${n} devices`
 }
 
@@ -128,14 +129,17 @@ export function placeBadge(from: Pt, to: Pt, half: { w: number; h: number }, kee
 }
 
 /** A badge's half size at full size: the signal's (bars and dBm) a little wider than a speed's. */
-export const BADGE = { signal: { w: 25, h: 9 }, speed: { w: 20, h: 9 } }
+export const BADGE = { unknown: { w: 9, h: 9 }, signal: { w: 25, h: 9 }, speed: { w: 20, h: 9 } }
 
 export type HubDrawn = { placed: Placed; at: Drawn; shape: Shape; ifaces: Iface[]; selected: boolean; labels: boolean }
 export type DeviceDrawn = { placed: Placed; at: Drawn; labels: boolean }
 /** A line to the item `key`, from its parent; `k` its size where it runs, `scale` at its end. */
 export type LineDrawn = { key: string; from: Pt; to: Pt; stroke: string; width: number; opacity: number; greyed: boolean; attach: Attach; k: number; scale: number }
 /** A badge on the line to the item `key`: its centre on screen and its size, and what it says. */
-export type BadgeDrawn = { x: number; y: number; k: number; signal?: number; speed?: number }
+export type BadgeDrawn = { x: number; y: number; k: number; unknown?: boolean; signal?: number; speed?: number }
+
+/** The key of a device's line from another place it is on (#256), and of the badge on it. */
+export const elsewhereKey = (device: Node, parent: Node) => `${device.key}@${parent.key}`
 
 export type Scene = {
   lines: LineDrawn[]
@@ -173,6 +177,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
     wants.set(hub, [...(wants.get(hub) ?? []), { port, angle: Math.atan2(t.y - c.y, t.x - c.x) }])
   }
   for (const p of list) {
+    for (const e of p.node.elsewhere ?? []) want(e.parent.key, e.attach.port, p.node.key)
     if (!p.parent || !p.attach) continue
     want(p.parent.key, p.attach.port, p.node.key)
     want(p.node.key, p.attach.uplink, p.parent.key)
@@ -199,6 +204,15 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
     const k = (from.scale + to.scale) / 2
     const offline = p.node.kind === 'device' && !p.node.online
     lines.push({ key: p.node.key, from, to, k, scale: to.scale, stroke: lineColour(a), width: Math.max(1, lineWidth(a) * k), opacity: offline ? 0.45 : 1, greyed: !!p.node.dim, attach: a })
+    // A device's lines from its other places (#256).
+    for (const e of p.node.elsewhere ?? []) {
+      const there = placed.get(e.parent.key)
+      if (!there || !screen.has(there.node.key)) continue
+      const eFrom = end(there, e.attach.port, screen.get(p.node.key)!)
+      const eTo = end(p, undefined, screen.get(there.node.key)!)
+      const ek = (eFrom.scale + eTo.scale) / 2
+      lines.push({ key: elsewhereKey(p.node, e.parent), from: eFrom, to: eTo, k: ek, scale: eTo.scale, stroke: lineColour(e.attach), width: Math.max(1, lineWidth(e.attach) * ek), opacity: offline ? 0.45 : 1, greyed: !!e.cut, attach: e.attach })
+    }
   }
 
   const hubs: HubDrawn[] = list
@@ -234,11 +248,11 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
     const signal = l.attach.wifi ? l.attach.signal : undefined
     const speed = signal === undefined ? l.attach.speed : undefined
     const k = Math.min(1, l.k)
-    const size = signal !== undefined ? BADGE.signal : BADGE.speed
+    const size = l.attach.unknown ? BADGE.unknown : signal !== undefined ? BADGE.signal : BADGE.speed
     const rect = placeBadge(l.from, l.to, { w: size.w * k + 2, h: size.h * k + 2 }, keepOff)
     if (!rect) continue
     keepOff.push(rect)
-    badges.set(l.key, { x: (rect.x0 + rect.x1) / 2, y: (rect.y0 + rect.y1) / 2, k, signal, speed })
+    badges.set(l.key, { x: (rect.x0 + rect.x1) / 2, y: (rect.y0 + rect.y1) / 2, k, unknown: l.attach.unknown, signal, speed })
   }
 
   return { lines, hubs, devices, internet, badges }

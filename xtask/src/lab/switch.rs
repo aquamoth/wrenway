@@ -326,7 +326,7 @@ fn image(lab: &Lab) -> Result<PathBuf, String> {
     let log_file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
     let err = log_file.try_clone().map_err(|e| format!("{}: {e}", log.display()))?;
     // The ImageBuilder runs as its user `buildbot` (1000), which this user is in the container.
-    let built = Command::new("podman")
+    let built = crate::image::podman()
         .args(["run", "--rm", "--userns=keep-id:uid=1000,gid=1000"])
         .arg(format!("--volume={}:/files:ro", files.display()))
         .arg(format!("--volume={}:/out", out.display()))

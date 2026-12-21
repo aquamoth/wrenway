@@ -6,18 +6,32 @@
 //! the same time); then, only when they all passed, the heavy ones (behaviour, on Linux only, and
 //! e2e) at the same time. Each suite's output goes to the terminal (each line under the suite's
 //! name while two run at once) and to `test-results/<suite>.log`, and `test-results/summary.json`
-//! says which passed. It exits 0 only when every suite passed.
+//! says which passed. It exits 0 only when every suite passed. The `pi` suite, the Raspberry Pi image
+//! under emulation, runs only when named, after the others, alone (see `lab/smoke.rs`).
 //!
-//! `cargo xtask image [--debug]` builds the alpha's image (see `image.rs`).
+//! `cargo xtask image [--pi] [--debug]` builds the alpha's image, or the Raspberry Pi's (see `image.rs`).
 //!
-//! `cargo xtask lab up [--shipped]`, `lab desktop [2]`, `lab screen`, `lab down`, `lab cable <port>
+//! `cargo xtask lab up [--pi] [--shipped]`, `lab desktop [2]`, `lab screen`, `lab down`, `lab cable <port>
 //! up|down`, `lab isp <port>`, `lab stick out|in`, `lab switch [1|2] in|out|reset`, `lab client 2
-//! in|out`, `lab chain`, `lab reset [--shipped]` and `lab deploy` run the hands-on lab (see `lab.rs`).
+//! in|out`, `lab chain`, `lab reset [--pi] [--shipped]` and `lab deploy` run the hands-on lab (see `lab.rs`).
+//!
+//! `cargo xtask board deploy <host>` and `board console <host>` work with a Raspberry Pi 5 on the
+//! physical lab (see `board.rs`).
+//!
+//! `cargo xtask upgrade-test [--pi] [--reuse]` installs the debug image in QEMU (or flashes the Pi's
+//! card) and upgrades it from upgrade files on USB sticks, a broken release among them, back and
+//! forth between its two slots, and goes back (see `upgrade_test.rs`).
 
+#[cfg(unix)]
+mod board;
+mod fat;
 mod image;
 #[cfg(unix)]
 mod lab;
 mod layout;
+mod upgrade_file;
+#[cfg(unix)]
+mod upgrade_test;
 
 use std::{
     fs::File,
@@ -42,6 +56,10 @@ struct Suite {
     /// minutes, so it runs with `--full`, before a branch is merged, or when named. The heavy ones
     /// run after the quick ones, at the same time.
     heavy: bool,
+    /// Whether it runs only when named, by itself, after the other heavy ones: neither the quick run
+    /// nor `--full` runs it, and the lock in [`heavy_lock`] keeps it from running at the same time as
+    /// the heavy suites of any checkout, or as itself.
+    alone: bool,
 }
 
 const PNPM: &str = if cfg!(windows) { "pnpm.cmd" } else { "pnpm" };
@@ -61,6 +79,7 @@ const SUITES: &[Suite] = &[
         ],
         here: true,
         heavy: false,
+        alone: false,
     },
     Suite {
         name: "rust",
@@ -68,6 +87,7 @@ const SUITES: &[Suite] = &[
         commands: &[&["cargo", "test", "--workspace", "--exclude", "wrenway-behaviour"]],
         here: true,
         heavy: false,
+        alone: false,
     },
     Suite {
         name: "web",
@@ -82,6 +102,7 @@ const SUITES: &[Suite] = &[
         ],
         here: true,
         heavy: false,
+        alone: false,
     },
     Suite {
         name: "behaviour",
@@ -89,6 +110,7 @@ const SUITES: &[Suite] = &[
         commands: &[&["cargo", "test", "-p", "wrenway-behaviour"]],
         here: cfg!(target_os = "linux"),
         heavy: true,
+        alone: false,
     },
     Suite {
         name: "e2e",
@@ -96,8 +118,72 @@ const SUITES: &[Suite] = &[
         commands: &[&[PNPM, "--dir", "web", "test:e2e"]],
         here: true,
         heavy: true,
+        alone: false,
+    },
+    Suite {
+        name: "pi",
+        about: "the Raspberry Pi image under emulation, built and booted as a new box: claim, the wizard, Activate, a client's lease and internet, and a restart, alone",
+        commands: &[&["cargo", "xtask", "pi-smoke"]],
+        here: cfg!(target_os = "linux"),
+        heavy: true,
+        alone: true,
     },
 ];
+
+/// How long a heavy run waits for the lock [`heavy_lock`] before it gives up: longer than the Pi
+/// smoke suite's own limits add up to.
+const HEAVY_LOCK_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// The lock that keeps a suite that runs alone (the Pi smoke suite, whose emulated box takes four
+/// cores for minutes) from running at the same time as the heavy suites, whose timings it would
+/// starve, or as itself. The heavy suites hold it shared, so any number of them run at once, as
+/// before; the Pi smoke suite holds it alone. It is the user's, in `$XDG_RUNTIME_DIR`, not under a
+/// checkout's `target/`: every checkout runs its suites on the same computer. Whoever finds it held
+/// says so and waits up to [`HEAVY_LOCK_WAIT`], then gives up. The lock goes with its process, however
+/// that ends.
+#[cfg(unix)]
+pub fn heavy_lock(alone: bool, who: &str) -> Result<File, String> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map_or_else(std::env::temp_dir, Into::into);
+    lock(&dir.join("wrenway-heavy-tests.lock"), alone, who, HEAVY_LOCK_WAIT)
+}
+
+/// Holds the lock at `path`, shared or `alone`, waiting up to `wait` for it.
+#[cfg(unix)]
+fn lock(path: &Path, alone: bool, who: &str, wait: Duration) -> Result<File, String> {
+    use rustix::fs::{FlockOperation, flock};
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let operation =
+        if alone { FlockOperation::NonBlockingLockExclusive } else { FlockOperation::NonBlockingLockShared };
+    let started = Instant::now();
+    let mut said = false;
+    while flock(&file, operation).is_err() {
+        if started.elapsed() >= wait {
+            return Err(format!("{} held {} for {} minutes", holders(alone), path.display(), wait.as_secs() / 60));
+        }
+        if !said {
+            println!(
+                "xtask: {who} waits for {} to end (they hold {}), up to {} minutes",
+                holders(alone),
+                path.display(),
+                wait.as_secs() / 60
+            );
+            said = true;
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+    Ok(file)
+}
+
+/// Who holds the lock that keeps `alone` waiting.
+#[cfg(unix)]
+fn holders(alone: bool) -> &'static str {
+    if alone { "other heavy test runs" } else { "the Pi smoke suite" }
+}
 
 /// The suites that run on this platform, in their order.
 fn here() -> impl Iterator<Item = &'static Suite> {
@@ -111,12 +197,23 @@ fn main() -> ExitCode {
         Some("image") => image::run(&args[1..]),
         #[cfg(unix)]
         Some("lab") => lab::run(&args[1..]),
+        #[cfg(unix)]
+        Some("board") => board::run(&args[1..]),
+        #[cfg(unix)]
+        Some("upgrade-test") => upgrade_test::run(&args[1..]),
+        // Run by the `pi` suite.
+        #[cfg(unix)]
+        Some("pi-smoke") if args.len() == 1 => lab::smoke(),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--shipped] | deploy | password [--reset]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi] [--debug]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask upgrade-test [--pi] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
-                let heavy = if s.heavy { " (--full)" } else { "" };
+                let heavy = match (s.heavy, s.alone) {
+                    (_, true) => " (when named)",
+                    (true, false) => " (--full)",
+                    (false, false) => "",
+                };
                 eprintln!("  {:<9} {}{heavy}", s.name, s.about);
             }
             ExitCode::from(2)
@@ -141,16 +238,14 @@ fn test(args: &[String]) -> ExitCode {
     let results = root.join("test-results");
     std::fs::create_dir_all(&results).expect("test-results/ can be made");
 
-    let (quick, heavy): (Vec<&Suite>, Vec<&Suite>) = here()
-        .filter(|s| match names.is_empty() {
-            true => full || !s.heavy,
-            false => names.iter().any(|n| *n == s.name),
-        })
-        .partition(|s| !s.heavy);
+    let (quick, heavy): (Vec<&Suite>, Vec<&Suite>) = here().filter(|s| runs(s, &names, full)).partition(|s| !s.heavy);
     let mut outcomes = run_quick(&root, &quick);
     let web_built = outcomes.iter().any(|o| o.suite == "web" && o.passed);
     if outcomes.iter().all(|o| o.passed) {
-        outcomes.extend(run_heavy(&root, &heavy, web_built));
+        // Those that run alone after the others, once they are done: each holds the lock alone.
+        let (alone, together): (Vec<&Suite>, Vec<&Suite>) = heavy.iter().partition(|s| s.alone);
+        outcomes.extend(run_heavy(&root, &together, web_built));
+        outcomes.extend(alone.iter().map(|suite| run_suite(&root, suite, &[], false)));
     } else {
         for suite in heavy {
             println!("xtask: {} not run: a quick suite failed", suite.name);
@@ -180,6 +275,15 @@ fn test(args: &[String]) -> ExitCode {
     if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// Whether a run with these suites named, or `--full`, runs `suite`: with none named, the quick ones,
+/// or with `--full` the heavy ones too, but never one that runs alone.
+fn runs(suite: &Suite, names: &[&String], full: bool) -> bool {
+    match names.is_empty() {
+        true => !suite.alone && (full || !suite.heavy),
+        false => names.iter().any(|n| *n == suite.name),
+    }
+}
+
 /// Runs the quick suites: the Rust ones (`lint`, `rust`) in order so they don't contend on Cargo's
 /// build lock, and `web` at the same time since it touches only `web/`. Outcomes come back in the
 /// suites' own order.
@@ -206,6 +310,24 @@ fn run_quick(root: &Path, quick: &[&Suite]) -> Vec<Outcome> {
 /// so it doesn't count theirs as well as leave them. When `web_built`, `web/dist` was just built
 /// by the `web` suite so `e2e` skips rebuilding it.
 fn run_heavy(root: &Path, heavy: &[&Suite], web_built: bool) -> Vec<Outcome> {
+    if heavy.is_empty() {
+        return Vec::new();
+    }
+    #[cfg(unix)]
+    let _lock = match heavy_lock(false, &heavy.iter().map(|s| s.name).collect::<Vec<_>>().join(" and ")) {
+        Ok(lock) => lock,
+        Err(e) => {
+            println!("xtask: {e}");
+            return heavy
+                .iter()
+                .map(|s| {
+                    println!("xtask: {} not run: {e}", s.name);
+                    let _ = std::fs::remove_file(root.join("test-results").join(format!("{}.log", s.name)));
+                    Outcome { suite: s.name, passed: false, failed_command: None, seconds: None }
+                })
+                .collect();
+        }
+    };
     let results = root.join("test-results");
     let running = results.join("e2e.running");
     let counted = results.join("behaviour.counted");
@@ -359,4 +481,44 @@ fn copy(
             bytes.clear();
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_by(names: &[&str], full: bool) -> Vec<&'static str> {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let names: Vec<&String> = names.iter().collect();
+        SUITES.iter().filter(|s| runs(s, &names, full)).map(|s| s.name).collect()
+    }
+
+    #[test]
+    fn the_pi_suite_runs_only_when_named() {
+        assert_eq!(run_by(&[], false), ["lint", "rust", "web"]);
+        assert_eq!(run_by(&[], true), ["lint", "rust", "web", "behaviour", "e2e"]);
+        assert_eq!(run_by(&["pi"], false), ["pi"]);
+        assert_eq!(run_by(&["lint", "pi"], false), ["lint", "pi"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn heavy_runs_share_the_lock_and_the_one_that_runs_alone_has_it_to_itself() {
+        let dir = std::env::temp_dir().join(format!("xtask-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("heavy.lock");
+        let now = Duration::ZERO;
+
+        let behaviour = lock(&path, false, "behaviour", now).unwrap();
+        let e2e = lock(&path, false, "e2e", now).unwrap();
+        assert!(lock(&path, true, "pi", now).unwrap_err().starts_with("other heavy test runs held"));
+        drop((behaviour, e2e));
+        let pi = lock(&path, true, "pi", now).unwrap();
+        assert!(lock(&path, false, "behaviour", now).unwrap_err().starts_with("the Pi smoke suite held"));
+        assert!(lock(&path, true, "pi", now).is_err());
+        drop(pi);
+        assert!(lock(&path, false, "behaviour", now).is_ok());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

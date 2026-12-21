@@ -31,19 +31,20 @@ import { ActionBar } from '../ui/ActionBar'
 import { AccountName, PasswordField } from '../ui/PasswordField'
 import { FactoryResetPage } from './FactoryResetPage'
 import { RestorePage } from './RestorePage'
-import { useRecoveryOpen } from './recovery'
+import { useRecovery } from './recovery'
 
 export function SignInPage({ onSignedIn, moved = false }: { onSignedIn: () => void; moved?: boolean }) {
   const [password, setPassword] = useState('')
   const [wrong, setWrong] = useState(false)
   const [busy, setBusy] = useState(false)
   const [resetting, setResetting] = useState(false)
-  const [restoring, setRestoring] = useState(false)
-  const alone = useRecoveryOpen()
+  // Where this device was when the restore page opened: the recovery may close while it is shown.
+  const [restoring, setRestoring] = useState<{ onWifi: boolean } | null>(null)
+  const { open: alone, onWifi } = useRecovery()
 
   if (resetting && alone) return <FactoryResetPage onBack={() => setResetting(false)} />
   // Not only while alone: once restored, the router starts again, and the page stays until it reloads.
-  if (restoring) return <RestorePage onBack={() => setRestoring(false)} />
+  if (restoring) return <RestorePage onWifi={restoring.onWifi} onBack={() => setRestoring(null)} />
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -84,7 +85,7 @@ export function SignInPage({ onSignedIn, moved = false }: { onSignedIn: () => vo
                 type="button"
                 onClick={(e) => {
                   e.currentTarget.blur()
-                  setRestoring(true)
+                  setRestoring({ onWifi })
                 }}
                 className="min-h-11 w-full rounded-xl font-semibold text-blue-600 active:bg-blue-50"
               >

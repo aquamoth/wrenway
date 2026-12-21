@@ -6,30 +6,29 @@
 //! run makes and keeps in memory ([`sealed`]): the log holds only the key's public half and the seal.
 //! On the shipped image, which has no shell, it fails at once.
 
-use std::{
-    fs,
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{path::Path, time::Duration};
 
-use super::{Lab, sealed};
+use super::{Lab, console::Console, sealed};
 
 /// The core on the box, and its store, as its unit starts it.
 const CORE: &str = "/usr/libexec/wrenway/wrenway-core";
-const STORE: &str = "/var/lib/wrenway/store.sqlite";
+// The installed x86 image keeps a separate StateDirectory for each boot slot.
+const STORE: &str = "/var/lib/$(systemctl show -p StateDirectory --value wrenway-core.service)/store.sqlite";
 
-/// How long the box's console has to answer.
+/// How long the box's console has to answer. The Raspberry Pi box, under emulation, answers within a
+/// second too.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
 pub fn password(lab: &Lab, reset: bool) -> Result<(), String> {
     if lab.running().is_none() {
         return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
     }
-    let profile = fs::read_to_string(lab.run.join("profile")).unwrap_or_default();
-    if profile.trim() != "debug" {
-        return Err("the lab's box runs the shipped image, which keeps no admin password; only the debug image does (`cargo xtask lab down`, then `cargo xtask lab up`)".into());
+    let the_box = super::running_box(lab).ok_or("can't tell which image the box runs; `cargo xtask lab down` first")?;
+    if !the_box.debug() {
+        return Err(format!(
+            "the lab's box runs the shipped image, which keeps no admin password; only the debug image does (`cargo xtask lab down`, then `cargo xtask lab up{}`)",
+            if the_box.pi { " --pi" } else { "" }
+        ));
     }
     let opener = sealed::Opener::new();
     let tag = std::process::id();
@@ -83,7 +82,9 @@ impl Answer {
 fn answer(transcript: &str, tag: u32) -> Option<Answer> {
     let marker = format!("WRENWAY-{}-", u64::from(tag) + 1);
     let mut lines = transcript.split('\n').map(|line| line.trim_end_matches('\r'));
-    lines.find(|line| line.trim() == format!("{marker}BEGIN"))?;
+    // Bash turns off bracketed paste and returns the cursor to column zero
+    // before printing the first marker on the serial console.
+    lines.find(|line| line.rsplit('\r').next().unwrap_or_default().trim() == format!("{marker}BEGIN"))?;
     let mut said = Vec::new();
     for line in lines {
         if let Some(code) = line.trim().strip_prefix(&format!("{marker}END-")) {
@@ -99,35 +100,14 @@ fn answer(transcript: &str, tag: u32) -> Option<Answer> {
 /// Types `line` on the box's console and gives what it printed until the answer is all there, or
 /// fails after [`ANSWER_WITHIN`].
 fn on_console(console: &Path, line: &str, tag: u32) -> Result<String, String> {
-    let failed = |e: std::io::Error| format!("{}: {e}", console.display());
-    let mut stream = UnixStream::connect(console).map_err(failed)?;
-    stream.set_read_timeout(Some(Duration::from_millis(200))).map_err(failed)?;
-    stream.set_write_timeout(Some(Duration::from_secs(5))).map_err(failed)?;
-    // Ctrl-U and Enter first, on a line of their own: whatever was half typed at the prompt is dropped.
-    stream.write_all(format!("\x15\n{line}\n").as_bytes()).map_err(failed)?;
-    let started = Instant::now();
-    let mut transcript = Vec::new();
-    let mut buffer = [0u8; 4096];
-    while started.elapsed() < ANSWER_WITHIN {
-        match stream.read(&mut buffer) {
-            Ok(0) => return Err(format!("{}: the console closed", console.display())),
-            Ok(n) => transcript.extend_from_slice(&buffer[..n]),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(e) => return Err(failed(e)),
-        }
-        let text = String::from_utf8_lossy(&transcript);
-        if answer(&text, tag).is_some() {
-            return Ok(text.into_owned());
-        }
-    }
-    Err(format!(
-        "the box's console didn't answer within {} s: the box may still be starting, or another terminal has its console open",
-        ANSWER_WITHIN.as_secs()
-    ))
+    // Ctrl-U and Enter discard whatever was half typed at the prompt.
+    Console::connect(console)?.exchange(&format!("\x15\n{line}\n"), ANSWER_WITHIN, |text| answer(text, tag).is_some())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -135,7 +115,7 @@ mod tests {
         let line = command(41, false, "ab12");
         assert_eq!(
             line,
-            "echo WRENWAY-$((41+1))-BEGIN; /usr/libexec/wrenway/wrenway-core --db /var/lib/wrenway/store.sqlite debug-admin-password --sealed-to ab12 2>&1; echo WRENWAY-$((41+1))-END-$?"
+            "echo WRENWAY-$((41+1))-BEGIN; /usr/libexec/wrenway/wrenway-core --db /var/lib/$(systemctl show -p StateDirectory --value wrenway-core.service)/store.sqlite debug-admin-password --sealed-to ab12 2>&1; echo WRENWAY-$((41+1))-END-$?"
         );
         assert!(command(41, true, "ab12").contains(" debug-admin-password --reset --sealed-to ab12 "));
         assert_eq!(answer(&line, 41), None, "the console's echo of the line");
@@ -145,7 +125,7 @@ mod tests {
     fn the_answer_is_what_the_markers_frame_with_the_exit_code() {
         let line = command(41, false, "ab12");
         let transcript = format!(
-            "[  OK  ] Started something.\r\nroot@router:~# {line}\r\nWRENWAY-42-BEGIN\r\nsealed:cd34:ef56\r\nWRENWAY-42-END-0\r\nroot@router:~# "
+            "[  OK  ] Started something.\r\nroot@router:~# {line}\r\n\x1b[?2004l\rWRENWAY-42-BEGIN\r\nsealed:cd34:ef56\r\nWRENWAY-42-END-0\r\nroot@router:~# "
         );
         assert_eq!(answer(&transcript, 41), Some(Answer { lines: vec!["sealed:cd34:ef56".into()], code: 0 }));
 

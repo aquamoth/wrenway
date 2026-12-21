@@ -4,17 +4,22 @@
 // group means for it where that matters, an anomaly on its own cable (a slow one, which clears once fixed), a
 // warning when it didn't take its new address after a move (#197, ./moving.ts), and what the appliance
 // knows about it, where "Right now" says it is moving to its group while it is, and its address is
-// marked old. Each part is a component of its own, in the order the sheet
-// shows them; a control for the device goes in under the head. In its action bar, Forget this device,
+// marked old. Before Activate, one that hands out addresses on the LAN says to turn that off, under
+// its head (#318), and one still on an old IP says to reconnect it, there too, before Activate
+// and after (#321). Each part is a component of its own, in the order the sheet
+// shows them; a control for the device goes in under the head. With several hardware addresses, they
+// are listed, each but the first with Not this machine, which splits it off as a device of its own
+// (#287, ./HardwareAddresses.tsx). In its action bar, Same machine as…, which opens a sheet of the
+// other devices to make one machine with (#287, ./SameMachine.tsx), and Forget this device,
 // which asks in a confirmation dialog before it forgets the device (#163, #178, ./ForgetDialog.tsx):
 // the sheet goes, and so does the device, from every list; History's Roll back brings it back. On the
-// device this page is on, the lockout rules rule it out (./lockout.ts).
+// device this page is on, the lockout rules rule it out.
 //
 // On first boot's Devices step (`firstBoot`, grown from the device sheet on
 // prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
 // and places it in a group, with Done to dismiss it.
 import { useState, type ReactNode } from 'react'
-import { api, MAX_NAME, type Device, type Infrastructure } from '../api/client'
+import { api, MAX_NAME, type Device, type Infrastructure, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
 import type { SheetProps } from '../ui/sheets'
@@ -31,9 +36,12 @@ import { DeviceIcon } from './DeviceIcon'
 import { IconButton } from '../icons/IconButton'
 import { GroupChooser } from './GroupChooser'
 import { ForgetDialog } from './ForgetDialog'
-import { forgetRuledOut } from './lockout'
+import { HardwareAddresses } from './HardwareAddresses'
+import { SameMachineSheet } from './SameMachine'
+import { useOpenSheet } from '../ui/sheets'
 import { dbmText } from './signal'
 import { movingLine, overdueWarning } from './moving'
+import { OLD_IP } from './oldIp'
 import { useGroup } from '../groups/live'
 import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
 import type { Follow } from '../infrastructure/follow'
@@ -42,13 +50,15 @@ import { Address } from '../ui/CopyButton'
 
 export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: SheetProps & { id: string; firstBoot?: boolean; follow?: Follow }) {
   const device = useLive('devices')?.find((d) => d.id === id)
-  const untrusted = useGroups()?.find((g) => g.id === 'untrusted')
   const [forgetting, setForgetting] = useState(false)
+  const openSheet = useOpenSheet()
   if (!device) return null
   if (firstBoot) {
     return (
       <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={[{ label: 'Done', primary: true, leaves: true }]}>
         <DeviceHead device={device} firstBoot />
+        <ServerNotice device={device} />
+        <OldIpNotice device={device} />
         <GroupChooser device={device} />
       </BottomSheet>
     )
@@ -56,10 +66,22 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
   // A device in the Black hole reaches nothing, for good: a pause would change nothing, so it shows
   // no pause button.
   const offNetwork = device.spec.group === 'black_hole'
-  const actions: Action[] = [{ label: 'Forget this device', local: true, ruledOut: forgetRuledOut(device, untrusted), onClick: () => setForgetting(true) }]
+  // The router keeps the device it knew first: merged from the other's sheet, this one goes, and the
+  // machine's sheet takes its place.
+  const merged = (machine: string) => {
+    if (machine === id) return
+    onClose()
+    openSheet((sheet) => <DeviceSheet id={machine} follow={follow} {...sheet} />)
+  }
+  const actions: Action[] = [
+    { label: 'Same machine as…', local: true, onClick: () => openSheet((sheet) => <SameMachineSheet id={id} onMerged={merged} {...sheet} />) },
+    { label: 'Forget this device', local: true, ruledOut: device.status.lockout?.forget ?? undefined, onClick: () => setForgetting(true) },
+  ]
   return (
     <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={actions}>
       <DeviceHead device={device} />
+      <ServerNotice device={device} />
+      <OldIpNotice device={device} />
       {!offNetwork && (
         <div className="mt-4">
           <DevicePause device={device} />
@@ -70,9 +92,22 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
       <DeviceAnomalies device={device} />
       <DeviceOverdue device={device} />
       <DeviceDetails device={device} follow={follow} />
+      <HardwareAddresses device={device} />
       <ForgetDialog id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
     </BottomSheet>
   )
+}
+
+/** Before Activate, while the device hands out addresses on the LAN, what to do about it (#318). */
+function ServerNotice({ device }: { device: Device }) {
+  if (!device.status.dhcp_server) return null
+  return <p className="mt-4 rounded-2xl bg-amber-50 p-4 text-amber-900">Turn off its DHCP server.</p>
+}
+
+/** While the device is still on an old IP, what to do about it (#321). */
+function OldIpNotice({ device }: { device: Device }) {
+  if (!device.status.old_ip) return null
+  return <p className="mt-4 rounded-2xl bg-orange-50 p-4 text-orange-900">{OLD_IP}</p>
 }
 
 /** The device's icon, which opens the icon picker (not on first boot's Devices step), and its name, renamed in place. */
@@ -100,10 +135,10 @@ function DeviceNotice({ group }: { group: string }) {
   return <p className={cx('mt-4 rounded-2xl p-4 text-sm', forDevice.note)}>{forDevice.text}</p>
 }
 
-/** What the appliance knows about the device: where it joins the network (its attachment point, "Connected to", whose item follows the cable there on the Network tab), its Wi-Fi signal there where its access point tells, and how strongly it is kept apart there (its separation). */
+/** What the appliance knows about the device: where it joins the network (its attachment point, "Connected to", whose item follows the cable there on the Network tab; each place, with its separation, when it is in several at once, #256), its Wi-Fi signal where its access point tells, and how strongly it is kept apart (its separation: the weakest of its places). */
 function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) {
   const infrastructure = useLive('infrastructure')
-  const signal = device.status.signal_dbm
+  const signal = device.status.attachment_points.find((p) => p.signal_dbm != null)?.signal_dbm ?? device.status.signal_dbm
   const { moving, ip_address } = device.status
   const groups = useGroups()
   const group = groups?.find((g) => g.id === device.spec.group)?.spec.name ?? device.spec.group
@@ -111,11 +146,12 @@ function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) 
   const old = from ? `(old · ${from})` : '(old)'
   const rows: [string, ReactNode][] = [
     ['Right now', moving ? movingLine(moving, group) : device.status.online ? 'Online' : 'Offline'],
-    ['Connected to', attachment(device, infrastructure ?? [], follow)],
+    ['Connected to', connectedTo(device, infrastructure ?? [], follow)],
     ...(signal != null ? [['Signal', dbmText(signal)] as [string, ReactNode]] : []),
     ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
     ['Address', ip_address ? <Address address={ip_address}>{moving ? <span className="whitespace-normal wrap-anywhere">{ip_address} {old}</span> : ip_address}</Address> : '—'],
-    ['Hardware address', device.status.hardware_addresses.join(', ')],
+    // Several are listed on their own (./HardwareAddresses.tsx).
+    ...(device.status.hardware_addresses.length < 2 ? [['Hardware address', device.status.hardware_addresses[0] ?? '—'] as [string, ReactNode]] : []),
   ]
   return (
     <Section title="Details">
@@ -146,9 +182,19 @@ function DeviceOverdue({ device }: { device: Device }) {
 
 const SEPARATION = { strong: 'Strong', weak: 'Weak', unknown: '—' }
 
-/** Where the device joins the network, in words: an item's port, an access point's Wi-Fi, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
-function attachment(device: Device, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
-  const point = device.status.attachment_point
+/** Where the device joins the network: its attachment point; in several places at once (#256), each on a line of its own with its separation there. */
+function connectedTo(device: Device, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
+  const places = device.status.attachment_points
+  if (places.length < 2) return attachment(device.status.attachment_point, infrastructure, follow)
+  return places.map(({ at, separation }) => (
+    <span key={`${at.item}:${at.port ?? ''}`} className="block truncate">
+      {attachment(at, infrastructure, follow)} · {SEPARATION[separation]}
+    </span>
+  ))
+}
+
+/** One place the device joins the network, in words: an item's port, an access point's Wi-Fi or the router's own, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
+function attachment(point: Schemas['ItemPort'] | null | undefined, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
   if (!point) return '—'
   const item = infrastructure.find((i) => i.id === point.item)
   const name = (
@@ -157,5 +203,5 @@ function attachment(device: Device, infrastructure: Infrastructure[], follow?: F
     </FollowLink>
   )
   if (point.port) return <>{name}, port {point.port}</>
-  return item?.spec.kind === 'access_point' ? <>{name}, Wi-Fi</> : name
+  return item?.spec.kind === 'access_point' || item?.spec.kind === 'appliance' ? <>{name}, Wi-Fi</> : name
 }

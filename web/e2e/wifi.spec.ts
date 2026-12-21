@@ -1,8 +1,7 @@
 // The Wi-Fi step of first boot, at phone width. It is there only once there is Wi-Fi to configure:
 // in this build, once an access point is trusted: one reached by cable from the moment the router
 // finds it (#203), an extender once the owner trusts it on the Your network step. That brings in the household's Wi-Fi with a name and a password the appliance suggested and saved. Both
-// are edited in place, and the page asks the owner to set the same on each trusted access point by
-// hand. Once the step has appeared it stays, going back and forth and after a restart of the core.
+// are edited in place. Only unmanaged APs need manual configuration. Once the step has appeared it stays, going back and forth and after a restart of the core.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -68,10 +67,14 @@ test('an access point found by cable brings the Wi-Fi step in after the switches
   // Shown by default, as every generated value is, and marked for password managers to ignore.
   await expect(field(page, 'Wi-Fi password')).toHaveAttribute('type', 'text')
   await expect(field(page, 'Wi-Fi password')).toHaveAttribute('data-1p-ignore', 'true')
-  await expect(page.getByText("The router can't change attic-ap: set the same name and password on it by hand")).toBeVisible()
+  await expect(page.getByText("Set the same Wi-Fi name and password on attic-ap by hand.")).toBeVisible()
   await expect(page.getByText(/channel/i)).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: 'Country' }), 'a box with no radio of its own').toHaveCount(0)
   await button(page, 'Next').click()
   await expect(heading(page, 'Your devices')).toBeVisible()
+  await button(page, 'Next').click()
+  await expect(page.getByText('Home → Wi-Fi')).toBeVisible()
+  await expect(page.getByText(/router’s setup Wi-Fi/)).toHaveCount(0)
 })
 
 test('the name and password are edited in place and saved, a password the appliance refuses holds Next, and both survive a restart', async ({ testbed }) => {
@@ -96,7 +99,7 @@ test('the name and password are edited in place and saved, a password the applia
   await password.fill('our own long words')
   await password.press('Enter')
   await expect(button(page, 'Next')).toBeEnabled()
-  await expect.poll(async () => (await wifi(testbed)).spec).toEqual({ name: 'Attic Loft', password: 'our own long words' })
+  await expect.poll(async () => (await wifi(testbed)).spec).toEqual({ name: 'Attic Loft', password: 'our own long words', on_screen: true })
 
   await testbed.restartCore()
   await page.reload()
@@ -137,8 +140,8 @@ test('once it has appeared the Wi-Fi step stays, going back, with its access poi
 
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()
   await expect(field(page, 'Wi-Fi name')).toHaveValue(saved.name)
-  // It serves nobody now, so the page names none, and still asks for the same on any trusted later.
-  await expect(page.getByText("The router can't change an access point set up by hand: set the same name and password on each one you trust.")).toBeVisible()
+  // The saved settings remain even with no serving access points.
+  await expect(page.getByText("No access points are serving this Wi-Fi. Your settings will be saved.")).toBeVisible()
   await testbed.restartCore()
   await page.reload()
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()
@@ -147,4 +150,26 @@ test('once it has appeared the Wi-Fi step stays, going back, with its access poi
   await button(page, 'Next').click()
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()
   expect(await bars(page)).toBe(7)
+})
+
+test('a box whose own radio serves one network serves its setup Wi-Fi to a phone, which reaches the wizard, and Activate puts the household’s in its place (#272)', async ({ testbed }) => {
+  // A bare board: one port, and a radio that serves one network at a time.
+  const PHONE = '02:00:00:00:00:05'
+  await testbed.startSimulator(['--ports', '1', '--radio', 'one-network'])
+  await testbed.startCore()
+  const onTheRadio = async () => (JSON.parse(await testbed.sim('show')).wifi as { name: string | null } | null)?.name
+  await expect.poll(onTheRadio, 'the setup Wi-Fi').toBeNull()
+
+  await testbed.sim('join', PHONE)
+  await testbed.device(PHONE, 'phone')
+  const page = await testbed.phone({ device: PHONE })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
+  await page.getByRole('button', { name: 'Continue without internet' }).click()
+  await expect(page.getByLabel('Admin password')).toBeVisible()
+
+  const { spec } = await wifi(testbed)
+  await testbed.activate()
+  await expect.poll(onTheRadio, "the household's Wi-Fi").toBe(spec.name)
+  expect((await testbed.get('/api/v1/changesets/pending')).status, 'confirmed').toBe(404)
 })

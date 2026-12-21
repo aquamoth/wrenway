@@ -222,7 +222,11 @@ async fn before_activate_a_restore_brings_back_the_whole_store_and_history_keepi
     let mut left: Vec<String> =
         std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
     left.sort();
-    assert_eq!(left, ["certificate.pem", "private-key.pem", "store.sqlite"], "nothing of what it had is kept");
+    assert_eq!(
+        left,
+        ["certificate.pem", "private-key.pem", "store.sqlite", "store.sqlite-shm", "store.sqlite-wal"],
+        "nothing of what it had is kept: the restored store, and the log it keeps as it runs"
+    );
 }
 
 #[tokio::test]
@@ -371,7 +375,7 @@ async fn the_recovery_restores_before_sign_in_with_the_files_password_only_on_th
     core.mock.set_since_boot(SignedDuration::from_secs(30));
     let reads = || core.mock.calls().iter().filter(|c| **c == Call::Now).count();
     let before = reads();
-    let heard = vec![HeardAddress { hardware_address: "02:00:00:00:00:01".into(), port: 2 }];
+    let heard = vec![HeardAddress::on_port("02:00:00:00:00:01", 2)];
     core.mock.report(Observation::heard(Heard { addresses: heard }));
     eventually("the core to read the HAL's clock for it", || reads() > before).await;
 
@@ -394,6 +398,9 @@ async fn the_recovery_restores_before_sign_in_with_the_files_password_only_on_th
     assert_eq!(window["status"]["revisions"][0]["status"]["summary"], "Restored a configuration");
     assert!(!under_way(dir.path()));
     assert_eq!(tablet.sign_in(other).await.0, 204, "the device signs in with the file's password");
-    let confirmed = tablet.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await;
+    let (_, ready) = tablet.get("/api/v1/changesets/pending?for_probe=true").await;
+    let revision = &ready["status"]["revisions"].as_array().unwrap().last().unwrap()["id"];
+    let confirmed =
+        tablet.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"], "revision": revision })).await;
     assert_eq!(confirmed.0, 204);
 }

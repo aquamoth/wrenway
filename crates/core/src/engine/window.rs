@@ -49,6 +49,38 @@ impl Engine {
         self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))
     }
 
+    /// A window is announced as soon as it is saved. Wait for the handover before a client
+    /// opens a new connection, otherwise even a successful handover can overtake its probe.
+    pub async fn window_for_probe(&self) -> Result<Option<ConfirmWindow>, Error> {
+        let conn = self.connection.lock().await;
+        let window = self.confirm_window()?;
+        if let Some(window) = &window {
+            self.ready_for_probe(&conn, window.status.reverts_to)?;
+        }
+        Ok(window)
+    }
+
+    fn ready_for_probe(&self, conn: &HalConnection, reverts_to: RevisionId) -> Result<(), Error> {
+        // hand_over takes the previous state before applying any area and only sets it
+        // again after every area succeeded. The connection lock serialises that with writes.
+        if conn.handed.is_none() {
+            return Err(Refusal::conflict("applying", "Wait for the router to apply the changes.").into());
+        }
+        // A probe that slipped through the old Wi-Fi while a change was
+        // being dispatched proves nothing. Wait for each managed AP's first
+        // attempt, including a failed attempt for one that is unreachable.
+        let wifi_changed = {
+            let store = self.store();
+            let current = store.state()?;
+            reverts_to == RevisionId(0)
+                || store.revision_state(reverts_to)?.is_some_and(|prior| prior.wifi != current.wifi)
+        };
+        if wifi_changed && self.wifi_still_applying()? {
+            return Err(Refusal::conflict("wifi_applying", "Wi-Fi is changing. Reconnect and try again.").into());
+        }
+        Ok(())
+    }
+
     /// Confirms the confirm window `id`: every change in it stays, and it no longer reverts. The
     /// client that made a risky change confirms it once it reaches the appliance under the new
     /// state, which proves the change didn't cut it off.
@@ -58,12 +90,12 @@ impl Engine {
     /// change is in effect at all, so the window keeps running, and the client confirms once the HAL
     /// is back. A confirm that comes after the deadline by the HAL's clock is too late, even when the
     /// HAL's reading of the deadline hasn't arrived yet: the change reverts then and there.
-    pub async fn confirm(&self, id: RevisionId, by: Option<Author>) -> Result<(), Error> {
+    pub async fn confirm(&self, id: RevisionId, revision: RevisionId, by: Option<Author>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
         by.ok_or_else(Refusal::not_signed_in)?;
-        if self.confirm_window()?.is_none_or(|window| window.id != id) {
+        let Some(window) = self.confirm_window()?.filter(|window| window.id == id) else {
             return Err(not_pending(Some(id)).into());
-        }
+        };
         let Some(hal) = conn.hal.clone() else {
             return Err(no_hal("it can't be confirmed").into());
         };
@@ -73,6 +105,10 @@ impl Engine {
         if self.revert_if_run_out(&mut conn, now).await? {
             return Err(not_pending(Some(id)).into());
         }
+        if window.status.revisions.last().map(|r| r.id) != Some(revision) {
+            return Err(Refusal::conflict("stale_revision", "Check the connection again.").into());
+        }
+        self.ready_for_probe(&conn, window.status.reverts_to)?;
         self.store().close_window()?;
         self.announce(Changed::ConfirmWindow(None));
         // The alarm no longer needs to wake the core for the deadline.
@@ -104,16 +140,17 @@ impl Engine {
     /// The deadline is a time by the HAL's clock, so a clock that jumps forward past it (NTP setting a
     /// clock that was behind) reverts the change at once: the safe side, back to a confirmed state. A
     /// clock that jumps back would leave the window open for as long as it jumped, an hour or a year,
-    /// with a change that may have cut the owner off. So by any reading at most [`CONFIRM_WITHIN`]
-    /// are left: the deadline moves back to that. (A short jump back, to after the change was made,
-    /// can still lengthen the window, by less than [`CONFIRM_WITHIN`].)
+    /// with a change that may have cut the owner off. So by any reading at most the window's length
+    /// ([`CONFIRM_WITHIN`], Activate's [`ACTIVATE_WITHIN`]) is left: the deadline moves back to that.
+    /// (A short jump back, to after the change was made, can still lengthen the window, by less than
+    /// its length.)
     pub(super) fn check_window(&self, now: jiff::Timestamp) -> Result<Vec<Changed>, Error> {
         let Some(window) = self.store().window()? else { return Ok(vec![]) };
         if now >= window.deadline {
             return self.revert(now, Unconfirmed::Deadline);
         }
-        if window.deadline > now + CONFIRM_WITHIN {
-            self.store().move_deadline(now + CONFIRM_WITHIN)?;
+        if window.deadline > now + window.within() {
+            self.store().move_deadline(now + window.within())?;
             return Ok(vec![Changed::ConfirmWindow(self.confirm_window()?)]);
         }
         Ok(vec![])
@@ -127,10 +164,23 @@ impl Engine {
     /// revert, its notice, the window gone, and every item it changed. The caller hands the HAL what
     /// follows.
     pub(super) fn revert(&self, at: jiff::Timestamp, why: Unconfirmed) -> Result<Vec<Changed>, Error> {
+        if let Some(window) = self.confirm_window()?
+            && window.status.reverts_to == RevisionId(0)
+        {
+            let (before, after) = {
+                let mut store = self.store();
+                (store.state()?, store.undo_activation()?)
+            };
+            let mut changed = self.transition(&before, &after, None)?;
+            changed.push(Changed::Setup(self.setup()?));
+            changed.push(Changed::ConfirmWindow(None));
+            changed.push(self.note_revert(summaries(&window), at, window.status.confirm_seconds));
+            return Ok(changed);
+        }
         let (before, after, revision, what) = {
             let mut store = self.store();
             let Some(window) = confirm_window_in(&**store, None)? else { return Ok(vec![]) };
-            let what = summaries(&window);
+            let what = (summaries(&window), window.status.confirm_seconds);
             let reverts_to = window.status.reverts_to;
             let current = store.state()?;
             let after = store
@@ -148,8 +198,9 @@ impl Engine {
             let made = RevisionStatus { made_at: at, made_by: None, summary, same_as_now: true };
             (current, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?, what)
         };
+        let (what, within) = what;
         tracing::info!("{} ({what}); the revert is revision {}", revision.status.summary, revision.id.0);
-        let notice = self.note_revert(what, at);
+        let notice = self.note_revert(what, at, within);
         let mut changed = vec![Changed::Revision(revision), notice, Changed::ConfirmWindow(None)];
         changed.extend(self.transition(&before, &after, None)?);
         Ok(changed)
@@ -186,10 +237,13 @@ impl Engine {
 
     /// Keeps the notice of a revert made `at`, by the HAL's clock, of the changes `summary` names, in
     /// place of any before it: beside the store and on the disk before the core goes on, so it
-    /// survives a restart that follows at once. Gives what clients must hear. One that can't be
-    /// written is logged, and kept in memory still.
-    pub(super) fn note_revert(&self, summary: String, at: jiff::Timestamp) -> Changed {
-        let notice = RevertNotice { status: RevertNoticeStatus { summary, reverted_at: at } };
+    /// survives a restart that follows at once, with what the box's own radio refused while it doesn't
+    /// take the household's Wi-Fi (#273). Gives what clients must hear. One that can't be written is
+    /// logged, and kept in memory still.
+    pub(super) fn note_revert(&self, summary: String, at: jiff::Timestamp, confirm_seconds: i64) -> Changed {
+        let notice = RevertNotice {
+            status: RevertNoticeStatus { confirm_seconds, summary, reverted_at: at, wifi_refused: self.wifi_refused() },
+        };
         // Held while the file is written, so a dismiss never comes in between.
         let mut kept = self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(files) = self.files.get()

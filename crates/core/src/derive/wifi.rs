@@ -7,7 +7,9 @@ use crate::{
 /// The household's Wi-Fi as clients see it, or `None` while the appliance has none to configure.
 pub fn wifi(state: &State, infrastructure: &[SeenInfrastructure]) -> Option<Wifi> {
     let spec = state.wifi.clone()?;
-    Some(Wifi { spec, status: WifiStatus { access_points: access_points(state, infrastructure) } })
+    let suggested_country = state.time_zone.as_deref().and_then(crate::state::suggested_country).map(String::from);
+    let access_points = access_points(state, infrastructure);
+    Some(Wifi { spec, status: WifiStatus { access_points, built_in: None, suggested_country } })
 }
 
 /// The access points that serve the Wi-Fi, in the order they were first found: every trusted one
@@ -75,10 +77,34 @@ mod tests {
         set(&mut state, "1", false, true);
         assert_eq!(wifi(&state, &found), None);
 
-        let spec = WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into() };
+        let spec = WifiSpec {
+            name: "Copper Den".into(),
+            password: "otter-maple-canyon-ember-4172".into(),
+            country: None,
+            on_screen: true,
+        };
         state.wifi = Some(spec.clone());
 
-        let status = WifiStatus { access_points: vec![InfrastructureId("1".into())] };
+        let status =
+            WifiStatus { access_points: vec![InfrastructureId("1".into())], built_in: None, suggested_country: None };
         assert_eq!(wifi(&state, &found), Some(Wifi { spec, status }));
+    }
+
+    #[test]
+    fn the_saved_time_zone_suggests_the_country_the_box_is_in() {
+        let spec = WifiSpec {
+            name: "Copper Den".into(),
+            password: "otter-maple-canyon-ember-4172".into(),
+            country: None,
+            on_screen: true,
+        };
+        let mut state = State { wifi: Some(spec), ..State::default() };
+        let suggested = |state: &State| wifi(state, &[]).unwrap().status.suggested_country;
+        assert_eq!(suggested(&state), None, "no time zone saved");
+
+        state.time_zone = Some("America/Santiago".into());
+        assert_eq!(suggested(&state).as_deref(), Some("CL"));
+        state.time_zone = Some("Etc/UTC".into());
+        assert_eq!(suggested(&state), None, "a time zone of no country");
     }
 }

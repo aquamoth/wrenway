@@ -217,7 +217,7 @@ pub(super) async fn after_activate_a_move_the_wan_and_a_new_password_are_revisio
     engine.update_device(&tablet, &both, root_on_the_web(), None).await.unwrap();
     engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
     // The WAN is a risky change: it is confirmed before the next change is made.
-    engine.confirm(RevisionId(4), root_on_the_web()).await.unwrap();
+    engine.confirm(RevisionId(4), RevisionId(4), root_on_the_web()).await.unwrap();
     engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", root_on_the_web()).await.unwrap();
 
     assert_eq!(
@@ -392,4 +392,49 @@ pub(super) async fn after_activate_renames_survive_a_restart_of_the_core_as_the_
     assert_eq!(engine.device(&tablet).unwrap().spec.name, "Kitchen tablet");
     assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Family");
     assert_eq!(engine.revisions().unwrap().len(), 3);
+}
+
+/// An activated engine with the tablet, on a store on `disk`, whose power can be cut (#280).
+async fn activated_on(disk: &crate::store::power_cut::Disk) -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
+    let engine = Engine::new(SqliteStore::open_on(disk, "store.sqlite").unwrap());
+    let mock = MockHal::new();
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+    let tablet = engine.devices().unwrap()[0].id.clone();
+    engine.activate(root_on_the_web()).await.unwrap();
+    (engine, mock, tablet)
+}
+
+#[tokio::test]
+pub(super) async fn a_change_answered_as_saved_is_there_after_the_power_is_cut() {
+    let disk = crate::store::power_cut::Disk::new();
+    let (engine, _mock, tablet) = activated_on(&disk).await;
+
+    engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
+    let after = disk.after_power_cut();
+
+    let engine = Engine::new(SqliteStore::open_on(&after, "store.sqlite").unwrap());
+    assert_eq!(engine.device(&tablet).unwrap().spec.name, "Kitchen tablet");
+    assert_eq!(engine.revisions().unwrap().len(), 2);
+}
+
+#[tokio::test]
+pub(super) async fn lease_renewals_alone_cost_the_store_no_synced_write_each() {
+    let disk = crate::store::power_cut::Disk::new();
+    let (engine, mock, tablet) = activated_on(&disk).await;
+    let synced = disk.syncs();
+    let start: jiff::Timestamp = "2031-01-01T00:00:00Z".parse().unwrap();
+
+    for minute in 0..30 {
+        mock.set_time(start + jiff::SignedDuration::from_mins(minute));
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+    }
+
+    assert_eq!(disk.syncs(), synced);
+    assert_eq!(
+        engine.device(&tablet).unwrap().status.last_seen,
+        "2031-01-01T00:29:00Z".parse().unwrap(),
+        "each was kept"
+    );
 }

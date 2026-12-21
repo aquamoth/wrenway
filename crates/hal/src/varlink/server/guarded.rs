@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
-    Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
 };
 
 /// `Arc<dyn Hal>`, each call of which fails when the HAL panics in it. The observation stream ends
@@ -51,6 +51,16 @@ impl Hal for Guarded {
         guarded("the hearing", self.0.heard_now()).await
     }
 
+    async fn apply_wifi(
+        &self,
+        name: Option<String>,
+        password: Option<String>,
+        country: Option<String>,
+        on_screen: bool,
+    ) -> Result<(), HalError> {
+        guarded("the local radio", self.0.apply_wifi(name, password, country, on_screen)).await
+    }
+
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
         guarded("the networks area", self.0.apply_networks(desired)).await
     }
@@ -69,6 +79,10 @@ impl Hal for Guarded {
 
     async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
         guarded("the port bounce", self.0.bounce_port(port)).await
+    }
+
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        guarded("the drop from the Wi-Fi", self.0.drop_from_wifi(hardware_address)).await
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
@@ -129,5 +143,32 @@ impl Hal for Guarded {
             })))
         });
         Ok(until_a_panic.boxed())
+    }
+
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        guarded("the firmware", self.0.firmware()).await
+    }
+
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        let stream = guarded("the upgrade", self.0.upgrade(file)).await?;
+        let until_a_panic = AssertUnwindSafe(stream).catch_unwind().scan(false, |panicked, item| {
+            if *panicked {
+                return std::future::ready(None);
+            }
+            std::future::ready(Some(item.unwrap_or_else(|_| {
+                *panicked = true;
+                tracing::error!("the HAL panicked in the upgrade");
+                Err(HalError::Failed("the HAL panicked in the upgrade".into()))
+            })))
+        });
+        Ok(until_a_panic.boxed())
+    }
+
+    async fn go_back(&self) -> Result<(), HalError> {
+        guarded("going back", self.0.go_back()).await
+    }
+
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        guarded("cancelling the upgrade", self.0.cancel_upgrade()).await
     }
 }

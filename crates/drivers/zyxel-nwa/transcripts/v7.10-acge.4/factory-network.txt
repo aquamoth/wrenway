@@ -1,0 +1,118 @@
+show version
+Zyxel Communications Corp.
+model           : NWA50AX PRO
+firmware version: V7.10(ACGE.4)
+build date      : 2026-01-12 11:50:12
+Router(config)#
+
+show manager vlan
+Management Interface:
+	VLAN ID: 1
+	VLAN Tag: untag
+	IP Status: dhcp
+	IP Address: 192.0.2.10
+	Mask: 255.255.255.0
+	Gateway: 192.0.2.1
+	Static DNS: no
+	DNS Server: 192.0.2.1
+	IPv6 Enable: yes
+	IPv6 SLAAC:
+	IPv6 Static Address:
+	IPv6 Gateway:
+	IPv6 Metric:
+	IPv6 DHCP6:
+	IPv6 DHCP6 Address Request:
+Router(config)#
+
+show interface all
+No. Name            Status              IP Address      Mask            IP Assignment
+===============================================================================
+2   lan             Up                  192.0.2.10 255.255.255.0   DHCP client
+3   wlan-1          n/a                 n/a             n/a             n/a
+4   wlan-1-1        Up                  0.0.0.0         0.0.0.0         static
+5   wlan-2          n/a                 n/a             n/a             n/a
+6   wlan-2-1        Up                  0.0.0.0         0.0.0.0         static
+Router(config)#
+
+show ip ssh server status
+active      : yes
+port        : 22
+certificate : default
+Router(config)#
+
+show ip ftp server status
+active     : no
+port       : 21
+certificate: default
+TLS        : no
+Router(config)#
+
+show ip http server status
+active               : yes
+port                 : 80
+authentication method: default
+Router(config)#
+
+show ip http server secure status
+active               : yes
+port                 : 443
+certificate          : default
+force redirect       : yes
+authentication client: no
+cipher suite         : rc4 aes des 3des
+Router(config)#
+
+show snmp status
+active        : no
+port          : 161
+version       : none
+contact       : REDACTED
+location      : REDACTED
+get community : REDACTED
+set community : REDACTED
+trap          : no
+informs       : no
+trap host     : REDACTED
+trap community: REDACTED
+wireless trap : no
+Router(config)#
+
+show socket listen
+% (after 'show'): Parse error
+retval = -1
+ERROR: Parse error/command not found!
+Router(config)#
+
+show schedule-reboot status
+Activate: no
+Reboot-Time:
+Sun:
+Mon:
+Tue:
+Wed:
+Thu:
+Fri:
+Sat:
+Router(config)#
+
+show hybrid-mode
+mode: standalone
+Router(config)#
+
+show nebula cloud status
+Zyxel Cloud: This access point is successfully connected to the Nebula.
+Router(config)#
+
+show nebula claim status
+Nebula Claim status : fail
+Nebula Claim reason : Not registered yet
+Router(config)#
+
+show netconf status
+active: yes
+Router(config)#
+
+show wizard status
+status: default
+wizard: default
+Router(config)#

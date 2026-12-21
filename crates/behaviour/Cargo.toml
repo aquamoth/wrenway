@@ -6,6 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+wrenway-fakes.workspace = true
+wrenway-snmp.workspace = true
 wrenway-hal.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
@@ -17,7 +19,9 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
+wrenway-adoption.workspace = true
 wrenway-core.workspace = true
+wrenway-driver-openwrt.workspace = true
 jiff.workspace = true
 # HTTPS to a switch through the HAL's relay, as the core reaches one.
 rustls.workspace = true

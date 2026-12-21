@@ -20,6 +20,7 @@ fn disk(id: &str, model: &str, bus_position: &str) -> Disk {
         bus_position: bus_position.into(),
         device_path: format!("/dev/{id}"),
         removable: false,
+        upgradeable: false,
         has_partitions: true,
         boot: false,
     }

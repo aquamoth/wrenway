@@ -31,21 +31,21 @@ pub use addresses::{
 };
 pub use alarm::alarm;
 pub use confirm_window::confirm_window;
-pub use devices::{device, devices, kept_where_found, spec as device_spec};
+pub use devices::{device, devices, kept_where_found, knew_first, spec as device_spec};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
 pub use infrastructure::{
-    anomalies, appliance, black_holed, infrastructure, infrastructure_item, links, plan, spec as infrastructure_spec,
-    waits_behind, wiring,
+    anomalies, appliance, black_holed, follows, infrastructure, infrastructure_item, links, plan,
+    spec as infrastructure_spec, waits_behind, wiring,
 };
 pub use internet_off::internet_off;
 pub use networks::networks;
 pub use radius::{doing_radius, radius};
 pub use rate_limits::rate_limits;
-pub use reachability::{admitting, reachability};
+pub use reachability::{activating, admitting, reachability};
 pub use schedules::{blocks, lasting_overrides, runs_at, schedule, schedules, with_override};
 pub use setup::setup;
-pub use wans::wans;
+pub use wans::{old_address, old_ip_subnets, wans};
 pub use wifi::{access_points as wifi_access_points, wifi};
 
 use std::borrow::Cow;
@@ -56,7 +56,7 @@ use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, Radius, RateLimits, Reacha
 use crate::{
     observations::{PortLeases, Ports, Readings, SeenDevice, SeenInfrastructure},
     recovery,
-    state::State,
+    state::{DeviceId, State},
     wan_pick,
 };
 
@@ -64,6 +64,11 @@ use crate::{
 /// clock's alarm, which says when the core must work it all out again.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Desired {
+    pub onboard: bool,
+    pub wifi: Option<crate::state::WifiSpec>,
+    /// Whether the box's screen shows the Wi-Fi its radio serves, the setup Wi-Fi's too: the owner's
+    /// setting, on until they turn it off.
+    pub wifi_on_screen: bool,
     pub networks: Networks,
     pub reachability: Reachability,
     pub rate_limits: RateLimits,
@@ -76,9 +81,10 @@ pub struct Desired {
 /// What the HAL should have, from the state, what the HAL sees, the switches and access points a
 /// found (`infrastructure`) and what the appliance keeps of their wiring (`readings`), and `now`: the last reading of the HAL's clock, in the appliance's
 /// time zone (`None` while nobody can tell the time), which said the box booted `since_boot`
-/// before. `deadline` is the open confirm window's, which joins the alarm, as does the next moment
+/// before. `window` is the open confirm window: its deadline joins the alarm, as does the next moment
 /// the recovery may open or close ([`recovery::next_change`]), and the next moment a device is due to
-/// have followed to the subnet it is served from, by when it was handed over (`handed`).
+/// have followed to the subnet it is served from, by when it was handed over (`handed`); while it is
+/// Activate's, Untrusted reaches the management ([`activating`], #300).
 // Each argument is one thing the areas follow from: grouping them would only hide which.
 #[allow(clippy::too_many_arguments)]
 pub fn desired(
@@ -89,9 +95,10 @@ pub fn desired(
     readings: &Readings,
     now: Option<&Zoned>,
     since_boot: Option<SignedDuration>,
-    deadline: Option<jiff::Timestamp>,
+    window: Option<&crate::store::Window>,
     handed: &HandedOver,
 ) -> Desired {
+    let deadline = window.map(|w| w.deadline);
     let admitted = recovery::alone(state, ports, since_boot);
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     // A device due to have taken its new address by then is told as followed or not (#197).
@@ -99,12 +106,28 @@ pub fn desired(
     let deadline = [deadline, recovery, due].into_iter().flatten().min();
     let dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
     Desired {
+        onboard: false,
+        // The household's from Activate on, but while the setup Wi-Fi is back for the recovery.
+        wifi: state.wifi.clone().filter(|_| state.activated && !recovery::on_setup_wifi(state, ports, since_boot)),
+        wifi_on_screen: state.wifi.as_ref().is_none_or(|wifi| wifi.on_screen),
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.
-        networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports), &Readings::new())),
+        networks: networks(
+            state,
+            &ports.leases,
+            &wiring(state, seen, infrastructure, Some(ports), &Readings::new(), &crate::adoption::Catalog::empty()),
+        ),
         // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
         reachability: admitting(
-            reachability(state, seen, infrastructure, &wiring(state, seen, infrastructure, Some(ports), readings)),
+            activating(
+                reachability(
+                    state,
+                    seen,
+                    infrastructure,
+                    &wiring(state, seen, infrastructure, Some(ports), readings, &crate::adoption::Catalog::empty()),
+                ),
+                window.is_some_and(crate::store::Window::activates),
+            ),
             state,
             admitted.as_deref(),
         ),
@@ -131,10 +154,56 @@ pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
 /// The ports, other than the WAN's, where another router hands out addresses: every port with a
 /// lease that isn't the WAN. The appliance can't tell an old router on the LAN side from a modem
 /// that isn't the WAN, and needn't: either hands out addresses there. Empty while nobody can tell
-/// what the ports see.
+/// what the ports see. Such a port is served all the same: until Activate the appliance serves
+/// nobody on the LAN untagged while the other router is there ([`servers_on_the_lan`], #318), and
+/// from Activate on the other router is blocked there ([`dhcp`], #312), but still named.
 pub fn other_routers(state: &State, leases: Option<&PortLeases>) -> Vec<u32> {
     let wan = wan_port(state, leases);
     leases.map(|l| l.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
+}
+
+/// Another DHCP server on the LAN, before Activate (#318): one on a port that isn't the WAN, once
+/// the WAN is decided ([`other_routers`]), which hands out addresses on the LAN untagged, where the
+/// HAL asks. Each with its port, and the hardware address its offers come from when the HAL heard
+/// one: the device that carries the warning, and that Activate waits for. Two DHCP servers on one
+/// network are never acceptable, so while one is there the appliance serves nobody on the LAN
+/// untagged ([`dhcp`]). It is gone, silenced, once the HAL hears no offer from it for a while (35
+/// seconds on the Debian HAL), however that came about: adopted, its DHCP turned off, unplugged.
+/// From Activate on there is none: #312 blocks every other server instead.
+pub fn servers_on_the_lan(state: &State, leases: Option<&PortLeases>) -> Vec<(u32, Option<String>)> {
+    if state.activated {
+        return Vec::new();
+    }
+    let server = |port: &u32| leases?.get(port)?.server_hardware_address.as_ref().map(|a| a.to_ascii_lowercase());
+    other_routers(state, leases).into_iter().map(|port| (port, server(&port))).collect()
+}
+
+/// The VLANs the appliance uses itself, lowest first: each access group's group VLAN and the
+/// Infrastructure network's, as the state has them, before Activate too (#319).
+pub fn own_vlans(state: &State) -> Vec<u16> {
+    let groups = groups(state, None).into_iter().filter_map(|group| group.spec.vlan);
+    let mut vlans: Vec<u16> = groups.chain(state.infrastructure_network.map(|i| i.vlan)).collect();
+    vlans.sort();
+    vlans.dedup();
+    vlans
+}
+
+/// Another DHCP server on a VLAN the appliance uses ([`own_vlans`]), before Activate (#319): one the
+/// HAL hears tagged on a port that isn't the WAN. The box is likely cabled into someone else's
+/// network, which runs that VLAN already, so while one is there the appliance serves nobody at all
+/// ([`dhcp`]), warns on the device its offers come from, and refuses Activate. It is gone once the HAL
+/// hears no offer from it for a while (35 seconds on the Debian HAL). One on a VLAN the appliance
+/// doesn't use is no business of its own. From Activate on there is none: #312 blocks every other
+/// server instead.
+pub fn servers_on_vlans(state: &State, ports: Option<&Ports>) -> Vec<wrenway_hal::VlanServer> {
+    let Some(ports) = ports.filter(|_| !state.activated) else { return Vec::new() };
+    let (wan, vlans) = (wan_port(state, Some(&ports.leases)), own_vlans(state));
+    let ours = |server: &&wrenway_hal::VlanServer| Some(server.port) != wan && vlans.contains(&server.vlan);
+    let lowercase = |server: &wrenway_hal::VlanServer| wrenway_hal::VlanServer {
+        hardware_address: server.hardware_address.to_ascii_lowercase(),
+        ..server.clone()
+    };
+    ports.vlan_servers.iter().filter(ours).map(lowercase).collect()
 }
 
 /// Whether `state` forgot device `seen` ([`State::forgotten_devices`]): someone forgot this
@@ -149,14 +218,65 @@ pub fn forgot_infrastructure(state: &State, seen: &SeenInfrastructure) -> bool {
     state.forgotten_infrastructure.get(&seen.id) == Some(&seen.generation)
 }
 
+/// The device `id` is part of: the one it was merged into when the owner said the two are one
+/// machine ([`State::merged_devices`], #287), or else `id` itself.
+pub fn machine<'a>(state: &'a State, id: &'a DeviceId) -> &'a DeviceId {
+    state.merged_devices.get(id).unwrap_or(id)
+}
+
 /// The devices of `seen` that `state` knows: every one but those someone forgot
 /// ([`forgot_device`]), whose observations the store keeps for a rollback. Every derivation from the
 /// devices seen reads them through this, so a forgotten device is listed nowhere and placed
 /// nowhere: the HAL treats it as any hardware address it isn't handed, in Untrusted.
+///
+/// **A device merged into another is part of it** (#287): it is listed nowhere of its own, and its
+/// hardware addresses are the other's too, after the other's own, so every derivation places each
+/// of them as the machine's: its access group, its DHCP, its rules and its places on the network.
+/// The machine is seen as long as any part of it was, and its latest address is the one leased
+/// last, by any part of it. The store keeps what it observed of each part, so a rollback to before
+/// the merge, or splitting a part off, has them apart again as they were.
 pub fn known_devices<'a>(state: &State, seen: &'a [SeenDevice]) -> Cow<'a, [SeenDevice]> {
-    match state.forgotten_devices.is_empty() {
-        true => Cow::Borrowed(seen),
-        false => Cow::Owned(seen.iter().filter(|s| !forgot_device(state, s)).cloned().collect()),
+    if state.forgotten_devices.is_empty() && state.merged_devices.is_empty() {
+        return Cow::Borrowed(seen);
+    }
+    let known: Vec<&SeenDevice> = seen.iter().filter(|s| !forgot_device(state, s)).collect();
+    let is_known = |id: &DeviceId| known.iter().any(|s| s.id == *id);
+    // A part whose machine isn't known (forgotten apart, which nothing does) stands on its own.
+    let part_of = |s: &SeenDevice| state.merged_devices.get(&s.id).filter(|m| is_known(m));
+    let mut machines: Vec<SeenDevice> = known.iter().filter(|s| part_of(s).is_none()).map(|s| (*s).clone()).collect();
+    let mut parts: Vec<&SeenDevice> = known.iter().copied().filter(|s| part_of(s).is_some()).collect();
+    parts.sort_by_key(|s| s.first_seen);
+    for part in parts {
+        let Some(machine) = machines.iter_mut().find(|m| Some(&m.id) == part_of(part)) else { continue };
+        fold(machine, part);
+    }
+    Cow::Owned(machines)
+}
+
+/// Device `id` as `state` knows it ([`known_devices`]): `None` when it was forgotten, merged into
+/// another, or never seen.
+pub fn known_device(state: &State, seen: &[SeenDevice], id: &DeviceId) -> Option<SeenDevice> {
+    known_devices(state, seen).iter().find(|s| s.id == *id).cloned()
+}
+
+/// `machine` with `part`, a device merged into it, as part of it.
+fn fold(machine: &mut SeenDevice, part: &SeenDevice) {
+    for address in &part.hardware_addresses {
+        if !machine.hardware_addresses.contains(address) {
+            machine.hardware_addresses.push(address.clone());
+        }
+    }
+    if part.last_seen > machine.last_seen {
+        machine.last_seen = part.last_seen;
+        if part.ip_address.is_some() {
+            machine.ip_address = part.ip_address.clone();
+        }
+    }
+    if machine.ip_address.is_none() {
+        machine.ip_address = part.ip_address.clone();
+    }
+    if machine.hostname.is_none() {
+        machine.hostname = part.hostname.clone();
     }
 }
 

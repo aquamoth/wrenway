@@ -1,15 +1,16 @@
 //! The port table: which interface is which port, by the numbers printed on the box. Pure.
 //!
-//! A port is a NIC where it sits: a PCI address, a USB path, or (for interfaces with neither, such
-//! as the behaviour suite's veths) a name. A table lists them in port order, port 1 first.
+//! A port is a NIC where it sits: a PCI address, a USB path, a path on the board (for a built-in
+//! NIC on neither, such as a Raspberry Pi 5's), or (for interfaces on no bus, such as the behaviour
+//! suite's veths) a name. A table lists them in port order, port 1 first.
 //!
 //! - **The general rule** numbers the box's Ethernet NICs as found when the HAL first starts after
-//!   a boot: built-in PCI NICs first in PCI order, then USB NICs in USB path order
-//!   ([`PortTable::general_rule`]). The HAL keeps that table in its runtime directory, so it
+//!   a boot: built-in NICs first, PCI NICs in PCI order then the others by their path on the board,
+//!   then USB NICs in USB path order ([`PortTable::general_rule`]). The HAL keeps that table in its runtime directory, so it
 //!   numbers the ports the same after a restart, a USB NIC unplugged then included
 //!   ([`PortTable::first_found`]).
 //! - **A model's own table** ([`PortTable::parse`]) is needed only where the numbers printed on
-//!   its case disagree with the general rule, or where its NICs have no bus.
+//!   its case disagree with the general rule, or where its NICs are on no bus.
 //!
 //! Either way the table is fixed for the run, and each port is found again by where it sits
 //! ([`PortTable::resolve`]): a USB NIC that is unplugged keeps its port, with no interface, until
@@ -28,6 +29,10 @@ pub enum Nic {
     /// On USB, by its path from the host controller: `pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0`,
     /// as `readlink -f /sys/class/net/NAME/device` shows it, without `/sys/devices/`.
     Usb(String),
+    /// Built in on any other bus, by its path on the board, written as a USB NIC's is: a Raspberry
+    /// Pi 5's Ethernet, a platform device on its southbridge,
+    /// `platform/axi/1000120000.pcie/1f00100000.ethernet`.
+    Board(String),
     /// By its interface name, for an interface on no bus: `wp1`.
     Name(String),
 }
@@ -37,7 +42,7 @@ pub enum Nic {
 pub struct Found {
     /// Its name now, such as `enp1s0`.
     pub name: String,
-    /// Where it sits, when on PCI or USB: never [`Nic::Name`].
+    /// Where it sits, when on a bus: never [`Nic::Name`].
     pub bus: Option<Nic>,
 }
 
@@ -77,19 +82,26 @@ impl Port {
 pub struct PortTable(Vec<Nic>);
 
 impl PortTable {
-    /// The general rule, from the NICs found: PCI NICs in PCI order, then USB NICs in USB path
-    /// order. An interface on neither bus is no port.
+    /// The general rule, from the NICs found: the built-in ones first, PCI NICs in PCI order then
+    /// the others by their path on the board, then USB NICs in USB path order. An interface on no
+    /// bus is no port.
     pub fn general_rule(found: &[Found]) -> Self {
-        let mut pci: Vec<&String> =
-            found.iter().filter_map(|f| if let Some(Nic::Pci(a)) = &f.bus { Some(a) } else { None }).collect();
-        let mut usb: Vec<&String> =
-            found.iter().filter_map(|f| if let Some(Nic::Usb(p)) = &f.bus { Some(p) } else { None }).collect();
-        // A PCI address is fixed-width hex, so text order is PCI order.
-        pci.sort();
-        usb.sort_by(|a, b| natural(a, b));
-        PortTable(
-            pci.into_iter().map(|a| Nic::Pci(a.clone())).chain(usb.into_iter().map(|p| Nic::Usb(p.clone()))).collect(),
-        )
+        let mut nics: Vec<&Nic> = found.iter().filter_map(|f| f.bus.as_ref()).collect();
+        nics.sort_by(|a, b| {
+            let rank = |nic: &Nic| match nic {
+                Nic::Pci(_) => 0,
+                Nic::Board(_) => 1,
+                Nic::Usb(_) => 2,
+                Nic::Name(_) => 3,
+            };
+            rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
+                // A PCI address is fixed-width hex, so text order is PCI order.
+                (Nic::Pci(a), Nic::Pci(b)) => a.cmp(b),
+                (Nic::Board(a), Nic::Board(b)) => on_board(a, b),
+                _ => natural(a.at(), b.at()),
+            })
+        });
+        PortTable(nics.into_iter().cloned().collect())
     }
 
     /// The general rule as the HAL first applied it since the box booted: `kept`, the table it
@@ -99,8 +111,8 @@ impl PortTable {
         kept.and_then(|text| Self::parse(text).ok()).unwrap_or_else(|| Self::general_rule(found))
     }
 
-    /// A model's own table: one port per line, port 1 first, each `pci ADDRESS`, `usb PATH` or
-    /// `name INTERFACE`. A `#` starts a comment.
+    /// A model's own table: one port per line, port 1 first, each `pci ADDRESS`, `board PATH`,
+    /// `usb PATH` or `name INTERFACE`. A `#` starts a comment.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut nics = Vec::new();
         for (n, line) in text.lines().enumerate() {
@@ -114,9 +126,12 @@ impl PortTable {
             }
             nics.push(match kind {
                 "pci" => Nic::Pci(value.into()),
+                "board" => Nic::Board(value.into()),
                 "usb" => Nic::Usb(value.into()),
                 "name" => Nic::Name(value.into()),
-                _ => return Err(format!("line {}: {kind:?} is no kind of port: write pci, usb or name", n + 1)),
+                _ => {
+                    return Err(format!("line {}: {kind:?} is no kind of port: write pci, board, usb or name", n + 1));
+                }
             });
         }
         if nics.is_empty() {
@@ -160,11 +175,49 @@ impl fmt::Display for PortTable {
         for nic in &self.0 {
             match nic {
                 Nic::Pci(address) => writeln!(f, "pci {address}")?,
+                Nic::Board(path) => writeln!(f, "board {path}")?,
                 Nic::Usb(path) => writeln!(f, "usb {path}")?,
                 Nic::Name(name) => writeln!(f, "name {name}")?,
             }
         }
         Ok(())
+    }
+}
+
+impl Nic {
+    /// Where it sits, as text: its address, path or name.
+    fn at(&self) -> &str {
+        match self {
+            Nic::Pci(at) | Nic::Board(at) | Nic::Usb(at) | Nic::Name(at) => at,
+        }
+    }
+}
+
+/// The order of two paths on the board, a step at a time: a step that starts with its unit address
+/// in hex, as a device tree's devices do (`1f00100000.ethernet`), by that address, then as text.
+fn on_board(a: &str, b: &str) -> Ordering {
+    let address = |step: &str| {
+        let (hex, _) = step.split_once('.')?;
+        let hex = hex.trim_start_matches('0');
+        (hex.len() <= 16 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| u64::from_str_radix(hex, 16).unwrap_or(0))
+    };
+    let (mut a, mut b) = (a.split('/'), b.split('/'));
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let order = match (address(x), address(y)) {
+                    (Some(x_at), Some(y_at)) => x_at.cmp(&y_at).then_with(|| x.cmp(y)),
+                    _ => natural(x, y),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
     }
 }
 
@@ -208,6 +261,10 @@ mod tests {
         Found { name: name.into(), bus: Some(Nic::Usb(path.into())) }
     }
 
+    fn board(name: &str, path: &str) -> Found {
+        Found { name: name.into(), bus: Some(Nic::Board(path.into())) }
+    }
+
     fn veth(name: &str) -> Found {
         Found { name: name.into(), bus: None }
     }
@@ -233,6 +290,61 @@ mod tests {
             interfaces(&ports),
             [(1, Some("eno1")), (2, Some("enp2s0")), (3, Some("enx020000000004")), (4, Some("enx020000000003"))]
         );
+    }
+
+    /// A Raspberry Pi 5's Ethernet: a platform device on its southbridge.
+    const PI_ETHERNET: &str = "platform/axi/1000120000.pcie/1f00100000.ethernet";
+
+    #[test]
+    fn a_box_with_one_built_in_nic_on_no_pci_has_port_1() {
+        let found = [board("end0", PI_ETHERNET), veth("wp1")];
+
+        let ports = PortTable::general_rule(&found).resolve(&found);
+
+        assert_eq!(interfaces(&ports), [(1, Some("end0"))]);
+    }
+
+    #[test]
+    fn a_built_in_nic_on_no_pci_is_port_1_and_a_usb_nic_beside_it_port_2() {
+        let found = [usb("enx020000000003", &format!("{HUB}/2-1/2-1:1.0")), board("end0", PI_ETHERNET)];
+
+        let ports = PortTable::general_rule(&found).resolve(&found);
+
+        assert_eq!(interfaces(&ports), [(1, Some("end0")), (2, Some("enx020000000003"))]);
+    }
+
+    #[test]
+    fn built_in_pci_nics_come_before_the_other_built_in_ones() {
+        let found =
+            [board("end0", PI_ETHERNET), usb("enx1", &format!("{HUB}/2-1/2-1:1.0")), pci("eno1", "0000:00:1f.6")];
+
+        let ports = PortTable::general_rule(&found).resolve(&found);
+
+        assert_eq!(interfaces(&ports), [(1, Some("eno1")), (2, Some("end0")), (3, Some("enx1"))]);
+    }
+
+    #[test]
+    fn built_in_nics_on_no_pci_are_ordered_by_their_place_on_the_board() {
+        // As the hands-on lab's Pi box's virtio NICs, and unit addresses of different lengths.
+        let found = [
+            board("eth1", "platform/a003e00.virtio_mmio"),
+            board("eth0", "platform/a003c00.virtio_mmio"),
+            board("end1", "platform/soc/1000120000.ethernet"),
+            board("end0", "platform/soc/fe300000.ethernet"),
+        ];
+
+        let ports = PortTable::general_rule(&found).resolve(&found);
+
+        assert_eq!(interfaces(&ports), [(1, Some("eth0")), (2, Some("eth1")), (3, Some("end0")), (4, Some("end1"))]);
+    }
+
+    #[test]
+    fn a_models_table_can_name_a_built_in_nic_on_no_pci() {
+        let table = PortTable::parse(&format!("usb {HUB}/2-1/2-1:1.0\nboard {PI_ETHERNET}\n")).unwrap();
+        let found = [board("end0", PI_ETHERNET), usb("enx1", &format!("{HUB}/2-1/2-1:1.0"))];
+
+        assert_eq!(interfaces(&table.resolve(&found)), [(1, Some("enx1")), (2, Some("end0"))]);
+        assert_eq!(PortTable::parse(&table.to_string()), Ok(table));
     }
 
     #[test]
@@ -323,7 +435,7 @@ mod tests {
     fn a_table_that_does_not_read_says_where() {
         assert_eq!(
             PortTable::parse("name wp1\nslot 3\n"),
-            Err(r#"line 2: "slot" is no kind of port: write pci, usb or name"#.into())
+            Err(r#"line 2: "slot" is no kind of port: write pci, board, usb or name"#.into())
         );
         assert_eq!(PortTable::parse("name\n"), Err(r#"line 1: "name" is not `KIND VALUE`"#.into()));
         assert_eq!(PortTable::parse("name wp 1\n"), Err(r#"line 1: "name wp 1" is not `KIND VALUE`"#.into()));

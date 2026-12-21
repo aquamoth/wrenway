@@ -38,6 +38,9 @@ pub struct Disk {
     // Whether it holds partitions now, which an install erases.
     #[serde(default)]
     pub has_partitions: bool,
+    // The disk has the installed Wrenway layout. Rechecked before any upgrade writes.
+    #[serde(default)]
+    pub upgradeable: bool,
     // Whether the box runs from it: its `/usr`, or the EFI system partition it booted from, is on
     // it. The install stick, while the box runs live.
     #[serde(default)]
@@ -112,6 +115,7 @@ mod tests {
             bus_position: "pci-0000:01:00.0-nvme-1".into(),
             device_path: "/dev/nvme0n1".into(),
             removable: false,
+            upgradeable: false,
             has_partitions: false,
             boot: false,
         }

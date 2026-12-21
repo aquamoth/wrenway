@@ -33,7 +33,7 @@ mod upstream;
 
 use lan::FOREIGN_LEASES;
 
-pub use lan::{Client, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Refusal, Switch};
+pub use lan::{Client, FACTORY_ROUTER, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Refusal, Switch};
 pub use openwrt::{OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch};
 pub use traffic::{Direction, Flow, HeardDisconnect, IPERF, Probe, RadiusAnswer};
 pub use upstream::{DEAD_MODEM, EXAMPLE_AT, Https, INTERNET, ISP_DNS, ISP_ROUTER};

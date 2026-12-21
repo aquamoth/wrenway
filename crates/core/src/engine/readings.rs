@@ -1,12 +1,13 @@
-//! Reading the switches and access points found over SNMP: what each tells of its wiring (its
-//! ports, LLDP neighbours and forwarding table, [`crate::readings`]), read every few minutes, and a
-//! second after a device turns up or moves behind one (#182), and kept in memory, which the wiring is
-//! worked out from. A reported one's reading is relied on; one nobody trusted yet is read too, but
-//! only to place it and what is behind it (#175).
+//! Reading the switches and access points found: each model with a registered driver is read
+//! through its driver ([`crate::adoption::Driver::read`]), which owns its channel, credentials and
+//! adoption survey; any other item is read over SNMP for its wiring ([`crate::readings`]). What is
+//! read is kept in memory, which the wiring is worked out from. A reported one's reading is relied
+//! on; one nobody trusted yet is read too, but only to place it and what is behind it (#175).
 
 use std::time::Duration;
 
 use super::*;
+use crate::adoption::{Credentials, Driver, FactoryProbe, Reach, ReadAuth, Survey, http::Connector};
 
 /// How often every switch and access point is read again: every two minutes, within the 300 seconds
 /// a switch keeps an address it no longer hears in its forwarding table, and the 120 seconds an LLDP
@@ -14,13 +15,13 @@ use super::*;
 pub const READ_EVERY: Duration = Duration::from_secs(120);
 
 /// How long the news that someone turned up or moved behind a switch or an access point is left to
-/// settle before they are read ([`Engine::read_if_behind_a_switch`], #182): a burst of it, as when several devices
-/// join at once, is one reading, and a switch has learned the newcomer by then.
+/// settle before they are read ([`Engine::read_if_behind_a_switch`], #182): a burst of it, as when
+/// several devices join at once, is one reading, and a switch has learned the newcomer by then.
 pub const SETTLE: Duration = Duration::from_secs(1);
 
 /// When a switch or an access point heard restarting is read (#211), each wait after the read
 /// before: at once, then again and again until it answers, for two minutes at most. Its DHCP request
-/// may come before its SNMP agent answers; a GS1900 answers within a minute of its request.
+/// may come before its management channel answers.
 pub const RESTART_READS: [Duration; 7] = [
     Duration::ZERO,
     Duration::from_secs(2),
@@ -37,9 +38,9 @@ impl Engine {
     /// asking again for its address, coming online, or heard anew by its LLDP. What it tells then,
     /// for adoption above all, shows without waiting for the next reading of them all. One read so
     /// already isn't read twice at once; an address no switch or access point found has is nothing to
-    /// read, and a core that reads nothing over SNMP reads nothing.
+    /// read.
     pub(super) fn read_if_restarted(&self, address: &str) {
-        if self.snmp.is_none() {
+        if self.snmp.is_none() && self.drivers.get().is_none() {
             return;
         }
         let id = match self.found_item(address) {
@@ -55,6 +56,8 @@ impl Engine {
         }
         let Some(engine) = self.me.upgrade() else { return };
         tracing::info!("item {id} may have restarted: it is read until it answers");
+        // It may have been reset meanwhile: a password on its label it refused may be its own now.
+        self.adoptions().forget_refused_labels(&id);
         tokio::spawn(async move {
             for wait in RESTART_READS {
                 tokio::time::sleep(wait).await;
@@ -123,12 +126,12 @@ impl Engine {
     }
 
     /// Reads every switch and access point found, trusted (reported) or not yet, but those in the
-    /// Black hole, over SNMP at its address, all at once, and keeps what each told (see
-    /// [`Readings`]): one that doesn't answer keeps its last reading, one forgotten has none, and one
-    /// in the Black hole keeps the reading it had when it went in, with the link the wiring last had
-    /// to it, so that it and what is behind it stay where they were (#180). The HAL is handed what
-    /// follows, since what the Black hole cuts off goes by the wiring, and clients hear every device,
-    /// item and link the wiring changed with it. Nothing of it is in the store or a revision.
+    /// Black hole, all at once, and keeps what each told (see [`Readings`]): one that doesn't answer
+    /// keeps its last reading, one forgotten has none, and one in the Black hole keeps the reading
+    /// it had when it went in, with the link the wiring last had to it, so that it and what is
+    /// behind it stay where they were (#180). The HAL is handed what follows, since what the Black
+    /// hole cuts off goes by the wiring, and clients hear every device, item and link the wiring
+    /// changed with it. Nothing of it is in the store or a revision.
     pub async fn read_infrastructure(&self) -> Result<(), Error> {
         self.read(None).await
     }
@@ -139,8 +142,8 @@ impl Engine {
         self.read(Some(id)).await
     }
 
-    /// Reads every switch and access point found, or `only` that one: over SNMP, or one whose
-    /// model's driver reads it over its own channel (an OpenWrt switch's ubus, #214) over that.
+    /// Reads every switch and access point found, or `only` that one: through its registered driver
+    /// when its model has one, or over SNMP for any other.
     async fn read(&self, only: Option<&InfrastructureId>) -> Result<(), Error> {
         if self.snmp.is_none() && self.drivers.get().is_none() {
             return Ok(());
@@ -164,7 +167,6 @@ impl Engine {
                         kind: seen.kind,
                         address: seen.address(),
                         hardware_address: seen.hardware_address.to_ascii_lowercase(),
-                        driver: self.surveys(&state, seen, &communities),
                         via: self.via(&state, seen, &communities),
                         communities,
                     }
@@ -174,8 +176,8 @@ impl Engine {
         };
         let read = futures_util::future::join_all(found.iter().map(|reads| async move {
             match &reads.via {
+                Via::Driver(via) => self.read_via_driver(reads, via).await,
                 Via::Snmp => self.read_over_snmp(reads).await,
-                Via::Own(own) => self.read_over_its_own(reads, own).await,
                 Via::Nothing => (reads.id.clone(), None, None),
             }
         }))
@@ -190,13 +192,22 @@ impl Engine {
             let mut readings = self.readings();
             readings.items.retain(|id, _| known.contains(id));
             readings.items.extend(read.iter().filter_map(|(id, reading, ..)| Some((id.clone(), reading.clone()?))));
-            // What the bursts located behind a switch read over its own channel is what it learned
+            // What the bursts located behind a switch with no forwarding table is what it learned
             // (#221): its reading tells none of its own.
             fill_located(&mut readings, &located);
         }
-        for (id, _, noted) in read {
-            if let Some((answered, survey)) = noted {
-                self.note_surveyed(&id, answered, survey);
+        // What it read may change the plan for an adopted switch, or show a port set by hand (#259).
+        self.ports_changed();
+        for (reads, (id, _, noted)) in found.iter().zip(read) {
+            if let Some((auth, survey)) = noted {
+                // Found back at its factory settings: Try again has nothing to pick up (#258).
+                if auth == ReadAuth::Factory
+                    && survey.as_ref().is_some_and(|s| s.fresh.is_ok() && !s.deferred)
+                    && let Err(e) = self.keep_retry(&reads.hardware_address, None)
+                {
+                    tracing::error!("what Try again needed of device {id} couldn't be forgotten: {e}");
+                }
+                self.note_read(&id, &auth, survey);
             }
         }
         hand_over_saved(&mut conn, self.handing()?).await;
@@ -204,50 +215,48 @@ impl Engine {
         Ok(())
     }
 
-    /// Reads `reads` over SNMP at its address: its reading, and what it answered, with what it told
-    /// for adoption.
+    /// Reads a driverless item over SNMP at its address.
     async fn read_over_snmp(&self, reads: &Reads) -> Read {
+        use crate::snmp::Community;
         let reading = match (&self.snmp, reads.address) {
             (Some(snmp), Some(address)) => snmp.read_wiring(address, &reads.communities).await,
             _ => None,
         };
         let answered = reading.as_ref().map(|(_, community)| *community);
         self.log_answered(reads, answered);
-        // One that answered public, the router adopts its model and nobody adopts it now: read for
-        // adoption too (#205).
-        let survey = match (&reads.driver, reads.address, answered) {
-            (Some(driver), Some(address), Some(crate::snmp::Community::Public)) => {
-                driver.survey(&crate::adoption::Reach::direct(address)).await
-            }
-            _ => None,
+        let auth = match answered {
+            Some(Community::Own) => ReadAuth::Own,
+            Some(Community::Public) => ReadAuth::Factory,
+            None => ReadAuth::NoAnswer("no SNMP answer".into()),
         };
-        (reads.id.clone(), reading.map(|(reading, _)| reading), Some((answered, survey)))
+        (reads.id.clone(), reading.map(|(reading, _)| reading), Some((auth, None)))
     }
 
-    /// Reads `reads` over its driver's own channel (#214), signed in as `own` says: at its address
-    /// with the password the router kept, or at its factory address through the HAL's relay with its
-    /// first boot's password, surveyed for adoption too; one the router adopted at its factory address
-    /// only once it no longer signs in at its address (#213). Signed in with its factory password
-    /// counts as `public` answering, with the router's as the router's community; refused, as
-    /// answering neither. No answer, or another certificate, tells nothing new.
-    async fn read_over_its_own(&self, reads: &Reads, own: &Own) -> Read {
-        let mut read = (reads.id.clone(), None, None);
-        for way in &own.ways {
-            let this = self.read_one_way(reads, own, way).await;
-            if this.1.is_some() {
+    /// Reads `reads` through its model's driver, trying each way in turn (its address on the
+    /// network first, then its factory address through the HAL's relay) until one answers.
+    async fn read_via_driver(&self, reads: &Reads, via: &DriverVia) -> Read {
+        let mut best: Read = (reads.id.clone(), None, None);
+        for way in &via.ways {
+            let this = self.read_one_way(reads, via, way).await;
+            if this.1.is_some()
+                || matches!(this.2.as_ref().map(|(auth, _)| auth), Some(ReadAuth::Own | ReadAuth::Factory))
+            {
                 return this;
             }
-            // A way that told nothing new leaves what an earlier one told, a refused password.
-            if this.2.is_some() || read.2.is_none() {
-                read = this;
+            // A later NoAnswer doesn't overwrite an earlier Refused or OtherPin.
+            let keep_previous = matches!(
+                (&best.2, &this.2),
+                (Some((ReadAuth::Refused(_) | ReadAuth::OtherPin, _)), Some((ReadAuth::NoAnswer(_), _)) | None)
+            );
+            if !keep_previous && (this.2.is_some() || best.2.is_none()) {
+                best = this;
             }
         }
-        read
+        best
     }
 
-    /// Reads `reads` one `way` of `own`'s.
-    async fn read_one_way(&self, reads: &Reads, own: &Own, way: &Way) -> Read {
-        use crate::{adoption::Unread, snmp::Community};
+    /// Reads `reads` over one `way` of `via`.
+    async fn read_one_way(&self, reads: &Reads, via: &DriverVia, way: &Way) -> Read {
         let nothing = (reads.id.clone(), None, None);
         let reach = match self.reach_by(&reads.hardware_address, reads.address, way).await {
             Ok(Some(reach)) => reach,
@@ -258,116 +267,174 @@ impl Engine {
             }
         };
         let what = format!("{} {} at {}", reads.kind.as_str(), reads.id, reach.at);
-        // Its uplink is found by a burst: never while another burst runs (#221).
+        // Drivers that find their uplink by a traffic burst must not collide with locating bursts.
         let read = {
             let _burst = self.bursting.lock().await;
-            own.driver.read(&reach, &way.password).await
+            via.driver.read(&reach, &way.creds).await
         };
-        match read {
-            Ok(reading) => {
-                let answered = if way.factory.is_some() { Community::Public } else { Community::Own };
-                self.log_signed_in(reads, &what, Some(answered));
-                let survey = match way.factory {
-                    Some(_) => own.driver.survey(&reach).await,
-                    None => None,
-                };
-                (reads.id.clone(), Some(reading), Some((Some(answered), survey)))
-            }
-            Err(Unread::Password) => {
-                self.log_signed_in(reads, &what, None);
-                (reads.id.clone(), None, Some((None, None)))
-            }
-            Err(Unread::OtherCertificate) => {
-                tracing::warn!("{what} shows another certificate than the one pinned for it: it isn't signed in to");
-                nothing
-            }
-            Err(Unread::NoAnswer(why)) => {
-                tracing::debug!("{what} couldn't be read: {why}");
-                nothing
-            }
+        let deferred = read.survey.as_ref().is_some_and(|survey| survey.deferred);
+        self.log_driver_read(reads, &what, &read.auth, deferred);
+        // It refused the password the router kept for it (#296), or showed another identity key than
+        // the one pinned for it (#314): read again without it, as one never adopted, for what it
+        // tells then.
+        let shut_out = match read.auth {
+            ReadAuth::Refused(_) => Some(ShutOut::Refused),
+            ReadAuth::OtherPin => Some(ShutOut::OtherKey),
+            _ => None,
+        };
+        if let Some(why) = shut_out.filter(|_| way.creds.admin_password.is_some()) {
+            self.shut_out(&reads.id, &reads.hardware_address, why);
+            return nothing;
+        }
+        match read.auth {
+            ReadAuth::OtherPin => (reads.id.clone(), None, Some((ReadAuth::OtherPin, None))),
+            auth => (reads.id.clone(), read.reading, Some((auth, read.survey))),
         }
     }
 
-    /// How a switch at `hardware_address`, at `address` if it has one, is reached `way`: through the
-    /// HAL's relay at its factory address, or directly at its address; `None` for one at neither.
+    /// How a device at `hardware_address`, at `address` if it has one, is reached `way`: through
+    /// the HAL's relay at its factory address, or directly at its address; `None` for one at
+    /// neither.
     pub(super) async fn reach_by(
         &self,
         hardware_address: &str,
         address: Option<std::net::Ipv4Addr>,
         way: &Way,
-    ) -> Result<Option<crate::adoption::Reach>, String> {
-        use crate::adoption::{Reach, http::Connector};
+    ) -> Result<Option<Reach>, String> {
         Ok(match (way.factory, address) {
-            (Some(at), _) => {
-                let connector = self.relay_to(hardware_address, at).await.map_err(|e| format!("at {at}: {e}"))?;
-                Some(Reach { at, connector, pin: way.pin.clone() })
+            (Some(probe), _) => {
+                let connector = self
+                    .relay_to(hardware_address, probe.address, probe.port)
+                    .await
+                    .map_err(|e| format!("at {}: {e}", probe.address))?;
+                Some(Reach { at: probe.address, connector, pin: way.pin.clone() })
             }
             (None, Some(address)) => Some(Reach { at: address, connector: Connector::direct(), pin: way.pin.clone() }),
             (None, None) => None,
         })
     }
 
-    /// How `seen` is read: over its driver's own channel when its model's driver reads it so and it
-    /// is trusted; over SNMP for any other. One the router adopted, at its address with the password
-    /// and the certificate kept for it, and at its factory address only where it doesn't sign in
-    /// there (#213): a device that took its hardware address and sits at the factory address is never
-    /// offered in its place. One adopted with no certificate kept is sent no password, and isn't read
-    /// (#218). Any other at its factory address while the latest probe recognised it there; not at
-    /// all otherwise, nor while it is being adopted.
+    /// How `seen` is read: through its model's driver when one is registered, or over SNMP for a
+    /// driverless item.
+    ///
+    /// For a driver-managed item, the router tries its network address first (using its kept
+    /// credentials once adopted, skipping if the driver requires a pin and none is kept), and then
+    /// its factory address through the HAL's relay while the latest probe recognised it there
+    /// (never sending the router's own credentials to a factory address). Nothing while it is
+    /// being adopted.
     pub(super) fn via(
         &self,
         state: &state::State,
         seen: &SeenInfrastructure,
         communities: &crate::snmp::Communities,
     ) -> Via {
-        let Some(driver) = self.driver_for(seen.model.as_deref()).filter(|d| d.reads()) else { return Via::Snmp };
+        let Some((manifest, _, driver)) = self.driver_for(seen.model.as_deref()) else {
+            return Via::Snmp;
+        };
         let address = seen.hardware_address.to_ascii_lowercase();
         let adoptions = self.adoptions();
-        if !communities.trusted() || adoptions.running.as_ref().is_some_and(|(id, _)| *id == seen.id) {
+        if adoptions.running.as_ref().is_some_and(|(id, _)| *id == seen.id) {
             return Via::Nothing;
         }
-        let at_factory = adoptions.at_factory.get(&address).map(|at| Way {
-            factory: Some(*at),
-            password: String::new(),
-            pin: adoptions.pins.get(&address).cloned(),
-        });
+        let trusted = communities.trusted();
+        // Not with the password it refused (#296), nor to another identity key (#314): as one never adopted.
+        let adopted = crate::adoption::kept(state, &adoptions, &address);
         let mut ways = Vec::new();
-        match state.adopted.get(&address) {
-            Some(adopted) if adopted.certificate.is_none() => return Via::Nothing,
-            Some(adopted) if seen.address().is_some() => ways.push(Way {
-                factory: None,
-                password: adopted.admin_password.clone(),
-                pin: adopted.certificate.clone(),
-            }),
-            _ => {}
+        if seen.address().is_some() {
+            match adopted {
+                // Never send the router's admin password without a pin when the driver requires one.
+                Some(kept) if manifest.requires_pin && kept.pin.is_none() => {}
+                Some(kept) => ways.push(Way {
+                    factory: None,
+                    pin: kept.pin.clone(),
+                    creds: Credentials {
+                        trusted,
+                        at_factory: false,
+                        hardware_address: address.clone(),
+                        snmp_community: trusted.then(|| state.snmp_community.clone()).flatten(),
+                        admin_password: trusted.then(|| kept.admin_password.clone()),
+                        held_by_another: false,
+                    },
+                }),
+                None => ways.push(Way {
+                    factory: None,
+                    pin: adoptions.pins.get(&address).cloned(),
+                    creds: Credentials {
+                        trusted,
+                        at_factory: false,
+                        hardware_address: address.clone(),
+                        snmp_community: trusted.then(|| state.snmp_community.clone()).flatten(),
+                        admin_password: None,
+                        held_by_another: false,
+                    },
+                }),
+            }
         }
-        ways.extend(at_factory);
+        if trusted && let Some(probe) = adoptions.at_factory.get(&address) {
+            ways.push(Way {
+                factory: Some(*probe),
+                pin: adoptions.pins.get(&address).cloned(),
+                creds: Credentials {
+                    trusted: true,
+                    at_factory: true,
+                    hardware_address: address,
+                    snmp_community: None,
+                    admin_password: None,
+                    held_by_another: false,
+                },
+            });
+        }
         match ways.is_empty() {
             true => Via::Nothing,
-            false => Via::Own(Own { driver, ways }),
+            false => Via::Driver(DriverVia { driver, ways }),
         }
     }
 
     /// Keeps, for each switch and access point in the Black hole, the link the wiring has to it now,
     /// where it has one, and forgets the link of each that isn't in it (#180). One whose link the
     /// wiring no longer works out, as when the port to it is disabled, keeps the last.
-    pub(super) fn hold_black_holed(&self) -> Result<(), Error> {
+    ///
+    /// The same for each adopted one (#260), so that one unplugged without being removed keeps its
+    /// link, and its port the role it had: online or offline, since the switch may stop placing it a
+    /// moment before presence has it offline (#289). A new placement replaces it; one forgotten has
+    /// none.
+    pub(super) fn hold_links(&self) -> Result<(), Error> {
         let (state, devices, infrastructure) = {
             let store = self.store();
             (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
         };
-        let holed: Vec<InfrastructureId> = derive::known_infrastructure(&state, &infrastructure)
+        let known = derive::known_infrastructure(&state, &infrastructure);
+        let holed: Vec<InfrastructureId> =
+            known.iter().filter(|seen| derive::black_holed(&state, seen)).map(|seen| seen.id.clone()).collect();
+        let adopted: Vec<&SeenInfrastructure> = known
             .iter()
-            .filter(|seen| derive::black_holed(&state, seen))
-            .map(|seen| seen.id.clone())
+            .filter(|seen| {
+                !holed.contains(&seen.id) && state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
+            })
             .collect();
+        // An adopted unit's link is held whether it is online or not: the switch may stop placing it a
+        // moment before presence has it offline (#289). Only a new placement replaces it, below, and
+        // only forgetting the unit drops it.
+        let kept: Vec<InfrastructureId> = adopted.iter().map(|seen| seen.id.clone()).collect();
+        let before = {
+            let mut readings = self.readings();
+            let before = readings.held.clone();
+            readings.held.retain(|id, _| holed.contains(id) || kept.contains(id));
+            before
+        };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
-        let mut readings = self.readings();
-        readings.held.retain(|id, _| holed.contains(id));
-        for id in holed {
-            if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id) {
-                readings.held.insert(id, link.clone());
+        let held = {
+            let mut readings = self.readings();
+            for id in holed.into_iter().chain(adopted.into_iter().map(|seen| seen.id.clone())) {
+                if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id) {
+                    readings.held.insert(id, link.clone());
+                }
             }
+            readings.held.clone()
+        };
+        // Kept in the store too, so a restart while one is unplugged doesn't undo its port (#259).
+        if held != before {
+            self.store().save_held_links(&held)?;
         }
         Ok(())
     }
@@ -406,8 +473,7 @@ impl Engine {
     /// learned it on one of its own ports, which only a reading tells. The router hears nothing of a
     /// device moved from one port of a switch to another, but that it asks for its address again, as
     /// a device does once its link comes back up. Anyone heard alone on a port of the box needs no
-    /// reading, and a core that reads nothing over SNMP reads nothing. A store that can't be read
-    /// is only logged: the next reading comes all the same.
+    /// reading. A store that can't be read is only logged: the next reading comes all the same.
     pub(super) fn read_if_behind_a_switch(&self, address: &str) {
         // Where it is behind a switch with no forwarding table is located anew (#221).
         self.located().heard_anew(address);
@@ -418,14 +484,14 @@ impl Engine {
         }
     }
 
-    /// Whether `address` is heard on a port of the box where a switch or an access point found is
-    /// heard too.
+    /// Whether `address` is heard on a port of the box, or on its own Wi-Fi, where a switch or an
+    /// access point found is heard too.
     fn behind_a_switch(&self, address: &str) -> Result<bool, Error> {
-        if self.snmp.is_none() {
+        if self.snmp.is_none() && self.drivers.get().is_none() {
             return Ok(false);
         }
         let address = address.to_ascii_lowercase();
-        let heard: Vec<(String, u32)> = match self.ports().as_ref().and_then(|p| p.hearing.as_ref()) {
+        let heard: Vec<(String, Option<u32>)> = match self.ports().as_ref().and_then(|p| p.hearing.as_ref()) {
             Some(hearing) => hearing.addresses.iter().map(|h| (h.hardware_address.clone(), h.port)).collect(),
             None => return Ok(false),
         };
@@ -452,47 +518,41 @@ struct Reads {
     /// Its hardware address, lowercase.
     hardware_address: String,
     communities: crate::snmp::Communities,
-    /// The adoption driver it is read for adoption with too, if any.
-    driver: Option<Arc<dyn crate::adoption::Driver>>,
     via: Via,
 }
 
 /// How a switch or an access point is read.
 pub(super) enum Via {
+    /// Through its registered adoption driver.
+    Driver(DriverVia),
+    /// Over SNMP, for an item whose model has no registered driver.
     Snmp,
-    /// Over its driver's own channel (#214).
-    Own(Own),
-    /// Not at all: one of a model read over its driver's channel that the router can't sign in to
-    /// yet, or one being adopted.
+    /// Not at all: one being adopted, or one with no reachable way right now.
     Nothing,
 }
 
-/// How a switch read over its driver's own channel is reached and signed in to: each way in turn,
-/// until one reads.
-pub(super) struct Own {
-    pub(super) driver: Arc<dyn crate::adoption::Driver>,
+/// How a driver-managed device is reached and read: each way in turn, until one answers.
+pub(super) struct DriverVia {
+    pub(super) driver: Arc<dyn Driver>,
     pub(super) ways: Vec<Way>,
 }
 
-/// One way to reach and sign in to a switch read over its driver's own channel.
+/// One way to reach a driver-managed device.
 pub(super) struct Way {
-    /// The factory address it was recognised at by the latest probe, reached there through the HAL's
-    /// relay; `None` for one reached at its address.
-    pub(super) factory: Option<std::net::Ipv4Addr>,
-    /// The password it is signed in with: its first boot's empty one at its factory address, the
-    /// router's after its adoption.
-    pub(super) password: String,
-    /// The certificate it must show: as it was found, or as its adoption kept it.
+    /// The factory address and relay port it was recognised at by the latest probe, reached there
+    /// through the HAL's relay; `None` for one reached at its address.
+    pub(super) factory: Option<FactoryProbe>,
+    /// The identity key (TLS certificate or SSH host key) it must show: as it was found, or as its
+    /// adoption kept it.
     pub(super) pin: Option<String>,
+    /// The router's credentials and context for this way (never factory passwords — the driver owns
+    /// those).
+    pub(super) creds: Credentials,
 }
 
-/// What reading one gave: its id, its reading if it gave one, and what it answered with what it
-/// told for adoption, when it tells anything new.
-type Read = (
-    InfrastructureId,
-    Option<crate::readings::ItemReading>,
-    Option<(Option<crate::snmp::Community>, Option<crate::adoption::Survey>)>,
-);
+/// What reading one gave: its id, its reading if it gave one, and its auth + optional adoption
+/// survey, when it tells anything new.
+type Read = (InfrastructureId, Option<crate::readings::ItemReading>, Option<(ReadAuth, Option<Survey>)>);
 
 /// The communities `seen` is read with (#194): the router's, then `public`, once the owner trusted
 /// it; `public` alone before, so the router's community goes to nothing the owner didn't trust.
@@ -517,29 +577,45 @@ impl Engine {
         }))
     }
 
-    /// The community the switch or access point `id` answered its last reading with, if it answered.
+    /// Whether the switch or access point `id` answered its last reading (and with which community
+    /// class: `Own` for the router's credentials, `Public` for factory settings).
     fn answered_last(&self, id: &InfrastructureId) -> Option<crate::snmp::Community> {
         self.answered.lock().unwrap_or_else(|p| p.into_inner()).get(id).copied().flatten()
     }
 
-    /// Logs which password a switch read over its driver's own channel (#214) took, as `public` for
-    /// its factory one and the router's community for the router's, or that it took neither, when
-    /// that changed since its last reading: never the password itself.
-    fn log_signed_in(&self, reads: &Reads, what: &str, now: Option<crate::snmp::Community>) {
+    /// Logs what a driver read returned when its authentication class changed since the last read:
+    /// never any password or community. A `deferred` survey asked it nothing: whether it is at its
+    /// factory settings is told only as it is adopted, before anything is changed on it.
+    fn log_driver_read(&self, reads: &Reads, what: &str, auth: &ReadAuth, deferred: bool) {
         use crate::snmp::Community;
+        if matches!(auth, ReadAuth::OtherPin) {
+            tracing::warn!("{what} shows another identity key than the one pinned for it: it isn't signed in to");
+            return;
+        }
+        let now = match auth {
+            ReadAuth::Own => Some(Community::Own),
+            ReadAuth::Factory => Some(Community::Public),
+            ReadAuth::Refused(_) | ReadAuth::NoAnswer(_) => None,
+            ReadAuth::OtherPin => unreachable!(),
+        };
         let before = self.answered.lock().unwrap_or_else(|p| p.into_inner()).insert(reads.id.clone(), now);
         if before == Some(now) {
             return;
         }
-        match now {
-            Some(Community::Public) => tracing::info!("{what} signs in with its first boot's empty password"),
-            Some(Community::Own) => tracing::info!("{what} signs in with the password the router gave it"),
-            None => tracing::warn!("{what} takes neither its first boot's password nor the router's: it isn't read"),
+        match auth {
+            ReadAuth::Own => tracing::info!("{what} answered with the router's credentials"),
+            ReadAuth::Factory if deferred => {
+                tracing::info!("{what} can't be read before Adopt, which checks its factory settings first")
+            }
+            ReadAuth::Factory => tracing::info!("{what} answered at its factory settings"),
+            ReadAuth::Refused(why) => tracing::warn!("{what} couldn't be read: {why}"),
+            ReadAuth::NoAnswer(why) => tracing::debug!("{what} couldn't be read: {why}"),
+            ReadAuth::OtherPin => {}
         }
     }
 
-    /// Logs which community a switch or an access point answered its reading with, or that it
-    /// answered none, when that changed since its last reading (#194): never the community itself.
+    /// Logs which community a driverless item answered its SNMP reading with, or that it answered
+    /// none, when that changed since its last reading (#194): never the community itself.
     fn log_answered(&self, reads: &Reads, now: Option<crate::snmp::Community>) {
         use crate::snmp::Community;
         let before = self.answered.lock().unwrap_or_else(|p| p.into_inner()).insert(reads.id.clone(), now);
@@ -567,27 +643,8 @@ impl Engine {
     }
 }
 
-impl Engine {
-    /// The driver `seen` is read for adoption with besides its wiring (#205): for a switch the owner
-    /// trusted, read with `public` too, whose model the router adopts, while no adoption runs.
-    fn surveys(
-        &self,
-        state: &state::State,
-        seen: &SeenInfrastructure,
-        communities: &crate::snmp::Communities,
-    ) -> Option<Arc<dyn crate::adoption::Driver>> {
-        if seen.kind != state::InfrastructureKind::Switch || !communities.trusted() || seen.over_wifi {
-            return None;
-        }
-        if self.adoptions().running.is_some() || derive::black_holed(state, seen) {
-            return None;
-        }
-        self.driver_for(seen.model.as_deref())
-    }
-}
-
 /// Puts what the bursts located (#221) into the reading of each switch that located anything, as
-/// what it learned: a switch read over its own channel tells nothing it learned of its own.
+/// what it learned: a switch with no forwarding table tells nothing it learned of its own.
 pub(super) fn fill_located(readings: &mut Readings, located: &crate::locating::Located) {
     for (id, reading) in readings.items.iter_mut() {
         let learned = located.learned(id);

@@ -23,11 +23,15 @@
 //!   address of an entry that answered, so the core can tell a device with a fixed address, and the
 //!   VLAN of the interface that entry is on (a VLAN's device, `lan.<id>`; none on the bridge), so
 //!   the core can tell a switch whose management is on the Infrastructure network's VLAN from one
-//!   still on the LAN untagged (#199). It keeps that address while the entry still answers; once it
+//!   still on the LAN untagged (#199). If the same address also answers on the VLAN whose subnet
+//!   holds it, report that confirmed path. Keep the address while it still answers. Once it
 //!   no longer does and another answers, the device is reported again, at that one. A device that
 //!   answers only over IPv6 is online with no address and no VLAN.
 //! - **A departed device's entries are forgotten**, deleted from the table, so the kernel doesn't
 //!   probe them for ever. So is a failed entry of a device that isn't online.
+//! - **Started again, it takes over what the HAL told** ([`Neighbours::told`]): each device told
+//!   online is online until its grace period ends, and stays only if one of its entries answers. A
+//!   device that left while presence was down is offline then, as any device that leaves (#284).
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
@@ -36,6 +40,8 @@ use std::{
 };
 
 use wrenway_hal::Presence;
+
+use crate::host_routes::VlanDevice;
 
 /// How long a device whose every entry failed is still counted online.
 pub const GRACE: Duration = Duration::from_secs(15);
@@ -116,7 +122,7 @@ pub struct Entry {
     /// The interface's index.
     pub interface: u32,
     /// The VLAN of that interface, when it is a VLAN's device (`lan.<id>`); none on the bridge.
-    pub vlan: Option<u16>,
+    pub vlan: Option<VlanDevice>,
     pub ip: IpAddr,
     pub state: State,
     /// The device's hardware address, when the entry carries one.
@@ -163,7 +169,7 @@ impl Default for Neighbours {
 struct Known {
     hardware_address: String,
     /// The VLAN of the interface the entry is on; none on the bridge.
-    vlan: Option<u16>,
+    vlan: Option<VlanDevice>,
     /// Whether the device answered, as its last state that proved anything said.
     answers: bool,
 }
@@ -172,6 +178,18 @@ impl Neighbours {
     /// A neighbour table with `grace` as its offline grace period.
     pub fn with_grace(grace: Duration) -> Self {
         Neighbours { entries: BTreeMap::new(), online: BTreeMap::new(), leaving: BTreeMap::new(), grace }
+    }
+
+    /// What the HAL told the core before presence started, `now`: each hardware address `told`
+    /// online. Presence starts again after a panic while the HAL keeps what it told (#284); each one
+    /// is online as told and counts as leaving, so it stays only if one of its entries answers
+    /// within the grace period.
+    pub fn told(&mut self, told: impl IntoIterator<Item = Presence>, now: Instant) {
+        for presence in told.into_iter().filter(|p| p.online) {
+            let at = presence.ip_address.as_deref().and_then(|a| a.parse().ok()).map(|ip| (ip, presence.vlan));
+            self.online.insert(presence.hardware_address.clone(), at);
+            self.leaving.entry(presence.hardware_address).or_insert(now + self.grace);
+        }
     }
 
     /// The kernel reported `entry`, new or changed.
@@ -280,11 +298,22 @@ impl Neighbours {
         }
     }
 
-    /// Works out whether `hardware_address` is online after a change to one of its entries, and at
-    /// which address and on which VLAN: the one it was reported at while that still answers, else
-    /// the first IPv4 address that does.
+    /// A bridge answer usually means the host route to a VLAN should go. Keep
+    /// it while the same device still answers at that IP on its subnet's VLAN.
+    pub fn also_tagged(&self, entry: &Entry) -> bool {
+        let (None, State::Confirmed, IpAddr::V4(ip), Some(mac)) =
+            (entry.vlan, entry.state, entry.ip, &entry.hardware_address)
+        else {
+            return false;
+        };
+        self.entries.iter().any(|((_, at), k)| {
+            *at == entry.ip && k.answers && k.hardware_address == *mac && k.vlan.is_some_and(|v| v.holds(ip))
+        })
+    }
+
+    /// Works out whether a device is online, at which address and on which VLAN.
     fn settle(&mut self, hardware_address: &str, now: Instant, actions: &mut Vec<Action>) {
-        let answering: Vec<(Ipv4Addr, Option<u16>)> = self
+        let answering: Vec<(Ipv4Addr, Option<VlanDevice>)> = self
             .entries
             .iter()
             .filter(|(_, k)| k.hardware_address == hardware_address && k.answers)
@@ -297,10 +326,22 @@ impl Neighbours {
         if answers {
             self.leaving.remove(hardware_address);
             let reported = self.online.get(hardware_address).copied();
-            let address = match reported {
-                Some(Some(kept)) if answering.contains(&kept) => Some(kept),
-                _ => answering.first().copied(),
-            };
+            // Keep the address stable. A GS108T can keep answering untagged and
+            // on other VLANs too. Prefer a confirmed reply on the VLAN for this
+            // exact address, regardless of which neighbour entry arrived first.
+            let previous = reported.flatten();
+            let address = answering
+                .iter()
+                .min_by_key(|(ip, vlan)| {
+                    let path = (*ip, vlan.map(|v| v.id));
+                    (
+                        previous.is_none_or(|(old, _)| old != *ip),
+                        !vlan.is_some_and(|v| v.holds(*ip)),
+                        previous != Some(path),
+                        vlan.is_some(),
+                    )
+                })
+                .map(|(ip, vlan)| (*ip, vlan.map(|v| v.id)));
             if reported != Some(address) {
                 self.online.insert(hardware_address.to_string(), address);
                 let (ip_address, vlan) = (address.map(|(a, _)| a.to_string()), address.and_then(|(_, vlan)| vlan));
@@ -413,6 +454,28 @@ mod tests {
         assert_eq!((failed, before), (vec![], vec![]));
         assert_eq!(table.next_tick(), None);
         assert_eq!(after, [Action::Forget((LAN, ip(10))), offline(TABLET)]);
+    }
+
+    /// Presence starts again after a panic (#284) while the HAL keeps what it told the core: the
+    /// tablet still answers, and the phone left meanwhile, its managed entry failed with no hardware
+    /// address. The phone is offline within the grace period, like any device that leaves.
+    #[test]
+    fn presence_started_again_takes_over_who_was_told_online_and_one_that_left_meanwhile_goes_offline() {
+        let mut table = Neighbours::default();
+        let start = Instant::now();
+        let told =
+            [Presence::online(TABLET, Some(ip(10).to_string())), Presence::online(PHONE, Some(ip(11).to_string()))];
+
+        table.told(told, start);
+        let listed =
+            table.dumped(vec![entry(10, State::Confirmed, Some(TABLET)), entry(11, State::Failed, None)], start);
+        let within = table.tick(start + GRACE - Duration::from_millis(1));
+        let after = table.tick(start + GRACE);
+
+        assert_eq!(listed, [Action::Forget((LAN, ip(11)))], "the tablet as told; the phone's entry left over");
+        assert_eq!(within, []);
+        assert_eq!(after, [offline(PHONE)]);
+        assert_eq!(table.next_tick(), None, "the tablet stays");
     }
 
     #[test]
@@ -530,10 +593,9 @@ mod tests {
     fn a_device_is_reported_on_the_vlan_it_answers_on_and_again_once_it_answers_only_on_another() {
         let mut table = Neighbours::default();
         let now = Instant::now();
-        const LAN_99: u32 = 8;
         let on_vlan_99 = |state, hardware_address: Option<&str>| Entry {
             interface: LAN_99,
-            vlan: Some(99),
+            vlan: Some(INFRA),
             ..entry(10, state, hardware_address)
         };
         table.seen(entry(10, State::Confirmed, Some(TABLET)), now);
@@ -556,6 +618,8 @@ mod tests {
     const SWITCH: &str = "02:00:00:00:00:21";
     const LAN_99: u32 = 8;
 
+    const INFRA: VlanDevice = VlanDevice { index: LAN_99, id: 99, address: Ipv4Addr::new(192, 168, 61, 1), prefix: 24 };
+
     /// An address in the Infrastructure network's subnet, which the bridge carries untagged too.
     fn infra(last: u8) -> IpAddr {
         IpAddr::from([192, 168, 61, last])
@@ -565,7 +629,7 @@ mod tests {
     /// and `INCOMPLETE` carry no hardware address, the other states carry the one it had.
     fn switch(interface: u32, ip: IpAddr, state: State, managed: bool) -> Entry {
         let hardware_address = (state != State::Failed).then(|| SWITCH.to_string());
-        let vlan = (interface == LAN_99).then_some(99);
+        let vlan = (interface == LAN_99).then_some(INFRA);
         Entry { interface, vlan, ip, state, hardware_address, managed }
     }
 
@@ -585,6 +649,33 @@ mod tests {
         assert_eq!(table.seen(injected(LAN, ip), now), [Action::Manage((LAN, ip))]);
         table.seen(switch(LAN, ip, State::Unproven, true), now);
         table.seen(switch(LAN, ip, State::Confirmed, true), now);
+    }
+
+    #[test]
+    fn a_switch_that_keeps_answering_untagged_is_also_confirmed_on_its_subnets_vlan() {
+        let now = Instant::now();
+        let mut table = Neighbours::default();
+        let address = infra(21);
+        untagged_at(&mut table, address, now);
+        // A GS108T sends DHCP on all its trunks. An offer alone proves nothing.
+        let stale = switch(LAN_99, address, State::Unproven, true);
+        let bridge = switch(LAN, address, State::Confirmed, true);
+        assert_eq!(table.seen(stale.clone(), now), []);
+        let elsewhere = Entry {
+            interface: 9,
+            vlan: Some(VlanDevice { index: 9, id: 10, address: Ipv4Addr::new(192, 168, 37, 1), prefix: 24 }),
+            ..switch(LAN_99, address, State::Confirmed, true)
+        };
+        assert_eq!(table.seen(elsewhere, now), []);
+        assert!(!table.also_tagged(&bridge));
+        let tagged = switch(LAN_99, address, State::Confirmed, true);
+        assert_eq!(table.seen(tagged, now), [reported(address, Some(99))]);
+        assert!(table.also_tagged(&bridge));
+        assert!(!table.also_tagged(&Entry { hardware_address: Some(PHONE.into()), ..bridge.clone() }));
+        assert_eq!(table.seen(bridge.clone(), now), []);
+        assert_eq!(table.seen(stale, now), []);
+        assert_eq!(table.deleted((LAN_99, address), now), [reported(address, None)]);
+        assert!(!table.also_tagged(&bridge));
     }
 
     #[test]
@@ -624,12 +715,12 @@ mod tests {
         // there, while the bridge's entry still answers until its next probe.
         assert_eq!(table.seen(injected(LAN_99, infra(21)), now), [Action::Manage((LAN_99, infra(21)))]);
         table.seen(switch(LAN_99, infra(21), State::Unproven, true), now);
-        assert_eq!(table.seen(switch(LAN_99, infra(21), State::Confirmed, true), now), [], "it answered untagged");
+        assert_eq!(table.seen(switch(LAN_99, infra(21), State::Confirmed, true), now), [reported(infra(21), Some(99))]);
         for (state, what) in [(State::Unproven, "STALE"), (State::Unproven, "PROBE")] {
             assert_eq!(table.seen(switch(LAN, infra(21), state, true), now), [], "{what}");
         }
         let bridge_fails = table.seen(switch(LAN, infra(21), State::Failed, true), now);
-        assert_eq!(bridge_fails, [reported(infra(21), Some(99))], "it answers on lan.99 alone");
+        assert_eq!(bridge_fails, [], "already reported on lan.99");
         // The kernel probes the bridge's entry again by itself, and it fails again.
         assert_eq!(table.seen(switch(LAN, infra(21), State::Failed, true), now), []);
         assert_eq!(table.next_tick(), None, "online all along");
@@ -673,8 +764,8 @@ mod tests {
 
         // The kernel deletes the bridge's entry instead (DelNeighbour), after lan.99's answered.
         let mut table = on_the_bridge();
-        table.seen(switch(LAN_99, infra(21), State::Confirmed, true), now);
-        assert_eq!(table.deleted((LAN, infra(21)), now), [reported(infra(21), Some(99))]);
+        assert_eq!(table.seen(switch(LAN_99, infra(21), State::Confirmed, true), now), [reported(infra(21), Some(99))]);
+        assert_eq!(table.deleted((LAN, infra(21)), now), []);
     }
 
     #[test]

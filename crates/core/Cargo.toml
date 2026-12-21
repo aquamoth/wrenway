@@ -5,11 +5,29 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Compiled-in adoption drivers, registered only in `src/main.rs` (and full-stack API tests).
+# `cargo check -p wrenway-core --lib --no-default-features` proves the core library compiles
+# with no driver crate linked and knows no model.
+default = ["compiled-in-drivers"]
+compiled-in-drivers = [
+    "dep:wrenway-driver-gs108t",
+    "dep:wrenway-driver-gs1900",
+    "dep:wrenway-driver-openwrt",
+    "dep:wrenway-driver-zyxel-nwa",
+]
+
 [[bin]]
 name = "wrenway-core"
 path = "src/main.rs"
+required-features = ["compiled-in-drivers"]
 
 [dependencies]
+wrenway-adoption.workspace = true
+wrenway-driver-gs108t = { workspace = true, optional = true }
+wrenway-driver-gs1900 = { workspace = true, optional = true }
+wrenway-driver-openwrt = { workspace = true, optional = true }
+wrenway-driver-zyxel-nwa = { workspace = true, optional = true }
 wrenway-hal.workspace = true
 wrenway-snmp.workspace = true
 age.workspace = true
@@ -34,10 +52,14 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tower-http.workspace = true
+# Which address a connection reached, put on its requests (web/mod.rs).
+tower.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
+# The names an existing certificate covers, so one lacking any is made again (web/certificate.rs).
+x509-parser.workspace = true
 
 # The web server's ports as systemd passes them on the appliance (web/systemd.rs).
 [target.'cfg(unix)'.dependencies]
@@ -57,5 +79,3 @@ tempfile.workspace = true
 # A paused clock, for a test of what waits for a while (engine/tests/wiring.rs).
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true
-tower.workspace = true
-x509-parser.workspace = true

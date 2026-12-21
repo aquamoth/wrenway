@@ -2,21 +2,22 @@
 //! LAN untagged, asks for no address and sends nothing of its own, so the router can't hear it as it
 //! hears anything else. The HAL finds every device at that address (`Hal::probe_factory`, from a
 //! network namespace of its own, never the LAN's stack), and relays the core's TCP to one of them
-//! alone (`Hal::relay`). The core does the TLS through the relay, so it checks the certificate itself.
+//! alone (`Hal::relay`). The core checks OpenWrt's certificate through that relay. A GS108T v1
+//! at its DHCP fallback uses the same mechanism on port 80 for its HTTP-only web UI.
 //!
 //! - **When**: with every reading of the switches ([`super::READ_EVERY`]) and as the engine starts
 //!   reading, and [`super::SETTLE`] after a hardware address nobody knew is heard, or one is heard
 //!   on a box port anew: a switch just plugged in is found within seconds.
 //! - **Recognising**: each device that answered is asked, through a relay, what its model's driver
 //!   asks ([`crate::adoption::Driver::recognise`]), [`RECOGNISED_AT_ONCE`] at a time: an OpenWrt is
-//!   recorded only as its switch build, at its first boot (root signs in with the empty password)
-//!   and laid out as one. The certificate it showed is pinned from then on, in memory
+//!   recorded at first boot as a switch or as a router with disabled factory radios suitable
+//!   for AP adoption. The certificate it showed is pinned from then on, in memory
 //!   ([`crate::adoption::Adoptions::pins`]), until its adoption keeps it. Anything else at that
-//!   address (many home routers' factory address, an OpenWrt access point or travel router) is
+//!   address, including a router with custom wireless settings, is
 //!   logged once and left alone.
 //! - **How long**: the probes and the recognising together, [`FIND_WITHIN`] at most, so the readings
 //!   that follow never wait longer on them.
-//! - **Recorded** as a switch found at no LAN address, of that model, as one heard on a port is
+//! - **Recorded** as a switch or access point found at no LAN address, of that model, as one heard on a port is
 //!   (#207): trusted as any switch reached by cable (ADR 0003), and read through the relay from then
 //!   on, while it is there ([`crate::adoption::Adoptions::at_factory`]).
 
@@ -27,8 +28,7 @@ use wrenway_hal::varlink::Endpoint;
 
 use super::*;
 use crate::{
-    adoption::{Reach, http::Connector},
-    profiles,
+    adoption::{FactoryProbe, Reach, from_device_kind, http::Connector},
     state::InfrastructureKind,
     store::HeardItem,
 };
@@ -41,8 +41,8 @@ pub const FIND_WITHIN: Duration = Duration::from_secs(30);
 pub const RECOGNISED_AT_ONCE: usize = 4;
 
 /// What was found at the factory addresses: each recognised device, by hardware address, with its
-/// factory address, the certificate it showed and its model.
-type Found = BTreeMap<String, (Ipv4Addr, String, &'static str)>;
+/// factory probe target, optional pinned credential, model, optional default-name prefix, and kind.
+type Found = BTreeMap<String, (FactoryProbe, Option<String>, String, Option<String>, InfrastructureKind)>;
 
 impl Engine {
     /// The HAL's socket is at `endpoint`: a relay the HAL opens beside it is reached from there. Only
@@ -59,11 +59,15 @@ impl Engine {
         }
     }
 
-    /// A connector to `address` that reaches the device at `hardware_address` there alone, through
-    /// the HAL's relay to its HTTPS port.
-    pub(super) async fn relay_to(&self, hardware_address: &str, address: Ipv4Addr) -> Result<Connector, String> {
+    /// A connector to `address` on `port` that reaches the device at `hardware_address` there
+    /// alone, through the HAL's relay.
+    pub(super) async fn relay_to(
+        &self,
+        hardware_address: &str,
+        address: Ipv4Addr,
+        port: u16,
+    ) -> Result<Connector, String> {
         let hal = self.connection.lock().await.hal.clone().ok_or_else(|| "no HAL is connected".to_string())?;
-        let port = self.drivers.get().map_or(adoption::WebPorts::STANDARD.https, |d| d.web().https);
         let relay = hal
             .relay(hardware_address.to_string(), address.to_string(), port)
             .await
@@ -73,11 +77,11 @@ impl Engine {
         Ok(Connector::relayed(address, endpoint))
     }
 
-    /// Probes every factory address a model the router adopts sits at as it comes, recognises what
-    /// answers there, and records each recognised as a switch at no LAN address, within
-    /// [`FIND_WITHIN`]. Nothing while no HAL is connected, the engine adopts nothing, or an adoption
-    /// runs: the device it adopts may be between its factory address and its lease, and nothing else
-    /// is offered meanwhile anyway.
+    /// Probes every factory address a registered driver declares, recognises what answers there,
+    /// and records each recognised as infrastructure at no LAN address, within [`FIND_WITHIN`].
+    /// Nothing while no HAL is connected, no drivers are registered, or an adoption runs: the
+    /// device it adopts may be between its factory address and its lease, and nothing else is
+    /// offered meanwhile anyway.
     pub(super) async fn find_at_factory(&self) {
         match tokio::time::timeout(FIND_WITHIN, self.find_at_factory_now()).await {
             Ok(()) => {}
@@ -96,18 +100,26 @@ impl Engine {
         let Some(hal) = self.connection.lock().await.hal.clone() else { return };
         let mut found: Found = BTreeMap::new();
         let mut left_alone: BTreeMap<String, String> = BTreeMap::new();
-        let mut probed = std::collections::BTreeSet::new();
-        for profile in profiles::PROFILES {
-            let Some(adoption) = profile.adoption else { continue };
-            let (Some(at), Some(driver)) = (adoption.found_at, drivers.driver(adoption.driver)) else { continue };
-            let answers = match hal.probe_factory(at.to_string()).await {
-                Ok(answers) => answers,
-                Err(e) => {
-                    tracing::debug!("the HAL didn't probe {at}: {e}");
-                    continue;
-                }
+        let mut probed = BTreeSet::new();
+        let mut arp_cache: BTreeMap<Ipv4Addr, Option<Vec<wrenway_hal::FactoryAnswer>>> = BTreeMap::new();
+        for (manifest, probe, driver) in drivers.factory_probes() {
+            let at = probe.address;
+            let answers = match arp_cache.get(&at) {
+                Some(Some(cached)) => cached.clone(),
+                Some(None) => continue,
+                None => match hal.probe_factory(at.to_string()).await {
+                    Ok(answers) => {
+                        arp_cache.insert(at, Some(answers.clone()));
+                        answers
+                    }
+                    Err(e) => {
+                        tracing::debug!("the HAL didn't probe {at}: {e}");
+                        arp_cache.insert(at, None);
+                        continue;
+                    }
+                },
             };
-            probed.insert(at);
+            probed.insert(probe);
             let mut asked = std::collections::BTreeSet::new();
             let answers: Vec<(String, String)> = answers
                 .into_iter()
@@ -118,9 +130,9 @@ impl Engine {
                 })
                 .collect();
             let driver = &driver;
-            let recognised: Vec<(String, String, Result<String, String>)> = futures_util::stream::iter(answers)
+            let recognised: Vec<_> = futures_util::stream::iter(answers)
                 .map(|(address, on)| async move {
-                    let what = match self.relay_to(&address, at).await {
+                    let what = match self.relay_to(&address, probe.address, probe.port).await {
                         Ok(connector) => driver.recognise(&Reach { at, connector, pin: None }).await,
                         Err(e) => Err(format!("it can't be reached there: {e}")),
                     };
@@ -131,18 +143,63 @@ impl Engine {
                 .await;
             for (address, on, what) in recognised {
                 match what {
-                    Ok(pin) => {
-                        found.insert(address, (at, pin, profile.model));
+                    Ok(recognised) => {
+                        found.insert(
+                            address,
+                            (
+                                probe,
+                                recognised.pin,
+                                recognised.model,
+                                recognised.name_prefix,
+                                from_device_kind(recognised.kind),
+                            ),
+                        );
                     }
                     Err(why) => {
-                        left_alone.insert(address, format!("answers at {at}{on}, but isn't {}: {why}", profile.model));
+                        left_alone.insert(address, format!("answers at {at}{on}, but isn't {}: {why}", manifest.id));
                     }
                 }
             }
         }
+        left_alone.retain(|address, _| !found.contains_key(address));
+        if let Err(e) = self.record_at_factory(&hal, &found, &probed, left_alone).await {
+            tracing::warn!("the switches found at a factory address weren't kept: {e}");
+        }
+    }
+
+    /// Include the gain or loss of a factory reply in the changes clients hear,
+    /// even when the last switch stopped answering and there is nothing to add.
+    async fn record_at_factory(
+        &self,
+        hal: &Arc<dyn Hal>,
+        found: &Found,
+        probed: &BTreeSet<FactoryProbe>,
+        left_alone: BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        if found.is_empty() && left_alone.is_empty() && self.adoptions().at_factory.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.connection.lock().await;
+        if !conn.hal.as_ref().is_some_and(|current| Arc::ptr_eq(current, hal)) || self.adoptions().running.is_some() {
+            return Ok(());
+        }
+        let mut changed = self.come_back_as_new(&conn, |address| found.contains_key(address)).await?;
+        let before = self.shown()?;
+        let seen_items = self.store().seen_infrastructure().unwrap_or_default();
         {
             let mut adoptions = self.adoptions();
-            adoptions.at_factory.retain(|_, at| !probed.contains(at));
+            let gone: BTreeSet<String> = adoptions
+                .at_factory
+                .iter()
+                .filter(|(mac, probe)| probed.contains(probe) && !found.contains_key(*mac))
+                .map(|(mac, _)| mac.clone())
+                .collect();
+            adoptions.at_factory.retain(|_, probe| !probed.contains(probe));
+            for item in &seen_items {
+                if gone.contains(&item.hardware_address.to_ascii_lowercase()) && item.ip_address.is_none() {
+                    adoptions.surveys.remove(&item.id);
+                }
+            }
             for (address, why) in &left_alone {
                 // Once for each device and reason, not at every probe.
                 if adoptions.left_alone.get(address) != Some(why) {
@@ -151,44 +208,40 @@ impl Engine {
             }
             adoptions.left_alone.retain(|address, _| !found.contains_key(address));
             adoptions.left_alone.extend(left_alone);
-            for (address, (at, pin, model)) in &found {
-                adoptions.at_factory.insert(address.clone(), *at);
+            for (address, (probe, pin, model, _, _)) in found {
+                let at = probe.address;
+                adoptions.at_factory.insert(address.clone(), *probe);
+                let Some(pin) = pin else {
+                    adoptions.pins.remove(address);
+                    continue;
+                };
                 match adoptions.pins.insert(address.clone(), pin.clone()) {
-                    None => tracing::info!("{address} at {at} is {model}: the certificate it showed is pinned"),
+                    None => tracing::info!("{address} at {at} is {model}: the identity key it showed is pinned"),
                     // Reset to its first boot, it made a new one; nothing the router keeps went to it yet.
                     Some(before) if before != *pin => tracing::warn!(
-                        "{address} at {at} shows another certificate than when it was found: reset, it is pinned anew"
+                        "{address} at {at} shows another identity key than when it was found: reset, it is pinned anew"
                     ),
                     Some(_) => {}
                 }
             }
         }
         if found.is_empty() {
-            return;
+            self.announce_all(before.changes(self.shown()?));
+            return Ok(());
         }
-        if let Err(e) = self.record_at_factory(&hal, &found).await {
-            tracing::warn!("the switches found at a factory address weren't kept: {e}");
-        }
-    }
-
-    /// Records each of `found` as a switch at no LAN address, of the model it was recognised as, and
-    /// tells clients. Takes the connection lock.
-    async fn record_at_factory(&self, hal: &Arc<dyn Hal>, found: &Found) -> Result<(), Error> {
         let at = hal.now().await?.now.0;
-        let mut conn = self.connection.lock().await;
-        let mut changed = self.come_back_as_new(&conn, |address| found.contains_key(address)).await?;
-        let before = self.shown()?;
-        for (address, (factory, _, model)) in found {
-            let item = HeardItem { name: None, model: Some(model), ip_address: None };
-            if let Some(new) =
-                self.store().record_heard_infrastructure(address, InfrastructureKind::Switch, &item, at)?
-            {
+        for (address, (probe, _, model, name_prefix, kind)) in found {
+            let default_name = name_prefix.as_deref().map(|prefix| adoption::default_name_with(prefix, address));
+            let item = HeardItem { name: default_name.as_deref(), model: Some(model.as_str()), ip_address: None };
+            if let Some(new) = self.store().record_heard_infrastructure(address, *kind, &item, at)? {
                 tracing::info!(
-                    "{address} answered at its factory address {factory} as {model}: it is a switch, item {}",
+                    "{address} answered at its factory address {} as {model}: item {}",
+                    probe.address,
                     new.id
                 );
             }
         }
+        changed.extend(self.bring_in_wifi()?);
         hand_over_saved(&mut conn, self.handing()?).await;
         changed.extend(before.changes(self.shown()?));
         self.announce_all(changed);

@@ -6,6 +6,18 @@ use crate::{
     state::{DeviceId, GroupId, InfrastructureId, ScheduleId},
 };
 
+/// The time allowed for confirmation after each change.
+pub const CONFIRM_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(90);
+
+/// The time allowed to confirm Activate over the box's own Wi-Fi: the phone that activated joins the
+/// household Wi-Fi by hand, in its settings, before it can confirm (#315, the owner's call, after a
+/// real board left 40 seconds of the 90 to someone quick).
+pub const ACTIVATE_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(390);
+
+fn confirm_seconds() -> i64 {
+    CONFIRM_WITHIN.as_secs()
+}
+
 /// The confirm window: a risky change was applied at once, and it reverts unless the client that
 /// made it confirms before the deadline. Every change made while it is open joins it, risky or not,
 /// and restarts the 90 seconds: they are confirmed or reverted together. While it is open, every
@@ -22,6 +34,8 @@ pub struct ConfirmWindow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ConfirmWindowStatus {
+    /// Time allowed for confirmation after the latest change, in seconds.
+    pub confirm_seconds: i64,
     /// The revisions pending in it, oldest first: applied, and reverted together unless confirmed.
     pub revisions: Vec<Revision>,
     /// The revision a revert returns to: the last one confirmed.
@@ -43,12 +57,22 @@ pub struct RevertNotice {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct RevertNoticeStatus {
+    /// Time allowed for confirmation when the window reverted. Older notices omit it.
+    #[serde(default = "confirm_seconds")]
+    #[schema(required = true)]
+    pub confirm_seconds: i64,
     /// What was reverted: the History summary of each change in the window, oldest first, joined
     /// with commas.
     #[schema(example = "Restored a configuration")]
     pub summary: String,
     /// When it reverted, by the appliance's clock.
     pub reverted_at: jiff::Timestamp,
+    /// What the box's own radio refused, when it didn't take the household's Wi-Fi as the window
+    /// reverted (#273): why nobody could confirm it over that Wi-Fi. Null otherwise, and in older
+    /// notices.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub wifi_refused: Option<String>,
 }
 
 /// A changeset: several operations, made in order, all or none, and saved as one revision. A

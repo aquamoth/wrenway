@@ -156,10 +156,13 @@ async fn seen() -> Result<SeenDhcp, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{dnsmasq::config, networkd::Lan};
+    use crate::render::{
+        dnsmasq::{Quiet, config},
+        networkd::Lan,
+    };
 
     fn on(address: &str) -> String {
-        config(&Lan { address: address.parse().unwrap(), prefix: 24 }, &[], &[], None, Default::default())
+        config(&Lan { address: address.parse().unwrap(), prefix: 24 }, &[], &[], None, Default::default(), Quiet::No)
     }
 
     const HOSTS: &str = "02:00:00:00:00:01,set:group-home\n";

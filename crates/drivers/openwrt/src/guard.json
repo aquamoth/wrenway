@@ -1,0 +1,134 @@
+[
+  [
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "meta": {
+            "key": "iifname"
+          }
+        },
+        "right": "lan4"
+      }
+    },
+    {
+      "accept": null
+    }
+  ],
+  [
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "payload": {
+            "protocol": "ether",
+            "field": "type"
+          }
+        },
+        "right": "ip"
+      }
+    },
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "payload": {
+            "protocol": "udp",
+            "field": "sport"
+          }
+        },
+        "right": 67
+      }
+    },
+    {
+      "drop": null
+    }
+  ],
+  [
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "payload": {
+            "protocol": "icmpv6",
+            "field": "type"
+          }
+        },
+        "right": "nd-router-advert"
+      }
+    },
+    {
+      "drop": null
+    }
+  ],
+  [
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "payload": {
+            "protocol": "ether",
+            "field": "type"
+          }
+        },
+        "right": "8021q"
+      }
+    },
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "payload": {
+            "protocol": "vlan",
+            "field": "type"
+          }
+        },
+        "right": "ip"
+      }
+    },
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "payload": {
+            "protocol": "udp",
+            "field": "sport"
+          }
+        },
+        "right": 67
+      }
+    },
+    {
+      "drop": null
+    }
+  ],
+  [
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "payload": {
+            "protocol": "ether",
+            "field": "type"
+          }
+        },
+        "right": "8021q"
+      }
+    },
+    {
+      "match": {
+        "op": "==",
+        "left": {
+          "payload": {
+            "protocol": "icmpv6",
+            "field": "type"
+          }
+        },
+        "right": "nd-router-advert"
+      }
+    },
+    {
+      "drop": null
+    }
+  ]
+]

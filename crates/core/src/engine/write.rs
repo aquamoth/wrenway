@@ -143,7 +143,13 @@ impl Engine {
                 // change made since, and each one gets the full 90 seconds to be confirmed.
                 let pending = verdict == Verdict::Risky || window.is_some();
                 let window_after = match pending {
-                    true => WindowAfter::Pending { deadline: made_at + CONFIRM_WITHIN },
+                    // Activate's longer window is never cut short by a change that joins it.
+                    true => WindowAfter::Pending {
+                        deadline: window
+                            .as_ref()
+                            .filter(|w| w.activates())
+                            .map_or(made_at + CONFIRM_WITHIN, |w| w.deadline.max(made_at + CONFIRM_WITHIN)),
+                    },
                     false => WindowAfter::Unchanged,
                 };
                 let revision = store.save_revision(state, &made, window_after)?;
@@ -228,13 +234,23 @@ impl Engine {
             .map(Changed::Wan)
             .collect();
         changed.extend(self.shown_in(before)?.changes(self.shown_in(after)?));
-        let wifi = derive::wifi(after, &infrastructure);
-        if derive::wifi(before, &infrastructure) != wifi {
+        self.refresh_groups(before, after, &infrastructure)?;
+        if before.wifi != after.wifi
+            || before.activated != after.activated
+            || before.groups != after.groups
+            || before.infrastructure != after.infrastructure
+        {
+            self.wifi_changed.notify_one();
+        }
+        // Whatever changed may change the plan for an adopted switch, which follows it (#259).
+        self.ports_changed();
+        let wifi = self.wifi_in(after, &infrastructure);
+        if self.wifi_in(before, &infrastructure) != wifi {
             changed.push(Changed::Wifi(wifi));
         }
         // The Wi-Fi brings in the wizard's step for it (or a rollback takes both away).
-        if state::steps(before) != state::steps(after) {
-            changed.push(Changed::Setup(derive::setup(after, &self.store().wizard_place()?)));
+        if state::steps(before, self.lan_ports()) != state::steps(after, self.lan_ports()) {
+            changed.push(Changed::Setup(derive::setup(after, &self.store().wizard_place()?, self.lan_ports())));
         }
         changed.extend(differences((before, earlier), (after, now)));
         Ok(changed)

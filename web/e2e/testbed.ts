@@ -125,14 +125,19 @@ export class Testbed {
     return this.snmp.ports[0]
   }
 
-  /** The ports a GS1900 the simulator runs serves its web UI on (`gs1900`), HTTPS and HTTP, and the core reaches it on: held on 127.0.0.1 for the testbed's life, as the SNMP port. */
+  /**
+   * The ports a GS1900 the simulator runs serves its web UI on (`gs1900`), HTTPS and HTTP, and the
+   * port a Zyxel NWA it runs serves its CLI on over SSH (`zyxel-nwa`), which the core reaches them on:
+   * held on 127.0.0.1 for the testbed's life, as the SNMP port.
+   */
   get switchWebPorts() {
-    return ['--switch-https-port', String(this.switchWeb.ports[0]), '--switch-http-port', String(this.switchWeb.ports[1])]
+    const [https, http, ssh] = this.switchWeb.ports
+    return ['--switch-https-port', String(https), '--switch-http-port', String(http), '--access-point-ssh-port', String(ssh)]
   }
 
   static async create(out: string, transport: Transport = DEFAULT_TRANSPORT, timeZone = DEFAULT_TIME_ZONE, shared?: WorkerBrowser) {
     fs.mkdirSync(out, { recursive: true })
-    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), await holdPorts(2), timeZone, shared)
+    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), await holdPorts(3), timeZone, shared)
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -331,7 +336,11 @@ export class Testbed {
       browser = this.browser
     }
     const url = device ? await this.browse(device) : this.url
-    const context = await browser.newContext({ ...devices['Pixel 7'], baseURL: url, timezoneId: this.timeZone })
+    // WRENWAY_E2E_VIDEO=<dir> records each phone's screen there, as a WebM once its page closes: to show
+    // the owner a flow (docs/development.md).
+    const video = process.env.WRENWAY_E2E_VIDEO
+    const recordVideo = video ? { recordVideo: { dir: video, size: devices['Pixel 7'].viewport } } : {}
+    const context = await browser.newContext({ ...devices['Pixel 7'], baseURL: url, timezoneId: this.timeZone, ...recordVideo })
     if (isShared) this.sharedContexts.push(context)
     if (signedIn) {
       const value = await this.newSession()
@@ -356,11 +365,21 @@ export class Testbed {
    * unless `savePassword` already did. First boot is over then: a signed-in phone opens on the daily
    * view, and every device is routed as its access group says. This is how a test starts from an
    * appliance in daily use: `await testbed.activate()`, then `testbed.phone({ signedIn: true })`.
+   * On a box with a radio of its own (#272) it confirms the confirm window Activate opens.
    */
   async activate() {
     if (!this.session) await this.savePassword()
     const { status } = await this.call('POST', '/api/v1/setup/activate')
     if (status !== 201) throw new Error(`activating answered ${status}`)
+    // On a box with a radio of its own, Activate puts the household's Wi-Fi in place of the setup
+    // Wi-Fi under the confirm window: confirmed here, as the owner's page does once it reaches the
+    // router over the household's Wi-Fi. Without one there is no window.
+    await until('the activation to be confirmed', async () => {
+      const pending = await this.get('/api/v1/changesets/pending')
+      if (pending.status === 404) return true
+      const { id } = pending.body as { id: string }
+      return (await this.request('POST', '/api/v1/changesets/pending/confirm', { id })).status === 204
+    })
   }
 
   /**
@@ -416,6 +435,16 @@ export class Testbed {
    */
   async openwrt(hardwareAddress: string, port: number) {
     await this.sim('openwrt', hardwareAddress, '--port', String(port))
+  }
+
+  /**
+   * A Zyxel NWA50AX PRO at its factory settings, with the hardware address `hardwareAddress` and the
+   * password on its label `label`, is plugged into the box's port `port` (`wrenway-sim zyxel-nwa`): it
+   * asks for a lease with its hostname, by which the core recognises it, and serves its CLI over SSH
+   * there on the access point SSH port.
+   */
+  async zyxelNwa(hardwareAddress: string, port: number, label: string) {
+    await this.sim('zyxel-nwa', hardwareAddress, '--port', String(port), '--label', label)
   }
 
   /**
@@ -701,11 +730,27 @@ export function networksArea(wan: number | null, activated = false) {
  * it serves every device from the LAN subnet. A device it lists in no group, a newcomer, it serves
  * from Untrusted's subnet from Activate on (#206), from the LAN subnet before. The trusted switches
  * and access points (`trusted`, none unless given) it serves from the Infrastructure network's
- * subnet, before Activate too.
+ * subnet, before Activate too. From Activate on every other DHCP server is blocked (#312). Before
+ * it, while another DHCP server hands out addresses on a LAN port (`other`), that server is blocked
+ * too, the appliance serves nobody on the LAN untagged, and it holds an address on each port of
+ * `other.hold`, where that server's range is private (#318). Before Activate the HAL listens for
+ * another DHCP server on each VLAN the appliance uses (10, 20, 30, 40 and 99), and while one answers
+ * there (`onVlan`) the appliance serves nobody at all (#319).
  */
-export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = []) {
+export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = [], other?: { hold: number[] }, onVlan = false) {
   const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
-  return { ports, groups: [...groups, { id: 'infrastructure', devices: trusted }], lan_lease_seconds: 120, group_lease_seconds: 240, newcomers: served ? 'untrusted' : null }
+  return {
+    ports,
+    groups: [...groups, { id: 'infrastructure', devices: trusted }],
+    lan_lease_seconds: 120,
+    group_lease_seconds: 240,
+    newcomers: served ? 'untrusted' : null,
+    block_other_servers: served !== undefined || other !== undefined,
+    quiet_untagged: other !== undefined,
+    hold_addresses: other?.hold ?? [],
+    listen_vlans: served ? [] : [10, 20, 30, 40, 99],
+    quiet_everywhere: onVlan,
+  }
 }
 
 /**

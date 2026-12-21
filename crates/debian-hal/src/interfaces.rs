@@ -11,8 +11,8 @@ use crate::ports::{Found, Nic};
 /// The kernel's own sysfs.
 pub const SYSFS: &str = "/sys";
 
-/// Every Ethernet interface in `sys` (normally [`SYSFS`]), with its PCI address or USB path when it
-/// has one. Wi-Fi, loopback and other kinds of link are left out.
+/// Every Ethernet interface in `sys` (normally [`SYSFS`]), with where it sits when it is on a bus.
+/// Wi-Fi, loopback and other kinds of link are left out.
 pub fn found(sys: &Path) -> io::Result<Vec<Found>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(sys.join("class/net"))? {
@@ -29,9 +29,23 @@ pub fn found(sys: &Path) -> io::Result<Vec<Found>> {
     Ok(found)
 }
 
+/// Every interface of the box's own radios in `sys` now, by name: each has a `wireless` or `phy80211`
+/// entry. A radio that serves two networks at once has one for each. None when `sys` can't be read.
+pub fn radio(sys: &Path) -> std::collections::BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(sys.join("class/net")) else { return Default::default() };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join("wireless").exists() || dir.join("phy80211").exists())
+        .filter_map(|dir| dir.file_name().and_then(|n| n.to_str()).map(String::from))
+        .collect()
+}
+
 /// Where an interface's device sits: on PCI by its address, on USB by its path under
-/// `/sys/devices`. A virtual interface, such as a veth or a bridge, has no device. A VM's
-/// virtio-net NIC sits on the PCI device its virtio device hangs off.
+/// `/sys/devices`, and on any other bus, built in, by its path there too (a Raspberry Pi 5's
+/// Ethernet, a platform device). A virtual interface, such as a veth or a bridge, has no device. A
+/// VM's virtio-net NIC sits on the device its virtio device hangs off: a PCI device, or on Arm's
+/// `virt` a platform device (virtio-mmio).
 fn bus(sys: &Path, interface: &Path) -> Option<Nic> {
     let mut device = std::fs::canonicalize(interface.join("device")).ok()?;
     let mut subsystem = std::fs::canonicalize(device.join("subsystem")).ok()?;
@@ -39,13 +53,14 @@ fn bus(sys: &Path, interface: &Path) -> Option<Nic> {
         device = device.parent()?.to_path_buf();
         subsystem = std::fs::canonicalize(device.join("subsystem")).ok()?;
     }
+    let path = || -> Option<String> {
+        let devices: PathBuf = std::fs::canonicalize(sys.join("devices")).ok()?;
+        Some(device.strip_prefix(devices).ok()?.to_str()?.into())
+    };
     match subsystem.file_name()?.to_str()? {
         "pci" => Some(Nic::Pci(device.file_name()?.to_str()?.into())),
-        "usb" => {
-            let devices: PathBuf = std::fs::canonicalize(sys.join("devices")).ok()?;
-            Some(Nic::Usb(device.strip_prefix(devices).ok()?.to_str()?.into()))
-        }
-        _ => None,
+        "usb" => Some(Nic::Usb(path()?)),
+        _ => Some(Nic::Board(path()?)),
     }
 }
 
@@ -213,15 +228,63 @@ mod tests {
     }
 
     #[test]
-    fn wifi_loopback_and_devices_on_other_buses_are_no_ethernet_nics() {
+    fn a_built_in_nic_on_another_bus_is_found_at_its_path_on_the_board() {
+        // A Raspberry Pi 5's Ethernet: a platform device on its southbridge.
+        let sys = Sysfs::new();
+        sys.interface("end0", "1", Some(("platform/axi/1000120000.pcie/1f00100000.ethernet", "platform")));
+
+        let found = found(sys.path()).unwrap();
+
+        assert_eq!(
+            found,
+            [Found {
+                name: "end0".into(),
+                bus: Some(Nic::Board("platform/axi/1000120000.pcie/1f00100000.ethernet".into()))
+            }]
+        );
+    }
+
+    #[test]
+    fn a_virtio_nic_on_virtio_mmio_is_found_at_the_path_of_its_platform_device() {
+        // The hands-on lab's Pi box, on Arm's `virt`: the interface's device is a virtio device, which
+        // sits on a virtio-mmio platform device.
+        let sys = Sysfs::new();
+        std::fs::create_dir_all(sys.path().join("bus/virtio")).unwrap();
+        let mmio = sys.path().join("devices/platform/a003e00.virtio_mmio");
+        std::fs::create_dir_all(&mmio).unwrap();
+        symlink(sys.path().join("bus/platform"), mmio.join("subsystem")).unwrap();
+        sys.interface("eth0", "1", Some(("platform/a003e00.virtio_mmio/virtio31", "virtio")));
+
+        let found = found(sys.path()).unwrap();
+
+        assert_eq!(
+            found,
+            [Found { name: "eth0".into(), bus: Some(Nic::Board("platform/a003e00.virtio_mmio".into())) }]
+        );
+    }
+
+    #[test]
+    fn wifi_and_loopback_are_no_ethernet_nics() {
         let sys = Sysfs::new();
         let wifi = sys.interface("wlp3s0", "1", Some(("pci0000:00/0000:03:00.0", "pci")));
         std::fs::create_dir(wifi.join("wireless")).unwrap();
         sys.interface("lo", "772", None);
-        sys.interface("end0", "1", Some(("platform/soc/ethernet", "platform")));
 
         let found = found(sys.path()).unwrap();
 
-        assert_eq!(found, [Found { name: "end0".into(), bus: None }]);
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn the_radios_interfaces_are_the_wireless_ones_each_network_of_a_radio_too() {
+        let sys = Sysfs::new();
+        let wifi = sys.interface("wlan0", "1", Some(("platform/soc/mmc", "platform")));
+        std::fs::create_dir(wifi.join("phy80211")).unwrap();
+        let second = sys.interface("wwowe5412", "1", None);
+        std::fs::create_dir(second.join("wireless")).unwrap();
+        sys.interface("end0", "1", Some(("platform/soc/ethernet", "platform")));
+
+        assert_eq!(radio(sys.path()), ["wlan0".to_string(), "wwowe5412".to_string()].into());
+        assert_eq!(radio(&sys.path().join("nowhere")), Default::default());
     }
 }

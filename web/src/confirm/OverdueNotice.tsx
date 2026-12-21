@@ -7,7 +7,7 @@
 // (./RevertNotice.tsx), or, should some other page have confirmed the change, it simply goes.
 //
 // The router can't tell the page its deadline then, so the page works it out by its own clock: the
-// deadline is 90 seconds after the window's latest change, and the page counts that from when it
+// page counts the time from the window's latest change to its deadline, starting when it
 // first heard the window with that deadline. A page that heard it late (it loaded while the window
 // was open) expects the revert late, never early.
 import { createPortal } from 'react-dom'
@@ -15,9 +15,10 @@ import { useEffect, useState } from 'react'
 import { useLive } from '../api/live'
 import { useUnreachable } from '../api/reach'
 import { useStickySlot } from '../ui/Refusal'
+import { within } from './confirm'
 
-/** Whether the open window's deadline has passed by this page's clock, counted from when it heard it. */
-function useOverdue(): boolean {
+/** The confirmation period in seconds, available once the deadline passes by this page’s clock. */
+function useOverdue(): number | undefined {
   const open = useLive('confirm_window')?.[0]
   const latest = open?.status.revisions.at(-1)?.status.made_at
   const deadline = open?.status.deadline
@@ -29,17 +30,17 @@ function useOverdue(): boolean {
     const t = setTimeout(() => setOverdue(key), Math.max(0, Date.parse(deadline) - Date.parse(latest)))
     return () => clearTimeout(t)
   }, [key, deadline, latest])
-  return !!key && overdue === key
+  return key && overdue === key ? open?.status.confirm_seconds : undefined
 }
 
 export function OverdueNotice() {
-  const overdue = useOverdue()
+  const seconds = useOverdue()
   const lost = useUnreachable()
   const slot = useStickySlot()
-  if (!slot || !lost || !overdue) return null
+  if (!slot || !lost || seconds === undefined) return null
   return createPortal(
     <div role="alert" className="pointer-events-auto rounded-2xl border border-amber-300 bg-amber-100 px-4 py-3 text-sm text-amber-950 shadow-lg">
-      <span className="font-semibold">Not confirmed within 90 seconds.</span> The router reverts the change.
+      <span className="font-semibold">Not confirmed within {within(seconds)}.</span> The router reverts the change.
     </div>,
     slot,
   )

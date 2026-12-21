@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{DhcpClient, Lease, Presence};
 
-use crate::world::{NoBrowser, NotServedYet, PORTS, PlugError, World};
+use crate::world::{NoBrowser, NoRadio, NotServedYet, PlugError, World};
 
 pub struct DevicesInterface(pub Arc<World>);
 
@@ -44,7 +44,7 @@ pub struct Present {
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
     /// reports to the core. The device is on the network from then on, which it reports too. With
-    /// `box_port` it is plugged into that port of the box (1 to 4), and heard there; with `on`, into
+    /// `box_port` it is plugged into that port of the box, and heard there; with `on`, into
     /// port `on_port` of the switch with that hardware address the simulator runs
     /// (`org.wrenway.simulator.Snmp`), or onto the Wi-Fi of the access point with that hardware
     /// address (no `on_port`), and heard on the box's port that one is on; otherwise it stays where it
@@ -70,7 +70,7 @@ impl DevicesInterface {
     ) -> Result<Leased, DevicesError> {
         let hardware_address =
             normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
-        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+        if let Some(port) = box_port.filter(|p| !self.0.ports().contains(p)) {
             return Err(DevicesError::InvalidPort { port });
         }
         let on = match on {
@@ -101,6 +101,43 @@ impl DevicesInterface {
         Ok(Leased { lease })
     }
 
+    /// A device is on the network at `ip_address`, an address it didn't get from the box: another DHCP
+    /// server handed it out (#321), or it was set by hand. It is plugged in as with `lease`, and the
+    /// simulator reports it online there, with no lease. It asks the box for an address with `lease`.
+    async fn online(
+        &self,
+        hardware_address: String,
+        ip_address: String,
+        box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
+    ) -> Result<Present, DevicesError> {
+        let hardware_address =
+            normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
+        let address: std::net::Ipv4Addr =
+            ip_address.parse().map_err(|_| DevicesError::InvalidAddress { ip_address: ip_address.clone() })?;
+        if let Some(port) = box_port.filter(|p| !self.0.ports().contains(p)) {
+            return Err(DevicesError::InvalidPort { port });
+        }
+        let on = match on {
+            Some(on) => {
+                let on = normalise(&on).ok_or(DevicesError::InvalidHardwareAddress { hardware_address: on })?;
+                let behind = (on, on_port);
+                self.0.plug_check(&hardware_address, &behind).map_err(|e| match e {
+                    PlugError::NoSuchItem => DevicesError::NoSuchSwitch,
+                    PlugError::NoSuchPort => DevicesError::NoSuchSwitchPort,
+                    PlugError::BehindItself => DevicesError::BehindItself,
+                })?;
+                Some(behind)
+            }
+            None => None,
+        };
+        self.0.online_at(hardware_address.clone(), address, box_port, on);
+        let presence = Presence::online(hardware_address, Some(ip_address));
+        println!("reported presence: {}", serde_json::to_string(&presence).unwrap_or_default());
+        Ok(Present { presence })
+    }
+
     /// A device leaves the network, which the simulator reports to the core: it is offline. It
     /// comes back by asking for an address again. A switch, an access point or a printer that
     /// answers SNMP (`org.wrenway.simulator.Snmp`) leaves the same way, as when it is unplugged: it
@@ -111,6 +148,18 @@ impl DevicesInterface {
         let presence = self.0.leave(normalised).await.ok_or(DevicesError::NoSuchDevice { hardware_address })?;
         println!("reported presence: {}", serde_json::to_string(&presence).unwrap_or_default());
         Ok(Present { presence })
+    }
+
+    /// A device joins the box's own Wi-Fi, from wherever it was: the HAL hears it on the box's radio
+    /// from now, which the simulator reports to the core, until a lease with `box_port` or `on` plugs
+    /// it in somewhere. It asks for its address with a lease, before or after. Refused on a box with
+    /// no radio of its own.
+    async fn join(&self, hardware_address: String) -> Result<(), DevicesError> {
+        let normalised =
+            normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
+        self.0.join_wifi(&normalised).map_err(|_: NoRadio| DevicesError::NoRadio)?;
+        println!("{normalised} joined the box's Wi-Fi");
+        Ok(())
     }
 
     /// A browser on a device that has a lease: a port on 127.0.0.1 whose connections reach the
@@ -143,7 +192,16 @@ pub trait DevicesProxy {
         vendor_class: Option<&str>,
         parameter_request_list: Option<&[u8]>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
+    async fn online(
+        &mut self,
+        hardware_address: &str,
+        ip_address: &str,
+        box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
+    ) -> zlink::Result<Result<Present, DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
+    async fn join(&mut self, hardware_address: &str) -> zlink::Result<Result<(), DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;
 }
 
@@ -159,12 +217,14 @@ pub(crate) fn normalise(address: &str) -> Option<String> {
 pub enum DevicesError {
     /// The hardware address isn't six pairs of hex digits.
     InvalidHardwareAddress { hardware_address: String },
-    /// Nothing with this hardware address has asked for an address yet or answers SNMP (for
-    /// `leave`); no device with it has asked for an address yet (for `browse`).
+    /// The address isn't IPv4 (for `online`).
+    InvalidAddress { ip_address: String },
+    /// Nothing with this hardware address has asked for an address yet, is online (`online`) or
+    /// answers SNMP (for `leave`); no device with it has asked for an address yet (for `browse`).
     NoSuchDevice { hardware_address: String },
     /// The browser's port couldn't be opened.
     CantOpenBrowser { reason: String },
-    /// The simulated box has no such port: its ports are 1 to 4.
+    /// The simulated box has no such port: its ports are numbered from 1, as many as it was started with (`run --ports`).
     InvalidPort { port: u32 },
     /// The simulator runs no switch or access point with the hardware address `on` names.
     NoSuchSwitch,
@@ -176,4 +236,6 @@ pub enum DevicesError {
     /// The core has handed the box no networks yet, so there is no subnet to lease from
     /// (`in_subnet`).
     NotServedYet,
+    /// The simulated box has no radio of its own (`run --radio`), so nothing joins its Wi-Fi.
+    NoRadio,
 }

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::{DroppedVlan, HeardAddress, LldpNeighbour, PortSpeed, UpstreamLease};
+use wrenway_hal::{DroppedVlan, HeardAddress, HeldAddress, LldpNeighbour, PortSpeed, UpstreamLease, VlanServer};
 
 use crate::{
     recovery::Hearing,
@@ -148,6 +148,10 @@ pub struct Ports {
     /// What each port runs at, and what it and the far end advertise, as the HAL last reported it;
     /// a port it hasn't reported has no entry.
     pub speeds: BTreeMap<u32, PortSpeed>,
+    /// The ports that have had a link since this HAL connected, as far as the core heard: one stays
+    /// here when its cable is pulled. The recovery of a box with one port goes by it
+    /// ([`Ports::never_linked`]).
+    pub linked: BTreeSet<u32>,
     /// The tagged frames the box drops on its served ports, since the port doesn't carry their VLAN
     /// (#192), as the HAL last reported them.
     pub dropped: Vec<DroppedVlan>,
@@ -164,9 +168,33 @@ pub struct Ports {
     /// that starts again, having heard nobody yet, moves nobody: a port keeps the switch behind it,
     /// and so its trunk, across either's restart (#204).
     pub heard_before: Vec<HeardAddress>,
+    /// The addresses the appliance holds on the LAN side in another DHCP server's range (#318), as
+    /// the HAL last reported them: before Activate, while that server hands out addresses on a
+    /// LAN port, and after it is silenced until the lease there ends.
+    pub held: Vec<HeldAddress>,
+    /// The DHCP servers the HAL hears tagged, on a VLAN the DHCP area has it listen on, on a served
+    /// port (#319), as it last reported them.
+    pub vlan_servers: Vec<VlanServer>,
 }
 
 impl Ports {
+    /// What the HAL says `port` runs at now: `speed` replaces what it said before, and a port with a
+    /// link is one that has had a link from now on ([`Ports::linked`]).
+    pub fn runs_at(&mut self, speed: PortSpeed) {
+        if speed.speed_mbps.is_some() {
+            self.linked.insert(speed.port);
+        }
+        self.speeds.insert(speed.port, speed);
+    }
+
+    /// Whether `port` has told of no link, and of nothing else, since this HAL connected: the HAL
+    /// reported it, with no speed on a NIC that tells its speeds (it advertises some), and it never
+    /// had a link before. A NIC that tells nothing, as a virtual one, can't say it has no link.
+    pub fn never_linked(&self, port: u32) -> bool {
+        let no_link = |speed: &PortSpeed| speed.speed_mbps.is_none() && !speed.advertised_mbps.is_empty();
+        self.speeds.get(&port).is_some_and(no_link) && !self.linked.contains(&port)
+    }
+
     /// Every hardware address heard, lowercase, each with the port it was last heard on: where the
     /// HALs before this one last heard those it hasn't heard yet ([`Ports::heard_before`]), then what
     /// it heard. The wiring goes by it; the recovery counts only what this HAL heard.
@@ -204,17 +232,20 @@ pub type Checks = BTreeMap<InfrastructureId, Result<(), crate::resources::CheckF
 /// neighbours and forwarding table ([`crate::readings`]), which the wiring is worked out from; and
 /// for each one in the Black hole, the link that last reached it (#180).
 ///
-/// This is live state, like [`Checks`]: what the appliance read lately, kept in memory, never in the
-/// store, and read afresh every few minutes. One that stops answering keeps its last reading for as
+/// This is live state, like [`Checks`]: what the appliance read lately, kept in memory, and read
+/// afresh every few minutes; only the links held are kept in the store too. One that stops answering keeps its last reading for as
 /// long as it is known, as the box keeps what it heard; one forgotten has none. One in the Black hole
 /// isn't read: it keeps the reading it had when it went in, and the link the wiring last had to it,
 /// so that it and what is behind it stay where they were (#180) when the switch it hangs off stops
-/// telling of it, as when the owner disables the port to it. A core that starts again has neither.
+/// telling of it, as when the owner disables the port to it. An adopted one keeps the link the wiring
+/// last had to it too, which places it while it is offline (#260), so its port keeps its role while
+/// it is unplugged. A core that starts again has no reading, but the links held: kept in the store
+/// (#259), so that a restart while one is unplugged doesn't undo its port.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Readings {
     /// The latest reading of each, by its id.
     pub items: BTreeMap<InfrastructureId, crate::readings::ItemReading>,
-    /// The link that last reached each one in the Black hole, by its id.
+    /// The link that last reached each one in the Black hole, and each adopted one, by its id.
     pub held: BTreeMap<InfrastructureId, crate::wiring::Link>,
 }
 

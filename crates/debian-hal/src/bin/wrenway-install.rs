@@ -73,11 +73,10 @@ mod linux {
     /// Everything up to the disk being ready: it gives the stick's disks, to wait for.
     async fn prepare() -> Result<Vec<String>, String> {
         let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
-        phase(InstallPhase::Erasing);
         screen("installing").await;
         let request = std::fs::read_to_string(install::REQUEST).map_err(|e| format!("{}: {e}", install::REQUEST))?;
         let request: Request = serde_json::from_str(&request).map_err(|e| format!("{}: {e}", install::REQUEST))?;
-        if !live::of(Path::new(live::VAR)) {
+        if !live::of(Path::new(live::VAR), Path::new("/")).live {
             return Err("the box doesn't run live from the install stick".into());
         }
         let disks = tools::disks().await?;
@@ -89,6 +88,7 @@ mod linux {
         if stick.is_empty() {
             return Err("the disk the box runs from can't be found".into());
         }
+        phase(InstallPhase::Erasing);
         stage(&request.carry)?;
         // Looking into the stick's ESP mounts it, read-only: /boot is an automount.
         let loader = Path::new(install::STICK_ESP).join("loader");

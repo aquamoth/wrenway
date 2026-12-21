@@ -17,17 +17,17 @@
 
 use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
+use wrenway_adoption::{Credentials, Driver, PortRole, Reach, Watch, http::Connector};
 use wrenway_behaviour::{OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Testbed};
-use wrenway_core::{
-    adoption::{Driver, Reach, Watch, http::Connector},
-    locating::{self, Counters, StoodOut},
-    resources::PortRole,
-};
+use wrenway_core::locating::{self, Counters, StoodOut};
 use wrenway_hal::{Hal, varlink::Endpoint};
 
 use crate::{
     group_subnets::{HOME, VISITORS, in_subnet_of},
-    openwrt::{AT, INFRASTRUCTURE, PASSWORD, a_box, adopt_up_to_management, driver, infrastructure_address},
+    openwrt::{
+        AT, INFRASTRUCTURE, PASSWORD, a_box, adopt_up_to_management, driver, factory_creds, infrastructure_address,
+        plan_for,
+    },
 };
 
 /// The second switch's bridge.
@@ -74,10 +74,21 @@ enum Toward<'a> {
 }
 
 impl Chain {
-    /// A watch on `switch`'s ports' counters, signed in out of band with `password`.
-    async fn watch(&self, switch: &OpenWrtSwitch, password: &str) -> Box<dyn Watch> {
+    /// A watch on `switch`'s ports' counters, signed in out of band (`None` for factory settings,
+    /// `Some(password)` after adoption).
+    async fn watch(&self, switch: &OpenWrtSwitch, password: Option<&str>) -> Box<dyn Watch> {
         let driver = driver(switch, ROLLBACK);
-        driver.watch(&Reach::direct(AT), password).await.unwrap_or_else(|e| panic!("its counters: {e:?}"))
+        let creds = Credentials {
+            trusted: true,
+            at_factory: password.is_none(),
+            admin_password: password.map(Into::into),
+            ..Credentials::default()
+        };
+        driver
+            .watch(&Reach::direct(AT), &creds)
+            .await
+            .unwrap_or_else(|e| panic!("its counters: {e:?}"))
+            .expect("OpenWrt watches counters")
     }
 
     /// `switch` at its first-boot address, through the relay the box opens to it alone, once the
@@ -149,7 +160,7 @@ async fn a_chain_of_fresh_openwrt_switches_is_located_as_cabled_and_adopted_near
     let (laptops, desktops) = (chain.laptop.1.clone(), chain.desktop.1.clone());
 
     // Before anything is adopted: each switch read out of band with its first-boot password, none.
-    let (mut one, mut two) = (chain.watch(first, "").await, chain.watch(second, "").await);
+    let (mut one, mut two) = (chain.watch(first, None).await, chain.watch(second, None).await);
     let toward_second = chain.burst(&mut [&mut one, &mut two], Toward::Relayed(second)).await;
     assert_eq!(toward_second[0], StoodOut::Port(2), "the second switch behind the first's lan2");
     let toward_laptop = chain.burst(&mut [&mut one, &mut two], Toward::Address(&laptops)).await;
@@ -158,18 +169,22 @@ async fn a_chain_of_fresh_openwrt_switches_is_located_as_cabled_and_adopted_near
     assert_eq!(toward_desktop, [StoodOut::Port(2), StoodOut::Port(1)], "the desktop on the second's lan1");
 
     // The first, nearest the router.
+    let first_plan = plan_for(first_roles());
     let mut session = driver(first, ROLLBACK).session(&Reach::direct(AT)).await;
-    adopt_up_to_management(&mut *session, &first_roles()).await;
+    adopt_up_to_management(&mut *session, &first_plan).await;
     let firsts = infrastructure_address(first, Duration::from_secs(60)).await.expect("the first's lease");
     assert!(in_subnet_of(&firsts, INFRASTRUCTURE), "{firsts}: in the Infrastructure subnet");
-    session.save(AT).await.expect("the first saved");
+    session.run_step("save", &first_plan, AT).await.expect("the first saved");
 
     // The second, still at its first-boot settings, is reached through the first's trunk, untagged,
     // at its first-boot address through the box's relay, and still located behind the first's lan2.
-    let survey =
-        driver(second, ROLLBACK).survey(&chain.relayed(second).await).await.expect("its ubus through the relay");
+    let survey = driver(second, ROLLBACK)
+        .read(&chain.relayed(second).await, &factory_creds())
+        .await
+        .survey
+        .expect("its ubus through the relay");
     assert_eq!(survey.fresh, Ok(()), "the second at its first-boot settings");
-    let mut one = chain.watch(first, PASSWORD).await;
+    let mut one = chain.watch(first, Some(PASSWORD)).await;
     let toward_second = chain.burst(&mut [&mut one, &mut two], Toward::Relayed(second)).await;
     assert_eq!(toward_second[0], StoodOut::Port(2), "the second still behind the first's lan2");
     let toward_desktop = chain.burst(&mut [&mut one, &mut two], Toward::Address(&desktops)).await;
@@ -183,17 +198,18 @@ async fn a_chain_of_fresh_openwrt_switches_is_located_as_cabled_and_adopted_near
 
     // Then the second: its management takes its lease on the Infrastructure VLAN, tagged through the
     // first's trunk.
+    let second_plan = plan_for(second_roles());
     let mut session = driver(second, ROLLBACK).session(&Reach::direct(AT)).await;
-    adopt_up_to_management(&mut *session, &second_roles()).await;
+    adopt_up_to_management(&mut *session, &second_plan).await;
     let seconds = infrastructure_address(second, Duration::from_secs(60))
         .await
         .expect("the second's lease on the Infrastructure VLAN, through the first's trunk");
     assert!(in_subnet_of(&seconds, INFRASTRUCTURE), "{seconds}: in the Infrastructure subnet");
-    session.save(AT).await.expect("the second saved");
+    session.run_step("save", &second_plan, AT).await.expect("the second saved");
 
     // Both adopted: the map stays as cabled, now with the second at its lease, and each client is
     // served from its group's subnet.
-    let mut two = chain.watch(second, PASSWORD).await;
+    let mut two = chain.watch(second, Some(PASSWORD)).await;
     let toward_second = chain.burst(&mut [&mut one, &mut two], Toward::Address(&seconds)).await;
     assert_eq!(toward_second[0], StoodOut::Port(2), "the second, at its lease, behind the first's lan2");
     let toward_desktop = chain.burst(&mut [&mut one, &mut two], Toward::Address(&desktops)).await;
@@ -210,7 +226,7 @@ async fn a_chain_of_fresh_openwrt_switches_is_located_as_cabled_and_adopted_near
 async fn adopted_farthest_first_the_switch_behind_a_fresh_one_never_reaches_the_infrastructure_vlan() {
     let chain = a_chain().await;
     let mut session = driver(&chain.second, ROLLBACK).session(&Reach::direct(AT)).await;
-    adopt_up_to_management(&mut *session, &second_roles()).await;
+    adopt_up_to_management(&mut *session, &plan_for(second_roles())).await;
     // The first, at its first-boot settings, has its LAN's VLAN alone: the Infrastructure VLAN's
     // frames go no further.
     let address = infrastructure_address(&chain.second, Duration::from_secs(30)).await;

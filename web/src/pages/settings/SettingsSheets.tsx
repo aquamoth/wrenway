@@ -12,6 +12,15 @@
 //   Once the router answers again, the page loads afresh onto the Home tab by itself, so it never
 //   looks stale; a router never lost within 10 seconds (the simulator, whose core goes on) answered
 //   all along, and the page loads the same way. Off the stick, everything is kept, the session too.
+// - **Upgrade to 1.2.0** (one per upgrade file on a USB stick that the router takes, #315) says only
+//   "The router restarts.": "Upgrade" sends it and closes the sheet; the upgrade's own page then
+//   takes the screen, with Cancel, until the router is back from its restart (system/UpgradePage.tsx).
+// - **Go back to 1.1.0** (while the other slot holds the version the box ran before) says "Settings
+//   changed since the upgrade are lost.", or, while the version running is on trial, "The router
+//   restarts.": "Go back", red when settings are lost; then "Restarting…" as Restart's sheet does.
+// - **Wi-Fi country** (only on a box with a radio of its own, #274) shows the country the box is in, or
+//   the one the time zone suggests, in a picker: "Change country" sends another, which the router's own
+//   radio follows at once, under the confirm window, and closes the sheet.
 // - **Install on this box** (only while the router runs live from the USB stick and a disk can take
 //   it) names the disk, or lists them to pick one (a long press or hover shows its technical line),
 //   says the current setup is kept, and asks for the admin password: a red "Erase and install". Once
@@ -31,26 +40,28 @@
 // (api/write.ts), and the sheet stays open.
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, isUnreachable } from '../../api/client'
-import { useReachable } from '../../api/live'
-import { write, type Refusal } from '../../api/write'
+import { useLive, useReachable } from '../../api/live'
+import { IN_PLACE, write, type Refusal } from '../../api/write'
 import { loadHome } from '../../daily/loadHome'
 import type { SheetProps } from '../../ui/sheets'
 import { download } from '../../system/configuration'
 import { DiskChoice } from '../../system/DiskChoice'
 import { install, setInstalling, type InstallDisk } from '../../system/install'
+import { upgrade } from '../../system/firmware'
 import { shutDown } from '../../system/shutDown'
 import { useRestore } from '../../system/useRestore'
 import type { Action } from '../../ui/ActionBar'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { AccountName, PasswordField } from '../../ui/PasswordField'
+import { CountryPicker } from '../../wifi/CountryPicker'
 
 /** Each action's icon, on its row and at the head of its sheet. */
-export const ICON = { download: '💾', restart: '🔄', install: '💽', restore: '📥', factoryReset: '🗑️' }
+export const ICON = { download: '💾', restart: '🔄', version: '📦', upgrade: '⬆️', goBack: '↩️', country: '🌍', install: '💽', restore: '📥', factoryReset: '🗑️' }
 
-/** A sheet's head (the action's icon and name), what the action does (unless its fields say it), and its fields. */
-function Sheet({ icon, label, says, actions, open, onClose, children }: SheetProps & { icon: string; label: string; says?: ReactNode; actions: Action[]; children?: ReactNode }) {
+/** A sheet's head (the action's icon and name), what the action does (unless its fields say it), its fields, and what is pinned over its action bar (`bar`). */
+function Sheet({ icon, label, says, actions, bar, open, onClose, children }: SheetProps & { icon: string; label: string; says?: ReactNode; actions: Action[]; bar?: ReactNode; children?: ReactNode }) {
   return (
-    <BottomSheet open={open} onClose={onClose} label={label} actions={actions}>
+    <BottomSheet open={open} onClose={onClose} label={label} actions={actions} bar={bar}>
       <div className="flex items-center gap-3">
         <span className="text-4xl" aria-hidden="true">{icon}</span>
         <h2 className="min-w-0 text-xl font-semibold break-words">{label}</h2>
@@ -135,13 +146,16 @@ export function DownloadSheet({ open, onClose }: SheetProps) {
  */
 const LOST_WITHIN = 10_000
 
-export function RestartSheet({ live, open, onClose }: SheetProps & { live: boolean }) {
-  const [restarting, setRestarting] = useState(false)
+/**
+ * Once `restarting`, the page waits for the router to go down and answer again, then loads afresh onto
+ * the Home tab; a router not lost within `LOST_WITHIN` answered all along, and the page loads the same
+ * way.
+ */
+export function useLoadHomeOnceBack(restarting: boolean) {
   const reachable = useReachable()
   const [lost, setLost] = useState(false)
   if (restarting && !reachable && !lost) setLost(true)
 
-  // Once the router answers again, the page loads afresh onto the Home tab.
   useEffect(() => {
     if (restarting && lost && reachable) loadHome()
   }, [restarting, lost, reachable])
@@ -150,6 +164,14 @@ export function RestartSheet({ live, open, onClose }: SheetProps & { live: boole
     const t = setTimeout(loadHome, LOST_WITHIN)
     return () => clearTimeout(t)
   }, [restarting, lost])
+}
+
+/** Restarting, a sheet stays until the page loads afresh: there is nothing to cancel. */
+const RESTARTING: Action = { label: 'Restarting…', primary: true, disabled: true, pending: true }
+
+export function RestartSheet({ live, open, onClose }: SheetProps & { live: boolean }) {
+  const [restarting, setRestarting] = useState(false)
+  useLoadHomeOnceBack(restarting)
 
   // The answer may be lost as the box goes down, which is no refusal: the banner then says the page
   // can't reach the router, until it is back.
@@ -159,13 +181,58 @@ export function RestartSheet({ live, open, onClose }: SheetProps & { live: boole
     setRestarting(true)
   }
   const now: Action = { label: live ? 'Restart now · the session is lost' : 'Restart now', primary: true, onClick: restart }
-  // Restarting, it stays until the page loads afresh: there is nothing to cancel.
-  const waiting: Action = { label: 'Restarting…', primary: true, disabled: true, pending: true }
   const says = live
     ? 'The router runs from the USB stick and keeps nothing across a restart: download the configuration first to keep it.'
     : 'The router restarts, keeping everything. The network is down until it is back.'
   return (
-    <Sheet open={open} onClose={restarting ? () => {} : onClose} icon={ICON.restart} label="Restart" says={says} actions={restarting ? [waiting] : [now, CANCEL]} />
+    <Sheet open={open} onClose={restarting ? () => {} : onClose} icon={ICON.restart} label="Restart" says={says} actions={restarting ? [RESTARTING] : [now, CANCEL]} />
+  )
+}
+
+/** Upgrade to `version` from the upgrade file `file`: once the router has started it, the sheet closes, and the upgrade's page follows it (system/UpgradePage.tsx). */
+export function UpgradeSheet({ file, version, open, onClose }: SheetProps & { file: string; version: string }) {
+  const send = async () => {
+    const { data } = await write(upgrade(file))
+    if (data) onClose()
+  }
+  const go: Action = { label: 'Upgrade', primary: true, onClick: send }
+  return <Sheet open={open} onClose={onClose} icon={ICON.upgrade} label={`Upgrade to ${version}`} says="The router restarts." actions={[go, CANCEL]} />
+}
+
+/** Go back to `version`, the one the box ran before: on `trial`, a restart, which falls back. */
+export function GoBackSheet({ version, trial, open, onClose }: SheetProps & { version: string; trial: boolean }) {
+  const [restarting, setRestarting] = useState(false)
+  useLoadHomeOnceBack(restarting)
+  // As a restart's, the answer may be lost as the box goes down.
+  const back = async () => {
+    const { refusal } = await write(api.POST('/api/v1/system/firmware/back'), { report: (refusal) => !isUnreachable(refusal) })
+    if (refusal && !isUnreachable(refusal)) return
+    setRestarting(true)
+  }
+  const go: Action = { label: 'Go back', primary: true, tone: trial ? undefined : 'danger', onClick: back }
+  const says = trial ? 'The router restarts.' : 'Settings changed since the upgrade are lost.'
+  return (
+    <Sheet open={open} onClose={restarting ? () => {} : onClose} icon={ICON.goBack} label={`Go back to ${version}`} says={says} actions={restarting ? [RESTARTING] : [go, CANCEL]} />
+  )
+}
+
+export function CountrySheet({ open, onClose }: SheetProps) {
+  const wifi = useLive('wifi')?.[0]
+  const [picked, setPicked] = useState<string | null>(null)
+  if (!wifi) return null
+  const saved = wifi.spec.country ?? ''
+  const shown = picked ?? (saved || wifi.status.suggested_country || '')
+  const changed = shown !== '' && shown !== saved
+  const apply = async () => {
+    const { data } = await write(api.PATCH('/api/v1/wifi', { body: { spec: { country: shown } } }), IN_PLACE)
+    if (data) onClose()
+  }
+  const change: Action = { label: 'Change country', primary: true, disabled: !changed, onClick: apply }
+  return (
+    <Sheet open={open} onClose={onClose} icon={ICON.country} label="Wi-Fi country" actions={[change, CANCEL]}
+      bar={changed && <p className="text-sm text-slate-700" role="status">Devices on the router’s own Wi-Fi reconnect. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.</p>}>
+      <CountryPicker value={shown} onChange={setPicked} />
+    </Sheet>
   )
 }
 

@@ -5,7 +5,8 @@
 // - opening setup while nobody drives it takes it, once per page load: from then on this device
 //   drives it (from a browser the appliance can't tell apart from no device, that changes nothing);
 // - while another device drives it, or after another took it from this page, the page offers to
-//   take over instead of the wizard (`TakeOverPage`).
+//   take over instead of the wizard (`TakeOverPage`);
+// - once it is activated, nobody drives it: the app shows the daily view, not the takeover page.
 //
 // Once the admin password exists, a takeover signs the other device out, so its page hears no more
 // over the live socket: the appliance tells it its session ended, and the app shows the takeover
@@ -36,6 +37,11 @@ export function FirstBoot({ setup, onChange, drove, onDriving, refresh }: {
 
   useEffect(() => void (here && onDriving()), [here, onDriving])
 
+  // Activated, as the live topic may say before Activate's own answer comes, or instead of it once the
+  // setup Wi-Fi it was sent over is gone (#300): the daily view, with nobody driving setup any more.
+  const activated = latest.status.activated
+  useEffect(() => void (activated && onChange(latest)), [activated, latest, onChange])
+
   const claimed = useRef(false)
   useEffect(() => {
     if (claimed.current || drivenBy !== null) return
@@ -44,6 +50,7 @@ export function FirstBoot({ setup, onChange, drove, onDriving, refresh }: {
     void write(api.POST('/api/v1/setup/takeover'), SILENT).then(({ data }) => data && onChange(data))
   }, [drivenBy, onChange])
 
+  if (activated) return null
   if (!here && (drivenBy !== null || drove)) {
     return <TakeOverPage moved={drove} signIn={false} setup={latest} onTookOver={onChange} onRefused={refresh} />
   }

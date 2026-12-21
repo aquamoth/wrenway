@@ -73,6 +73,13 @@ pub fn model(neighbour: &LldpNeighbour) -> Option<&str> {
     (!first.is_empty()).then_some(first)
 }
 
+/// A local LLDP port ID is opaque. When a model's manifest declares `lldp_numeric_ports: Some(n)`,
+/// a numeric port ID in `1..=n` is the printed port number on the switch.
+pub fn printed_port(neighbour: &LldpNeighbour, numeric_ports: Option<u32>) -> Option<u32> {
+    let max = numeric_ports?;
+    neighbour.port_id.parse().ok().filter(|p| (1..=max).contains(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

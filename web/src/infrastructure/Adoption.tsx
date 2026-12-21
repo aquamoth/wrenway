@@ -1,23 +1,26 @@
-// Adoption on a switch's sheet (#205), the content of its Adoption tab (SetupTabs): the router sets a
-// factory-fresh switch up itself, rather than the owner by hand. Only for a trusted switch reached by
-// cable, of a model the router adopts (a GS1900, or an OpenWrt switch found at its factory address,
-// #213): `status.adoption` says where it stands. Each state is one thing, never an explanation:
+// Adoption on a switch's or access point's sheet (#205), the content of its Adoption tab
+// (SetupTabs): the router sets a factory-fresh device up itself, rather than the owner by hand.
+// Only for a trusted device reached by cable, of a model the router adopts. The core supplies the
+// state, steps and any warning.
 //
-// - **Offered**: Adopt.
-// - **Adopting**: a ring of how far it is, as its job goes (`useLive('jobs')`); the step under way
-//   shows only on hover, or once the ring is tapped.
-// - **Adopted**: "Adopted ✓", the user its own settings page takes (`admin` on a GS1900, `root` on
-//   OpenWrt: `adoption.user`), and the admin password the router gave it, masked: the eye shows it
-//   and the copy icon copies it without showing it, each fetching it only then, so it is in no page
-//   until asked (`GET …/admin-password`): the way into its own settings page from now on. The check
-//   that follows turns Check settings into "Settings OK ✓" (TrustBar).
-// - **Failed**: what failed and what to do, in the router's words. Nothing was saved on the switch.
-// - **Needs a factory reset**: one warning line, "Factory reset the switch to enable adoption."
-// - **Untested firmware**: the router's one line.
-// - **Placing** and **after another** (#221): the router's one line, in place of Adopt, while it
-//   finds where the switch, or another on its box port, is cabled ("Wait while the router finds
-//   where it is cabled."), or while a switch nearer the router is to be adopted first ("Adopt
-//   switch-03-01 first."). Switches in a chain are adopted nearest the router first.
+// - **Offered** shows Adopt (or Adopt anyway after a warning for an untested model or firmware),
+//   after a field for the password on its label when the model asks for it
+//   (`adoption.asks_label_password`): used once, to sign in. A failed attempt can add its recovery
+//   password.
+// - **Try again** (#258), in place of Adopt beside a failure the router can pick up from
+//   (`adoption.retry`): it signs in with the password it set and goes on from where it failed. The
+//   label field stays, sent only when filled in. A wait that timed out adds what the router last
+//   saw of it (`adoption.last_seen`).
+// - **Adopting**: a ring of how far it is, as its job goes (`useLive('jobs')`); the current step
+//   label comes from the job (`status.step_label` / `status.steps`) and shows on hover or tap.
+// - **Adopted**: "Adopted ✓", the user its own settings page takes (`adoption.user`), Wi-Fi status
+//   for access points, a switch's ports while the router sets them (portsLine.ts, #259), and the
+//   admin password the router gave it, masked until asked.
+// - **Failed**: what failed and what to do, in the router's words, and Try again where it can.
+// - **Needs a factory reset**: one warning line.
+// - **Placing** and **after another** (#221): the router's one line, in place of Adopt.
+import { RadioStatus } from '../wifi/RadioStatus'
+import { portsLine } from './portsLine'
 import { useState } from 'react'
 import type { Infrastructure, Job, Schemas } from '../api/client'
 import { api } from '../api/client'
@@ -25,50 +28,69 @@ import { useLive } from '../api/live'
 import { write } from '../api/write'
 import { cx } from '../ui/cx'
 import { CopyButton } from '../ui/CopyButton'
-import { Eye } from '../ui/PasswordField'
+import { Eye, PasswordField } from '../ui/PasswordField'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
 
-type Step = Schemas['AdoptionStep']
-
-/** Each step, in order, as the sheet names it. */
-export const STEPS: [Step, string][] = [
-  ['way_up', 'Check its way up to the router'],
-  ['inspect', 'Check its settings'],
-  ['vlans', 'Make its VLANs'],
-  ['ports', 'Set its ports'],
-  ['password', 'Set a new admin password'],
-  ['snmp', "Set the router's SNMP community"],
-  ['management', 'Move its management to the Infrastructure VLAN'],
-  ['reached', 'Wait for it on the Infrastructure VLAN'],
-  ['save', 'Save its settings'],
-]
-
-/** The Adoption tab's content, or nothing for a switch the router can't adopt. */
+/** The Adoption tab's content, or nothing for a device the router can't adopt. */
 export function Adoption({ item }: { item: Infrastructure }) {
   const adoption = item.status.adoption
   const jobs = useLive('jobs')
   const { hint, pending, send } = useSend()
+  const [label, setLabel] = useState('')
   if (!adoption) return null
   const job = jobs?.find((j) => j.id === adoption.job)
-  const adopt = () => write(api.POST('/api/v1/infrastructure/{id}/adopt', { params: { path: { id: item.id } } }))
+  const untested = adoption.untested
+  const adopt = () =>
+    write(
+      api.POST('/api/v1/infrastructure/{id}/adopt', {
+        params: { path: { id: item.id } },
+        body: {
+          ...(untested ? { confirm_untested: true } : {}),
+          ...(adoption.asks_label_password && (label || !adoption.retry) ? { label_password: label } : {}),
+        },
+      }),
+    )
+  const lastSeen = adoption.last_seen && <p className="mt-2 text-sm text-slate-600">{adoption.last_seen}</p>
+  const go = (
+    <>
+      {adoption.asks_label_password && (
+        <div className="mb-3">
+          <PasswordField label="Password on its label" placeholder="Password on its label" value={label} onChange={setLabel} autoComplete="off" />
+        </div>
+      )}
+      <button
+        type="button"
+        {...blocked(hint)}
+        aria-busy={pending === 'adopt' || undefined}
+        onClick={(e) => {
+          e.currentTarget.blur()
+          if (!hint) send('adopt', adopt)
+        }}
+        className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', hint ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
+      >
+        {adoption.retry ? 'Try again' : untested ? 'Adopt anyway' : 'Adopt'}
+        {pending === 'adopt' && <Spinner className="ml-2" />}
+      </button>
+    </>
+  )
+  const recovery = adoption.recovery_password_available && (
+    <div className="my-3">
+      <p className="text-sm text-slate-600">Sign in to it with this password, or with its factory one.</p>
+      <AdminPassword id={item.id} />
+    </div>
+  )
 
   switch (adoption.state) {
     case 'offered':
       return (
-        <button
-          type="button"
-          {...blocked(hint)}
-          aria-busy={pending === 'adopt' || undefined}
-          onClick={(e) => {
-            e.currentTarget.blur()
-            if (!hint) send('adopt', adopt)
-          }}
-          className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', hint ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
-        >
-          Adopt
-          {pending === 'adopt' && <Spinner className="ml-2" />}
-        </button>
+        <>
+          {untested && <p className="mb-3 font-medium text-amber-800">⚠ {untested.warning}</p>}
+          {adoption.why && <p className="mb-3 text-sm text-amber-900">{adoption.why}</p>}
+          {adoption.last_seen && <p className="mb-3 text-sm text-slate-600">{adoption.last_seen}</p>}
+          {recovery}
+          {go}
+        </>
       )
     case 'adopting':
       return <Progress job={job} />
@@ -77,6 +99,15 @@ export function Adoption({ item }: { item: Infrastructure }) {
         <>
           <p className="font-bold text-emerald-700">Adopted ✓</p>
           {adoption.user && <User user={adoption.user} />}
+          {item.spec.kind === 'access_point' && <RadioStatus item={item} />}
+          {adoption.ports && <PortsStatus ports={adoption.ports} />}
+          <p className="mt-2 text-slate-600">
+            {adoption.guarded_uplink
+              ? `Only port ${adoption.guarded_uplink} accepts DHCP replies and IPv6 router advertisements.`
+              : adoption.guard_unavailable
+                ? 'Wrenway can’t block other DHCP servers or IPv6 router advertisements on this device. Clients may receive them.'
+                : 'Protection against other DHCP servers and IPv6 router advertisements is unverified.' }
+          </p>
           <AdminPassword id={item.id} />
         </>
       )
@@ -85,10 +116,13 @@ export function Adoption({ item }: { item: Infrastructure }) {
         <>
           <p className="font-bold text-orange-700">Adoption failed</p>
           <p className="mt-2 text-slate-600">{adoption.why}</p>
+          {lastSeen}
+          {recovery}
+          {adoption.retry && <div className="mt-3">{go}</div>}
         </>
       )
     case 'needs_factory_reset':
-      return <p className="font-medium text-orange-700">⚠ Factory reset the switch to enable adoption.</p>
+      return <p className="font-medium text-orange-700">⚠ Factory reset the {item.spec.kind === 'access_point' ? 'access point' : 'switch'} to enable adoption.</p>
     case 'placing':
       return (
         <p className="text-slate-600">
@@ -103,15 +137,28 @@ export function Adoption({ item }: { item: Infrastructure }) {
   }
 }
 
+/** An adopted switch's ports, while the router sets them or once that failed. */
+function PortsStatus({ ports }: { ports: Schemas['PortsStatus'] }) {
+  const line = portsLine(ports)
+  if (!line) return null
+  return (
+    <p role="status" className={cx('text-sm', line.tone === 'failed' ? 'text-orange-800' : 'text-slate-600')}>
+      {line.tone === 'updating' && <Spinner className="mr-2" />}
+      {line.text}
+    </p>
+  )
+}
+
 /** The ring's radius and length, in its 56-unit square. */
 const RADIUS = 22
 const LENGTH = 2 * Math.PI * RADIUS
 
 /** How far an adoption is, as a ring; the step under way shows on hover, or once it is tapped. */
 function Progress({ job }: { job?: Job }) {
-  const total = STEPS.length
+  const steps = job?.status.steps ?? []
+  const total = Math.max(job?.status.progress.total ?? steps.length, 1)
   const done = Math.min(job?.status.progress.done ?? 0, total)
-  const step = STEPS[Math.min(done, total - 1)][1]
+  const step = job?.status.step_label ?? steps[Math.min(done, Math.max(steps.length - 1, 0))]?.label ?? 'Adopting'
   const percent = Math.round((done / total) * 100)
   return (
     <div className="flex items-center gap-3">
@@ -167,7 +214,7 @@ function User({ user }: { user: string }) {
 }
 
 /**
- * The admin password the router gave the switch, masked: the eye shows it and the copy icon copies
+ * The admin password the router gave the device, masked: the eye shows it and the copy icon copies
  * it without showing it, each fetching it only then, so it is on the page only while shown.
  */
 function AdminPassword({ id }: { id: string }) {

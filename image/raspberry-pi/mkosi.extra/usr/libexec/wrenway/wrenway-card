@@ -1,0 +1,31 @@
+#!/bin/sh
+# Makes the box's /var and its second slot on the card it booted from, the disk named as its one
+# argument, with the card's layout (/usr/lib/wrenway/repart.d/), at its first boot:
+# wrenway-card.service runs it when wrenway-var-generator found no /var on that card. Once it has
+# made them the service restarts the box, which then comes up installed on its card.
+#
+# systemd-repart writes the partition table last, after the file systems: a power cut before that
+# leaves the card as it was flashed, and the next boot runs this again; one after it leaves the
+# partitions whole, and the next boot finds /var. Run on a card that has them, it changes nothing.
+#
+# When it can't, it says why in /run/wrenway-card/problem, for the HAL and the box's screen:
+# `too_small` when the card is too small for them, `failed` otherwise. The box then runs on with
+# /var in memory, so nothing is kept after power off, and tries again at its next boot.
+set -u
+
+card=${1:?the card to lay out}
+problem=/run/wrenway-card/problem
+rm -f "$problem"
+
+# A fresh partition UUID for each new partition, as the first platform's install gives them.
+if out=$(systemd-repart --dry-run=no --definitions=/usr/lib/wrenway/repart.d --seed=random "$card" 2>&1); then
+    printf '%s\n' "$out"
+    exit 0
+fi
+printf '%s\n' "$out" >&2
+case $out in
+    # systemd-repart's words when the partitions don't fit the free space.
+    *"Can't fit requested partitions"*) echo too_small > "$problem" ;;
+    *) echo failed > "$problem" ;;
+esac
+exit 1

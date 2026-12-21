@@ -1,0 +1,29 @@
+#!/bin/bash
+# Build the auxiliary guests without loading hwsim on the host.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+assets=$here/../../target/lab/wifi
+mkdir -p -m700 "$assets"
+cd "$assets"
+work=$(mktemp -d "$PWD/build.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+git clone -q https://github.com/Raizo62/vwifi.git
+git -C vwifi checkout -q c3822baaae468b7d5c50be78431f9ad8ec49cbeb
+for step in build station; do
+    podman run --rm -v "$work:/w" -v "$here:/scripts:ro" docker.io/library/debian:trixie bash /scripts/"$step"
+done
+mkdir -p deb/{dev,proc,sys,tmp,run,root} files/etc/modules.d out
+tar --no-same-owner -xf station.tar -C deb
+cp "$here/init" vwifi-client vwifi-server deb/
+bash "$here/create"
+cp vwifi-client files/
+cp "$here/rc.local" files/etc/
+echo 'mac80211_hwsim radios=0' >files/etc/modules.d/mac80211-hwsim
+podman run --rm --userns=keep-id:uid=1000,gid=1000 -v "$work/files:/files:ro" -v "$work/out:/out" \
+    docker.io/openwrt/imagebuilder:x86-64-25.12.6@sha256:b7cc4a580367f48436f4b2c00ef4aa8f8a0024d63ffc8248900ffa4b960761b4 \
+    make image PROFILE=generic FILES=/files BIN_DIR=/out \
+    'PACKAGES=luci luci-ssl kmod-mac80211-hwsim wpad-openssl iw-full hostapd-utils -wpad-basic-mbedtls -iw'
+mkdir -p "$assets/out"
+cp out/*kernel.bin out/*ext4-rootfs.img.gz "$assets/out/"
+cp station.kernel station.img vwifi-client "$assets/"

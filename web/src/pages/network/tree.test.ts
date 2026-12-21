@@ -11,22 +11,26 @@ import { EVERY_DEVICE, filtersOn, itemNode, ONLINE_ONLY, tree, type Attach, type
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
   id,
   spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null, ...extra },
-  status: { adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
+  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
 })
 const link = (near: [string, number | null], far: [string, number | null], speed?: number): Link => ({
   id: `${near[0]}:${near[1]}`,
   status: { ends: [{ item: near[0], port: near[1] }, { item: far[0], port: far[1] }], source: 'lldp', speed_mbps: speed ?? null },
 })
-const device = (id: string, name: string, group: string, online: boolean, at?: [string, number | null]): Device => ({
+const device = (id: string, name: string, group: string, online: boolean, at?: [string, number | null], shown = true): Device => ({
   id,
   spec: { name, group, paused: false },
   status: {
+    dhcp_server: false,
+    old_ip: false,
+    shown,
     online,
     first_seen: '2030-01-07T21:00:00Z',
     last_seen: '2030-01-07T21:00:00Z',
     hardware_addresses: [`02:00:00:00:00:0${id}`],
     this_device: false,
     attachment_point: at ? { item: at[0], port: at[1] } : null,
+    attachment_points: at ? [{ at: { item: at[0], port: at[1] }, separation: 'weak', link_speed_mbps: at[0] === 'appliance' ? 1000 : null, signal_dbm: at[0] === '2' ? -67 : null }] : [],
     link_speed_mbps: at?.[0] === 'appliance' ? 1000 : null,
     signal_dbm: at?.[0] === '2' ? -67 : null,
   },
@@ -96,6 +100,14 @@ describe('the map’s tree', () => {
     expect(all.get('item:1')?.node.name).toBe('Hall switch')
   })
 
+  it('hangs a device on the router with no port on the router’s own Wi-Fi, and one it can’t place on no port', () => {
+    const onWifi = device('6', 'watch', 'home', true, ['appliance', null])
+    const all = index(tree(infrastructure, links, [...devices, onWifi], EVERY_DEVICE)!)
+    expect(all.get('device:6')?.up).toMatchObject({ parent: { name: 'Router' }, attach: { wifi: true, unknown: false } })
+    expect(all.get('device:6')?.up?.attach.port).toBeUndefined()
+    expect(all.get('device:5')?.up?.attach).toMatchObject({ wifi: false, unknown: true })
+  })
+
   it('draws only online devices, as it does at first, and hides an access group’s, but keeps every switch and access point', () => {
     const online = tree(infrastructure, links, devices, ONLINE_ONLY)!
     expect(shape(online)).toEqual({ Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch'], 'Hall switch': ['printer@2', 'Attic AP@5'], 'Attic AP': ['phone~'] })
@@ -160,6 +172,22 @@ describe('the map’s tree', () => {
     expect(all.get('item:1')?.node.ports.filter((p) => p.attention).map((p) => p.port)).toEqual([2])
     expect(all.get('device:4')?.up?.attach.attention, 'the printer’s cable, from the hall switch’s port 2').toBe(true)
     expect(all.get('device:1')?.up?.attach.attention).toBe(false)
+  })
+
+  it('marks what hands out addresses on the LAN before Activate: an item, or the cable to a device', () => {
+    const server = <T extends Infrastructure | Device>(t: T): T => ({ ...t, status: { ...t.status, dhcp_server: true } })
+    const all = index(tree(infrastructure.map((i) => (i.id === '2' ? server(i) : i)), links, devices.map((d) => (d.id === '1' ? server(d) : d)), EVERY_DEVICE)!)
+    expect(all.get('item:2')?.node.attention).toBe(true)
+    expect(all.get('item:1')?.node.attention).toBe(false)
+    expect(all.get('device:1')?.up?.attach.attention, 'the desktop’s cable, from the router’s port 2').toBe(true)
+    expect(all.get('device:4')?.up?.attach.attention).toBe(false)
+  })
+
+  it('says which device is still on an old IP (#321)', () => {
+    const old = (d: Device): Device => ({ ...d, status: { ...d.status, old_ip: true } })
+    const all = index(tree(infrastructure, links, devices.map((d) => (d.id === '3' ? old(d) : d)), EVERY_DEVICE)!)
+    expect(all.get('device:3')?.node.oldIp).toBe(true)
+    expect(all.get('device:1')?.node.oldIp).toBeUndefined()
   })
 
 
@@ -235,8 +263,8 @@ describe('the map’s tree', () => {
 
   it('leaves out a device in Untrusted while it is offline, and a switch or an access point nobody trusted, even with every device drawn', () => {
     const found = [...infrastructure, infra('7', 'switch', 'Unplugged switch', { trusted: false, black_hole: false }), infra('8', 'switch', 'Old switch', { trusted: false, black_hole: true })]
-    const offline = (i: Infrastructure) => (['7', '8', '3'].includes(i.id) ? { ...i, status: { ...i.status, online: false } } : i)
-    const heard = [...devices, device('6', 'stranger', 'untrusted', false, ['1', 4]), device('7', 'old phone', 'black_hole', false)]
+    const offline = (i: Infrastructure) => (['7', '8', '3'].includes(i.id) ? { ...i, status: { ...i.status, online: false, shown: i.id !== '7' } } : i)
+    const heard = [...devices, device('6', 'stranger', 'untrusted', false, ['1', 4], false), device('7', 'old phone', 'black_hole', false)]
     const all = index(tree(found.map(offline), links, heard, EVERY_DEVICE)!)
     expect(all.get('device:6')).toBeUndefined()
     expect(all.get('item:7')).toBeUndefined()
@@ -244,7 +272,7 @@ describe('the map’s tree', () => {
     expect(all.get('item:8'), 'in the Black hole').toBeDefined()
     expect(all.get('item:3'), 'trusted').toBeDefined()
     // Online again, each shows as it was.
-    const back = index(tree(found, links, heard.map((d) => (d.id === '6' ? { ...d, status: { ...d.status, online: true } } : d)), EVERY_DEVICE)!)
+    const back = index(tree(found, links, heard.map((d) => (d.id === '6' ? { ...d, status: { ...d.status, online: true, shown: true } } : d)), EVERY_DEVICE)!)
     expect(back.get('device:6')?.up?.parent.name).toBe('Hall switch')
     expect(back.get('item:7')?.node.apart).toBe('untrusted')
   })
@@ -279,5 +307,42 @@ describe('the map’s tree', () => {
 
   it('has no tree until the appliance lists itself', () => {
     expect(tree(infrastructure.filter((i) => i.id !== 'appliance'), links, devices, EVERY_DEVICE)).toBeUndefined()
+  })
+})
+
+describe('a device on the network in several places at once (#256)', () => {
+  // The desktop's cable alone on the router's port 2, its Wi-Fi on the attic access point.
+  const desktop = device('1', 'desktop', 'home', true, ['appliance', 2])
+  const both: Device = {
+    ...desktop,
+    status: {
+      ...desktop.status,
+      attachment_points: [
+        { at: { item: 'appliance', port: 2 }, separation: 'strong', link_speed_mbps: 1000 },
+        { at: { item: '2', port: null }, separation: 'weak', signal_dbm: -60 },
+      ],
+    },
+  }
+
+  it('hangs it once, off the place of its newest address, with a line from each other place', () => {
+    const root = tree(infrastructure, links, [both], EVERY_DEVICE)!
+    const all = index(root)
+    const node = all.get('device:1')!
+    expect(node.up?.parent.id).toBe('appliance')
+    expect([...all.values()].filter(({ node: n }) => n.id === '1' && n.kind === 'device')).toHaveLength(1)
+    expect(node.node.elsewhere?.map(({ parent, attach }) => [parent.id, attach.port, attach.wifi, attach.signal])).toEqual([['2', undefined, true, -60]])
+    expect(all.get('item:2')!.node.alsoHere).toBe(1)
+  })
+
+  it('draws no line from a place whose item isn’t on the map', () => {
+    const away: Device = { ...both, status: { ...both.status, attachment_points: [both.status.attachment_points[0], { at: { item: 'gone', port: 3 }, separation: 'weak' }] } }
+    expect(index(tree(infrastructure, links, [away], EVERY_DEVICE)!).get('device:1')!.node.elsewhere).toBeUndefined()
+  })
+
+  it('greys only the line from a place in the Black hole', () => {
+    const holed = infrastructure.map((i) => (i.id === '2' ? { ...i, spec: { ...i.spec, black_hole: true } } : i))
+    const node = index(tree(holed, links, [both], EVERY_DEVICE)!).get('device:1')!.node
+    expect(node.dim).toBeUndefined()
+    expect(node.elsewhere?.[0].cut).toBe(true)
   })
 })

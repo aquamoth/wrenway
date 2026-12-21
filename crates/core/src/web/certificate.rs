@@ -1,5 +1,7 @@
 //! The appliance's own certificate: self-signed, made on the core's first start and kept ever
-//! after, so a browser that accepted it once, and a CLI that pinned it, keep trusting it.
+//! after, so a browser that accepted it once, and a CLI that pinned it, keep trusting it. The one
+//! exception: a certificate that lacks one of the appliance's names, as every one made before
+//! `wrenway.local` and `wrenway.home.arpa` named it (#317), is replaced once, at the next start.
 //!
 //! It is kept as two PEM files next to the store, so whatever wipes the store's directory (a factory
 //! reset) takes the certificate with it. It belongs to the box: the configuration file holds none,
@@ -9,6 +11,7 @@
 
 use std::{
     io::Write,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -21,6 +24,7 @@ use rustls::{
     ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
+use x509_parser::extensions::GeneralName;
 
 /// The file the certificate is kept in, next to the store.
 pub const CERTIFICATE_FILE: &str = "certificate.pem";
@@ -38,11 +42,16 @@ pub(super) const NAME: &str = "router.home.arpa";
 /// mDNS, which a sandboxed browser or an Android phone may not.
 pub(super) const MDNS_NAME: &str = "router.local";
 
-/// The names the certificate covers: both of the appliance's names, [`MDNS_NAME`] and [`NAME`]
-/// (every certificate the core ever made names both, so none needs making again). `localhost` and
-/// the loopback addresses are for a browser or tool on the same computer, as in development. No
-/// LAN address: the LAN subnet may move, and the certificate stays.
-pub(super) const NAMES: [&str; 5] = [MDNS_NAME, NAME, "localhost", "127.0.0.1", "::1"];
+/// The appliance's names: [`MDNS_NAME`] and [`NAME`], and the same two by the project's name,
+/// `wrenway.local` and `wrenway.home.arpa`, which its mDNS responder and its DNS answer as well
+/// (#317). A browser that came by any of them stays on it.
+pub(super) const APPLIANCE_NAMES: [&str; 4] = [MDNS_NAME, NAME, "wrenway.local", "wrenway.home.arpa"];
+
+/// The names the certificate covers: all of [`APPLIANCE_NAMES`]. `localhost` and the loopback
+/// addresses are for a browser or tool on the same computer, as in development. No LAN address:
+/// the LAN subnet may move, and the certificate stays.
+pub(super) const NAMES: [&str; 7] =
+    [APPLIANCE_NAMES[0], APPLIANCE_NAMES[1], APPLIANCE_NAMES[2], APPLIANCE_NAMES[3], "localhost", "127.0.0.1", "::1"];
 
 #[derive(Debug, thiserror::Error)]
 #[error("the certificate in {dir}: {reason}")]
@@ -66,11 +75,22 @@ impl Certificate {
     /// a new certificate would break the trust of every browser and CLI that accepted the old one.
     /// A private key without its certificate is replaced: it was left by a first start that was
     /// cut off before the certificate was written, so nobody can have trusted it.
+    ///
+    /// A certificate that doesn't cover every one of [`NAMES`] is replaced, with its key, once:
+    /// a browser opening the appliance by a name it lacks would be refused outright. The key is
+    /// written first, so a replacement cut off in between leaves the old certificate, which is
+    /// replaced again at the next start.
     pub fn load_or_create(dir: &Path) -> Result<Self, CertificateError> {
         let error = |reason: String| CertificateError { dir: dir.to_path_buf(), reason };
         let path = dir.join(CERTIFICATE_FILE);
         let pem = match std::fs::read_to_string(&path) {
-            Ok(pem) => pem,
+            Ok(pem) => match lacks(&pem) {
+                Some(name) => {
+                    tracing::info!("the certificate doesn't name {name}: making a new one");
+                    create(dir).map_err(error)?
+                }
+                None => pem,
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => create(dir).map_err(error)?,
             Err(e) => return Err(error(format!("{CERTIFICATE_FILE}: {e}"))),
         };
@@ -101,6 +121,31 @@ impl Certificate {
 pub(crate) fn write_pair(dir: &Path, pem: &str, private_key: &str) -> Result<(), String> {
     write(&dir.join(PRIVATE_KEY_FILE), private_key, Readable::ByOwnerOnly)?;
     write(&dir.join(CERTIFICATE_FILE), pem, Readable::ByAnyone)
+}
+
+/// The first of [`NAMES`] the certificate in `pem` doesn't cover, if any. None for text that isn't
+/// a certificate, which loading refuses anyway.
+fn lacks(pem: &str) -> Option<&'static str> {
+    let (_, pem) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).ok()?;
+    let certificate = pem.parse_x509().ok()?;
+    let covered: Vec<String> = match certificate.subject_alternative_name() {
+        Ok(Some(names)) => names
+            .value
+            .general_names
+            .iter()
+            .filter_map(|name| match name {
+                GeneralName::DNSName(dns) => Some(dns.to_ascii_lowercase()),
+                GeneralName::IPAddress(octets) => <[u8; 4]>::try_from(*octets)
+                    .map(IpAddr::from)
+                    .or_else(|_| <[u8; 16]>::try_from(*octets).map(IpAddr::from))
+                    .ok()
+                    .map(|address| address.to_string()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    NAMES.into_iter().find(|name| !covered.iter().any(|c| c == name))
 }
 
 /// Makes a new key and certificate in `dir`, and gives the certificate's PEM text.
@@ -253,7 +298,7 @@ mod tests {
             })
             .collect();
 
-        assert_eq!(dns, ["router.local", "router.home.arpa", "localhost"]);
+        assert_eq!(dns, ["router.local", "router.home.arpa", "wrenway.local", "wrenway.home.arpa", "localhost"]);
         assert_eq!(ips, ["127.0.0.1".parse::<IpAddr>().unwrap(), "::1".parse().unwrap()]);
     }
 
@@ -333,6 +378,45 @@ mod tests {
         let error = Certificate::load_or_create(dir.path()).unwrap_err();
 
         assert!(error.to_string().contains("doesn't match"), "{error}");
+    }
+
+    /// A certificate as the core made them before `wrenway.local` and `wrenway.home.arpa` (#317),
+    /// with its key, kept in `dir`: its PEM text.
+    fn made_before_the_wrenway_names(dir: &Path) -> String {
+        let key = KeyPair::generate().unwrap();
+        let old = ["router.local", "router.home.arpa", "localhost", "127.0.0.1", "::1"].map(String::from);
+        let certificate = CertificateParams::new(old).unwrap().self_signed(&key).unwrap();
+        write_pair(dir, &certificate.pem(), &key.serialize_pem()).unwrap();
+        certificate.pem()
+    }
+
+    #[test]
+    fn a_certificate_that_lacks_the_wrenway_names_is_replaced_once_by_one_that_names_all_four() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = made_before_the_wrenway_names(dir.path());
+        assert_eq!(lacks(&old), Some("wrenway.local"));
+
+        let new = Certificate::load_or_create(dir.path()).unwrap();
+        let again = Certificate::load_or_create(dir.path()).unwrap();
+
+        assert_ne!(new.pem(), old);
+        assert_eq!(lacks(new.pem()), None, "it names every one");
+        assert_eq!(std::fs::read_to_string(new.path()).unwrap(), new.pem());
+        assert_eq!(again.pem(), new.pem(), "kept from then on");
+    }
+
+    #[test]
+    fn a_replacement_cut_off_after_its_new_key_is_made_again_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        made_before_the_wrenway_names(dir.path());
+        // The new key written, and not yet its certificate.
+        let key = KeyPair::generate().unwrap();
+        write(&dir.path().join(PRIVATE_KEY_FILE), &key.serialize_pem(), Readable::ByOwnerOnly).unwrap();
+
+        let made = Certificate::load_or_create(dir.path()).unwrap();
+
+        assert_eq!(lacks(made.pem()), None);
+        assert!(Certificate::load_or_create(dir.path()).is_ok(), "the new key and certificate match");
     }
 
     #[test]

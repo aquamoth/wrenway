@@ -4,12 +4,16 @@
 // extender on its Wi-Fi (#174) is listed too, by the link over its Wi-Fi, with its signal.
 import type { Device, Infrastructure, Schemas } from '../api/client'
 
-/** The devices online on the Wi-Fi of the access point `id`, by name. */
+/** A device's place on the Wi-Fi of the access point `id`, one of the places it is on (#256), if it is there. */
+const onWifiOf = (device: Device, id: string) => device.status.attachment_points.find(({ at }) => at.item === id && at.port == null)
+
+/** The devices online on the Wi-Fi of the access point `id`, by name, those on the network elsewhere too (#256). */
 export function wifiClients(id: string, devices: Device[]): Device[] {
-  return devices
-    .filter(({ status: { online, attachment_point: at } }) => online && at?.item === id && at.port == null)
-    .sort((a, b) => a.spec.name.localeCompare(b.spec.name))
+  return devices.filter((d) => d.status.online && onWifiOf(d, id)).sort((a, b) => a.spec.name.localeCompare(b.spec.name))
 }
+
+/** The signal the access point `id` hears `device` at on its Wi-Fi, where it tells. */
+export const wifiSignal = (device: Device, id: string): number | undefined => onWifiOf(device, id)?.signal_dbm ?? undefined
 
 /** An extender on an access point's Wi-Fi, with the signal the access point hears it at. */
 export type Extender = { item: Infrastructure; signal?: number }

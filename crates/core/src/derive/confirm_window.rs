@@ -15,7 +15,15 @@ pub fn confirm_window(window: &Window, revisions: Vec<Revision>, now: Option<&Zo
     let id = revisions.first().map_or(RevisionId(window.reverts_to.0 + 1), |first| first.id);
     let zone = now.map_or(jiff::tz::TimeZone::UTC, |now| now.time_zone().clone());
     let deadline = Moment(window.deadline.to_zoned(zone));
-    ConfirmWindow { id, status: ConfirmWindowStatus { revisions, reverts_to: window.reverts_to, deadline } }
+    ConfirmWindow {
+        id,
+        status: ConfirmWindowStatus {
+            confirm_seconds: window.within().as_secs(),
+            revisions,
+            reverts_to: window.reverts_to,
+            deadline,
+        },
+    }
 }
 
 #[cfg(test)]

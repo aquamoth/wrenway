@@ -6,16 +6,16 @@
 //!   nothing itself. With none named (no WAN, or no lease yet), it resolves from the root itself.
 //! - **A normal listener** on the LAN address, which every client on the LAN may ask, and one on the
 //!   loopback for the box's own lookups. Nothing listens on the WAN side.
-//! - **`router.home.arpa`** is the appliance, at its LAN address, as an `A` record alone. The rest
-//!   of `home.arpa` (RFC 8375) is no such name, which Unbound answers itself (a `static` zone), so
-//!   nothing in it is ever asked upstream.
+//! - **`router.home.arpa`** and **`wrenway.home.arpa`** ([`NAMES`], #317) are the appliance, at
+//!   its LAN address, each as an `A` record alone. The rest of `home.arpa` (RFC 8375) is no such
+//!   name, which Unbound answers itself (a `static` zone), so nothing in it is ever asked upstream.
 //! - **A listener on the appliance's address in each group subnet**, which the group's devices ask
-//!   (the DHCP server names it), with a view of its own (`group-<id>`) that answers
-//!   `router.home.arpa` with that address, so a device finds the appliance in its own subnet. Every
+//!   (the DHCP server names it), with a view of its own (`group-<id>`) that answers the
+//!   appliance's names with that address, so a device finds the appliance in its own subnet. Every
 //!   other name it resolves as the LAN's listener does (`view-first`).
 //! - **A captive listener** on the LAN address's port [`CAPTIVE_PORT`], and on each group
 //!   address's, whose view ([`VIEW`]) answers every name with the appliance at a TTL of 0,
-//!   `router.home.arpa` included. The firewall redirects a captive group's DNS there
+//!   the appliance's names included. The firewall redirects a captive group's DNS there
 //!   (`render::nftables`), so moving a device in or out of a captive group never touches Unbound.
 //!   It is always there, whether a group is captive or not, so Activate doesn't restart Unbound.
 //!   The redirect lands on the bridge's first address, which is the LAN address unless the LAN
@@ -40,10 +40,11 @@ pub const CONTROL: &str = "/run/unbound.ctl";
 /// The unit that runs Unbound: Debian's.
 pub const UNIT: &str = "unbound.service";
 
-/// The appliance's name in the resolver.
-pub const NAME: &str = "router.home.arpa.";
+/// The appliance's names in the resolver: `router.home.arpa`, and the same by the project's name
+/// (#317).
+pub const NAMES: [&str; 2] = ["router.home.arpa.", "wrenway.home.arpa."];
 
-/// The zone the appliance's name is in. Every name in it is the HAL's: no other answers.
+/// The zone the appliance's names are in. Every name in it is the HAL's: no other answers.
 pub const ZONE: &str = "home.arpa.";
 
 /// The port of the captive listener, on the LAN address: a captive group's DNS is redirected here.
@@ -67,7 +68,7 @@ pub struct Unbound {
     /// The captive view's local data at the root and in [`ZONE`]: the appliance, for every name.
     pub captive_data: BTreeSet<Record>,
     /// Each group's view (`group-<id>`, [`group_view`]) and its local data in [`ZONE`]: the
-    /// appliance, at its address in the group's subnet.
+    /// appliance's names, at its address in the group's subnet.
     pub group_data: BTreeMap<String, BTreeSet<Record>>,
 }
 
@@ -93,8 +94,13 @@ impl std::fmt::Display for Record {
 /// Unbound for a LAN whose appliance is at `lan`, and in each group subnet at the address `groups`
 /// names with the group's id, forwarding to `forwarders`, the WAN lease's DNS servers.
 pub fn render(lan: Ipv4Addr, groups: &[(String, Ipv4Addr)], forwarders: &[Ipv4Addr]) -> Unbound {
-    let appliance = Record { name: NAME.into(), kind: "A".into(), data: lan.to_string() };
-    let at = |address: Ipv4Addr| Record { name: NAME.into(), kind: "A".into(), data: address.to_string() };
+    let at = |address: Ipv4Addr| -> BTreeSet<Record> {
+        NAMES.iter().map(|name| Record { name: (*name).into(), kind: "A".into(), data: address.to_string() }).collect()
+    };
+    let local_data = |records: &BTreeSet<Record>| -> String {
+        records.iter().map(|record| format!("\tlocal-data: \"{record}\"\n")).collect()
+    };
+    let appliance = at(lan);
     let mut groups_listening = String::new();
     let mut group_views = String::new();
     for (id, address) in groups {
@@ -116,8 +122,8 @@ pub fn render(lan: Ipv4Addr, groups: &[(String, Ipv4Addr)], forwarders: &[Ipv4Ad
              \tname: \"{view}\"\n\
              \tview-first: yes\n\
              \tlocal-zone: \"{ZONE}\" static\n\
-             \tlocal-data: \"{appliance}\"\n",
-            appliance = at(*address)
+             {appliance}",
+            appliance = local_data(&at(*address))
         );
     }
     let mut config = format!(
@@ -134,9 +140,9 @@ pub fn render(lan: Ipv4Addr, groups: &[(String, Ipv4Addr)], forwarders: &[Ipv4Ad
          \t# listener keeps its own policy.\n\
          \tinterface: {lan}\n\
          \tinterface-action: {lan} allow\n\
-         \t# The appliance's name.\n\
+         \t# The appliance's names.\n\
          \tlocal-zone: \"{ZONE}\" static\n\
-         \tlocal-data: \"{appliance}\"\n\
+         {appliance}\
          \t# The captive listener, where the firewall redirects a captive group's DNS.\n\
          \tinterface: {lan}@{CAPTIVE_PORT}\n\
          \tinterface-action: {lan}@{CAPTIVE_PORT} allow\n\
@@ -144,7 +150,7 @@ pub fn render(lan: Ipv4Addr, groups: &[(String, Ipv4Addr)], forwarders: &[Ipv4Ad
          {groups_listening}\
          \n\
          # Every name is the appliance, at a TTL of 0, so nothing cached outlives Activate. The zone\n\
-         # of the appliance's name too: the view would answer it from its own built-in zone otherwise.\n\
+         # of the appliance's names too: the view would answer it from its own built-in zone otherwise.\n\
          view:\n\
          \tname: \"{VIEW}\"\n\
          \tlocal-zone: \".\" redirect\n\
@@ -155,7 +161,8 @@ pub fn render(lan: Ipv4Addr, groups: &[(String, Ipv4Addr)], forwarders: &[Ipv4Ad
          \n\
          remote-control:\n\
          \tcontrol-enable: yes\n\
-         \tcontrol-interface: {CONTROL}\n"
+         \tcontrol-interface: {CONTROL}\n",
+        appliance = local_data(&appliance)
     );
     let forwarders: BTreeSet<Ipv4Addr> = forwarders.iter().copied().collect();
     if !forwarders.is_empty() {
@@ -165,11 +172,11 @@ pub fn render(lan: Ipv4Addr, groups: &[(String, Ipv4Addr)], forwarders: &[Ipv4Ad
         }
     }
     let captive = |name: &str| Record { name: name.into(), kind: "A".into(), data: lan.to_string() };
-    let group_data = groups.iter().map(|(id, address)| (group_view(id), [at(*address)].into())).collect();
+    let group_data = groups.iter().map(|(id, address)| (group_view(id), at(*address))).collect();
     Unbound {
         config,
         forwarders,
-        local_data: [appliance].into(),
+        local_data: appliance,
         captive_data: [captive("."), captive(ZONE)].into(),
         group_data,
     }
@@ -211,11 +218,10 @@ mod tests {
         assert!(lines.contains(&"interface-action: 192.168.37.1 allow"));
         assert!(!lines.iter().any(|l| l.starts_with("access-control")), "it would override the listeners' policy");
         assert!(lines.contains(&"local-data: \"router.home.arpa. A 192.168.37.1\""));
+        assert!(lines.contains(&"local-data: \"wrenway.home.arpa. A 192.168.37.1\""));
         assert!(lines.contains(&"control-interface: /run/unbound.ctl"));
-        assert_eq!(
-            unbound.local_data,
-            [Record { name: "router.home.arpa.".into(), kind: "A".into(), data: "192.168.37.1".into() }].into()
-        );
+        let records: Vec<String> = unbound.local_data.iter().map(ToString::to_string).collect();
+        assert_eq!(records, ["router.home.arpa. A 192.168.37.1", "wrenway.home.arpa. A 192.168.37.1"]);
     }
 
     #[test]
@@ -263,11 +269,12 @@ mod tests {
                 "name: \"group-home\"",
                 "view-first: yes",
                 "local-zone: \"home.arpa.\" static",
-                "local-data: \"router.home.arpa. A 192.168.42.1\""
+                "local-data: \"router.home.arpa. A 192.168.42.1\"",
+                "local-data: \"wrenway.home.arpa. A 192.168.42.1\"",
             ]
         );
         let records: Vec<String> = unbound.group_data["group-home"].iter().map(ToString::to_string).collect();
-        assert_eq!(records, ["router.home.arpa. A 192.168.42.1"]);
+        assert_eq!(records, ["router.home.arpa. A 192.168.42.1", "wrenway.home.arpa. A 192.168.42.1"]);
         let before = render(lan(), &[], &[isp(53)]);
         assert_ne!(restarting_part(&unbound.config), restarting_part(&before.config), "a new group restarts it");
     }

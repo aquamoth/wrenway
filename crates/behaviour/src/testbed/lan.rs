@@ -11,6 +11,10 @@ pub const FOREIGN_ROUTER: &str = "192.0.2.1";
 /// The foreign router's hardware address.
 pub const FOREIGN_ROUTER_HARDWARE: &str = "02:00:00:00:01:01";
 
+/// An access point at its factory settings, as OpenWrt's: its own address, which it names the
+/// router in the offers its DHCP server makes, from `192.168.1.100` up, in private space (#318).
+pub const FACTORY_ROUTER: &str = "192.168.1.1";
+
 /// The leases the foreign router's DHCP server has handed out, inside the container.
 pub(super) const FOREIGN_LEASES: &str = "/run/wrenway-testbed/old-router.leases";
 
@@ -254,6 +258,22 @@ impl Testbed {
         .await;
     }
 
+    /// `client`, which has `hardware_address`, says it is an IPv6 router, as an OpenWrt router at its
+    /// factory settings does: a router advertisement every second, untagged, from its link-local
+    /// address to every node (`ff02::1`), with nothing else in it.
+    pub async fn advertise_ipv6_router(&self, client: &Client, hardware_address: &str) {
+        let octal: String = router_advertisement(hardware_address).iter().map(|b| format!("\\{b:03o}")).collect();
+        let name = &client.name;
+        self.run(&format!(
+            "set -e\n\
+             printf '{octal}' > {TESTBED}/ra-{name}\n\
+             systemd-run --quiet --unit=wrenway-testbed-ra-{name} \
+               nsenter --net=/run/netns/{name} sh -c \
+               'while :; do socat -u OPEN:{TESTBED}/ra-{name} INTERFACE:eth0; sleep 1; done'\n"
+        ))
+        .await;
+    }
+
     /// `client` ([`Testbed::plug_unreachable_switch`]) asks for an address by DHCP on `vlan`, tagged,
     /// again and again, as a switch whose management is on that VLAN does: from `eth0.<vlan>`, which
     /// has its hardware address. Nothing answers where the box's port doesn't carry `vlan`.
@@ -275,6 +295,29 @@ impl Testbed {
     /// cable stays in, but nothing answers at its address any more.
     pub async fn leave(&self, client: &Client) {
         self.run(&format!("nsenter --net=/run/netns/{} ip address flush dev eth0\n", client.name)).await;
+    }
+
+    /// `client`'s cable is pulled out: its link goes down, and the box's port loses its carrier.
+    pub async fn unplug(&self, client: &Client) {
+        self.run(&format!("nsenter --net=/run/netns/{} ip link set eth0 down\n", client.name)).await;
+    }
+
+    /// `client`, plugged straight into a trunk port, moves its management onto `vlan`, tagged, as an
+    /// access point told to does: its address on the LAN untagged goes, and it asks for one by DHCP
+    /// from `eth0.<vlan>`, which has its hardware address. The address it got, if any.
+    pub async fn tag_management(&self, client: &Client, vlan: u16) -> Option<String> {
+        let name = &client.name;
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{name} sh -ec '\
+                   ip -4 address flush dev eth0\n\
+                   ip link add link eth0 name eth0.{vlan} type vlan id {vlan}\n\
+                   ip link set eth0.{vlan} up'\n\
+                 nsenter --net=/run/netns/{name} busybox udhcpc -i eth0.{vlan} -f -q -n -t 3 -T 3 \
+                   -x hostname:{name} -s {UDHCPC_SCRIPT} || true\n"
+            ))
+            .await;
+        out.lines().find_map(|line| line.strip_prefix("leased ")).map(String::from)
     }
 
     /// A device of its own, a network namespace named `name`, plugged into `port`, with
@@ -387,6 +430,20 @@ impl Testbed {
         self.on_vlan(switch, &client.name, vlan).await;
     }
 
+    /// Moves `client`, on an access port of `vlan` of `switch`, back onto VLAN 1, untagged towards the
+    /// box: as a device roams from an access point that puts it on its group's VLAN to one that
+    /// bridges its Wi-Fi onto the LAN untagged.
+    pub async fn move_off_vlan(&self, switch: &Switch, client: &Client, vlan: u16) {
+        self.run(&format!(
+            "nsenter --net=/run/netns/{} sh -ec '\
+               bridge vlan add dev sw-{name} vid 1 pvid untagged\n\
+               bridge vlan del dev sw-{name} vid {vlan}'\n",
+            switch.name,
+            name = client.name,
+        ))
+        .await;
+    }
+
     /// Makes the switch port `name`'s client is on an access port of `vlan`: its untagged frames go
     /// in `vlan`, and leave nothing of VLAN 1.
     async fn on_vlan(&self, switch: &Switch, name: &str, vlan: u16) {
@@ -480,39 +537,62 @@ impl Testbed {
     /// the box sends out of `port`, at the far end of its cable, in the switch plugged into it
     /// ([`Self::plug_switch`]). [`Self::dhcp_answers_from`] says what it recorded.
     pub async fn record_dhcp_answers_from(&self, port: u32) {
+        self.record_answers(port, &format!("switch{port}"), &format!("cable{port}")).await;
+    }
+
+    async fn record_answers(&self, port: u32, namespace: &str, interface: &str) {
+        self.record(&format!("answers-{port}"), namespace, interface, "udp src port 67").await;
+    }
+
+    /// Starts recording what comes in on `interface` in the namespace `namespace` that `filter`
+    /// (tcpdump's) lets through, by a unit of its own, into a file of its own, so a recording of the
+    /// same can start again once read ([`read_recording`]): the host's AppArmor profile for tcpdump
+    /// confines the container's too, so tcpdump takes no signal from the container's systemd, and a
+    /// recording stopped goes on writing to its file.
+    async fn record(&self, what: &str, namespace: &str, interface: &str, filter: &str) {
         self.run(&format!(
             "set -e\n\
              mkdir -p {TESTBED}\n\
-             systemd-run --quiet --unit=wrenway-answers-{port} nsenter --net=/run/netns/switch{port} \
-               tcpdump -Z root -U -n -Q in -i cable{port} -w {TESTBED}/answers-{port}.pcap 'udp src port 67'\n\
+             unit=wrenway-{what}-$(date +%s%N)\n\
+             echo $unit > {TESTBED}/{what}.unit\n\
+             systemd-run --quiet --unit=$unit nsenter --net=/run/netns/{namespace} \
+               tcpdump -Z root -U -n -Q in -i {interface} -w {TESTBED}/$unit.pcap '{filter}'\n\
              for i in $(seq 50); do \
-               journalctl -q -o cat -u wrenway-answers-{port} | grep -q 'listening on' && exit 0; sleep 0.1; \
+               journalctl -q -o cat -u $unit | grep -q 'listening on' && exit 0; sleep 0.1; \
              done\n\
              echo the recording never started; exit 1\n"
         ))
         .await;
     }
 
+    /// Starts recording every DHCP answer (a datagram from port 67) and every IPv6 router
+    /// advertisement that reaches `client`, from the box or from anyone else.
+    /// [`Self::what_reached`] says what it recorded.
+    pub async fn record_what_reaches(&self, client: &Client) {
+        let name = &client.name;
+        self.record(&format!("reaching-{name}"), name, "eth0", "udp src port 67 or (icmp6 and ip6[40] == 134)").await;
+    }
+
+    /// The DHCP answers and router advertisements that reached `client` since
+    /// [`Self::record_what_reaches`] started, one line each, as `tcpdump` prints them: such as
+    /// `192.0.2.1.67 > 192.0.2.100.68: BOOTP/DHCP, Reply, length 300` and `fe80::ff:fe00:101 >
+    /// ff02::1: ICMP6, router advertisement, length 16`.
+    pub async fn what_reached(&self, client: &Client) -> String {
+        let name = &client.name;
+        self.run(&read_recording(&format!("reaching-{name}"), "")).await
+    }
+
     /// The DHCP answers the box sent out of `port` since [`Self::record_dhcp_answers_from`] started,
     /// one line each, as `tcpdump` prints them: none, when it sent none.
     pub async fn dhcp_answers_from(&self, port: u32) -> String {
-        self.run(&format!(
-            "systemctl stop wrenway-answers-{port}\n\
-             tcpdump -n -r {TESTBED}/answers-{port}.pcap 2>/dev/null\n"
-        ))
-        .await
+        self.run(&read_recording(&format!("answers-{port}"), "")).await
     }
 
     /// The refusals (DHCPNAKs) among the DHCP answers the box sent out of `port` since
     /// [`Self::record_dhcp_answers_from`] started, in order: for each, the address it came from and
     /// the server it names.
     pub async fn dhcp_refusals_from(&self, port: u32) -> Vec<Refusal> {
-        let printed = self
-            .run(&format!(
-                "systemctl stop wrenway-answers-{port}\n\
-                 tcpdump -n -v -r {TESTBED}/answers-{port}.pcap 2>/dev/null\n"
-            ))
-            .await;
+        let printed = self.run(&read_recording(&format!("answers-{port}"), "-v")).await;
         refusals(&printed)
     }
 
@@ -544,7 +624,20 @@ impl Testbed {
     /// ([`Self::foreign_router_leases`]).
     pub async fn plug_foreign_router(&self, port: u32) -> Client {
         let router = self.plug_device(port, "old-router", FOREIGN_ROUTER_HARDWARE).await;
-        self.serve_as_foreign_router(600, None).await;
+        self.serve_as_foreign_router(FOREIGN_ROUTER, 600, None).await;
+        router
+    }
+
+    /// Starts the old router on the OpenWrt switch, beside another client (#313).
+    pub async fn old_router_on_openwrt(&self, switch: &super::OpenWrtSwitch, port: u32, vlan: Option<u16>) -> Client {
+        let router = match vlan {
+            Some(v) => {
+                self.plug_dhcp_client_into_openwrt_on_vlan(switch, port, "old-router", FOREIGN_ROUTER_HARDWARE, v).await
+            }
+            None => self.plug_dhcp_client_into_openwrt(switch, port, "old-router", FOREIGN_ROUTER_HARDWARE).await,
+        };
+        self.serve_as_foreign_router(FOREIGN_ROUTER, 600, None).await;
+        self.advertise_ipv6_router(&router, FOREIGN_ROUTER_HARDWARE).await;
         router
     }
 
@@ -565,7 +658,28 @@ impl Testbed {
         t1_t2: Option<(u32, u32)>,
     ) -> Client {
         let router = self.plug_dhcp_client_into(switch, "old-router", FOREIGN_ROUTER_HARDWARE).await;
-        self.serve_as_foreign_router(lease_seconds, t1_t2).await;
+        self.serve_as_foreign_router(FOREIGN_ROUTER, lease_seconds, t1_t2).await;
+        router
+    }
+
+    /// Plugs an access point at its factory settings into `switch`, as
+    /// [`Self::plug_foreign_router_into`] plugs the old router, with [`FOREIGN_ROUTER_HARDWARE`]:
+    /// its DHCP server at [`FACTORY_ROUTER`] hands out addresses in `192.168.1.0/24`, private space,
+    /// its leases lasting `lease_seconds` (two minutes at least). It goes as the old router does
+    /// ([`Self::unplug_foreign_router`]).
+    pub async fn plug_factory_router_into(&self, switch: &Switch, lease_seconds: u32) -> Client {
+        let router = self.plug_dhcp_client_into(switch, "old-router", FOREIGN_ROUTER_HARDWARE).await;
+        self.serve_as_foreign_router(FACTORY_ROUTER, lease_seconds, None).await;
+        router
+    }
+
+    /// Plugs another router into an access port of `vlan` on `switch` ([`Self::plug_vlan_switch`]), as
+    /// someone else's network that runs that VLAN already (#319): [`Self::plug_foreign_router_into`]'s
+    /// old router, its DHCP server at [`FOREIGN_ROUTER`] answering only on `vlan`, tagged towards the
+    /// box. It goes as the old router does ([`Self::unplug_foreign_router`]).
+    pub async fn plug_foreign_router_on_vlan(&self, switch: &Switch, vlan: u16) -> Client {
+        let router = self.plug_dhcp_client_on_vlan(switch, "old-router", FOREIGN_ROUTER_HARDWARE, vlan).await;
+        self.serve_as_foreign_router(FOREIGN_ROUTER, 600, None).await;
         router
     }
 
@@ -575,19 +689,21 @@ impl Testbed {
         self.run("systemctl stop wrenway-old-router-dhcp\nip netns del old-router\n").await;
     }
 
-    /// Starts the foreign router's DHCP server in `old-router`, at [`FOREIGN_ROUTER`], its leases
-    /// lasting `lease_seconds` and optionally advertising `t1_t2` (T1 renewal, T2 rebinding).
-    async fn serve_as_foreign_router(&self, lease_seconds: u32, t1_t2: Option<(u32, u32)>) {
+    /// Starts the foreign router's DHCP server in `old-router`, at `address` (`x.y.z.1`), handing out
+    /// `x.y.z.100` to `x.y.z.199`, its leases lasting `lease_seconds` and optionally advertising
+    /// `t1_t2` (T1 renewal, T2 rebinding).
+    async fn serve_as_foreign_router(&self, address: &str, lease_seconds: u32, t1_t2: Option<(u32, u32)>) {
         let timers = t1_t2
             .map(|(t1, t2)| format!(" --dhcp-option=option:T1,{t1} --dhcp-option=option:T2,{t2}"))
             .unwrap_or_default();
+        let network = address.rsplit_once('.').map_or(address, |(network, _)| network);
         self.run(&format!(
             "set -e\n\
-             nsenter --net=/run/netns/old-router ip address add {FOREIGN_ROUTER}/24 dev eth0\n\
+             nsenter --net=/run/netns/old-router ip address add {address}/24 dev eth0\n\
              touch {FOREIGN_LEASES}\n\
              systemd-run --quiet --unit=wrenway-old-router-dhcp nsenter --net=/run/netns/old-router \
                dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
-                 --dhcp-range=192.0.2.100,192.0.2.199,{lease_seconds} --dhcp-option=option:router,{FOREIGN_ROUTER}{timers} \
+                 --dhcp-range={network}.100,{network}.199,{lease_seconds} --dhcp-option=option:router,{address}{timers} \
                  --dhcp-leasefile={FOREIGN_LEASES} --pid-file= --log-dhcp\n"
         ))
         .await;
@@ -649,6 +765,16 @@ fn refusals(printed: &str) -> Vec<Refusal> {
         .collect()
 }
 
+/// Shell lines that stop the latest recording of `what` ([`Testbed::record`]) and print what it
+/// recorded, as `tcpdump -n` with `options` prints it.
+fn read_recording(what: &str, options: &str) -> String {
+    format!(
+        "unit=$(cat {TESTBED}/{what}.unit)\n\
+         systemctl stop $unit\n\
+         tcpdump -n {options} -r {TESTBED}/$unit.pcap 2>/dev/null\n"
+    )
+}
+
 /// Shell lines that start a unit of its own following `interface` in the namespace `namespace`,
 /// adding a line to `file` each time its link goes down.
 fn watch_link(namespace: &str, interface: &str, file: &str) -> String {
@@ -697,6 +823,29 @@ fn lldp_frame(
     frame
 }
 
+/// An IPv6 router advertisement from `hardware_address`, as [`Testbed::advertise_ipv6_router`]
+/// sends it: from its link-local address (EUI-64) to every node, a router lifetime of 30 minutes,
+/// and no options.
+fn router_advertisement(hardware_address: &str) -> Vec<u8> {
+    let mac: Vec<u8> =
+        hardware_address.split(':').map(|o| u8::from_str_radix(o, 16).expect("a hardware address")).collect();
+    let source =
+        [&[0xfe, 0x80, 0, 0, 0, 0, 0, 0][..], &[mac[0] ^ 0x02, mac[1], mac[2], 0xff, 0xfe, mac[3], mac[4], mac[5]]]
+            .concat();
+    let destination = [&[0xff, 0x02][..], &[0; 13], &[1]].concat();
+    // Type 134, code 0, the checksum, a hop limit of 64, no flags, the router lifetime, and the
+    // reachable time and the retransmission timer left unspecified.
+    let mut message = vec![134, 0, 0, 0, 64, 0, 0x07, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
+    let pseudo = [&source[..], &destination, &(message.len() as u32).to_be_bytes(), &[0, 0, 0, 58], &message].concat();
+    let sum = pseudo.chunks(2).fold(0u32, |sum, pair| sum + u32::from(u16::from_be_bytes([pair[0], pair[1]])));
+    let folded = (sum & 0xffff) + (sum >> 16);
+    let checksum = !(((folded & 0xffff) + (folded >> 16)) as u16);
+    message[2..4].copy_from_slice(&checksum.to_be_bytes());
+    let ipv6 =
+        [&[0x60, 0, 0, 0][..], &(message.len() as u16).to_be_bytes(), &[58, 255], &source, &destination].concat();
+    [&[0x33, 0x33, 0, 0, 0, 1][..], &mac, &[0x86, 0xdd], &ipv6, &message].concat()
+}
+
 /// A shell line that waits, for up to two seconds, until `interface` (in the namespace `namespace`,
 /// or the box's own with `None`) forwards, when it is a bridge's port. A port whose carrier just
 /// came on forwards only once the kernel's link watch has seen the carrier, which may take up to a
@@ -708,6 +857,24 @@ pub(super) fn until_forwarding(namespace: Option<&str>, interface: &str) -> Stri
            case \"$l\" in *'state forwarding'*|'') break ;; esac; \
            sleep 0.02; done\n"
     )
+}
+
+impl Testbed {
+    /// A profiled switch holding its old lease, with a stale neighbour entry (#188).
+    pub async fn plug_profile_switch(&self, port: u32, player: &str) {
+        self.plug_unreachable_switch(port, "profile", "02:00:00:00:00:21").await;
+        self.record_answers(port, "profile", "eth0").await;
+        std::fs::copy(player, super::socket_dir(&self.container).join("profile-switch")).unwrap();
+        self.run(&format!("set -e
+            nsenter --net=/run/netns/profile ip address add 192.0.2.100/24 dev eth0
+            nsenter --net=/run/netns/profile ip neigh replace {FOREIGN_ROUTER} lladdr {FOREIGN_ROUTER_HARDWARE} nud permanent dev eth0
+            systemd-run --quiet --unit=profile-switch --setenv=LEASE_SCRIPT={UDHCPC_SCRIPT} nsenter --net=/run/netns/profile /run/wrenway/profile-switch")).await;
+    }
+
+    /// Walk the switch over the box's LAN once it has applied its lease.
+    pub async fn walk_profile_switch(&self, address: std::net::Ipv4Addr) {
+        self.run(&format!("/run/wrenway/profile-switch {address}")).await;
+    }
 }
 
 #[cfg(test)]

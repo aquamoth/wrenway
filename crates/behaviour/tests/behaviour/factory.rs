@@ -147,6 +147,8 @@ async fn two_fresh_openwrt_switches_at_the_same_address_are_found_each_on_its_po
     let answers = probe(&core).await;
 
     assert_eq!(answers, [answer(&first), answer(&second)]);
+    // Probing the Netgear fallback subnet must leave both OpenWrt relays reachable.
+    assert!(core.probe_factory("192.168.0.239".into()).await.unwrap().is_empty());
     for switch in [&first, &second] {
         let relay = core.relay(switch.hardware_address.clone(), FACTORY.into(), 443).await.expect("a relay");
         assert_eq!(told_through(&core, &relay).await, switch.hardware_address, "the relay reaches that one alone");
@@ -172,18 +174,22 @@ async fn with_nothing_at_the_factory_address_the_probe_finds_nobody_and_no_relay
 }
 
 #[tokio::test]
-async fn an_address_that_isnt_a_factory_one_or_is_in_a_served_subnet_isnt_probed() {
+async fn an_address_that_isnt_a_private_host_or_is_in_a_served_subnet_isnt_probed() {
     let (_bed, core) = the_box().await;
     let lan = networks(None);
 
-    let off_the_list = core.probe_factory("192.168.1.2".into()).await;
+    let non_private = core.probe_factory("198.51.100.1".into()).await;
+    let broadcast = core.probe_factory("192.168.1.255".into()).await;
+    let other_private = core.probe_factory("192.168.1.2".into()).await;
     let the_boxs_own = core.probe_factory(lan.lan_address.clone()).await;
     core.apply_networks(wrenway_hal::Networks { lan_address: "192.168.1.254".into(), lan_prefix: 24, ..lan })
         .await
         .expect("a LAN at the factory address's subnet");
     let in_the_lan = core.probe_factory(FACTORY.into()).await;
 
-    assert!(matches!(off_the_list, Err(HalError::Failed(_))), "{off_the_list:?}");
+    assert!(matches!(non_private, Err(HalError::Failed(_))), "{non_private:?}");
+    assert!(matches!(broadcast, Err(HalError::Failed(_))), "{broadcast:?}");
+    assert_eq!(other_private.expect("any RFC 1918 fallback outside served subnets"), []);
     assert!(matches!(the_boxs_own, Err(HalError::Failed(_))), "{the_boxs_own:?}");
     assert!(matches!(in_the_lan, Err(HalError::Failed(_))), "{in_the_lan:?}");
 }

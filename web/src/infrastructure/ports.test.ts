@@ -11,23 +11,27 @@ type Port = Schemas['Port']
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, ports: Partial<Port>[] = []): Infrastructure => ({
   id,
   spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null },
-  status: { adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((p) => ({ port: 1, wan: false, wifi: false, ...p })) },
+  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((p) => ({ port: 1, wan: false, wifi: false, ...p })) },
 })
 const numbered = (n: number, extra: Record<number, Partial<Port>> = {}) => Array.from({ length: n }, (_, i) => ({ port: i + 1, ...extra[i + 1] }))
 const link = (near: [string, number | null], far: [string, number | null], speed?: number): Schemas['Link'] => ({
   id: `${near[0]}:${near[1]}`,
   status: { ends: [{ item: near[0], port: near[1] }, { item: far[0], port: far[1] }], source: 'lldp', speed_mbps: speed ?? null },
 })
-const device = (id: string, name: string, at: [string, number | null], extra: { online?: boolean; group?: string; speed?: number } = {}): Device => ({
+const device = (id: string, name: string, at: [string, number | null], extra: { shown?: boolean; online?: boolean; group?: string; speed?: number } = {}): Device => ({
   id,
   spec: { name, group: extra.group ?? 'home', paused: false },
   status: {
+    dhcp_server: false,
+    old_ip: false,
+    shown: extra.shown ?? true,
     online: extra.online ?? true,
     first_seen: '2030-01-07T21:00:00Z',
     last_seen: '2030-01-07T21:00:00Z',
     hardware_addresses: [`02:00:00:00:00:0${id}`],
     this_device: false,
     attachment_point: { item: at[0], port: at[1] },
+    attachment_points: [{ at: { item: at[0], port: at[1] }, separation: 'weak', link_speed_mbps: extra.speed ?? null }],
     link_speed_mbps: extra.speed ?? null,
   },
 })
@@ -49,7 +53,7 @@ const live: Live = {
     device('2', 'laptop', ['inferred-appliance-4', null]),
     device('3', 'build-vm', ['inferred-appliance-4', null], { online: false }),
     device('4', 'printer', ['1', 2], { speed: 100 }),
-    device('5', 'old tablet', ['appliance', 6], { online: false, group: 'untrusted' }),
+    device('5', 'old tablet', ['appliance', 6], { online: false, group: 'untrusted', shown: false }),
   ],
   anomalies: [anomaly('1', 2, 'Port 2 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.'), anomaly('1', 3, 'Accepted long ago.', true)],
 }

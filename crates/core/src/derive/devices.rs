@@ -3,7 +3,7 @@ use jiff::Zoned;
 use super::HandedOver;
 use crate::{
     observations::{Online, SeenDevice},
-    resources::{Device, DeviceStatus},
+    resources::{AttachmentPoint, Device, DeviceStatus, Group, Separation},
     state::{DeviceSpec, GroupId, State},
     wiring::Wiring,
 };
@@ -21,12 +21,30 @@ pub fn device(
     handed: &HandedOver,
     now: Option<&Zoned>,
 ) -> Device {
+    describe(state, seen, online, wiring, handed, now, &super::groups(state, None))
+}
+
+fn describe(
+    state: &State,
+    seen: &SeenDevice,
+    online: &Online,
+    wiring: &Wiring,
+    handed: &HandedOver,
+    now: Option<&Zoned>,
+    groups: &[Group],
+) -> Device {
     let attachment = wiring.attachments.get(&seen.id);
+    let spec = spec(state, seen);
+    let online_now = seen.is_online(online);
+    let shown = online_now || spec.group != GroupId::untrusted();
+    let lockout = Some(crate::rules::lockouts(groups, &spec));
     Device {
         id: seen.id.clone(),
-        spec: spec(state, seen),
+        spec,
         status: DeviceStatus {
-            online: seen.is_online(online),
+            online: online_now,
+            shown,
+            lockout,
             hardware_addresses: seen.hardware_addresses.clone(),
             ip_address: seen.ip_address.clone(),
             hostname: seen.hostname.clone(),
@@ -35,20 +53,45 @@ pub fn device(
             // Whose device it is depends on who asks: the API marks it for each caller.
             this_device: false,
             attachment_point: attachment.map(|a| a.point.clone()),
-            separation: attachment.map(|a| a.separation),
+            attachment_points: wiring
+                .attachment_points(&seen.id)
+                .map(|a| AttachmentPoint {
+                    at: a.point.clone(),
+                    separation: a.separation,
+                    link_speed_mbps: a.link_speed_mbps,
+                    signal_dbm: a.signal_dbm.filter(|_| online_now),
+                })
+                .collect(),
+            // The weakest of its places: another group's device can reach it there (#256).
+            separation: wiring.attachment_points(&seen.id).map(|a| a.separation).reduce(|weakest, s| match s {
+                Separation::Weak => s,
+                Separation::Strong => weakest,
+            }),
             link_speed_mbps: attachment.and_then(|a| a.link_speed_mbps),
-            signal_dbm: attachment.and_then(|a| a.signal_dbm).filter(|_| seen.is_online(online)),
+            signal_dbm: attachment.and_then(|a| a.signal_dbm).filter(|_| online_now),
             moving: super::addresses::moving(state, seen, online, handed, now),
             likely_os: seen.likely_os(),
+            dhcp_server: false,
+            old_ip: false,
         },
     }
 }
 
 /// A device's spec: the one someone set, or else the default one: in Home before Activate, as every
 /// device found during setup is (#203), and in Untrusted from Activate on; named after the name it
-/// gave for itself, or after the end of its hardware address when it gave none.
+/// gave for itself, or after the end of its hardware address when it gave none. A device merged
+/// into another has the other's (#287), since it is part of that machine.
 pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
-    state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(state, seen))
+    let id = super::machine(state, &seen.id);
+    state.devices.get(id).cloned().unwrap_or_else(|| default_spec(state, seen))
+}
+
+/// Which of two devices the appliance knew first: the one first seen earlier, or with the same
+/// time, the one with the lower id. When the owner says two devices are one machine, this one keeps
+/// what was set for it (#287).
+pub fn knew_first<'a>(a: &'a SeenDevice, b: &'a SeenDevice) -> &'a SeenDevice {
+    let order = |s: &SeenDevice| (s.first_seen, s.id.0.parse::<u64>().unwrap_or(u64::MAX), s.id.0.clone());
+    if order(b) < order(a) { b } else { a }
 }
 
 /// `state`, not activated yet, as Activate leaves its devices: each of `seen` that nobody placed is
@@ -107,7 +150,8 @@ pub fn devices(
     now: Option<&Zoned>,
 ) -> Vec<Device> {
     let seen = super::known_devices(state, seen);
-    seen.iter().map(|s| device(state, s, online, wiring, handed, now)).collect()
+    let groups = super::groups(state, None);
+    seen.iter().map(|s| describe(state, s, online, wiring, handed, now, &groups)).collect()
 }
 
 #[cfg(test)]
@@ -229,5 +273,67 @@ mod tests {
             .status
             .online
         );
+    }
+
+    #[test]
+    fn only_an_offline_device_in_untrusted_is_hidden() {
+        let tablet = seen("1", "tablet");
+        let mut state = State::default();
+        for group in GroupId::built_in() {
+            state.devices.insert(tablet.id.clone(), DeviceSpec { group: group.clone(), ..spec(&state, &tablet) });
+            let shown = |online: &Online| {
+                device(&state, &tablet, online, &Wiring::default(), &HandedOver::new(), None).status.shown
+            };
+            assert_eq!(shown(&Online::new()), group != GroupId::untrusted());
+            assert!(shown(&tablet.hardware_addresses.iter().cloned().collect()));
+        }
+    }
+
+    #[test]
+    fn a_device_in_several_places_lists_each_and_has_the_weakest_separation() {
+        use crate::{
+            resources::ItemPort,
+            state::InfrastructureId,
+            wiring::{Attachment, appliance},
+        };
+        let laptop = seen("1", "laptop");
+        let on_wifi = ItemPort { item: InfrastructureId("3".into()), port: None };
+        let on_port = ItemPort { item: appliance(), port: Some(2) };
+        let place = |point: &ItemPort, separation, link_speed_mbps, signal_dbm| Attachment {
+            point: point.clone(),
+            separation,
+            link_speed_mbps,
+            signal_dbm,
+            hardware_addresses: vec![],
+        };
+        let mut wiring = Wiring::default();
+        wiring.attachments.insert(laptop.id.clone(), place(&on_port, Separation::Strong, Some(1000), None));
+        wiring.elsewhere.insert(laptop.id.clone(), vec![place(&on_wifi, Separation::Weak, None, Some(-60))]);
+        let online: Online = laptop.hardware_addresses.iter().cloned().collect();
+        let status =
+            |online: &Online| device(&State::default(), &laptop, online, &wiring, &HandedOver::new(), None).status;
+
+        let now = status(&online);
+        assert_eq!(now.attachment_point, Some(on_port.clone()), "where its newest address is");
+        assert_eq!((now.link_speed_mbps, now.signal_dbm), (Some(1000), None), "there");
+        assert_eq!(
+            now.attachment_points,
+            [
+                AttachmentPoint {
+                    at: on_port,
+                    separation: Separation::Strong,
+                    link_speed_mbps: Some(1000),
+                    signal_dbm: None
+                },
+                AttachmentPoint {
+                    at: on_wifi,
+                    separation: Separation::Weak,
+                    link_speed_mbps: None,
+                    signal_dbm: Some(-60)
+                },
+            ]
+        );
+        assert_eq!(now.separation, Some(Separation::Weak), "another group's device can reach it on the Wi-Fi");
+        assert_eq!(status(&Online::new()).attachment_points[1].signal_dbm, None, "offline");
     }
 }

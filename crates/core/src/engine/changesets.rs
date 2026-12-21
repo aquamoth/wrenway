@@ -100,6 +100,7 @@ impl Engine {
             handed_over,
             last_own_group: store.last_own_group()?,
             icons: store.icons()?,
+            catalog: self.catalog().clone(),
         })
     }
 
@@ -127,6 +128,7 @@ pub(super) struct Current {
     pub(super) last_own_group: u32,
     /// The uploaded images the store keeps, by hash.
     pub(super) icons: std::collections::BTreeSet<String>,
+    pub(super) catalog: adoption::Catalog,
 }
 
 impl Current {
@@ -147,6 +149,7 @@ impl Current {
             handed_over: Some(&self.handed_over),
             last_own_group: self.last_own_group,
             icons: Some(&self.icons),
+            catalog: Some(&self.catalog),
         }
     }
 }

@@ -283,3 +283,29 @@ pub(super) async fn a_switch_whose_interface_table_leaves_out_the_address_it_ans
     let checked = engine.check(&found[0].id).await.unwrap();
     assert_eq!(checked.status.check, Some(crate::resources::Check::Passed), "nothing else holds its address");
 }
+
+#[tokio::test]
+async fn gs1900_profile_places_the_management_address_and_shows_only_physical_ports() {
+    const MANAGEMENT: &str = "02:00:00:00:00:15";
+    let agent = wrenway_fakes::gs1900::configured_agent([2, 0, 0, 0, 0, 21]);
+    let socket = tokio::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let reader = SnmpReader::snmp(socket.local_addr().unwrap().port());
+    tokio::spawn(agent.serve(socket));
+
+    let engine = Engine::with_snmp(SqliteStore::open_in_memory().unwrap(), reader);
+    engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+    engine.observed(super::wiring::heard(&[(MANAGEMENT, 3)])).await.unwrap();
+    engine.observed(online_at(MANAGEMENT, "127.0.0.1")).await.unwrap();
+    engine.asked_all().await;
+    engine.read_infrastructure().await.unwrap();
+
+    let found = found_items(&engine);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].status.hardware_address.as_deref(), Some(MANAGEMENT));
+    assert!(engine.devices().unwrap().is_empty());
+    let links = engine.links().unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].id, "appliance:3");
+    let ports: Vec<_> = found[0].status.ports.iter().map(|p| p.port).collect();
+    assert_eq!(ports, (1..=10).collect::<Vec<_>>());
+}

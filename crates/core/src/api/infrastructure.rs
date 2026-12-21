@@ -30,9 +30,10 @@ pub struct AdminPassword {
     pub admin_password: String,
 }
 
-/// The admin password the router gave a switch it adopted (#205), which it keeps so the owner can
-/// still sign in to the switch's own settings page. It is in no status, so on no page until the
-/// owner asks to see or copy it; never cached.
+/// The admin password the router gave a switch or access point it adopted, or, while an adoption
+/// that changed it hasn't finished (`recovery_password_available`), the one that adoption set or was
+/// setting, kept from before it was sent (#309).
+/// Only an explicit request returns the password. It is never cached.
 #[utoipa::path(
     get,
     path = "/infrastructure/{id}/admin-password",
@@ -40,7 +41,7 @@ pub struct AdminPassword {
     params(("id" = String, Path, description = "The switch's id")),
     responses(
         (status = 200, description = "Its admin password", body = AdminPassword),
-        (status = 404, description = "No such switch, or it wasn't adopted (`not_adopted`)", body = ApiError)
+        (status = 404, description = "No such switch or no password available (`not_adopted`)", body = ApiError)
     )
 )]
 async fn admin_password(
@@ -141,36 +142,74 @@ async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Res
     Ok(Json(engine.check(&InfrastructureId(id)).await?))
 }
 
-/// Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only
-/// for a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory
-/// settings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and
-/// `status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`
-/// topic), step by step (`status.step`), each read back before the next: the router's port toward
-/// it carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin
-/// password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
-/// management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
-/// only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
-/// saved on the switch, which the router brings back to its factory settings where it can, and where
-/// it can't, the error says what the owner does instead (a power cycle, or a factory reset for one
-/// whose password holds through a restart). Once adopted, the router keeps the admin password it gave
-/// it (`GET /infrastructure/{id}/admin-password`), and checks it as it would one set up by hand.
+/// Optional body for `POST /infrastructure/{id}/adopt`.
+#[derive(Default, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptRequest {
+    /// Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set).
+    #[serde(default)]
+    pub confirm_untested: bool,
+    /// The password on the device's label, for a model whose adoption asks for it
+    /// (`status.adoption.asks_label_password`). Used once, to sign in; never kept.
+    #[serde(default)]
+    pub label_password: Option<String>,
+}
+
+impl std::fmt::Debug for AdoptRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdoptRequest")
+            .field("confirm_untested", &self.confirm_untested)
+            .field("label_password", &self.label_password.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
+/// Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
+/// hand. Offered for a trusted device reached by cable whose model has a registered driver and is
+/// at its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).
+/// Models or firmware not yet tested carry `status.adoption.untested` and require
+/// `{ "confirm_untested": true }`.
+///
+/// It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step
+/// (`status.steps`, `status.step`, `status.step_label`), committing only once the device answers
+/// on the management network. A step that fails stops it with why (`status.error`) and recovers
+/// where the driver can. Once adopted, the router keeps the admin password it gave it
+/// (`GET /infrastructure/{id}/admin-password`), and checks it.
+///
+/// **Try again** (#258): where the last adoption failed after it changed the device
+/// (`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label
+/// password needed: a step `resume` ("Sign in again") signs in with the admin password that
+/// adoption set, wherever the router knew the device, and the steps it finds done on the device are
+/// skipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't
+/// recognise, or a step that may have run be neither readable nor safe to repeat, it stops there and
+/// isn't offered again: a factory reset is the way out.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/adopt",
     tag = "infrastructure",
-    params(("id" = String, Path, description = "The switch's id")),
+    params(("id" = String, Path, description = "The switch's or access point's id")),
+    request_body(content = Option<AdoptRequest>, description = "Optional confirmation for an untested model or firmware, and the password on its label where it asks for one"),
     responses(
         (status = 202, description = "The adoption, running", body = Job),
         (status = 404, body = ApiError),
         (status = 409, description = "An adoption runs already (`adopting`)", body = ApiError),
-        (status = 422, description = "It isn't offered for adoption, with why (`not_adoptable`), it waits while the appliance finds where it or another switch on its port is cabled (`placing`), a switch nearer the router is to be adopted or set up first, named in the message (`out_of_order`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+        (status = 422, description = "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)", body = ApiError)
     )
 )]
 async fn adopt(
     State(engine): State<Arc<Engine>>,
     by: Option<Extension<Author>>,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<Job>), Rejection> {
-    let job = engine.adopt(&InfrastructureId(id), by.map(|Extension(author)| author)).await?;
+    let request: AdoptRequest = if body.is_empty() {
+        AdoptRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", e.to_string()))?
+    };
+    let author = by.map(|Extension(author)| author);
+    let job =
+        engine.adopt_with(&InfrastructureId(id), author, request.confirm_untested, request.label_password).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }

@@ -7,6 +7,8 @@
 //! sessions and the confirm window are rows of their own, observations are normal tables, and so are
 //! the uploaded icons, which a state names by their hash.
 
+#[cfg(test)]
+pub(crate) mod power_cut;
 mod sqlite;
 
 pub use sqlite::{SCHEMA_VERSION, SqliteStore};
@@ -52,6 +54,22 @@ pub struct Window {
     pub deadline: jiff::Timestamp,
 }
 
+impl Window {
+    /// Whether it is Activate's: it reverts to the state setup left ([`WindowAfter::Activation`]),
+    /// the private revision 0.
+    pub fn activates(&self) -> bool {
+        self.reverts_to == RevisionId(0)
+    }
+
+    /// How long it gives to confirm: Activate's is longer ([`crate::resources::ACTIVATE_WITHIN`]).
+    pub fn within(&self) -> jiff::SignedDuration {
+        match self.activates() {
+            true => crate::resources::ACTIVATE_WITHIN,
+            false => crate::resources::CONFIRM_WITHIN,
+        }
+    }
+}
+
 /// What the box heard of a switch or an access point it never read over SNMP (#207): the name and
 /// the model its LLDP gave, and the address the device it was heard as before had, if any.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -66,6 +84,8 @@ pub struct HeardItem<'a> {
 pub enum WindowAfter {
     /// Nothing: it stays as it is, open or not.
     Unchanged,
+    /// First activation over setup Wi-Fi keeps a private snapshot of the wizard.
+    Activation { deadline: jiff::Timestamp },
     /// The revision is pending until `deadline`. With no window open it opens one, which reverts to
     /// the revision before it. With one open it joins it: the window still reverts to the revision
     /// it did, so every change in it reverts together, and its deadline moves to `deadline`.
@@ -123,6 +143,11 @@ pub trait Store: Send {
     fn window(&self) -> Result<Option<Window>, StoreError>;
     /// Closes the window: it was confirmed, and every revision in it stays.
     fn close_window(&mut self) -> Result<(), StoreError>;
+    /// Restore the private pre-activation snapshot and drop only unconfirmed history.
+    fn undo_activation(&mut self) -> Result<State, StoreError>;
+    /// While Activate's confirm window is open, the state as setup left it, which a revert restores
+    /// ([`Store::undo_activation`]); `None` at any other time.
+    fn setup_snapshot(&self) -> Result<Option<State>, StoreError>;
     /// Moves the open window's deadline.
     fn move_deadline(&mut self, deadline: jiff::Timestamp) -> Result<(), StoreError>;
 
@@ -151,6 +176,9 @@ pub trait Store: Send {
     fn end_sessions_of(&mut self, account: &AccountId) -> Result<(), StoreError>;
     /// The account whose session has this token hash, if there is one.
     fn session_account(&self, token_hash: &str) -> Result<Option<AccountId>, StoreError>;
+    /// The device the session with this token hash was started on: `None` when there is no such
+    /// session, or the appliance couldn't tell its device.
+    fn session_device(&self, token_hash: &str) -> Result<Option<DeviceId>, StoreError>;
 
     // ---- observations: devices ----
 
@@ -164,6 +192,9 @@ pub trait Store: Send {
     /// several still have it (a device left, and its address went to another), the one that got it
     /// last; `None` when no device's latest lease has it.
     fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError>;
+    /// The latest hostname the device or the switch or access point with the hardware address
+    /// `hardware_address` (any case) asked for an address with, if it gave one (#314).
+    fn leased_hostname(&self, hardware_address: &str) -> Result<Option<String>, StoreError>;
     /// Records a lease seen at `at`, which is also where a switch or an access point with that
     /// hardware address is now. A hardware address the store doesn't know is a new device, first
     /// seen then; a known one is the same device, seen again. Answers the device as recorded, even
@@ -238,6 +269,15 @@ pub trait Store: Send {
     /// point's Wi-Fi (#203): it is an extender, or behind one, so it waits for the owner's trust. It
     /// stays so, whatever the wiring has later.
     fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError>;
+    /// The link the wiring last had to each adopted switch or access point, and to each in the Black
+    /// hole, as last kept ([`crate::observations::Readings::held`], #259): what places one offline
+    /// when the core starts again.
+    fn held_links(&self) -> Result<std::collections::BTreeMap<InfrastructureId, crate::wiring::Link>, StoreError>;
+    /// Keeps `held` as those links, in place of every one kept before.
+    fn save_held_links(
+        &mut self,
+        held: &std::collections::BTreeMap<InfrastructureId, crate::wiring::Link>,
+    ) -> Result<(), StoreError>;
 
     // ---- uploaded icons, apart from the state (#225) ----
 

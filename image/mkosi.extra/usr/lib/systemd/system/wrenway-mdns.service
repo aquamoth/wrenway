@@ -1,12 +1,12 @@
-# The mDNS responder: router.local on the LAN side, each device answered from the appliance's
-# address in its own subnet, with that address (wrenway-mdns, crates/debian-hal/src/bin/). It answers
-# on the interfaces the HAL's file in the HAL's runtime directory names (the LAN bridge and each
-# group VLAN's device), which only the HAL knows. The HAL writes it, then starts the responder
+# The mDNS responder: router.local and wrenway.local on the LAN side, each device answered from the
+# appliance's address in its own subnet, with that address (wrenway-mdns, crates/debian-hal/src/bin/).
+# It answers on the interfaces the HAL's file in the HAL's runtime directory names (the LAN bridge
+# and each group VLAN's device), which only the HAL knows. The HAL writes it, then starts the responder
 # through PID 1, and restarts it when the group VLANs change; until then (at every boot) the unit is
-# skipped. It isn't tied to the HAL, so a HAL restart keeps router.local up, and systemd starts it
+# skipped. It isn't tied to the HAL, so a HAL restart keeps both names up, and systemd starts it
 # again after a crash.
 [Unit]
-Description=Wrenway mDNS responder (router.local)
+Description=Wrenway mDNS responder (router.local, wrenway.local)
 ConditionPathExists=/run/wrenway-hal/mdns.conf
 
 [Service]

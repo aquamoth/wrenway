@@ -1,6 +1,7 @@
 // The check page, first boot's first step past the welcome, at phone width: the WAN picks itself from what the
 // hardware simulator reports on each port, and the page follows it live. The owner can set the WAN
-// by hand, and another router handing out addresses on a port is named.
+// by hand. Another router handing out addresses on a LAN port is not named here: the appliance
+// stays quiet on the LAN untagged instead, and Ready names it (activate.spec.ts).
 import type { Locator, Page } from '@playwright/test'
 import { dhcpArea, expect, networksArea, test } from './testbed'
 
@@ -152,7 +153,8 @@ test('the owner makes a port with no lease the WAN; a later lease elsewhere does
 
   // A lease that reaches the internet on another port doesn't take the WAN back.
   await testbed.sim('upstream', '3', '--internet')
-  await expect(otherRouter(page, 3)).toBeVisible()
+  const otherRouters = async () => ((await testbed.get('/api/v1/wans/1')).body as { status: { other_routers: number[] } }).status.other_routers
+  await expect.poll(otherRouters).toContain(3)
   await expect(wan).toContainText('Port 4 · No internet cable')
   expect(JSON.parse(await testbed.sim('show')).networks).toEqual(networksArea(4))
 
@@ -166,7 +168,7 @@ test('the owner makes a port with no lease the WAN; a later lease elsewhere does
   await expect(wan).toContainText('Port 4 · Connected')
 })
 
-test('an old router left on a LAN port is named on the check page, and gets no DHCP from the appliance', async ({ testbed }) => {
+test('an old router left on a LAN port is not named on the check page; its port stays in the LAN, where the appliance serves nobody untagged and holds an address in its range', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
@@ -176,16 +178,16 @@ test('an old router left on a LAN port is named on the check page, and gets no D
   const dhcp = async () => JSON.parse(await testbed.sim('show')).dhcp
   await expect.poll(dhcp).toEqual(dhcpArea([1, 3, 4]))
 
-  // An old router left on the LAN side hands out addresses on port 3; it has no internet of its own.
-  await testbed.sim('upstream', '3')
+  // An old router left on the LAN side hands out addresses from its factory range on port 3; it has
+  // no internet of its own.
+  await testbed.sim('upstream', '3', '--address', '192.168.1.100', '--server', '02:00:00:00:01:01')
 
-  await expect(otherRouter(page, 3)).toBeVisible()
+  await expect.poll(dhcp).toEqual(dhcpArea([1, 3, 4], undefined, [], { hold: [3] }))
   await expect(page.getByText('Port 2 · Connected')).toBeVisible()
-  await expect.poll(dhcp).toEqual(dhcpArea([1, 4]))
-
-  // Unplugged, it is no longer named, and port 3 gets addresses from the appliance again.
-  await testbed.sim('unplug', '3')
   await expect(page.getByText('Another router is handing out addresses on this port')).toHaveCount(0)
+
+  // Unplugged, the appliance serves the LAN untagged again.
+  await testbed.sim('unplug', '3')
   await expect.poll(dhcp).toEqual(dhcpArea([1, 3, 4]))
 })
 
@@ -227,9 +229,4 @@ function firmwareRow(page: Page) {
 /** The colour an element's text is drawn in. */
 function colour(element: Locator) {
   return element.evaluate((e) => getComputedStyle(e).color)
-}
-
-/** The row that names another router handing out addresses on `port`. */
-function otherRouter(page: Page, port: number) {
-  return page.getByRole('listitem').filter({ hasText: `Port ${port}` }).filter({ hasText: 'Another router is handing out addresses on this port' })
 }

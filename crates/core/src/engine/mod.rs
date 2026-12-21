@@ -79,6 +79,8 @@ mod accounts;
 mod adopting;
 mod changesets;
 mod factory;
+mod firmware;
+mod following;
 mod hal;
 mod heard;
 mod icons;
@@ -91,6 +93,7 @@ mod setup;
 mod system;
 #[cfg(test)]
 mod tests;
+mod wifi;
 mod window;
 mod write;
 
@@ -98,8 +101,10 @@ pub use accounts::HANDOFF_LASTS;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
+pub use wifi::WIFI_EVERY;
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
+use crate::adoption::ShutOut;
 use {accounts::*, jobs::*, window::*, write::*};
 
 use crate::{
@@ -118,10 +123,10 @@ use crate::{
     recovery::{self, Hearing},
     refusal::Refusal,
     resources::{
-        Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow,
-        Device, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Link,
-        Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId,
-        RevisionStatus, Schedule, Setup, System, Via, Wan, WanId, Wifi,
+        Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, BuiltInRadio, ChangesetSpec,
+        ConfirmWindow, Device, Firmware, FirmwareStatus, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId,
+        JobKind, JobState, JobStatus, Link, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice,
+        RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, System, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
@@ -187,10 +192,7 @@ pub enum Changed {
     RevertNotice(Option<RevertNotice>),
 }
 
-/// How long a risky change stays pending, by the HAL's clock, before it reverts unless the client
-/// that made it confirms: 90 seconds, time enough for a client to reach the appliance again under the
-/// new state.
-pub const CONFIRM_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(90);
+pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
 
 pub struct Engine {
     store: Mutex<Box<dyn Store>>,
@@ -241,6 +243,12 @@ pub struct Engine {
     /// Told when the switches and access points may have changed, so they are read again at
     /// once ([`Engine::keep_reading`]).
     read_soon: tokio::sync::Notify,
+    wifi_changed: tokio::sync::Notify,
+    /// Told when the plan for the adopted switches may have changed, so each is set to it at once
+    /// ([`Engine::keep_switches`], #259).
+    ports_changed: tokio::sync::Notify,
+    /// Held for each round of setting adopted switches to the plan, a check's too: one at a time.
+    following: tokio::sync::Mutex<()>,
     /// Told when someone was heard where a switch or an access point may have just learned them, so
     /// they are read again once a burst of such news has settled ([`Engine::keep_reading`], #182).
     read_shortly: tokio::sync::Notify,
@@ -265,8 +273,22 @@ pub struct Engine {
     /// Whether the box runs live, from the install stick, its state in memory: as the HAL said at its
     /// last handshake. False until a HAL has connected. The box decides it once, at boot.
     runs_live: std::sync::atomic::AtomicBool,
+    /// Why the card the box runs from couldn't take its layout at this boot, as the HAL said at its
+    /// last handshake. None until a HAL has connected, and on a box that runs from no card.
+    card: Mutex<Option<crate::resources::CardProblem>>,
+    /// The box's own radio, as the HAL told at its last handshake: what it can do. None until a HAL
+    /// has connected, and on a box without one. It serves the setup Wi-Fi until Activate, so Activate
+    /// opens the confirm window on a box with one.
+    built_in: Mutex<Option<BuiltInRadio>>,
+    /// What the box's own radio refused, while it doesn't take the household's Wi-Fi (#273): the
+    /// HAL's words, from the last time it was handed it. An anomaly on the appliance.
+    wifi_refused: Mutex<Option<String>>,
     /// Whether an install runs: one at a time.
     installing: std::sync::atomic::AtomicBool,
+    /// Whether an upgrade runs, or is starting: one at a time.
+    upgrading: std::sync::atomic::AtomicBool,
+    /// Whether the upgrade running was cancelled: its job then ends `cancelled`, not failed.
+    upgrade_cancelled: std::sync::atomic::AtomicBool,
     /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
     /// read from there once the core names its files.
     revert_notice: Mutex<Option<RevertNotice>>,
@@ -276,9 +298,9 @@ pub struct Engine {
     /// What the engine read and did for adoption since it started (#205): live state, in memory only
     /// (see [`Adoptions`]).
     adoptions: Mutex<Adoptions>,
-    /// The adoption drivers, once the core named them ([`Engine::adopts_with`]); an engine with none
-    /// adopts nothing.
-    drivers: std::sync::OnceLock<Arc<dyn adoption::Drivers>>,
+    /// The registered adoption drivers, once the core named them ([`Engine::adopts_with`]); an
+    /// engine with none adopts nothing.
+    drivers: std::sync::OnceLock<Arc<adoption::Registry>>,
     /// Told when a hardware address nobody knew was heard, so the factory addresses are probed again
     /// shortly ([`Engine::keep_reading`], #213).
     probe_soon: tokio::sync::Notify,
@@ -346,6 +368,11 @@ impl Engine {
     fn build(store: impl Store + 'static, snmp: Option<SnmpReader>) -> Arc<Self> {
         let mut store = store;
         icons::remove_unnamed_icons(&mut store);
+        // What placed each adopted item offline when the core stopped places it still (#259).
+        let held = store.held_links().unwrap_or_else(|e| {
+            tracing::warn!("the links held to adopted switches and access points couldn't be read: {e}");
+            BTreeMap::new()
+        });
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             asked: Mutex::new(std::collections::HashMap::new()),
@@ -368,9 +395,12 @@ impl Engine {
             snmp,
             jobs: Mutex::new(Jobs::default()),
             checks: Mutex::new(Checks::new()),
-            readings: Mutex::new(Readings::new()),
+            readings: Mutex::new(Readings { held, ..Readings::new() }),
             answered: Mutex::new(std::collections::BTreeMap::new()),
             read_soon: tokio::sync::Notify::new(),
+            wifi_changed: tokio::sync::Notify::new(),
+            ports_changed: tokio::sync::Notify::new(),
+            following: tokio::sync::Mutex::new(()),
             read_shortly: tokio::sync::Notify::new(),
             restarting: Mutex::new(std::collections::BTreeSet::new()),
             files: std::sync::OnceLock::new(),
@@ -380,7 +410,12 @@ impl Engine {
             decoding: tokio::sync::Semaphore::new(1),
             on_box: Mutex::new(None),
             runs_live: std::sync::atomic::AtomicBool::new(false),
+            card: Mutex::new(None),
+            built_in: Mutex::new(None),
+            wifi_refused: Mutex::new(None),
             installing: std::sync::atomic::AtomicBool::new(false),
+            upgrading: std::sync::atomic::AtomicBool::new(false),
+            upgrade_cancelled: std::sync::atomic::AtomicBool::new(false),
             revert_notice: Mutex::new(None),
             handoffs: Mutex::new(BTreeMap::new()),
             adoptions: Mutex::new(Adoptions::default()),
@@ -399,9 +434,68 @@ impl Engine {
         self.runs_live.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// What the HAL said at its handshake of the box's own radio: what it can do, or `None` on a box
+    /// without one.
+    pub fn handshake_has_radio(&self, radio: Option<BuiltInRadio>) {
+        *self.built_in.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = radio;
+    }
+
+    /// The box's own radio, as the HAL told at its last handshake.
+    fn built_in(&self) -> Option<BuiltInRadio> {
+        *self.built_in.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether the box has a radio of its own, which serves the setup Wi-Fi until Activate and the
+    /// household's from then on.
+    fn onboard(&self) -> bool {
+        self.built_in().is_some()
+    }
+
+    /// What the box's own radio refused, while it doesn't take the household's Wi-Fi.
+    fn wifi_refused(&self) -> Option<String> {
+        self.wifi_refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Keeps how the box's own radio took the Wi-Fi it was just handed: what it refused, the HAL's
+    /// words, or nothing once it took it. Clients hear the anomalies when that changed.
+    fn wifi_applied(&self, applied: Result<(), &HalError>) {
+        let refused = match applied {
+            Ok(()) => None,
+            Err(HalError::Failed(refused)) => Some(refused.clone()),
+            // The HAL went away: nobody knows how the radio is.
+            Err(HalError::Unreachable(_)) => return,
+        };
+        {
+            let mut kept = self.wifi_refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *kept == refused {
+                return;
+            }
+            *kept = refused.clone();
+        }
+        match &refused {
+            Some(refused) => tracing::warn!("the box's own radio refused the household's Wi-Fi: {refused}"),
+            None => tracing::info!("the box's own radio took its Wi-Fi"),
+        }
+        match self.anomalies() {
+            Ok(anomalies) => self.announce(Changed::Anomalies(anomalies)),
+            Err(e) => tracing::warn!("clients don't hear the anomalies: {e}"),
+        }
+    }
+
     /// What the HAL said at its handshake: whether the box runs live.
     pub fn handshake_says_live(&self, live: bool) {
         self.runs_live.store(live, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What the HAL said at its handshake: why the card the box runs from couldn't take its layout.
+    pub fn handshake_says_card(&self, card: Option<wrenway_hal::CardProblem>) {
+        *self.card.lock().expect("never poisoned") = card.map(Into::into);
+    }
+
+    /// Why the card the box runs from couldn't take its layout, as the HAL said at its last
+    /// handshake.
+    pub fn card_problem(&self) -> Option<crate::resources::CardProblem> {
+        *self.card.lock().expect("never poisoned")
     }
 
     /// Names the core's files that a factory reset erases. Only the first naming counts.
@@ -426,22 +520,23 @@ impl Engine {
     }
 
     /// What the HAL is handed now: every area's desired state, and where each device is, which says
-    /// what follows a move. The link to each switch or access point in the Black hole is kept first
-    /// ([`Engine::hold_black_holed`]), so the wiring keeps it from then on; and each switch or access
+    /// what follows a move. The link to each switch or access point in the Black hole, and to each
+    /// adopted one, is kept first ([`Engine::hold_links`]), so the wiring keeps it from then on, while
+    /// it is in the Black hole or offline; and each switch or access
     /// point the wiring now reaches over Wi-Fi is kept as such before that ([`Engine::note_over_wifi`]),
     /// so it waits for the owner's trust in what the HAL is handed.
     fn handing(&self) -> Result<Handing<'_>, Error> {
         self.note_over_wifi()?;
-        self.hold_black_holed()?;
+        self.hold_links()?;
         // Copied before the store is locked: the readings' lock is never held with another, nor is
         // when each device was handed over.
         let readings = self.readings().clone();
         let handed = self.handed_over().clone();
         let store = self.store();
         let ports = self.ports().clone();
-        let deadline = store.window()?.map(|w| w.deadline);
+        let window = store.window()?;
         let (state, devices, infrastructure) = (store.state()?, store.seen_devices()?, store.seen_infrastructure()?);
-        let desired = derive::desired(
+        let mut desired = derive::desired(
             &state,
             &devices,
             &infrastructure,
@@ -449,14 +544,17 @@ impl Engine {
             &readings,
             self.now().as_ref(),
             self.since_boot(),
-            deadline,
+            window.as_ref(),
             &handed,
         );
-        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
+        desired.onboard = self.onboard();
+        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings, self.catalog());
         let radius = derive::doing_radius(&state, &infrastructure);
         let placed = (log::placed(&state, &devices), state.activated);
         let holding = log::holding(&state, &devices);
-        Ok(Handing { desired, devices, wiring, radius, placed, holding, handed_over: &self.handed_over })
+        // What follows a move goes by each machine's places, so each with every address of it (#287).
+        let devices = derive::known_devices(&state, &devices).into_owned();
+        Ok(Handing { desired, devices, wiring, radius, placed, holding, handed_over: &self.handed_over, engine: self })
     }
 
     /// Asks the HAL's clock for the time, when a HAL is connected, and tells it in the appliance's
@@ -561,7 +659,7 @@ impl Engine {
     fn wiring_in(&self, state: &state::State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> Wiring {
         let ports = self.ports().clone();
         let readings = self.readings().clone();
-        derive::wiring(state, seen, infrastructure, ports.as_ref(), &readings)
+        derive::wiring(state, seen, infrastructure, ports.as_ref(), &readings, self.catalog())
     }
 
     /// Everything clients see of what the appliance observes, in `state`, as it is now.
@@ -576,6 +674,7 @@ impl Engine {
         let handed = self.handed_over().clone();
         let now = self.now();
         let adoptions = self.adoptions().clone();
+        let refused = self.wifi_refused();
         Ok(Shown::of(
             state,
             &seen,
@@ -587,6 +686,8 @@ impl Engine {
             &handed,
             now.as_ref(),
             &adoptions,
+            self.catalog(),
+            refused.as_deref(),
         ))
     }
 
@@ -621,23 +722,51 @@ impl Shown {
         handed: &derive::HandedOver,
         now: Option<&Zoned>,
         adoptions: &Adoptions,
+        catalog: &adoption::Catalog,
+        wifi_refused: Option<&str>,
     ) -> Shown {
-        let wiring = derive::wiring(state, seen, infrastructure, ports, readings);
+        let wiring = derive::wiring(state, seen, infrastructure, ports, readings, catalog);
         // A switch heard on a box port by its LLDP or its tagged frames is on the network, though it
-        // may answer at no address (#207).
+        // answers at no address (#207). One at an address is reachable only while the HAL sees it
+        // answer there: a unit that no longer does is offline, whatever it still sends (#284).
         let mut reachable = online.clone();
-        reachable.extend(ports.map(Ports::heard_on_ports).unwrap_or_default());
-        let mut items = derive::infrastructure(state, infrastructure, checks, &reachable, &wiring, ports.is_some());
+        if let Some(ports) = ports {
+            let at_an_address: BTreeSet<&str> =
+                infrastructure.iter().filter(|i| i.ip_address.is_some()).map(|i| i.hardware_address.as_str()).collect();
+            reachable.extend(ports.heard_on_ports().into_iter().filter(|a| !at_an_address.contains(a.as_str())));
+            // The factory relay sees the reply in its own network namespace.
+            // It proves reachability even without a neighbour on the LAN.
+            reachable.extend(adoptions.at_factory.keys().cloned());
+        }
+        let mut items =
+            derive::infrastructure(state, infrastructure, checks, &reachable, &wiring, ports.is_some(), catalog);
         let tagged: std::collections::BTreeSet<String> = ports
             .map(|p| p.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase()).collect())
             .unwrap_or_default();
-        adoption::annotate(&mut items, state, adoptions, &tagged, &wiring);
-        Shown {
-            devices: derive::devices(state, seen, online, &wiring, handed, now),
-            infrastructure: items,
-            links: derive::links(&wiring),
-            anomalies: derive::anomalies(&derive::plan(state, infrastructure, &wiring)),
+        let plan = derive::plan(state, infrastructure, &wiring, catalog, &adoptions.failed_switches(), wifi_refused);
+        adoption::annotate(&mut items, state, adoptions, &tagged, &wiring, &plan, catalog);
+        let mut devices = derive::devices(state, seen, online, &wiring, handed, now);
+        // Another DHCP server on the LAN (#318), or on a VLAN the appliance uses (#319), before
+        // Activate carries the warning itself.
+        let on_vlans = derive::servers_on_vlans(state, ports).into_iter().map(|s| s.hardware_address);
+        let on_the_lan = derive::servers_on_the_lan(state, ports.map(|p| &p.leases));
+        let servers: BTreeSet<String> = on_the_lan.into_iter().filter_map(|(_, a)| a).chain(on_vlans).collect();
+        let serves = |address: &String| servers.contains(&address.to_ascii_lowercase());
+        for item in &mut items {
+            item.status.dhcp_server = item.status.hardware_address.as_ref().is_some_and(serves);
         }
+        // A device still at an address another DHCP server gave it, once the box serves its own
+        // range again (#321).
+        let old = derive::old_ip_subnets(state, ports);
+        let on_an_old_ip = |device: &Device| {
+            let address = device.status.ip_address.as_deref().and_then(|a| a.parse::<std::net::Ipv4Addr>().ok());
+            device.status.online && address.is_some_and(|a| old.iter().any(|subnet| subnet.contains(a)))
+        };
+        for device in &mut devices {
+            device.status.dhcp_server = device.status.hardware_addresses.iter().any(serves);
+            device.status.old_ip = on_an_old_ip(device);
+        }
+        Shown { devices, infrastructure: items, links: derive::links(&wiring), anomalies: derive::anomalies(&plan) }
     }
 
     /// What clients must hear for what changed from `self` to `now`: each device and item of
@@ -694,6 +823,8 @@ struct Handing<'a> {
     holding: BTreeMap<DeviceId, log::Holding>,
     /// When each such device was handed over, which the hand-over notes ([`note_handed_over`]).
     handed_over: &'a Mutex<derive::HandedOver>,
+    /// The engine, which keeps how the box's own radio took its Wi-Fi ([`Engine::wifi_applied`]).
+    engine: &'a Engine,
 }
 
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
@@ -711,14 +842,25 @@ struct Handing<'a> {
 /// (The HAL's reading arrives on the observation stream, which the engine follows one observation
 /// at a time under the connection lock, so an alarm that goes off at once is handled after this.)
 async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(), HalError> {
-    let Handing { desired, devices, wiring, radius: doing_radius, placed, holding, handed_over } = handing;
+    let Handing { desired, devices, wiring, radius: doing_radius, placed, holding, handed_over, engine } = handing;
     let Some(hal) = conn.hal.clone() else {
         return Ok(());
     };
     let was = conn.handed.take();
     let was = was.as_ref();
     // Every area by name, so that an area added to `Desired` doesn't compile until it is handed over.
-    let Desired { alarm, networks, reachability, rate_limits, internet_off, radius, dhcp } = &desired;
+    let Desired {
+        onboard,
+        wifi,
+        wifi_on_screen,
+        alarm,
+        networks,
+        reachability,
+        rate_limits,
+        internet_off,
+        radius,
+        dhcp,
+    } = &desired;
     if was.map(|was| &was.alarm) != Some(alarm) {
         hal.apply_alarm(alarm.clone()).await?;
     }
@@ -740,6 +882,18 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     }
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;
+    }
+    let screen_changed = |old: &Desired| old.wifi_on_screen != *wifi_on_screen;
+    if *onboard && was.is_none_or(|old| !old.onboard || old.wifi != *wifi || screen_changed(old)) {
+        // The household's Wi-Fi with the country the owner said the box is in; the setup Wi-Fi with none.
+        // Either with whether the box's screen shows it.
+        let (name, password, country) = match wifi {
+            Some(w) => (Some(w.name.clone()), Some(w.password.clone()), w.country.clone()),
+            None => (None, None, None),
+        };
+        let applied = hal.apply_wifi(name, password, country, *wifi_on_screen).await;
+        engine.wifi_applied(applied.as_ref().map(|_| ()));
+        applied?;
     }
     // Logged only compared with a hand-over to this HAL: a first one is where everyone is served from.
     if let (Some(_), Some(before)) = (was, &conn.placed) {
@@ -772,6 +926,16 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
                 if let Err(e) = hal.radius_disconnect(client.clone(), hardware_address.clone()).await {
                     tracing::warn!(
                         "the HAL didn't send {client} a RADIUS Disconnect for {hardware_address}; it follows at its next renewal: {e}"
+                    );
+                }
+            }
+            Bounce::Wifi { hardware_address } => {
+                tracing::info!(
+                    "{hardware_address} on the box's own Wi-Fi moved to another group subnet: taking it off the Wi-Fi"
+                );
+                if let Err(e) = hal.drop_from_wifi(hardware_address.clone()).await {
+                    tracing::warn!(
+                        "the HAL didn't take {hardware_address} off the box's Wi-Fi; it follows at its next renewal: {e}"
                     );
                 }
             }

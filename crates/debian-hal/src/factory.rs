@@ -8,8 +8,8 @@
 //! - **its address** in the probed address's `/24`, the first from `.254` down that nobody answers
 //!   ARP for ([`candidates`]), asked with an ARP probe from `0.0.0.0` (RFC 5227), never the probed
 //!   address;
-//! - **what it may probe** ([`probable`]): a factory address of the contract's list alone
-//!   ([`wrenway_hal::FACTORY_ADDRESSES`]), and none inside a subnet the box serves on its LAN side;
+//! - **what it may probe** ([`probable`]): any RFC 1918 private host address outside every subnet
+//!   the box serves on its LAN side ([`wrenway_hal::probable_factory_address`]);
 //! - **the probe**: an ARP request for the address ([`request`]), every reply's sender hardware
 //!   address ([`reply`]) heard within a second ([`LISTEN_FOR`]): one each, [`MOST_ANSWERS`] at
 //!   most ([`Answers`]), never a group address, one of the box's own, or one that isn't the frame's
@@ -77,26 +77,10 @@ pub fn candidates(probed: Ipv4Addr) -> impl Iterator<Item = Ipv4Addr> {
     (1..=254u8).rev().map(move |d| Ipv4Addr::new(a, b, c, d)).filter(move |a| *a != probed)
 }
 
-/// Whether the HAL may probe `address`, with `networks` the networks area the core handed it: only a
-/// factory address of the contract's list ([`wrenway_hal::FACTORY_ADDRESSES`]), and none inside a
-/// subnet the box serves on its LAN side, the LAN's or a group's, where the probe namespace would
-/// take an address of a served subnet. Why not, if not.
+/// Whether the HAL may probe `address`, with `networks` the networks area the core handed it:
+/// delegates to the contract rule [`wrenway_hal::probable_factory_address`].
 pub fn probable(address: Ipv4Addr, networks: Option<&Networks>) -> Result<(), String> {
-    if !wrenway_hal::FACTORY_ADDRESSES.contains(&address) {
-        return Err(format!("{address} isn't a factory address the HAL probes"));
-    }
-    let served = networks.into_iter().flat_map(|n| {
-        let groups = n.groups.iter().map(|g| (g.address.as_str(), g.prefix));
-        std::iter::once((n.lan_address.as_str(), n.lan_prefix)).chain(groups)
-    });
-    for (own, prefix) in served {
-        let Ok(own) = own.parse::<Ipv4Addr>() else { continue };
-        let mask = u32::MAX.checked_shl(32 - u32::from(prefix.min(32))).unwrap_or(0);
-        if u32::from(own) & mask == u32::from(address) & mask {
-            return Err(format!("{address} is in {own}/{prefix}, a subnet the box serves"));
-        }
-    }
-    Ok(())
+    wrenway_hal::probable_factory_address(address, networks)
 }
 
 /// Whether `address`, the namespace's, still fits probing `probed`: in its `/24`, and not it.
@@ -336,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_factory_address_of_the_list_is_probed_and_none_in_a_subnet_the_box_serves() {
+    fn only_rfc1918_host_addresses_outside_served_subnets_are_probed() {
         use wrenway_hal::GroupNetwork;
         let lan = |address: &str, prefix| Networks {
             wan: None,
@@ -345,10 +329,16 @@ mod tests {
             groups: vec![],
             trunks: vec![],
         };
+        let fallback = Ipv4Addr::new(192, 168, 0, 239);
+        assert_eq!(probable(fallback, None), Ok(()));
+        assert!(probable(fallback, Some(&lan("192.168.0.1", 24))).is_err());
         assert_eq!(probable(FACTORY, None), Ok(()));
+        assert_eq!(probable(Ipv4Addr::new(192, 168, 1, 2), None), Ok(()), "any RFC 1918 fallback address");
         assert_eq!(probable(FACTORY, Some(&lan("192.168.37.1", 24))), Ok(()));
-        assert!(probable(Ipv4Addr::new(192, 168, 37, 20), Some(&lan("192.168.37.1", 24))).is_err(), "off the list");
-        assert!(probable(Ipv4Addr::new(198, 51, 100, 1), None).is_err(), "off the list");
+        assert!(probable(Ipv4Addr::new(192, 168, 37, 20), Some(&lan("192.168.37.1", 24))).is_err(), "in served LAN");
+        assert!(probable(Ipv4Addr::new(198, 51, 100, 1), None).is_err(), "non-private");
+        assert!(probable(Ipv4Addr::new(192, 168, 1, 0), None).is_err(), "network address");
+        assert!(probable(Ipv4Addr::new(192, 168, 1, 255), None).is_err(), "broadcast address");
         assert!(probable(FACTORY, Some(&lan("192.168.1.1", 24))).is_err(), "the LAN's subnet");
         assert!(probable(FACTORY, Some(&lan("192.168.0.1", 16))).is_err(), "inside a wider LAN");
         let group = GroupNetwork { id: "home".into(), address: "192.168.1.129".into(), prefix: 25, vlan: Some(10) };

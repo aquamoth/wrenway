@@ -1,6 +1,6 @@
 //! The doorway: a plain-HTTP request for one of the appliance's own names lands on one page, which
-//! moves the browser on to the appliance over HTTPS: as `router.local` when it came by that name,
-//! and as `router.home.arpa` otherwise. Before Activate it is the way into setup and warns about
+//! moves the browser on to the appliance over HTTPS: by the appliance's name it came by
+//! (`router.local`, `wrenway.local`, `wrenway.home.arpa`), and as `router.home.arpa` otherwise. Before Activate it is the way into setup and warns about
 //! the certificate warning to come; from Activate on it is the way in to manage the router. A
 //! request for any other host, a captive-portal probe among them, is redirected to it.
 
@@ -20,6 +20,8 @@ async fn a_request_for_the_appliances_own_name_answers_with_the_doorway_whatever
         (reqwest::Method::GET, "router.home.arpa", "/hotspot-detect.html"),
         (reqwest::Method::GET, "192.168.37.1", "/api/v1/devices"),
         (reqwest::Method::POST, "router.local", "/login?next=%2F"),
+        (reqwest::Method::GET, "wrenway.local", "/"),
+        (reqwest::Method::GET, "wrenway.home.arpa", "/"),
     ];
 
     let mut pages = Vec::new();
@@ -38,6 +40,10 @@ async fn a_request_for_the_appliances_own_name_answers_with_the_doorway_whatever
     assert!(pages[1].contains(&by_dns), "on by the name the box's own DNS answers: {}", pages[1]);
     assert_eq!(pages[2], pages[1], "an address goes on by that name too, whatever its path");
     assert_eq!(pages[3], pages[0], "whatever its path or method");
+    for (page, name) in [(&pages[4], "wrenway.local"), (&pages[5], "wrenway.home.arpa")] {
+        let on = format!("href=\"https://{name}:{}/\"", web.https.port());
+        assert!(page.contains(&on), "on by the name it came by: {page}");
+    }
 }
 
 /// The captive-portal probes of Windows, Android, Apple's systems and Firefox, and a site.
@@ -89,6 +95,7 @@ async fn the_doorway_warns_about_the_certificate_and_waits_before_it_moves_on_to
     assert!(response.headers().get(LOCATION).is_none(), "no redirect before the warning is read");
     let page = response.text().await.unwrap();
     assert!(page.contains(WARNING), "{page}");
+    assert!(page.contains("Can't accept it? Turn off your VPN."), "{page}");
     assert!(!page.contains("http-equiv=\"refresh\""), "it doesn't move on by itself");
     let continue_to = format!("href=\"https://router.home.arpa:{}/\"", web.https.port());
     assert!(page.contains(&continue_to), "Continue goes to the appliance over HTTPS: {page}");

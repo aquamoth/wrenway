@@ -1,0 +1,9 @@
+set -ex
+apt-get update -q
+apt-get install -y --no-install-recommends libnl-genl-3-dev libnl-3-dev g++ make cmake pkg-config
+# Feed each frame to hwsim once per radio. AP VLANs are virtual interfaces on the same radio.
+sed -i '/std::string inet_name(ifname);/i if (iftype == NL80211_IFTYPE_AP_VLAN) return NL_SKIP;' /w/vwifi/src/cmonwirelessdevice.cc
+cmake -S /w/vwifi -B /build -DENABLE_VHOST=OFF -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_FIND_LIBRARY_SUFFIXES=.a
+sed -i 's|\.so |.a |g; s|\.so$|.a|' /build/CMakeFiles/vwifi-*.dir/link.txt
+cmake --build /build -j8
+cp /build/vwifi-* /w/

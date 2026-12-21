@@ -165,6 +165,7 @@ async fn each_device_finds_the_appliance_at_its_address_in_the_devices_own_subne
 
     // Each asks the DNS server its lease named: the box in its own subnet.
     let tablet_finds = bed.look_up(&tablet, HOME, "router.home.arpa").await;
+    let tablet_finds_wrenway = bed.look_up(&tablet, HOME, "wrenway.home.arpa").await;
     let phone_finds = bed.look_up(&phone, LAN, "router.home.arpa").await;
     // And router.local over mDNS, as a desktop that takes an answer only from its own subnet.
     let tablet_finds_local = router_local_as_a_desktop(&bed, &tablet, HOME).await;
@@ -172,6 +173,7 @@ async fn each_device_finds_the_appliance_at_its_address_in_the_devices_own_subne
     let one_shot = bed.look_up_mdns(&tablet, "router.local").await;
 
     assert_eq!(tablet_finds, Ok(vec![HOME.parse().unwrap()]));
+    assert_eq!(tablet_finds_wrenway, Ok(vec![HOME.parse().unwrap()]), "wrenway.home.arpa there too");
     assert_eq!(phone_finds, Ok(vec![LAN.parse().unwrap()]));
     assert_eq!(tablet_finds_local, Ok(vec![HOME.parse().unwrap()]), "the tablet, in Home's subnet");
     assert_eq!(phone_finds_local, Ok(vec![LAN.parse().unwrap()]), "the phone, in the LAN subnet");

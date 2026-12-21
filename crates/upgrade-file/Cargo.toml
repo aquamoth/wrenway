@@ -1,0 +1,12 @@
+[package]
+name = "wrenway-upgrade-file"
+description = "The upgrade file (`.wwupdate`): its signed manifest and its archive, written by `cargo xtask image` and read by the box. See docs/design/upgrades.md."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# Ed25519, the manifest's signature, and SHA-256, each payload's.
+ring.workspace = true

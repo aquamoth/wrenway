@@ -88,6 +88,7 @@ async fn roll_back(
     Path(id): Path<u64>,
     by: Option<Extension<Author>>,
 ) -> Result<(StatusCode, Json<ConfirmWindow>), Rejection> {
-    let window = engine.roll_back(RevisionId(id), by.map(|Extension(author)| author), caller.device.as_ref()).await?;
+    let window =
+        engine.roll_back(RevisionId(id), by.map(|Extension(author)| author), caller.by_address.as_ref()).await?;
     Ok((StatusCode::CREATED, Json(window)))
 }

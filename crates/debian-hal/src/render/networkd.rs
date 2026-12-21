@@ -97,7 +97,13 @@ pub fn files(
         BRIDGE,
         format!("10-wrenway-{BRIDGE}.network"),
         false,
-        format!("{}[Network]\n{}{devices}{}{}", head(BRIDGE, LAN_UP), addresses(lan, groups), LAN_SIDE, tagged(vlans)),
+        format!(
+            "{}[Network]\n{}{devices}{}{KEEP_HELD}{}",
+            head(BRIDGE, LAN_UP),
+            addresses(lan, groups),
+            LAN_SIDE,
+            tagged(vlans)
+        ),
     );
     for vlan in vlans {
         let interface = vlan_interface(vlan.id);
@@ -178,6 +184,10 @@ const NO_IPV6: &str = "LinkLocalAddressing=no\nIPv6AcceptRA=no\n";
 /// The bridge and the ports in it: configured with or without carrier, without IPv6.
 const LAN_SIDE: &str = "ConfigureWithoutCarrier=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n";
 
+/// The bridge keeps an address that ends, as a lease's does, when networkd configures it again: one
+/// the HAL holds in another DHCP server's range before Activate (#318, [`crate::holding`]).
+const KEEP_HELD: &str = "KeepConfiguration=dhcp\n";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,7 +208,7 @@ mod tests {
         assert_eq!(
             files.files["10-wrenway-lan.network"],
             "[Match]\nName=lan\n\n[Link]\nActivationPolicy=always-up\n\n\
-             [Network]\nAddress=192.168.37.1/24\nConfigureWithoutCarrier=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n"
+             [Network]\nAddress=192.168.37.1/24\nConfigureWithoutCarrier=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\nKeepConfiguration=dhcp\n"
         );
         assert_eq!(files.links["lan"], Link { file: "10-wrenway-lan.network".into(), dhcp_client: false });
     }
@@ -283,6 +293,7 @@ mod tests {
              [Network]\nAddress=192.168.37.1/24\nAddress=192.168.42.1/24\nAddress=192.168.43.1/24\n\
              VLAN=lan.10\nVLAN=lan.20\n\
              ConfigureWithoutCarrier=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n\
+             KeepConfiguration=dhcp\n\
              \n[BridgeVLAN]\nVLAN=10\n\n[BridgeVLAN]\nVLAN=20\n"
         );
         assert_eq!(files.files["11-wrenway-lan.10.netdev"], "[NetDev]\nName=lan.10\nKind=vlan\n\n[VLAN]\nId=10\n");

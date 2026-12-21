@@ -26,7 +26,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use wrenway_core::{
     api,
-    engine::{Engine, READ_EVERY},
+    engine::{Engine, READ_EVERY, WIFI_EVERY},
     factory_reset::{self, Files},
     hal_link,
     kept_password::{self, KeptPassword},
@@ -86,6 +86,11 @@ struct Cli {
     /// HTTPS: 80 on real hardware, the simulator's unless given.
     #[arg(long, value_name = "PORT", default_value_t = wrenway_core::adoption::WebPorts::DEVELOPMENT.http)]
     switch_http_port: u16,
+
+    /// The port the core reaches an access point's CLI on over SSH, such as a Zyxel NWA's: 22, as on
+    /// real hardware, unless given; the hardware simulator's Zyxel NWAs serve theirs on 1022.
+    #[arg(long, value_name = "PORT", default_value_t = wrenway_driver_zyxel_nwa::SSH_PORT)]
+    access_point_ssh_port: u16,
 
     /// Development only: keep the admin password readable too, beside the store, and serve the
     /// channel that fetches or resets it (`debug-admin-password`). A debug image's core does so
@@ -237,11 +242,18 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
         keep_admin_password(&engine, &cli.db);
     }
     tracing::info!("SNMP: port {}", cli.snmp_port);
-    engine.adopts_with(std::sync::Arc::new(wrenway_core::adoption::Real {
-        snmp_port: cli.snmp_port,
-        web: wrenway_core::adoption::WebPorts { https: cli.switch_https_port, http: cli.switch_http_port },
-        timing: wrenway_core::adoption::Timing::REAL,
-    }));
+    let web = wrenway_core::adoption::WebPorts { https: cli.switch_https_port, http: cli.switch_http_port };
+    let timing = wrenway_core::adoption::Timing::REAL;
+    let drivers = wrenway_core::adoption::Registry::new()
+        .with_driver(std::sync::Arc::new(wrenway_driver_gs108t::Gs108t { web, timing, snmp_port: cli.snmp_port }))
+        .with_driver(std::sync::Arc::new(wrenway_driver_gs1900::Gs1900 { snmp_port: cli.snmp_port, web, timing }))
+        .with_driver(std::sync::Arc::new(wrenway_driver_openwrt::OpenWrt {
+            web,
+            timing,
+            rollback: wrenway_driver_openwrt::OpenWrt::ROLLBACK,
+        }))
+        .with_driver(std::sync::Arc::new(wrenway_driver_zyxel_nwa::ZyxelNwa::new(cli.access_point_ssh_port, timing)));
+    engine.adopts_with(std::sync::Arc::new(drivers));
     // The HAL's relays to a switch at its factory address are beside its socket (#213).
     engine.reaches_hal_at(cli.hal.clone());
 
@@ -274,6 +286,14 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     // requests each run in a task of their own already).
     let link =
         restarting("the link to the HAL", || hal_link::run(engine.clone(), hal.clone(), Duration::from_millis(500)));
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("updating adopted access points", move || engine.clone().keep_wifi(WIFI_EVERY))
+    });
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("setting adopted switches to the plan", move || engine.clone().keep_switches())
+    });
     // The switches and access points are read over SNMP every few minutes, in a task of its
     // own that starts again when it panics.
     tokio::spawn({

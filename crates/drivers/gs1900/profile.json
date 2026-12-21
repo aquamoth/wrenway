@@ -1,0 +1,5 @@
+{
+  "mac_authentication": "unsupported",
+  "lldp_numeric_ports": 10,
+  "hand_setup_community_writes": true
+}

@@ -40,6 +40,7 @@ fn rollback_window() -> Value {
         "status": {
             "revisions": [by_root("3", "2030-01-01T00:00:00Z", "Rolled back to revision 1", true)],
             "reverts_to": "2",
+            "confirm_seconds": 90,
             "deadline": "2030-01-01T00:01:30+00:00"
         }
     })
@@ -141,7 +142,7 @@ async fn a_revert_leaves_a_notice_that_every_client_hears_until_one_dismisses_it
 
     core.mock.jump_to("2030-01-01T00:01:30Z".parse().unwrap());
 
-    let notice = json!({ "status": { "summary": "Rolled back to revision 1", "reverted_at": "2030-01-01T00:01:30Z" } });
+    let notice = json!({ "status": { "summary": "Rolled back to revision 1", "confirm_seconds": 90, "reverted_at": "2030-01-01T00:01:30Z", "wifi_refused": null } });
     for live in [&mut first, &mut second] {
         assert_eq!(live.next().await, json!({ "topic": "revert_notice", "kind": "snapshot", "items": [notice] }));
     }
@@ -227,6 +228,7 @@ fn joined_window() -> Value {
                 by_root("4", "2030-01-01T00:01:00Z", "Renamed access group \"Home\" to \"Family\"", true)
             ],
             "reverts_to": "2",
+            "confirm_seconds": 90,
             "deadline": "2030-01-01T00:02:30+00:00"
         }
     })
@@ -250,7 +252,7 @@ async fn a_change_another_client_makes_while_one_is_pending_joins_the_window_and
     assert_eq!(other.get("/api/v1/changesets/pending").await, (200, joined_window()));
 
     // The client that made the rollback confirms the window it was answered, and every change in it stays.
-    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3" })).await.0, 204);
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3", "revision": "4" })).await.0, 204);
 
     for live in &mut live {
         assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] }));
@@ -429,6 +431,7 @@ async fn a_preview_answers_the_diff_and_the_revision_it_was_made_against_and_cha
 
     let mut after = tablet.clone();
     after["spec"] = json!({ "name": "Kitchen tablet", "group": "home", "paused": false });
+    after["status"]["shown"] = json!(true);
     assert_eq!(status, 200);
     assert_eq!(
         preview,
@@ -592,6 +595,7 @@ async fn a_changeset_that_may_cut_management_access_is_risky_in_its_preview_and_
         "status": {
             "revisions": [by_root("2", "2030-01-01T00:00:00Z", summary, true)],
             "reverts_to": "1",
+            "confirm_seconds": 90,
             "deadline": "2030-01-01T00:01:30+00:00"
         }
     });
@@ -649,4 +653,72 @@ async fn a_changeset_applied_while_a_change_is_pending_joins_its_window_and_one_
     assert_eq!((status, refused["code"].as_str()), (409, Some("reverted")));
     assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["name"], "Home", "reverted with the window");
     assert_eq!(core.get("/api/v1/groups/visitors").await.1["spec"]["paused"], false);
+}
+
+#[tokio::test]
+async fn only_the_callers_device_lists_the_exact_lockout_refusals_and_follows_group_changes() {
+    let core = TestCore::activated().await;
+    let (tablet, browser) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
+    let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+    core.patch(&path, json!({"spec":{"group":"home"}})).await;
+    assert!(core.get(&path).await.1["status"]["lockout"].is_null());
+    let mut live = browser.live().await;
+    live.subscribe("devices").await;
+    let snapshot = live.next().await;
+    let why = &snapshot["items"][0]["status"]["lockout"];
+    assert_eq!(why, &browser.get(&path).await.1["status"]["lockout"]);
+    assert!(why["move_to"]["home"].is_null());
+    assert!(why["pause_group"]["visitors"].is_null());
+    let pause = json!({"spec":{"paused":true}});
+    for (reason, (status, refusal)) in [
+        (&why["pause"], browser.patch(&path, pause.clone()).await),
+        (&why["pause_group"]["home"], browser.patch("/api/v1/groups/home", pause.clone()).await),
+        (&why["move_to"]["visitors"], browser.patch(&path, json!({"spec":{"group":"visitors"}})).await),
+        (&why["forget"], browser.delete(&path).await),
+    ] {
+        assert_eq!(status, 422);
+        assert_eq!(reason, &refusal["message"]);
+    }
+    core.patch("/api/v1/groups/home", pause).await;
+    let changed = live.next().await;
+    assert_eq!(changed["item"]["status"]["lockout"]["pause_group"], json!({}), "resuming is allowed");
+}
+
+#[tokio::test]
+async fn a_confirm_cannot_keep_a_revision_the_hal_has_not_taken() {
+    let core = TestCore::activated().await;
+    with_the_tablet_at_home(&core).await;
+    core.mock.set_failing(true);
+    let (status, window) = core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    assert_eq!(status, 201);
+    assert_eq!(routed(&core), in_group("home"));
+    let (status, refusal) = core.post("/api/v1/changesets/pending/confirm", json!({"id":window["id"]})).await;
+    assert_eq!(status, 409);
+    assert_eq!(refusal["code"], "applying");
+    assert_eq!(core.get("/api/v1/changesets/pending").await.1, window);
+}
+
+#[tokio::test]
+async fn a_probe_before_a_join_cannot_confirm_it_even_with_an_unchanged_deadline() {
+    let core = TestCore::activated().await;
+    let tablet = with_the_tablet_at_home(&core).await;
+    let (_, window) = core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    assert_eq!(core.patch(&tablet, json!({"spec":{"name":"desk"}})).await.0, 200);
+    let (_, joined) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(window["id"], joined["id"]);
+    assert_eq!(window["status"]["deadline"], joined["status"]["deadline"]);
+    assert_eq!(joined["status"]["revisions"][1]["id"], "4");
+    let (status, refusal) = core.post("/api/v1/changesets/pending/confirm", json!({"id":window["id"]})).await;
+    assert_eq!(status, 409);
+    assert_eq!(refusal["code"], "stale_revision");
+    assert_eq!(core.get("/api/v1/changesets/pending").await.1, joined);
+}
+
+#[tokio::test]
+async fn the_browser_can_wait_for_handover_before_opening_its_probe() {
+    let core = TestCore::activated().await;
+    with_the_tablet_at_home(&core).await;
+    core.mock.set_failing(true);
+    core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    assert_eq!(core.get("/api/v1/changesets/pending?for_probe=true").await.0, 409);
 }

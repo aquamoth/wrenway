@@ -22,7 +22,8 @@ pub struct SetupSpec {
 pub struct SetupStatus {
     /// The steps the wizard has, in its order. The Wi-Fi step (`wifi`) is among them once there is
     /// Wi-Fi to configure (the first access point trusted, out of the Black hole, brings it), and from
-    /// then on for good; a step not listed can't be moved to.
+    /// then on for good. Your network (`scan`) is not among them on a box with one port, whose LAN side
+    /// is its own radio (#278). A step not listed can't be moved to.
     pub steps: Vec<Step>,
     /// Whether the admin password is saved, which creates the root account. From then on every
     /// request needs a session.

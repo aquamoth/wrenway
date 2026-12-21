@@ -9,7 +9,7 @@ use wrenway_hal::{
 };
 
 use super::snmp::Answering;
-use crate::world::{Areas, Disconnected, World};
+use crate::world::{Areas, Disconnected, HandedWifi, World};
 
 /// What a drift can be in: each area by its hook's name, and the standing rules.
 const DRIFT_AREAS: [&str; 7] =
@@ -29,6 +29,9 @@ pub struct Shown {
     pub bounced: Vec<u32>,
     // Every RADIUS Disconnect the core had the box send, in order, since the simulator started.
     pub disconnected: Vec<Disconnected>,
+    // Every device the core had the box take off its own Wi-Fi, by hardware address, in order, since
+    // the simulator started.
+    pub dropped_from_wifi: Vec<String>,
     // Whether the box runs live, from the install stick.
     pub live: bool,
     // The disks the HAL lists, while the box runs live: the stick, then each disk put in the box.
@@ -51,7 +54,7 @@ pub struct Asked {
 
 #[zlink::interface(
     "org.wrenway.simulator.Areas",
-    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk, Disconnected, RadiusRequest]
+    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk, Disconnected, HandedWifi, RadiusRequest]
 )]
 impl AreasInterface {
     /// The desired state the core last handed each area, and what answers SNMP.
@@ -62,6 +65,7 @@ impl AreasInterface {
             reboots: self.0.reboots(),
             bounced: self.0.bounced(),
             disconnected: self.0.disconnected(),
+            dropped_from_wifi: self.0.dropped_from_wifi(),
             live: self.0.live(),
             disks: self.0.disks(),
             installed_on: self.0.installed_on(),

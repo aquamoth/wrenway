@@ -14,7 +14,7 @@
 //!   which puts the device on its group's VLAN; an access point's Wi-Fi gets a VLAN per client from
 //!   RADIUS, the same way.
 //!
-//! On a **model known to lack MAC authentication** ([`crate::profiles`], #193) every port that would
+//! On a **model known to lack MAC authentication** ([`crate::adoption::Catalog`], #193) every port that would
 //! get MAB stays on the LAN untagged instead, and its steps (`HandSetup::mac_authentication`) have no
 //! MAB, RADIUS or RADIUS Disconnect: its devices keep their group subnets, with no group VLAN of their
 //! own there.
@@ -27,6 +27,8 @@
 //! (#179: the item's management address goes on its VLAN, on DHCP or fixed in its subnet, and every
 //! trunk carries it), the appliance's address as the RADIUS server, the RADIUS secret, and RADIUS
 //! Disconnect turned on, so a device that moves to another access group gets its new VLAN at once.
+//! A model managed on the LAN (#291) leaves its management there: its item's steps carry no
+//! Infrastructure VLAN or subnet (#292, set where the item is derived).
 //! One whose roles aren't known, such as one not trusted yet, which is set up by hand before it is
 //! trusted (#158), gets every step but its ports by role ([`Plan::unwired`]), which it sets by rule.
 //!
@@ -43,11 +45,14 @@
 //! **The settings read back** (#153): where a reported switch tells its ports' VLAN settings over
 //! SNMP ([`crate::readings::PortVlans`], in [`Wiring::vlans`]), each port with a role is checked
 //! against it ([`differences`]), and one that differs is an anomaly on the port. A switch that
-//! doesn't tell them isn't checked.
+//! doesn't tell them isn't checked. An adopted switch whose ports the router sets itself
+//! ([`Facts::following`], #259) has none while it does: each such port is only out of step
+//! ([`ItemPlan::out_of_step`]) until the router has set it, and an anomaly once that failed.
 //!
 //! **The management** (#199): a reported item the box hears answering on the LAN untagged
 //! ([`Wiring::untagged`]), while its last step moves its management onto the Infrastructure network's
-//! VLAN (once that is picked), is an anomaly on the item, a fault. **Its check** ([`verdict`]) fails
+//! VLAN (once that is picked), is an anomaly on the item, a fault; never one of a model managed on the
+//! LAN (#291). **Its check** ([`verdict`]) fails
 //! while either stands on it, its ports first, so "Settings OK" never claims more than was checked.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -88,6 +93,12 @@ pub struct Facts<'a> {
     pub accepted: &'a [AnomalyKey],
     /// What each switch and access point in the Black hole is, by its id (#180).
     pub black_holed: &'a [(InfrastructureId, InfrastructureKind)],
+    /// The adopted switches whose ports the router sets to the plan itself, and hasn't failed to
+    /// (#259): a port of one that differs is being set, no anomaly.
+    pub following: &'a [InfrastructureId],
+    /// What the box's own radio refused, while it doesn't take the household's Wi-Fi (#273): the
+    /// HAL's words.
+    pub wifi_refused: Option<&'a str>,
 }
 
 /// A switch or an access point the appliance knows (reported).
@@ -101,7 +112,7 @@ pub struct Reported {
     /// appliance's RADIUS server: the evidence that it doesn't put devices on their group's VLAN.
     pub connected_unasked: bool,
     /// Whether its model can do MAC authentication, as far as the appliance knows
-    /// ([`crate::profiles`]): one known to lack it gets no MAB, and its ports but the trunks stay on
+    /// ([`crate::adoption::Catalog`]): one known to lack it gets no MAB, and its ports but the trunks stay on
     /// the LAN untagged (#193).
     pub mac_authentication: MacAuthentication,
 }
@@ -125,6 +136,8 @@ pub struct ItemPlan {
     /// Each of its ports' role.
     pub roles: BTreeMap<u32, PortRole>,
     pub hand_setup: HandSetup,
+    /// Its ports whose VLAN settings, as read back, aren't what their roles say ([`differences`]).
+    pub out_of_step: BTreeSet<u32>,
 }
 
 /// Where the network doesn't carry out the plan, as the owner reads it.
@@ -156,6 +169,7 @@ const KINDS: &[(AnomalyKind, Finds)] = &[
     (AnomalyKind::BlackHoleLink, black_hole_link),
     (AnomalyKind::DroppedVlan, dropped_vlan),
     (AnomalyKind::ManagementVlan, management_vlan),
+    (AnomalyKind::WifiRefused, wifi_refused),
 ];
 
 /// The plan the facts say.
@@ -189,7 +203,8 @@ pub fn plan(facts: Facts) -> Plan {
             mac_authentication: reported.mac_authentication,
             ..plan.unwired.clone()
         };
-        plan.items.insert(reported.id.clone(), ItemPlan { roles, hand_setup });
+        let out_of_step = out_of_step(&facts, &reported.id).into_keys().collect();
+        plan.items.insert(reported.id.clone(), ItemPlan { roles, hand_setup, out_of_step });
     }
     for (kind, find) in KINDS {
         for Found { on, why, fix } in find(&facts) {
@@ -231,26 +246,31 @@ fn roles(facts: &Facts, id: &InfrastructureId) -> Option<BTreeMap<u32, PortRole>
     Some(roles)
 }
 
+/// Each port of the reported switch `id` whose VLAN settings, read back, aren't what its role says
+/// ([`differences`]), with its role and how. None on a switch that doesn't tell them, or whose way up
+/// isn't known, nor on an access point's Wi-Fi, whose VLAN comes per client, nor on a disabled port:
+/// whether it is down is its own anomaly.
+fn out_of_step(facts: &Facts, id: &InfrastructureId) -> BTreeMap<u32, (PortRole, Vec<String>)> {
+    let (Some(read), Some(roles)) = (facts.wiring.vlans.get(id), roles(facts, id)) else {
+        return BTreeMap::new();
+    };
+    let ports = facts.wiring.items.get(id).map(Vec::as_slice).unwrap_or_default();
+    roles
+        .into_iter()
+        .filter(|(port, role)| *role != PortRole::Disabled && !ports.iter().any(|p| p.port == *port && p.wifi))
+        .filter_map(|(port, role)| {
+            let differences = differences(role, read.get(&port)?, facts.vlans);
+            (!differences.is_empty()).then_some((port, (role, differences)))
+        })
+        .collect()
+}
+
 /// A port of a reported switch whose VLAN settings, read back, aren't what its role says
-/// ([`differences`]). A switch that doesn't tell them, or whose way up isn't known, isn't checked, nor
-/// is an access point's Wi-Fi, whose VLAN comes per client.
+/// ([`out_of_step`]), but on one the router is setting itself ([`Facts::following`]).
 fn vlan_settings(facts: &Facts) -> Vec<Found> {
     let mut found = Vec::new();
-    for reported in facts.reported {
-        let (Some(read), Some(roles)) = (facts.wiring.vlans.get(&reported.id), roles(facts, &reported.id)) else {
-            continue;
-        };
-        let ports = facts.wiring.items.get(&reported.id).map(Vec::as_slice).unwrap_or_default();
-        for (port, role) in roles {
-            // A disabled port's settings don't matter: whether it is down is its own anomaly.
-            if role == PortRole::Disabled || ports.iter().any(|p| p.port == port && p.wifi) {
-                continue;
-            }
-            let Some(set) = read.get(&port) else { continue };
-            let differences = differences(role, set, facts.vlans);
-            if differences.is_empty() {
-                continue;
-            }
+    for reported in facts.reported.iter().filter(|r| !facts.following.contains(&r.id)) {
+        for (port, (role, differences)) in out_of_step(facts, &reported.id) {
             let fix = match role {
                 PortRole::Trunk => {
                     format!(
@@ -546,6 +566,18 @@ fn management_vlan(facts: &Facts) -> Vec<Found> {
         .collect()
 }
 
+/// The box's own radio refused the household's Wi-Fi (#273): an anomaly on the appliance, saying what
+/// it refused.
+fn wifi_refused(facts: &Facts) -> Vec<Found> {
+    let Some(refused) = facts.wifi_refused else { return Vec::new() };
+    let refused = refused.trim().trim_end_matches('.');
+    vec![Found {
+        on: ItemPort { item: crate::wiring::appliance(), port: None },
+        why: format!("The built-in Wi-Fi didn't start: {refused}."),
+        fix: None,
+    }]
+}
+
 /// How a check of the reported switch or access point `id` goes on what the plan tells of it (#199):
 /// it fails while a step the router can read back isn't done, so "Settings OK" never claims more than
 /// was checked. First its ports, while any has its VLAN settings other than its steps say
@@ -639,7 +671,7 @@ mod tests {
     }
 
     fn attached(point: ItemPort, separation: Separation) -> Attachment {
-        Attachment { point, separation, link_speed_mbps: None, signal_dbm: None }
+        Attachment { point, separation, link_speed_mbps: None, signal_dbm: None, hardware_addresses: vec![] }
     }
 
     /// The household: the hall switch (8 ports) on the box's port 3 by its port 8; the desk switch on
@@ -652,6 +684,7 @@ mod tests {
         let inferred_box = inferred_id(&appliance(), 4);
         let device = |id: &str| DeviceId(id.into());
         Wiring {
+            guards: BTreeMap::new(),
             ports: vec![],
             items: BTreeMap::from([
                 (hall(), ports(8, &[(8, &appliance()), (2, &desk()), (4, &attic()), (6, &inferred_hall)], &[])),
@@ -678,11 +711,13 @@ mod tests {
                 (device("6"), attached(at(&inferred_box, None), Separation::Weak)),
                 (device("7"), attached(at(&inferred_box, None), Separation::Weak)),
             ]),
+            elsewhere: BTreeMap::new(),
             trunks: vec![3],
             cut_off: crate::wiring::CutOff::default(),
             dropped: Vec::new(),
             untagged: BTreeSet::new(),
             unplaced: Vec::new(),
+            learned_at: BTreeMap::new(),
         }
     }
 
@@ -1248,6 +1283,8 @@ mod tests {
             snmp_community: Some("kx7mq2r9tw4hb8np"),
             accepted: &[],
             black_holed: &[(attic(), InfrastructureKind::AccessPoint)],
+            following: &[],
+            wifi_refused: None,
         })
     }
 
@@ -1301,6 +1338,8 @@ mod tests {
             snmp_community: None,
             accepted: &[],
             black_holed: &[(extender, InfrastructureKind::AccessPoint)],
+            following: &[],
+            wifi_refused: None,
         });
 
         let found = plan.anomalies.iter().find(|a| a.key.kind == AnomalyKind::BlackHoleLink).expect("the anomaly");
@@ -1422,6 +1461,22 @@ mod tests {
         assert_eq!(management(&plan(facts)), []);
     }
 
+    #[test]
+    fn a_radio_that_refuses_the_household_wifi_is_a_fault_on_the_router_saying_what_it_refused() {
+        let wiring = household();
+        let reported = [];
+        let refused =
+            plan(Facts { wifi_refused: Some("ACS: Unable to collect survey data"), ..facts_of(&wiring, &reported) });
+
+        let [anomaly] = refused.anomalies.as_slice() else { panic!("{:?}", refused.anomalies) };
+        assert_eq!(anomaly.key, AnomalyKey { kind: AnomalyKind::WifiRefused, on: at(&appliance(), None) });
+        assert_eq!(anomaly.why, "The built-in Wi-Fi didn't start: ACS: Unable to collect survey data.");
+        assert_eq!(anomaly.key.id(), format!("wifi_refused:{}", appliance()));
+        assert!(AnomalyKind::WifiRefused.keep().is_none(), "a fault, never accepted");
+        let taken = plan(facts_of(&wiring, &reported));
+        assert!(taken.anomalies.is_empty(), "it clears once the radio takes it");
+    }
+
     fn facts_of<'a>(wiring: &'a Wiring, reported: &'a [Reported]) -> Facts<'a> {
         Facts {
             wiring,
@@ -1436,6 +1491,8 @@ mod tests {
             snmp_community: Some("kx7mq2r9tw4hb8np"),
             accepted: &[],
             black_holed: &[],
+            following: &[],
+            wifi_refused: None,
         }
     }
 
@@ -1470,5 +1527,33 @@ mod tests {
         );
         assert_eq!(passes, Ok(()));
         assert_eq!(verdict(&planned(&household(), &reported, &[]), &desk()), Ok(()), "nothing stands on one unplanned");
+    }
+
+    #[test]
+    fn a_port_of_a_switch_the_router_sets_is_only_out_of_step_until_it_failed_to_set_it() {
+        let reported = [reported(hall(), InfrastructureKind::Switch, false)];
+        let wiring = Wiring {
+            vlans: BTreeMap::from([(hall(), BTreeMap::from([(5, vlans(1, &[10], &[1])), (6, vlans(1, &[], &[1]))]))]),
+            ..household()
+        };
+        let following = [hall()];
+        let set_by_the_router = plan(Facts { following: &following, ..facts_of(&wiring, &reported) });
+        let failed = plan(facts_of(&wiring, &reported));
+
+        assert_eq!(set_by_the_router.items[&hall()].out_of_step, BTreeSet::from([5]));
+        assert!(
+            set_by_the_router.anomalies.iter().all(|a| a.key.kind != AnomalyKind::VlanSettings),
+            "{:?}",
+            set_by_the_router.anomalies
+        );
+        assert_eq!(verdict(&set_by_the_router, &hall()), Ok(()), "its check fails on none of it");
+        assert_eq!(failed.items[&hall()].out_of_step, BTreeSet::from([5]));
+        let on_five = failed.anomalies.iter().find(|a| a.key.kind == AnomalyKind::VlanSettings).unwrap();
+        assert_eq!(on_five.key.on.port, Some(5));
+        assert_eq!(
+            on_five.fix.as_deref(),
+            Some("Leave port 5 on the LAN untagged, with MAC authentication (MAB) picking its VLAN."),
+            "what to do by hand"
+        );
     }
 }

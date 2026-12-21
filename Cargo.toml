@@ -1,10 +1,38 @@
 # The Rust side of Wrenway. See docs/development.md for the commands.
 [workspace]
 resolver = "3"
-members = ["crates/hal", "crates/snmp", "crates/fakes", "crates/core", "crates/simulator", "crates/debian-hal", "crates/behaviour", "xtask"]
+members = [
+    "crates/hal",
+    "crates/upgrade-file",
+    "crates/snmp",
+    "crates/adoption",
+    "crates/drivers/gs108t",
+    "crates/drivers/gs1900",
+    "crates/drivers/openwrt",
+    "crates/drivers/zyxel-nwa",
+    "crates/fakes",
+    "crates/core",
+    "crates/simulator",
+    "crates/debian-hal",
+    "crates/behaviour",
+    "xtask",
+]
 # `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner nor the
 # behaviour suite (which needs podman: `cargo xtask test behaviour`).
-default-members = ["crates/hal", "crates/snmp", "crates/fakes", "crates/core", "crates/simulator", "crates/debian-hal"]
+default-members = [
+    "crates/hal",
+    "crates/upgrade-file",
+    "crates/snmp",
+    "crates/adoption",
+    "crates/drivers/gs108t",
+    "crates/drivers/gs1900",
+    "crates/drivers/openwrt",
+    "crates/drivers/zyxel-nwa",
+    "crates/fakes",
+    "crates/core",
+    "crates/simulator",
+    "crates/debian-hal",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +41,12 @@ publish = false
 
 [workspace.dependencies]
 wrenway-hal = { path = "crates/hal" }
+wrenway-upgrade-file = { path = "crates/upgrade-file" }
+wrenway-adoption = { path = "crates/adoption" }
+wrenway-driver-gs108t = { path = "crates/drivers/gs108t" }
+wrenway-driver-gs1900 = { path = "crates/drivers/gs1900" }
+wrenway-driver-openwrt = { path = "crates/drivers/openwrt" }
+wrenway-driver-zyxel-nwa = { path = "crates/drivers/zyxel-nwa" }
 wrenway-core = { path = "crates/core" }
 wrenway-snmp = { path = "crates/snmp" }
 wrenway-fakes = { path = "crates/fakes" }
@@ -47,6 +81,13 @@ libc = "0.2"
 sd-notify = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The box's screen shows its Wi-Fi as a QR code with its name (the Debian HAL's `screen.rs`): the code,
+# the name's glyphs from an OpenType font, and the PNG they are drawn into.
+qrcode = { version = "0.15", default-features = false }
+ab_glyph = "0.2"
+png = "0.18"
+# Test-only: reads a QR code back from a picture.
+rqrr = "0.11"
 # The files inside the configuration file, as a tar, without extended attributes.
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
@@ -72,6 +113,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The OS trust store, which the Debian HAL's internet check verifies against.
 rustls-native-certs = "0.8"
 ring = "0.17"
+# SSH, for the access points whose only channel is their CLI (the Zyxel NWA driver and its fake):
+# client and server, on Tokio, its cryptography on `ring` like every TLS crate here. Only the
+# algorithms such a unit may offer: AES, Diffie-Hellman and ECDH, RSA and ECDSA host keys.
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "hash-sha1"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tower-http = { version = "0.6", features = ["fs"] }
 

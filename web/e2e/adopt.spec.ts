@@ -6,6 +6,11 @@
 // Adopt back. One the box hears only on its port, at no address, by its LLDP or its tagged frames
 // (#207), is on the map, and its Adoption tab warns the same. A fresh OpenWrt switch, at its factory
 // address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
+// A Zyxel NWA at its factory settings (`wrenway-sim zyxel-nwa`, #251) is adopted with the password on
+// its label: one it refused is refused again at once, without asking it, and its management stays
+// on the LAN untagged (#291), as its hand-setup steps leave it (#292). A GS108T whose adoption failed halfway (#258) offers Try again, which
+// goes on from where it failed and adopts it. An access point plugged in behind an adopted GS1900
+// (#259) gets a trunk there from the router itself, with nothing to do by hand, and is offered Adopt.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -178,4 +183,151 @@ test('in a chain of fresh OpenWrt switches the one farther out says which to ado
 
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:32/ }).click()
   await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+})
+
+test('a GS108T sharing a router port with an unreadable switch is reachable with unknown cabling during setup and after activation', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('unreachable', GS1900, '--port', '2', '--vlan', '4000', '--name', 'GS1900')
+  await testbed.sim('gs108t', '127.0.3.48', '02:00:00:00:00:48', '--port', '2')
+  await testbed.sim('lease', '02:00:00:00:00:03', '--hostname', 'desktop', '--port', '2')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  const network = page.getByRole('list', { name: 'Network' })
+  const row = (name: RegExp) => network.getByRole('listitem').filter({ has: page.getByRole('button', { name }) })
+  const netgear = row(/GS108T v1/)
+  const unknown = (name: RegExp) => row(name).getByRole('img', { name: 'Connection unknown' })
+  await expect(netgear.getByRole('img', { name: 'Reachable', exact: true })).toBeVisible()
+  await expect(unknown(/GS108T v1/)).toBeVisible()
+  await expect(unknown(/GS1900/)).toHaveCount(0)
+  await netgear.getByRole('button').click()
+  await expect(page.getByRole('dialog').getByRole('tabpanel')).toContainText('GS1900')
+  await expect(button(page, 'Adopt')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await testbed.activate()
+  await page.reload()
+  await button(page, 'Network').click()
+  await expect(unknown(/GS108T v1/)).toBeVisible()
+  await expect(unknown(/desktop/)).toBeVisible()
+})
+
+test('a GS108T waits for the nearer switch and offers just Adopt before any failure', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.gs1900('127.0.3.41', GS1900)
+  await testbed.sim('gs108t', '127.0.3.48', '02:00:00:00:00:48', '--on', GS1900, '--port', '6')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  const sheet = page.getByRole('dialog')
+  const network = page.getByRole('list', { name: 'Network' })
+  const netgear = network.getByRole('button', { name: /GS108T v1 00:48/ })
+  await netgear.click()
+  await expect(sheet.getByRole('tabpanel')).toHaveText('Adopt GS1900 first.', { timeout: 30_000 })
+  await page.keyboard.press('Escape')
+  await network.getByRole('button', { name: /GS1900/ }).click()
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await page.keyboard.press('Escape')
+  await netgear.click()
+  await expect(sheet.getByRole('tabpanel')).toHaveText('Adopt', { timeout: 30_000 })
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await expect(sheet.getByLabel('User', { exact: true })).toHaveCount(0)
+  await expect(button(page, 'Show admin password')).toBeVisible()
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
+  await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
+})
+
+test('a GS108T whose adoption failed is tried again from its sheet, from where it failed', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('gs108t', '127.0.3.49', '02:00:00:00:00:49', '--port', '2', '--ignore-station-once')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /GS108T v1 00:49/ }).click()
+  const sheet = page.getByRole('dialog')
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText(/Enable monitoring failed/)).toBeVisible({ timeout: 60_000 })
+  await expect(button(page, 'Adopt')).toHaveCount(0)
+  await button(page, 'Try again').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await expect(button(page, 'Try again')).toHaveCount(0)
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
+  await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
+})
+
+const NWA = '02:00:00:00:00:61'
+const LABEL = 'label-pass-61'
+
+test('a factory Zyxel NWA is adopted with the password on its label: one it refused is refused again at once, and its Wi-Fi starts at Activate', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.zyxelNwa(NWA, 2, LABEL)
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /NWA50AX PRO/ }).click()
+  const sheet = page.getByRole('dialog')
+  const label = sheet.getByRole('textbox', { name: 'Password on its label' })
+
+  // Set up by hand, too, its management stays on the LAN (#292): no management VLAN.
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
+  const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
+  await expect(steps.last()).toHaveText('Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.')
+  await expect(steps.filter({ hasText: 'Management VLAN' })).toHaveCount(0)
+  await sheet.getByRole('tab', { name: 'Adoption' }).click()
+
+  // A wrong one: the access point says so, and Adopt is back with what to check.
+  await label.fill('not-the-label')
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText(/it refused the password on its label/)).toBeVisible({ timeout: 60_000 })
+  await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+
+  // The same again isn't sent: the access point would count it toward locking sign-in.
+  await label.fill('not-the-label')
+  await button(page, 'Adopt').click()
+  await expect(page.getByText('That password was already refused. Check the label.')).toBeVisible()
+  await expect(button(page, 'Adopt')).toBeVisible()
+
+  await label.fill(LABEL)
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await expect(sheet.getByText('Wi-Fi starts at Activate.')).toBeVisible()
+
+  // Managed on the LAN untagged, where it came from the factory (#291): no move, and no anomaly for it.
+  type Item = { id: string; status: { hardware_address: string | null; check: string | null; adoption: { job: string } | null } }
+  const nwa = async () => ((await testbed.get('/api/v1/infrastructure')).body as { items: Item[] }).items.find((i) => i.status.hardware_address === NWA)!
+  await expect.poll(async () => (await nwa()).status.check, { timeout: 30_000 }).toBe('passed')
+  const { id, status } = await nwa()
+  const job = (await testbed.get(`/api/v1/jobs/${status.adoption!.job}`)).body as { status: { steps: { label: string }[] } }
+  expect(job.status.steps.map((s) => s.label)).not.toContain('Move to management network')
+  const { body: anomalies } = await testbed.get('/api/v1/anomalies')
+  expect((anomalies as { items: { id: string }[] }).items.map((a) => a.id)).not.toContain(`management_vlan:${id}`)
+})
+
+test('an access point plugged in behind an adopted GS1900 gets a trunk there from the router itself and is offered Adopt', async ({ testbed }) => {
+  await testbed.start()
+  const page = await sheetOf(testbed)
+  const sheet = page.getByRole('dialog')
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await page.keyboard.press('Escape')
+
+  // A Zyxel NWA at its factory settings on the switch's port 3.
+  await testbed.sim('zyxel-nwa', NWA, '--on', GS1900, '--port', '3', '--label', LABEL)
+
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /NWA50AX PRO/ }).click()
+  await expect(button(page, 'Adopt')).toBeVisible({ timeout: 60_000 })
+  // The switch's port 3 is a trunk, set by the router and read back so: nothing to do by hand.
+  type Port = { port: number; role: string | null }
+  type Item = { status: { hardware_address: string | null; ports: Port[]; adoption: { ports?: { updating: boolean; ports: number[] } } | null } }
+  const { body } = await testbed.get('/api/v1/infrastructure')
+  const switchItem = (body as { items: Item[] }).items.find((i) => i.status.hardware_address === GS1900)!
+  expect(switchItem.status.ports.find((p) => p.port === 3)?.role).toBe('trunk')
+  expect(switchItem.status.adoption?.ports).toEqual({ updating: false, ports: [] })
+  const { body: anomalies } = await testbed.get('/api/v1/anomalies')
+  expect((anomalies as { items: { status: { kind: string } }[] }).items.map((a) => a.status.kind)).not.toContain('vlan_settings')
 })

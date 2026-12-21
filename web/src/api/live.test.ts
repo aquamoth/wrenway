@@ -114,3 +114,59 @@ describe("the page's live socket", () => {
     expect(live.get('devices')).toEqual(snapshot.items)
   })
 })
+
+describe('the live socket, once the page shows again or the browser has a network again', () => {
+  /** The page's document and window, which say when it shows and when the browser is online. */
+  function browser(visibilityState: string) {
+    const document = Object.assign(new EventTarget(), { visibilityState })
+    const window = new EventTarget()
+    vi.stubGlobal('document', document)
+    vi.stubGlobal('window', window)
+    return { document, window }
+  }
+
+  /** Following `devices` on a socket that was lost, and an attempt to reach the appliance again that hangs. */
+  function hanging() {
+    const page = following()
+    latest().end(1006)
+    vi.advanceTimersByTime(250)
+    expect(sockets()).toHaveLength(2)
+    return page
+  }
+
+  it('gives up an attempt that hangs and tries again at once when the page shows again', () => {
+    const { document } = browser('visible')
+    hanging()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(sockets()[1].closed).toBe(true)
+    expect(sockets()).toHaveLength(3)
+    latest().open()
+    latest().say(snapshot)
+    // The given-up attempt's late close changes nothing.
+    sockets()[1].end(1006)
+    vi.advanceTimersByTime(2000)
+    expect(sockets()).toHaveLength(3)
+  })
+
+  it('tries again at once when the browser is online again', () => {
+    const { window } = browser('visible')
+    hanging()
+    window.dispatchEvent(new Event('online'))
+    expect(sockets()).toHaveLength(3)
+  })
+
+  it('leaves an open socket be when the page shows again', () => {
+    const { document } = browser('visible')
+    following()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(sockets()).toHaveLength(1)
+    expect(latest().closed).toBe(false)
+  })
+
+  it('waits while the page is hidden', () => {
+    const { document } = browser('hidden')
+    hanging()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(sockets()).toHaveLength(2)
+  })
+})

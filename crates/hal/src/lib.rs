@@ -31,12 +31,14 @@
 //! - **The internet check's host is a constant of the HAL**: `github.com` for the alpha. The check
 //!   runs over each lease, as [`Upstream`] reports it.
 //! - **A resolver** on the LAN address, and on the appliance's address in each group subnet,
-//!   forwards to the DNS servers the WAN lease names, and answers `router.home.arpa` with the
-//!   address it was asked at: the appliance's address in the asking device's own subnet. It
-//!   answers the rest of `home.arpa` itself (no such name), and never asks upstream about it.
-//! - **An mDNS responder** answers `router.local` on the LAN and on each group VLAN, never on the
-//!   WAN: each device from the appliance's address in the device's own subnet, with that address
-//!   alone, since a device takes an mDNS answer only from an address in its own subnet.
+//!   forwards to the DNS servers the WAN lease names, and answers `router.home.arpa` and
+//!   `wrenway.home.arpa` with the address it was asked at: the appliance's address in the asking
+//!   device's own subnet. It answers the rest of `home.arpa` itself (no such name), and never asks
+//!   upstream about it.
+//! - **An mDNS responder** answers `router.local` and `wrenway.local` on the LAN and on each group
+//!   VLAN, never on the WAN: each device from the appliance's address in the device's own subnet,
+//!   with that address alone, since a device takes an mDNS answer only from an address in its own
+//!   subnet.
 //! - **RADIUS reaches the appliance from the LAN untagged** (UDP 1812), where the switches and access
 //!   points are: the RADIUS server answers only the clients the RADIUS area names ([`Radius`]).
 //! - **On a group VLAN, DNS to the appliance lands on its address there**, whichever of its
@@ -48,7 +50,12 @@
 //!   never online.
 //! - **Every port is listened on, from the HAL's start** ([`Heard`]): every hardware address a
 //!   frame comes in from is reported, with the port it last came in on, before anything else on the
-//!   box can drop it.
+//!   box can drop it. So is the box's own radio, while it serves a Wi-Fi: a device on the box's own
+//!   Wi-Fi is reported there, on no port.
+//! - **The box's own Wi-Fi is part of the LAN, untagged**: its devices are known by their hardware
+//!   addresses, as behind an unmanaged switch. Traffic between two of them passes the box, so the
+//!   reachability area holds between them, and a black-holed address is dropped there both ways
+//!   and taken off the Wi-Fi.
 //! - **Each port says what it runs at** ([`PortSpeed`]): its speed, and the speeds it and the far
 //!   end advertise where the NIC tells.
 //! - **The clock tells how long ago the box booted** ([`ClockReading`]), by a clock no jump moves.
@@ -61,6 +68,7 @@
 pub mod areas;
 mod error;
 mod factory;
+mod firmware;
 mod install;
 mod observation;
 pub mod restart;
@@ -75,11 +83,13 @@ pub use areas::{
     RadiusDevice, RateLimits, Reachability,
 };
 pub use error::HalError;
-pub use factory::{FactoryAnswer, Relay};
+pub use factory::{FactoryAnswer, Relay, probable_factory_address};
+pub use firmware::{FileRefusal, Firmware, OtherSlot, OtherState, UpgradeFile, UpgradeProgress};
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
-    DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, Lease, LldpCapability, LldpNeighbour,
-    LldpNeighbours, Observation, PortSpeed, Presence, RadiusRequest, Upstream, UpstreamLease, live_until_behind,
+    DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, HeldAddress, HeldAddresses, Lease,
+    LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortSpeed, Presence, RadiusRequest, Upstream,
+    UpstreamLease, VlanServer, VlanServers, live_until_behind,
 };
 pub use time::{ClockReading, Time};
 
@@ -88,11 +98,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 35;
-
-/// The factory addresses a HAL probes ([`Hal::probe_factory`]): where a fresh switch sits at its
-/// first boot, asking for no address. OpenWrt's `192.168.1.1`.
-pub const FACTORY_ADDRESSES: &[std::net::Ipv4Addr] = &[std::net::Ipv4Addr::new(192, 168, 1, 1)];
+pub const CONTRACT_VERSION: u32 = 48;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -101,6 +107,22 @@ pub const FACTORY_ADDRESSES: &[std::net::Ipv4Addr] = &[std::net::Ipv4Addr::new(1
 /// against an older contract still reads, and the core can refuse that HAL by its version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct Handshake {
+    // At least one local radio supports access point mode: it serves the setup Wi-Fi until Activate,
+    // and the household's from then on.
+    #[serde(default)]
+    pub radio: bool,
+    // That radio serves two networks at once, so the setup Wi-Fi is the Enhanced Open transition
+    // pair. One that serves a single network serves the setup Wi-Fi as one open network.
+    #[serde(default)]
+    pub setup_radio: bool,
+    // The household Wi-Fi on the box's own radio offers fast handover (802.11r). False on a radio
+    // whose devices can't join while it is announced, which then serves plain WPA2.
+    #[serde(default)]
+    pub fast_handover: bool,
+    // The box's own radio surveys its channels, so it picks its channel itself. One that doesn't
+    // runs on a fixed channel.
+    #[serde(default)]
+    pub channel_survey: bool,
     // The version of this contract that the HAL was built against.
     pub contract_version: u32,
     // What the HAL is, for logs ("wrenway-simulator", a hardware model's HAL, …).
@@ -120,9 +142,27 @@ pub struct Handshake {
     #[serde(default)]
     pub model: String,
     // Whether the box runs live: from install media (the install stick), its state in memory, so
-    // nothing it keeps outlives a power off. False on a box installed on its disk.
+    // nothing it keeps outlives a power off. False on a box installed on its disk, and on a box
+    // that lays out the disk it booted from itself (a Raspberry Pi's card): it never runs live.
     #[serde(default)]
     pub live: bool,
+    // On a box that lays out the disk it booted from itself, at its first boot (a Raspberry Pi's
+    // card, which is its drive): why it couldn't make its `/var` and its second slot there at this
+    // boot, so nothing it keeps outlives a power off. None when it could, and on every other box.
+    #[serde(default)]
+    pub card: Option<CardProblem>,
+}
+
+/// Why the card a box runs from couldn't take its `/var` and its second slot at this boot. Nothing
+/// was half made: the card holds what it was flashed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+#[serde(rename_all = "snake_case")]
+#[zlink(rename_all = "snake_case")]
+pub enum CardProblem {
+    // The card is too small for them.
+    TooSmall,
+    // Making them failed otherwise, or the card couldn't be found.
+    Failed,
 }
 
 /// The HAL, as the core sees it and as every HAL implements it.
@@ -157,6 +197,29 @@ pub trait Hal: Send + Sync {
     /// first networks area it hands keeps the trunks (#204).
     async fn heard_now(&self) -> Result<Heard, HalError>;
 
+    /// A local radio serves setup until activation (no household credentials yet): the Enhanced Open
+    /// pair on a radio that serves two networks at once, one open network on one that serves one.
+    /// From then on the household's, with what the radio can do: a fixed channel without a channel
+    /// survey, plain WPA2 without fast handover. The household's comes with the country the box is in,
+    /// as two capital letters (ISO 3166-1), once the owner answered it: the radio follows that
+    /// country's rules, and serves on 5 GHz where it has 5 GHz and the country allows its channels
+    /// 36 to 48 without radar detection; without a country it stays on 2.4 GHz, on a channel every
+    /// country allows. The setup Wi-Fi comes with none. Refused when the household's Wi-Fi doesn't come
+    /// up, with what the radio refused, in its own words where it said any.
+    ///
+    /// With `on_screen`, the box's screen shows the Wi-Fi it serves as a QR code that joins it, with
+    /// its name: the setup Wi-Fi's, open, or the household's, with its password. Without, and while
+    /// the radio serves none, the screen shows neither.
+    async fn apply_wifi(
+        &self,
+        _name: Option<String>,
+        _password: Option<String>,
+        _country: Option<String>,
+        _on_screen: bool,
+    ) -> Result<(), HalError> {
+        Ok(())
+    }
+
     /// Area: networks. Converge to this whole desired state.
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError>;
 
@@ -176,6 +239,12 @@ pub trait Hal: Send + Sync {
     /// doesn't serve, such as the WAN.
     async fn bounce_port(&self, port: u32) -> Result<(), HalError>;
 
+    /// Takes `hardware_address` off the box's own Wi-Fi, so that the device joins again and asks for
+    /// an address again at once: the core asks it when a device there moved to another access group.
+    /// It answers once the radio was told. Refused for a hardware address that isn't one, on a box
+    /// with no radio of its own, and for a device that isn't on its Wi-Fi now.
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError>;
+
     /// Area: internet off. Converge to this whole desired state.
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError>;
 
@@ -193,16 +262,16 @@ pub trait Hal: Send + Sync {
     /// RADIUS area's clients, or a hardware address that isn't one, and before the area is handed.
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError>;
 
-    /// The devices at a factory address: each that answered an ARP request for `address`, an IPv4
-    /// address (OpenWrt's first-boot `192.168.1.1`), on the LAN untagged within about a second, by
-    /// its hardware address, with the box's port it was heard on where the HAL can tell. Several
-    /// fresh switches may all answer for the same address, eight at most counted. The HAL asks from a
-    /// stack of its own, never the LAN's, which never holds an address in `address`'s subnet for it:
-    /// nothing anyone on the LAN sees changes but the ARP exchange. The answers are the HAL's latest
-    /// probe of `address`, which [`Hal::relay`] goes by. Refused for an address that isn't one of
-    /// [`FACTORY_ADDRESSES`], so it is no way to reach any address on the LAN side, and for one
-    /// inside a subnet the box serves on its LAN side, the LAN's or a group's, as the networks area
-    /// last handed has them.
+    /// The devices at a factory or fallback address: each that answered an ARP request for
+    /// `address`, an IPv4 address, on the LAN untagged within about a second, by its hardware
+    /// address, with the box's port it was heard on where the HAL can tell. Several fresh devices
+    /// may all answer for the same address, eight at most counted. The HAL asks from a stack of its
+    /// own, never the LAN's, which never holds an address in `address`'s subnet for it: nothing
+    /// anyone on the LAN sees changes but the ARP exchange. The answers are the HAL's latest probe
+    /// of `address`, which [`Hal::relay`] goes by. Refused unless `address` satisfies
+    /// [`probable_factory_address`]: an RFC 1918 private host address (neither `.0` nor `.255` in
+    /// its `/24`) outside every subnet the box serves on its LAN side, the LAN's or a group's, as
+    /// the networks area last handed has them.
     async fn probe_factory(&self, address: String) -> Result<Vec<FactoryAnswer>, HalError>;
 
     /// A relay to `address:port` at `hardware_address` alone, over TCP: where the core connects
@@ -251,6 +320,37 @@ pub trait Hal: Send + Sync {
         disk: &str,
         carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError>;
+
+    /// The box's system version and its upgrades now: what each slot holds, and the upgrade files on
+    /// the USB sticks plugged in ([`Firmware`]). A HAL without upgrades says the box isn't upgradeable.
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        Ok(Firmware::default())
+    }
+
+    /// Writes the upgrade file `file` (an [`UpgradeFile::id`] from [`Hal::firmware`]) into the other
+    /// slot, checked as it is written, and restarts the box into it once, on trial (`docs/design/upgrades.md`).
+    /// It streams how much is written, and ends as the box restarts. A failure ends the stream with an
+    /// error and leaves the box running as it was, the other slot empty. Refused for a file the box
+    /// doesn't take, while the box runs a trial, and on a box that isn't upgradeable.
+    async fn upgrade(&self, _file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        Err(HalError::Failed("not_upgradeable: this box takes no upgrades".into()))
+    }
+
+    /// Goes back to the version the box ran before, with its configuration as it was then: the
+    /// other slot's, while it is [`OtherState::Previous`]. On a box running a trial it is a restart,
+    /// which falls back; otherwise the box restarts into the other slot on trial, as an upgrade does,
+    /// without copying its configuration over. It answers once the box has started going down.
+    /// Refused when there is no previous version.
+    async fn go_back(&self) -> Result<(), HalError> {
+        Err(HalError::Failed("no_previous: there is no previous version".into()))
+    }
+
+    /// Cancels the upgrade being written: it stops soon after, its stream ending with an error, and
+    /// the box runs on as it was, the other slot empty, as after any failure. Refused once the new
+    /// version is written whole, as the box restarts into it, and while no upgrade is written.
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        Err(HalError::Failed("not_writing: no upgrade is being written".into()))
+    }
 }
 
 #[cfg(test)]

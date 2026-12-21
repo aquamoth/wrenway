@@ -67,7 +67,7 @@ async fn it_answers_on_the_socket_systemd_hands_over_with_the_ports_of_its_table
     hal.0.kill().unwrap();
     hal.0.wait().unwrap();
 
-    let Handshake { contract_version, product, ports, box_id, model: _, live } = handshake;
+    let Handshake { contract_version, product, ports, box_id, model: _, live, .. } = handshake;
     assert_eq!((contract_version, product.as_str(), ports), (CONTRACT_VERSION, "wrenway-debian-hal", vec![1, 2, 3]));
     assert_eq!(
         box_id.len(),

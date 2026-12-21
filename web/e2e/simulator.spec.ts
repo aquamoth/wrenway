@@ -31,13 +31,16 @@ test('a device reported from the command line is in Home before Activate, and th
     dhcp: dhcpArea([1, 2, 3, 4]),
     internet_off: { groups: [] },
     radius: radiusArea(),
+    wifi: null,
     alarm: { wake_at: null },
     // Nothing answers SNMP until `wrenway-sim snmp` says so, the box hasn't restarted, no port was
-    // bounced and no RADIUS Disconnect sent. It isn't live, so its HAL lists no disk, and it was never installed.
+    // bounced, no RADIUS Disconnect sent and nobody taken off the box's own Wi-Fi. It isn't live, so
+    // its HAL lists no disk, and it was never installed.
     snmp: [],
     reboots: 0,
     bounced: [],
     disconnected: [],
+    dropped_from_wifi: [],
     live: false,
     disks: [],
     installed_on: null,
@@ -85,6 +88,31 @@ test('the simulator refuses a cable in a port its box does not have', async ({ t
   await testbed.start()
 
   await expect(testbed.sim('upstream', '5')).rejects.toThrow(/InvalidPort/)
+})
+
+test('a box started with one port and a radio of its own: the modem in its port is the WAN, nothing is served by cable, and its radio is handed the Wi-Fi', async ({ testbed }) => {
+  // A bare board (#271): one port, and a radio that serves one network at a time.
+  await testbed.startSimulator(['--ports', '1', '--radio', 'one-network'])
+  await testbed.startCore()
+  const shown = async () => JSON.parse(await testbed.sim('show'))
+  const wan = async () => ((await testbed.get('/api/v1/wans/1')).body as { spec: { port: number | null }; status: { ports: number[] } })
+
+  // Its handshake names its one port, and no cable goes into another.
+  expect((await wan()).status.ports).toEqual([1])
+  await expect(testbed.sim('upstream', '2')).rejects.toThrow(/InvalidPort/)
+  await expect(testbed.sim('lease', '02:00:00:00:00:0A', '--port', '2')).rejects.toThrow(/InvalidPort/)
+  // Before Activate its radio is handed the setup Wi-Fi: no name yet.
+  await expect.poll(async () => (await shown()).wifi).toEqual({ name: null, country: null, on_screen: true })
+
+  await testbed.sim('upstream', '1', '--internet')
+  await expect.poll(async () => (await wan()).spec.port).toBe(1)
+  await expect.poll(async () => (await shown()).networks.wan).toBe(1)
+  expect((await shown()).dhcp.ports).toEqual([])
+
+  // From Activate on, the household's.
+  const { name } = ((await testbed.get('/api/v1/wifi')).body as { spec: { name: string } }).spec
+  await testbed.activate()
+  await expect.poll(async () => (await shown()).wifi).toEqual({ name, country: null, on_screen: true })
 })
 
 test('the simulator refuses the internet on a port with nothing upstream', async ({ testbed }) => {

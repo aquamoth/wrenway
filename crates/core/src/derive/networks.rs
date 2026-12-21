@@ -54,6 +54,7 @@ mod tests {
             obtained: now,
             internet: true,
             reached_internet: Some(now),
+            server_hardware_address: None,
         };
         PortLeases::from([(port, lease)])
     }

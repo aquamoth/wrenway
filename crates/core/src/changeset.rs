@@ -51,6 +51,25 @@ pub enum Operation {
         #[schema(value_type = String, example = "1")]
         id: DeviceId,
     },
+    /// Say device `id` and device `with` are one machine, as `POST /devices/{id}/merge` does (#287):
+    /// the one the appliance knew first keeps its name, access group, icon and everything else set
+    /// for it, and takes the other's hardware addresses; what was set for the other goes, and it is
+    /// listed nowhere of its own.
+    MergeDevices {
+        #[schema(value_type = String, example = "1")]
+        id: DeviceId,
+        #[schema(value_type = String, example = "2")]
+        with: DeviceId,
+    },
+    /// Split a hardware address off device `id`, as `POST /devices/{id}/split` does (#287): it is
+    /// not part of this machine, so it is a device of its own again, with nothing set for it: in
+    /// Home before Activate, in Untrusted from Activate on.
+    SplitDevice {
+        #[schema(value_type = String, example = "1")]
+        id: DeviceId,
+        #[schema(example = "02:00:00:00:00:05")]
+        hardware_address: String,
+    },
     /// Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and
     /// may set anything else a change to a group may. It gets the next id of the appliance's own (a
     /// number never used before), and a group subnet and VLAN picked for it unless `spec` gives them.
@@ -141,6 +160,8 @@ pub struct Context<'a> {
     /// The uploaded images the store keeps, by hash (#225), which a spec may name as its icon;
     /// `None`: none.
     pub icons: Option<&'a std::collections::BTreeSet<String>>,
+    /// The registered adoption drivers' model catalog, for model-specific hand-setup and LLDP facts.
+    pub catalog: Option<&'a crate::adoption::Catalog>,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -340,7 +361,65 @@ impl Operation {
                 if after.driving_setup.as_ref() == Some(id) {
                     after.driving_setup = None;
                 }
+                // The devices merged into it are the machine too (#287): each is forgotten with it, so
+                // heard again, each is a new device of its own.
+                for part in parts_of(state, id) {
+                    after.merged_devices.remove(&part);
+                    if let Some(seen) = context.seen.iter().find(|seen| seen.id == part) {
+                        after.forgotten_devices.insert(part, seen.generation);
+                    }
+                }
                 format!("Forgot device \"{name}\"")
+            }
+            Operation::MergeDevices { id, with } => {
+                if id == with {
+                    return Err(Refusal::invalid("same_device", format!("Device {id} is one machine already.")));
+                }
+                let (one, other) = (known_device(state, context, id)?, known_device(state, context, with)?);
+                // The one the appliance knew first keeps what was set for it, whichever sheet it came from.
+                let kept = derive::knew_first(one, other);
+                let merged = if kept.id == one.id { other } else { one };
+                let (kept_name, merged_name) =
+                    (derive::device_spec(state, kept).name, derive::device_spec(state, merged).name);
+                after.devices.remove(&merged.id);
+                // One step: what was merged into it is merged into the one it is merged into.
+                for machine in after.merged_devices.values_mut().filter(|machine| **machine == merged.id) {
+                    *machine = kept.id.clone();
+                }
+                after.merged_devices.insert(merged.id.clone(), kept.id.clone());
+                if after.driving_setup.as_ref() == Some(&merged.id) {
+                    after.driving_setup = Some(kept.id.clone());
+                }
+                format!("Merged device \"{merged_name}\" into device \"{kept_name}\"")
+            }
+            Operation::SplitDevice { id, hardware_address } => {
+                let machine = known_device(state, context, id)?;
+                let name = derive::device_spec(state, machine).name;
+                let address = hardware_address.trim().to_ascii_lowercase();
+                let holds =
+                    |seen: &&SeenDevice| seen.hardware_addresses.iter().any(|a| a.eq_ignore_ascii_case(&address));
+                let part = context.seen.iter().filter(|seen| !derive::forgot_device(state, seen)).find(holds);
+                let part = match part {
+                    Some(part) if state.merged_devices.get(&part.id) == Some(id) => part,
+                    Some(part) if part.id == *id => {
+                        return Err(Refusal::invalid(
+                            "own_hardware_address",
+                            format!(
+                                "{address} is the hardware address the router first knew \"{name}\" by: it can't be split off."
+                            ),
+                        ));
+                    }
+                    _ => {
+                        return Err(Refusal::invalid(
+                            "no_such_hardware_address",
+                            format!("\"{name}\" has no hardware address {address}."),
+                        ));
+                    }
+                };
+                after.merged_devices.remove(&part.id);
+                // Nothing set for it: a device of its own, as one heard for the first time.
+                after.devices.remove(&part.id);
+                format!("Split {address} off device \"{name}\"")
             }
             Operation::UpdateInfrastructure { id, spec: patch } => {
                 if let Some(refusal) = not_set_up_by_hand(id) {
@@ -358,7 +437,10 @@ impl Operation {
                 // Trust goes outward, one hop at a time (#175): not behind one nobody trusted yet.
                 if spec.trusted && !current.trusted {
                     let readings = context.readings.cloned().unwrap_or_default();
-                    let wiring = derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings);
+                    let empty = crate::adoption::Catalog::empty();
+                    let catalog = context.catalog.unwrap_or(&empty);
+                    let wiring =
+                        derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings, catalog);
                     if let Some(blocker) = derive::waits_behind(state, context.infrastructure, &wiring, id) {
                         return Err(behind_untrusted(&spec, &derive::infrastructure_spec(state, blocker)));
                     }
@@ -386,8 +468,11 @@ impl Operation {
             }
             Operation::UpdateAnomaly { id, spec: patch } => {
                 let readings = context.readings.cloned().unwrap_or_default();
-                let wiring = derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings);
-                let plan = derive::plan(state, context.infrastructure, &wiring);
+                let empty = crate::adoption::Catalog::empty();
+                let catalog = context.catalog.unwrap_or(&empty);
+                let wiring =
+                    derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings, catalog);
+                let plan = derive::plan(state, context.infrastructure, &wiring, catalog, &Default::default(), None);
                 let anomaly = plan.anomalies.iter().find(|a| a.key.id() == *id).ok_or_else(|| no_anomaly(id))?;
                 let what = anomaly_said(state, context, &anomaly.key);
                 match patch.accepted {
@@ -438,10 +523,12 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
 /// Wi-Fi, the links, the anomalies.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
-    let Context { seen, ports, now, infrastructure, checks, readings, handed_over, .. } = *context;
+    let Context { seen, ports, now, infrastructure, checks, readings, handed_over, catalog, .. } = *context;
+    let empty = crate::adoption::Catalog::empty();
+    let catalog = catalog.unwrap_or(&empty);
     let handed = handed_over.cloned().unwrap_or_default();
     let readings = readings.cloned().unwrap_or_default();
-    let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings);
+    let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings, catalog);
     let (wiring_before, wiring_after) = (wired(before), wired(after));
     // A device goes when it is forgotten, so each id in either is compared.
     let devices = come_and_go(
@@ -468,8 +555,8 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     let checks = checks.cloned().unwrap_or_default();
     // An item goes when it is forgotten, and an inferred switch comes and goes with the wiring.
     let infrastructure = come_and_go(
-        derive::infrastructure(before, infrastructure, &checks, online, &wiring_before, ports.is_some()),
-        derive::infrastructure(after, infrastructure, &checks, online, &wiring_after, ports.is_some()),
+        derive::infrastructure(before, infrastructure, &checks, online, &wiring_before, ports.is_some(), catalog),
+        derive::infrastructure(after, infrastructure, &checks, online, &wiring_after, ports.is_some(), catalog),
         |item| &item.id,
     );
     diff.extend(infrastructure.map(|(id, before, after)| Difference::Infrastructure { id, before, after }));
@@ -480,7 +567,9 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     // Links and anomalies come and go, so each id in either is compared.
     let links = come_and_go(derive::links(&wiring_before), derive::links(&wiring_after), |link| &link.id);
     diff.extend(links.map(|(id, before, after)| Difference::Links { id, before, after }));
-    let anomalies = |state, wiring| derive::anomalies(&derive::plan(state, context.infrastructure, wiring));
+    let anomalies = |state, wiring| {
+        derive::anomalies(&derive::plan(state, context.infrastructure, wiring, catalog, &Default::default(), None))
+    };
     let anomalies =
         come_and_go(anomalies(before, &wiring_before), anomalies(after, &wiring_after), |anomaly| &anomaly.id);
     diff.extend(anomalies.map(|(id, before, after)| Difference::Anomalies { id, before, after }));
@@ -536,7 +625,7 @@ pub fn check_unchanged(
     current: &State,
 ) -> Result<(), Refusal> {
     let mut changed: Vec<Touched> = Vec::new();
-    for item in operations.iter().map(Operation::touches) {
+    for item in operations.iter().flat_map(Operation::touches) {
         if !item.same_in(previewed, current) && !changed.contains(&item) {
             changed.push(item);
         }
@@ -572,9 +661,14 @@ enum Touched {
 }
 
 impl Operation {
-    fn touches(&self) -> Touched {
-        match self {
-            Operation::UpdateDevice { id, .. } | Operation::ForgetDevice { id } => Touched::Device(id.clone()),
+    fn touches(&self) -> Vec<Touched> {
+        let touched = match self {
+            Operation::UpdateDevice { id, .. } | Operation::ForgetDevice { id } | Operation::SplitDevice { id, .. } => {
+                Touched::Device(id.clone())
+            }
+            Operation::MergeDevices { id, with } => {
+                return vec![Touched::Device(id.clone()), Touched::Device(with.clone())];
+            }
             Operation::UpdateGroup { id, .. } | Operation::DeleteGroup { id, .. } => Touched::Group(id.clone()),
             Operation::CreateGroup { .. } => Touched::GroupIds,
             Operation::UpdateWan { .. } => Touched::Wan,
@@ -585,7 +679,8 @@ impl Operation {
             Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
             Operation::UpdateWifi { .. } => Touched::Wifi,
             Operation::UpdateAnomaly { .. } => Touched::Anomalies,
-        }
+        };
+        vec![touched]
     }
 }
 
@@ -597,7 +692,10 @@ impl Touched {
         };
         match self {
             Touched::Device(id) => {
-                a.devices.get(id) == b.devices.get(id) && a.forgotten_devices.get(id) == b.forgotten_devices.get(id)
+                a.devices.get(id) == b.devices.get(id)
+                    && a.forgotten_devices.get(id) == b.forgotten_devices.get(id)
+                    && a.merged_devices.get(id) == b.merged_devices.get(id)
+                    && parts_of(a, id) == parts_of(b, id)
             }
             Touched::Group(id) => a.groups.get(id) == b.groups.get(id),
             Touched::GroupIds => a.next_own_group(0) == b.next_own_group(0),
@@ -662,9 +760,16 @@ pub(crate) fn find_wan(wans: Vec<Wan>, id: &WanId) -> Result<Wan, Refusal> {
 }
 
 /// Device `id` as the appliance has seen it, unless someone forgot it in `state`.
+/// Device `id` as it was seen, unless someone forgot it in `state`, or merged it into another
+/// (#287): then it is part of that one, and nothing is done to it by its own id.
 fn known_device<'a>(state: &State, context: &Context<'a>, id: &DeviceId) -> Result<&'a SeenDevice, Refusal> {
     let seen = context.seen.iter().find(|seen| seen.id == *id && !derive::forgot_device(state, seen));
-    seen.ok_or_else(|| no_device(id))
+    seen.filter(|_| !state.merged_devices.contains_key(id)).ok_or_else(|| no_device(id))
+}
+
+/// The devices merged into device `id` in `state` (#287), in the order of their ids.
+fn parts_of(state: &State, id: &DeviceId) -> Vec<DeviceId> {
+    state.merged_devices.iter().filter(|(_, machine)| *machine == id).map(|(part, _)| part.clone()).collect()
 }
 
 /// Switch or access point `id` as it was found, unless someone forgot it in `state`.
@@ -749,6 +854,7 @@ fn anomaly_said(state: &State, context: &Context, key: &AnomalyKey) -> String {
         AnomalyKind::BlackHoleLink => format!("{on} still carries what is in the Black hole"),
         AnomalyKind::DroppedVlan => format!("{on} sends tagged what the router drops"),
         AnomalyKind::ManagementVlan => format!("the management of {on} isn't on the Infrastructure VLAN"),
+        AnomalyKind::WifiRefused => format!("{on} refused its Wi-Fi"),
     }
 }
 

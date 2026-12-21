@@ -7,12 +7,19 @@
 //! image's own, and restarts the HAL and the core on them; on any step that fails it puts back what
 //! the box ran. The box's state, the switches and the clients stay as they are.
 //!
+//! For the Raspberry Pi box it builds the programs for arm64, as `cargo xtask image --pi` does, and
+//! gives the box's own steps longer, since it runs under emulation.
+//!
 //! A shipped image has no SSH and no `wrenway-deployed`, so it never runs deployed code; `lab
 //! deploy` refuses it before building. `lab reset` and a new image drop what was deployed.
+//!
+//! `board deploy` (`board.rs`) builds and packs the deploy here too ([`build`]), and hands it to a
+//! board on the physical lab over SSH from the dev host.
 
 use std::{
     fs,
-    process::{Command, Stdio},
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -24,41 +31,57 @@ use crate::image;
 const IN_CLIENT: &str = "/tmp/wrenway-deploy.tar.gz";
 
 /// The box's own part, in the debug image.
-const ON_BOX: &str = "/usr/libexec/wrenway-debug/wrenway-deployed";
+pub(crate) const ON_BOX: &str = "/usr/libexec/wrenway-debug/wrenway-deployed";
 
 /// How long each step may take. A first build of the programs, with no build to start from, takes
 /// minutes; one after a change, seconds.
 const BUILD_PROGRAMS: Duration = Duration::from_secs(20 * 60);
 const BUILD_WEB_UI: Duration = Duration::from_secs(5 * 60);
 const PACK: Duration = Duration::from_secs(2 * 60);
-const APPLY: Duration = Duration::from_secs(6 * 60);
-const CHECK: Duration = Duration::from_secs(60);
+pub(crate) const APPLY: Duration = Duration::from_secs(6 * 60);
+pub(crate) const CHECK: Duration = Duration::from_secs(60);
+
+/// The time limits that wait on the box, which the Raspberry Pi box, under emulation, needs longer.
+#[derive(Debug, PartialEq, Eq)]
+struct Limits {
+    /// How many times as long each of the box's own steps may take (`wrenway-deployed apply`), and
+    /// the client's check.
+    patience: u32,
+    /// The box's whole part, from the client's SSH.
+    apply: Duration,
+    /// The client's check, run through its guest agent.
+    check: Duration,
+}
+
+impl Limits {
+    fn of(pi: bool) -> Limits {
+        let patience = if pi { PI_PATIENCE } else { 1 };
+        Limits { patience, apply: APPLY * patience, check: CHECK * patience }
+    }
+}
+
+/// How many times as long the Raspberry Pi box's steps may take as the x86 box's. Measured on it: the
+/// restart takes about 15 s, and the client's check about as long, against limits of 30 and 60 s a
+/// step; on a busy computer the emulated box slows down several times over.
+const PI_PATIENCE: u32 = 5;
 
 pub fn deploy(lab: &Lab) -> Result<(), String> {
     let began = Instant::now();
     if lab.running().is_none() {
         return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
     }
-    match fs::read_to_string(lab.run.join("profile")).unwrap_or_default().as_str() {
-        super::DEBUG => {}
-        super::SHIPPED => {
-            return Err(
-                "the box runs the shipped image, which takes no deployed code; `cargo xtask lab down`, then `cargo xtask lab up`, boots the debug one".into(),
-            );
-        }
-        _ => return Err("can't tell which image the box runs; `cargo xtask lab down` first".into()),
+    let the_box = super::running_box(lab).ok_or("can't tell which image the box runs; `cargo xtask lab down` first")?;
+    if !the_box.debug() {
+        return Err(format!(
+            "the box runs the shipped image, which takes no deployed code; `cargo xtask lab down`, then `cargo xtask lab up{}`, boots the debug one",
+            if the_box.pi { " --pi" } else { "" }
+        ));
     }
+    let limits = Limits::of(the_box.pi);
     let agent_socket = lab.socket("client.agent");
     Agent::connect(&agent_socket).map_err(|e| format!("the client's guest agent doesn't answer ({e})"))?;
 
-    say("building the core and the HAL in the image's Debian 13 container");
-    let cache = image::cache_dir()?;
-    within("the build of the programs", &mut image::programs_build(&lab.root, &cache)?, BUILD_PROGRAMS)?;
-    say("building the web UI");
-    for mut command in image::web_ui_build(&lab.root) {
-        within("the build of the web UI", &mut command, BUILD_WEB_UI)?;
-    }
-    let deploy = pack(lab)?;
+    let deploy = build(&lab.root, the_box.pi)?;
     let built = began.elapsed();
 
     let bytes = fs::read(&deploy).map_err(|e| format!("{}: {e}", deploy.display()))?;
@@ -68,7 +91,8 @@ pub fn deploy(lab: &Lab) -> Result<(), String> {
     let copied = began.elapsed();
 
     say("the client hands them to the box, which restarts the HAL and the core on them");
-    let ran = agent.exec(&apply_script(), APPLY).map_err(|e| format!("the deploy on the box: {e}"))?;
+    let ran =
+        agent.exec(&apply_script(limits.patience), limits.apply).map_err(|e| format!("the deploy on the box: {e}"))?;
     if ran.code != Some(255) {
         for line in ran.out.lines().chain(ran.err.lines()) {
             say(&format!("the box: {line}"));
@@ -77,7 +101,9 @@ pub fn deploy(lab: &Lab) -> Result<(), String> {
     applied(&ran)?;
     let restarted = began.elapsed();
 
-    let ran = agent.exec(&check_script(), CHECK).map_err(|e| format!("the check from the client: {e}"))?;
+    let ran = agent
+        .exec(&check_script(limits.patience), limits.check)
+        .map_err(|e| format!("the check from the client: {e}"))?;
     if ran.code != Some(0) {
         return Err("the core runs on the box, but doesn't answer the client at https://router.local/".into());
     }
@@ -93,18 +119,38 @@ pub fn deploy(lab: &Lab) -> Result<(), String> {
     Ok(())
 }
 
+/// Builds the core, the HAL and the web UI as the image does, for arm64 (`cargo xtask image --pi`)
+/// or for the first platform, and packs them as one deploy: a gzipped tar of `libexec/<program>`
+/// and `web/`, which `wrenway-deployed apply` takes. Gives its file.
+pub(crate) fn build(root: &Path, arm64: bool) -> Result<PathBuf, String> {
+    let cache = image::cache_dir()?;
+    let (mut build, programs) = if arm64 {
+        say("building the core and the HAL for arm64 in the image's Debian 13 container");
+        (image::programs_build_arm64(root, &cache)?, image::programs_dir_arm64(root))
+    } else {
+        say("building the core and the HAL in the image's Debian 13 container");
+        (image::programs_build(root, &cache)?, image::programs_dir(root))
+    };
+    within("the build of the programs", &mut build, BUILD_PROGRAMS)?;
+    say("building the web UI");
+    for mut command in image::web_ui_build(root) {
+        within("the build of the web UI", &mut command, BUILD_WEB_UI)?;
+    }
+    pack(root, &programs)
+}
+
 /// The programs and the web UI, as one gzipped tar: `libexec/<program>` and `web/`. Gives its file.
-fn pack(lab: &Lab) -> Result<std::path::PathBuf, String> {
-    let staging = lab.root.join("target/lab-deploy");
+fn pack(root: &Path, programs: &Path) -> Result<PathBuf, String> {
+    let staging = root.join("target/lab-deploy");
     image::remove(&staging)?;
     let libexec = staging.join("libexec");
     fs::create_dir_all(&libexec).map_err(|e| format!("{}: {e}", libexec.display()))?;
     for program in image::PROGRAMS {
-        let from = image::programs_dir(&lab.root).join(program);
+        let from = programs.join(program);
         fs::copy(&from, libexec.join(program)).map_err(|e| format!("{}: {e}", from.display()))?;
     }
-    image::copy_dir(&lab.root.join("web/dist"), &staging.join("web"))?;
-    let tar = lab.root.join("target/lab-deploy.tar.gz");
+    image::copy_dir(&root.join("web/dist"), &staging.join("web"))?;
+    let tar = root.join("target/lab-deploy.tar.gz");
     within(
         "packing the deploy",
         Command::new("tar")
@@ -119,26 +165,31 @@ fn pack(lab: &Lab) -> Result<std::path::PathBuf, String> {
 }
 
 /// What the client runs: SSH to the box as the household member, whose account has the lab's key,
-/// with the deploy on its input.
-fn apply_script() -> String {
+/// with the deploy on its input. `patience` is how many times as long the box's own steps may take
+/// as on a box with KVM: 1 there, and the debug image's `wrenway-deployed` takes no more.
+fn apply_script(patience: u32) -> String {
+    let patience = if patience > 1 { format!(" {patience}") } else { String::new() };
     format!(
-        "runuser -u user -- ssh -o BatchMode=yes -o ConnectTimeout=10 router.local {ON_BOX} apply < {IN_CLIENT}
+        "runuser -u user -- ssh -o BatchMode=yes -o ConnectTimeout=10 router.local {ON_BOX} apply{patience} < {IN_CLIENT}
 status=$?
 rm -f {IN_CLIENT}
 exit $status"
     )
 }
 
-/// What the client runs once the box is done: whether the core answers it, within 30 seconds.
-fn check_script() -> String {
-    "until=$(($(date +%s) + 30))
+/// What the client runs once the box is done: whether the core answers it, within 30 seconds, times
+/// `patience`.
+fn check_script(patience: u32) -> String {
+    let within = 30 * patience;
+    format!(
+        "until=$(($(date +%s) + {within}))
 while [ \"$(date +%s)\" -lt \"$until\" ]; do
-    code=$(curl --silent --insecure --output /dev/null --write-out '%{http_code}' --max-time 3 https://router.local/api/v1/system/recovery)
+    code=$(curl --silent --insecure --output /dev/null --write-out '%{{http_code}}' --max-time 3 https://router.local/api/v1/system/recovery)
     [ \"$code\" != 000 ] && exit 0
     sleep 0.5
 done
 exit 1"
-        .into()
+    )
 }
 
 /// Whether the box took the deploy, from how SSH in the client ended.
@@ -155,13 +206,19 @@ fn applied(ran: &Exited) -> Result<(), String> {
 }
 
 /// Runs a command with its output on the terminal, and stops it if it runs longer than `limit`.
-fn within(what: &str, command: &mut Command, limit: Duration) -> Result<(), String> {
+pub(crate) fn within(what: &str, command: &mut Command, limit: Duration) -> Result<(), String> {
+    let status = limited(what, command.stdin(Stdio::null()), limit)?;
+    if status.success() { Ok(()) } else { Err(format!("{what} failed ({status})")) }
+}
+
+/// Runs a command as it is set up, and stops it if it runs longer than `limit`: gives how it ended.
+pub(crate) fn limited(what: &str, command: &mut Command, limit: Duration) -> Result<ExitStatus, String> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let mut child = command.stdin(Stdio::null()).spawn().map_err(|e| format!("can't run {program}: {e}"))?;
+    let mut child = command.spawn().map_err(|e| format!("can't run {program}: {e}"))?;
     let since = Instant::now();
     loop {
         if let Some(status) = child.try_wait().map_err(|e| format!("{program}: {e}"))? {
-            return if status.success() { Ok(()) } else { Err(format!("{what} failed ({status})")) };
+            return Ok(status);
         }
         if since.elapsed() > limit {
             signal(child.id(), rustix::process::Signal::TERM);
@@ -178,7 +235,7 @@ fn within(what: &str, command: &mut Command, limit: Duration) -> Result<(), Stri
 }
 
 /// A duration as a person reads it: "48 s", or "1 min 5 s" from a minute.
-fn seconds(duration: Duration) -> String {
+pub(crate) fn seconds(duration: Duration) -> String {
     let whole = duration.as_secs_f64().round() as u64;
     match whole {
         0..60 => format!("{whole} s"),
@@ -226,7 +283,7 @@ mod tests {
 
     #[test]
     fn the_client_hands_the_deploy_to_the_box_and_removes_it() {
-        let script = apply_script();
+        let script = apply_script(1);
 
         assert!(
             script.starts_with(
@@ -234,8 +291,21 @@ mod tests {
             ),
             "{script}"
         );
+        assert!(
+            apply_script(5).contains(" router.local /usr/libexec/wrenway-debug/wrenway-deployed apply 5 < "),
+            "the Pi box's steps get longer"
+        );
         assert!(script.contains("rm -f /tmp/wrenway-deploy.tar.gz"));
         assert!(script.ends_with("exit $status"));
+    }
+
+    #[test]
+    fn the_pi_box_gets_longer_than_the_x86_box_for_what_waits_on_it() {
+        assert_eq!(Limits::of(false), Limits { patience: 1, apply: APPLY, check: CHECK });
+        let pi = Limits::of(true);
+        assert_eq!((pi.patience, pi.apply, pi.check), (PI_PATIENCE, APPLY * PI_PATIENCE, CHECK * PI_PATIENCE));
+        assert!(check_script(1).starts_with("until=$(($(date +%s) + 30))\n"), "{}", check_script(1));
+        assert!(check_script(PI_PATIENCE).starts_with("until=$(($(date +%s) + 150))\n"));
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //! before the bridge does, and before the `netdev` chains. A filter in the kernel lets only what the
 //! socket's user wants through, so the HAL never wakes for the rest of the box's traffic: for the
 //! probe, DHCP replies, the renewals the HAL may refuse and a device's requests for an address
-//! ([`DHCP_REPLIES_AND_REQUESTS`]); for hearing, frames from someone not heard yet; for the dropped
+//! ([`DHCP_REPLIES_AND_REQUESTS`]), each with its VLAN tag, so that a reply on a VLAN is told apart
+//! (#319); for hearing, frames from someone not heard yet; for the dropped
 //! VLANs, tagged frames on a served port that doesn't carry their VLAN ([`crate::dropped_vlans`]); for
 //! LLDP, its frames that came in ([`crate::lldp::FILTER`]).
 //! The socket sends whole frames, out of one interface. The probe namespace's ARP socket is one too,

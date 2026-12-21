@@ -1,0 +1,13 @@
+[package]
+name = "wrenway-driver-gs108t"
+description = "Adoption driver for Netgear GS108T v1 switches (web UI and SNMP verification)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wrenway-adoption.workspace = true
+wrenway-snmp.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -8,10 +8,10 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer, GroupNetwork,
-    GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks,
-    Observation, PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Relay, Time,
-    Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer, FileRefusal,
+    Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
+    InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PortSpeed, Presence, Radius, RadiusDevice,
+    RadiusRequest, RateLimits, Reachability, Relay, Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -331,6 +331,7 @@ async fn what_a_port_sees_upstream_crosses_the_socket_whole() {
             obtained: Time("2030-01-01T10:00:00Z".parse().unwrap()),
             internet: true,
             reached_internet: Some(Time("2030-01-01T10:00:02.5Z".parse().unwrap())),
+            server_hardware_address: None,
         }),
         listened: true,
     });
@@ -369,10 +370,7 @@ async fn a_device_coming_and_going_crosses_the_socket() {
 async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_hears_the_latest_first() {
     let heard = |addresses: &[(&str, u32)]| {
         Observation::heard(Heard {
-            addresses: addresses
-                .iter()
-                .map(|(address, port)| HeardAddress { hardware_address: address.to_string(), port: *port })
-                .collect(),
+            addresses: addresses.iter().map(|(address, port)| HeardAddress::on_port(*address, *port)).collect(),
         })
     };
     let mock = MockHal::new();
@@ -392,15 +390,48 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
 }
 
 #[tokio::test]
+async fn a_device_heard_on_the_boxs_own_wifi_crosses_the_socket_with_no_port() {
+    let heard = Observation::heard(Heard {
+        addresses: vec![HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_wifi("02:00:00:00:00:05")],
+    });
+    let mock = MockHal::new();
+    mock.report(heard.clone());
+    let served = Served::start(mock);
+
+    let mut stream = served.client().observe().await.unwrap();
+
+    assert_eq!(stream.next().await, Some(heard.clone()));
+    assert_eq!(served.client().heard_now().await.unwrap(), heard.heard.clone().unwrap());
+    assert_eq!(
+        serde_json::to_value(heard).unwrap(),
+        serde_json::json!({ "heard": { "addresses": [
+            { "hardware_address": "02:00:00:00:00:01", "port": 2 },
+            { "hardware_address": "02:00:00:00:00:05" },
+        ] } }),
+        "on the wire"
+    );
+}
+
+#[tokio::test]
+async fn a_drop_from_the_boxs_wifi_crosses_the_socket_and_a_refusal_comes_back() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+
+    served.client().drop_from_wifi("02:00:00:00:00:05".into()).await.unwrap();
+    assert_eq!(mock.calls(), vec![Call::DropFromWifi("02:00:00:00:00:05".into())]);
+
+    mock.set_failing(true);
+    let refused = served.client().drop_from_wifi("02:00:00:00:00:05".into()).await;
+    assert!(matches!(refused, Err(HalError::Failed(_))), "{refused:?}");
+}
+
+#[tokio::test]
 async fn a_core_that_connects_asks_whom_the_hal_heard_so_far_across_the_socket_nobody_before_it_listens() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
     assert_eq!(served.client().heard_now().await.unwrap(), Heard::default(), "nobody before it listens");
 
-    let addresses = vec![
-        HeardAddress { hardware_address: "02:00:00:00:00:01".into(), port: 2 },
-        HeardAddress { hardware_address: "02:00:00:00:00:15".into(), port: 3 },
-    ];
+    let addresses = vec![HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_port("02:00:00:00:00:15", 3)];
     mock.report(Observation::heard(Heard { addresses: addresses[..1].to_vec() }));
     mock.report(Observation::heard(Heard { addresses: addresses.clone() }));
 
@@ -477,7 +508,7 @@ async fn the_handshake_names_the_ports_of_the_box() {
 }
 
 #[tokio::test]
-async fn the_hal_gets_the_whole_dhcp_area_its_ports_and_each_groups_devices() {
+async fn the_hal_gets_the_whole_dhcp_area_its_ports_each_groups_devices_and_whether_other_servers_are_blocked() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
     let home = DhcpGroup { id: "home".into(), devices: vec!["02:00:00:00:00:01".into()] };
@@ -487,6 +518,11 @@ async fn the_hal_gets_the_whole_dhcp_area_its_ports_and_each_groups_devices() {
         lan_lease_seconds: Some(120),
         group_lease_seconds: Some(600),
         newcomers: Some("untrusted".into()),
+        block_other_servers: true,
+        hold_addresses: vec![],
+        quiet_untagged: false,
+        listen_vlans: vec![10, 99],
+        quiet_everywhere: true,
     };
 
     served.client().apply_dhcp(desired.clone()).await.unwrap();
@@ -751,6 +787,7 @@ fn disk(id: &str, boot: bool) -> Disk {
         bus_position: "pci-0000:01:00.0-nvme-1".into(),
         device_path: format!("/dev/{id}"),
         removable: false,
+        upgradeable: false,
         has_partitions: true,
         boot,
     }
@@ -833,6 +870,122 @@ async fn an_install_is_refused_unless_the_box_runs_live_and_onto_a_disk_that_can
 
     assert!(matches!(&not_live, Some(Err(HalError::Failed(m))) if m.contains("not_live")), "{not_live:?}");
     assert!(matches!(&the_stick, Some(Err(HalError::Failed(m))) if m.contains("no_such_disk")), "{the_stick:?}");
+}
+
+/// A box with two slots, running `0.2.0` kept, `0.1.0` before it, and two files on a stick: one it
+/// takes, one for another router.
+fn two_slots() -> Firmware {
+    Firmware {
+        upgradeable: true,
+        version: "0.2.0".into(),
+        trial: false,
+        other: Some(OtherSlot { version: "0.1.0".into(), state: OtherState::Previous }),
+        files: vec![
+            UpgradeFile {
+                id: "1".into(),
+                name: "wrenway-0.3.0-rpi5.wwupdate".into(),
+                version: "0.3.0".into(),
+                refused: None,
+            },
+            UpgradeFile {
+                id: "2".into(),
+                name: "wrenway-0.3.0-x86-64.wwupdate".into(),
+                version: "0.3.0".into(),
+                refused: Some(FileRefusal::AnotherPlatform),
+            },
+        ],
+        withheld: vec!["0.1.5".into()],
+    }
+}
+
+#[tokio::test]
+async fn the_firmware_crosses_the_socket_whole() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+    let none = client.firmware().await.unwrap();
+    mock.set_firmware(two_slots());
+
+    let firmware = client.firmware().await.unwrap();
+
+    assert_eq!(none, Firmware::default(), "a box with no upgrades");
+    assert_eq!(firmware, two_slots(), "every fact crosses the socket");
+}
+
+#[tokio::test]
+async fn an_upgrade_streams_how_much_is_written_and_ends_as_the_box_restarts() {
+    let mock = MockHal::new();
+    mock.set_firmware(two_slots());
+    let mut served = Served::start(mock.clone());
+
+    let mut stream = served.client().upgrade("1").await.unwrap();
+
+    let mut written = vec![];
+    for _ in 0..2 {
+        written.push(stream.next().await.unwrap().unwrap().percent);
+    }
+    assert_eq!(written, [10, 40]);
+    assert_eq!(mock.calls().last(), Some(&Call::Upgrade { file: "1".into() }));
+    let waiting = tokio::time::timeout(Duration::from_millis(200), stream.next()).await;
+    assert!(waiting.is_err(), "it goes on writing");
+    mock.finish_upgrade();
+    assert_eq!(stream.next().await, Some(Ok(UpgradeProgress { percent: 100 })));
+    // The box goes down into the new version: the HAL with it.
+    served.stop();
+    assert_eq!(stream.next().await, None, "the box restarts");
+}
+
+#[tokio::test]
+async fn an_upgrade_that_fails_ends_its_stream_with_the_error() {
+    let mock = MockHal::new();
+    mock.set_firmware(two_slots());
+    mock.set_failing(true);
+    let served = Served::start(mock.clone());
+
+    let items: Vec<_> = served.client().upgrade("1").await.unwrap().collect().await;
+
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[0], Ok(UpgradeProgress { percent: 10 }));
+    assert!(matches!(&items[1], Err(HalError::Failed(m)) if m.contains("org.wrenway.hal.Install")), "{items:?}");
+}
+
+#[tokio::test]
+async fn an_upgrade_is_refused_with_why_in_its_first_reply() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+    let first = |stream: futures_util::stream::BoxStream<'static, Result<UpgradeProgress, HalError>>| async move {
+        let mut stream = stream;
+        stream.next().await
+    };
+
+    let not_upgradeable = first(client.upgrade("1").await.unwrap()).await;
+    mock.set_firmware(two_slots());
+    let another_router = first(client.upgrade("2").await.unwrap()).await;
+    let no_such_file = first(client.upgrade("9").await.unwrap()).await;
+    mock.set_firmware(Firmware { trial: true, ..two_slots() });
+    let on_trial = first(client.upgrade("1").await.unwrap()).await;
+
+    let says = |item: &Option<Result<UpgradeProgress, HalError>>, code: &str| matches!(item, Some(Err(HalError::Failed(m))) if m.contains(&format!("{code}:")));
+    assert!(says(&not_upgradeable, "not_upgradeable"), "{not_upgradeable:?}");
+    assert!(says(&another_router, "refused"), "{another_router:?}");
+    assert!(says(&no_such_file, "no_such_file"), "{no_such_file:?}");
+    assert!(says(&on_trial, "trial"), "{on_trial:?}");
+}
+
+#[tokio::test]
+async fn going_back_answers_once_the_box_goes_down_and_is_refused_with_no_previous_version() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+
+    let refused = client.go_back().await;
+    mock.set_firmware(two_slots());
+    let went = client.go_back().await;
+
+    assert!(matches!(&refused, Err(HalError::Failed(m)) if m.contains("no_previous:")), "{refused:?}");
+    assert_eq!(went, Ok(()));
+    assert_eq!(mock.calls().iter().filter(|c| **c == Call::GoBack).count(), 2);
 }
 
 /// Calls `method` on `endpoint` with `parameters`, outside the contract, and gives its reply's
@@ -986,4 +1139,25 @@ async fn a_relay_is_refused_before_any_probe_and_nothing_at_an_address_is_no_ans
 
     assert!(matches!(before, Err(HalError::Failed(_))), "{before:?}");
     assert_eq!(probed, vec![]);
+}
+
+#[tokio::test]
+async fn the_hal_gets_setup_and_household_wifi_with_its_country_and_screen_without_logging_a_password() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    served.client().apply_wifi(None, None, None, true).await.unwrap();
+    served.client().apply_wifi(Some("Loft".into()), Some("example pass".into()), None, false).await.unwrap();
+    served
+        .client()
+        .apply_wifi(Some("Loft".into()), Some("example pass".into()), Some("NZ".into()), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.calls(),
+        vec![
+            Call::ApplyWifi(None, None, true),
+            Call::ApplyWifi(Some("Loft".into()), None, false),
+            Call::ApplyWifi(Some("Loft".into()), Some("NZ".into()), true)
+        ]
+    );
 }

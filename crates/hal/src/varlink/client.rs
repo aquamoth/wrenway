@@ -14,8 +14,9 @@ use zlink::Call;
 
 use super::{Connection, Endpoint, names};
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InstallProgress,
-    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, Time,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
+    InstallProgress, InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, Time,
+    UpgradeProgress,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -167,6 +168,18 @@ impl Hal for VarlinkHal {
         self.call(&format!("{}.HeardNow", names::OBSERVATIONS), json!({})).await
     }
 
+    async fn apply_wifi(
+        &self,
+        name: Option<String>,
+        password: Option<String>,
+        country: Option<String>,
+        on_screen: bool,
+    ) -> Result<(), HalError> {
+        let args = json!({"name": name, "password": password, "country": country, "on_screen": on_screen});
+        let _: Value = self.call(&format!("{}.ApplyWifi", names::NETWORKS), args).await?;
+        Ok(())
+    }
+
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Apply", names::NETWORKS), json!({ "desired": desired })).await?;
         Ok(())
@@ -189,6 +202,12 @@ impl Hal for VarlinkHal {
 
     async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.BouncePort", names::NETWORKS), json!({ "port": port })).await?;
+        Ok(())
+    }
+
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        let parameters = json!({ "hardware_address": hardware_address });
+        let _: Value = self.call(&format!("{}.DropFromWifi", names::NETWORKS), parameters).await?;
         Ok(())
     }
 
@@ -261,12 +280,46 @@ impl Hal for VarlinkHal {
         disk: &str,
         carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
-        let method = format!("{}.Install", names::INSTALL);
-        // Starting it has the time limit; the install itself runs for as long as it takes.
+        let stream = self
+            .streamed::<InstallProgress>(
+                &format!("{}.Install", names::INSTALL),
+                json!({ "disk": disk, "carry": carry }),
+            )
+            .await?;
+        Ok(stream.map(|progress| progress.map(|p| p.phase)).boxed())
+    }
+
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        self.call(&format!("{}.FirmwareNow", names::INSTALL), json!({})).await
+    }
+
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        self.streamed::<UpgradeProgress>(&format!("{}.Upgrade", names::INSTALL), json!({ "file": file })).await
+    }
+
+    async fn go_back(&self) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.GoBack", names::INSTALL), json!({})).await?;
+        Ok(())
+    }
+
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.CancelUpgrade", names::INSTALL), json!({})).await?;
+        Ok(())
+    }
+}
+
+impl VarlinkHal {
+    /// A streamed call, on a connection of its own: starting it has the time limit, and it runs for
+    /// as long as it takes. It ends after an error, after the last reply, or when the HAL goes away,
+    /// as it does when the box restarts.
+    async fn streamed<T: DeserializeOwned + std::fmt::Debug + Send + 'static>(
+        &self,
+        method: &str,
+        parameters: Value,
+    ) -> Result<BoxStream<'static, Result<T, HalError>>, HalError> {
         let open = async {
             let mut conn = connect(&self.endpoint).await?;
-            let call = Call::new(MethodCall { method: &method, parameters: json!({ "disk": disk, "carry": carry }) })
-                .set_more(true);
+            let call = Call::new(MethodCall { method, parameters }).set_more(true);
             conn.send_call(&call).await.map_err(|e| HalError::Unreachable(format!("{}: {e}", self.endpoint)))?;
             Ok::<_, HalError>(conn)
         };
@@ -274,21 +327,21 @@ impl Hal for VarlinkHal {
             HalError::Unreachable(format!("{}: {method} got no answer within {:?}", self.endpoint, self.time_limit))
         })??;
         let endpoint = self.endpoint.to_string();
-        // One reply per phase. It ends after an error, after the last reply, or when the HAL goes
-        // away, as it does when the box restarts.
+        let method = method.to_string();
         let stream = futures_util::stream::unfold(Some(conn), move |conn| {
             let endpoint = endpoint.clone();
+            let method = method.clone();
             async move {
                 let mut conn = conn?;
-                match conn.receive_reply::<InstallProgress, WireError>().await {
+                match conn.receive_reply::<T, WireError>().await {
                     Ok(Ok(reply)) => {
                         let more = reply.continues() == Some(true);
                         let progress = reply.into_parameters()?;
-                        Some((Ok(progress.phase), more.then_some(conn)))
+                        Some((Ok(progress), more.then_some(conn)))
                     }
                     Ok(Err(error)) => Some((Err(error.into()), None)),
                     Err(e) => {
-                        tracing::debug!("the install's stream ended: {endpoint}: {e}");
+                        tracing::debug!("{method}'s stream ended: {endpoint}: {e}");
                         None
                     }
                 }

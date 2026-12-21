@@ -6,6 +6,19 @@ pub(super) struct NetworksInterface(pub(super) Arc<dyn Hal>);
 
 #[zlink::interface("org.wrenway.hal.Networks", types = [Networks, GroupNetwork])]
 impl NetworksInterface {
+    /// Serve setup or the household network on the router's own radio, the household's by the rules of
+    /// `country` (ISO 3166-1, two capital letters) once there is one; with `on_screen`, shown on the
+    /// box's screen as a QR code that joins it.
+    async fn apply_wifi(
+        &self,
+        name: Option<String>,
+        password: Option<String>,
+        country: Option<String>,
+        on_screen: bool,
+    ) -> Result<(), NetworksError> {
+        self.0.apply_wifi(name, password, country, on_screen).await.map_err(Into::into)
+    }
+
     /// Converge the networks to this whole desired state.
     async fn apply(&self, desired: Networks) -> Result<(), NetworksError> {
         self.0.apply_networks(desired).await.map_err(Into::into)
@@ -15,6 +28,12 @@ impl NetworksInterface {
     /// cabled to it asks for an address again. It answers once the link is down.
     async fn bounce_port(&self, port: u32) -> Result<(), NetworksError> {
         self.0.bounce_port(port).await.map_err(Into::into)
+    }
+
+    /// Take `hardware_address` off the box's own Wi-Fi, so that the device joins again and asks for an
+    /// address again. It answers once the radio was told.
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), NetworksError> {
+        self.0.drop_from_wifi(hardware_address).await.map_err(Into::into)
     }
 }
 

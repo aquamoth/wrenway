@@ -43,26 +43,30 @@
 //! - `factory`: finding devices at a factory address from the probe namespace, and the core's
 //!   relays to them (Linux).
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
-    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, InstallPhase,
-    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
 };
 
 use crate::{
     clock::Clock,
+    drift::Part,
+    firmware,
     hearing::Hearing,
+    holding::Holding,
     install, interfaces,
     internet_off::Off,
     listening::Listening,
     observations::Observations,
     ports::{Port, PortTable},
     power::{self, Power},
-    probe::Heard,
+    probe::OnVlans,
+    probe::{HardwareAddress, Heard},
     render, tools, upstream,
 };
 
@@ -74,10 +78,22 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod watch;
+mod wifi;
 
 pub use areas::RETRY_EVERY;
-use areas::{Areas, TRAFFIC, WITH_THE_NETWORKS};
-use system::{follow_install, go_down, start_install};
+use areas::{Areas, QUIET_FIRST, TRAFFIC, WITH_THE_NETWORKS};
+use system::{follow_install, follow_upgrade, go_down, start_install, start_upgrade};
+
+/// What the upgrade program last left for the HAL: the slots, and the files on the sticks still
+/// plugged in.
+fn firmware_now() -> Firmware {
+    let read = |path: &str| std::fs::read(path).ok();
+    firmware::view(
+        read(firmware::SLOTS).and_then(|b| serde_json::from_slice(&b).ok()),
+        read(firmware::FILES).and_then(|b| serde_json::from_slice(&b).ok()),
+        |device| std::path::Path::new("/sys/class/block").join(device).exists(),
+    )
+}
 
 /// What the HAL tells the core it is.
 pub const PRODUCT: &str = "wrenway-debian-hal";
@@ -104,6 +120,11 @@ pub struct DebianHal {
     heard: std::sync::Mutex<Heard>,
     /// Which ports the HAL has listened on long enough, since their link came up.
     listening: std::sync::Mutex<Listening>,
+    /// The addresses the HAL holds in another DHCP server's range, and what the DHCP area says of it
+    /// (#318).
+    holding: std::sync::Mutex<Holding>,
+    /// The VLANs the probe listens on for another DHCP server, tagged, and whom it heard there (#319).
+    on_vlans: std::sync::Mutex<OnVlans>,
     /// Every hardware address heard on the ports since the HAL started, kept here so that a hearing
     /// task started again after a panic goes on from it.
     hearing: std::sync::Mutex<Hearing>,
@@ -116,6 +137,8 @@ pub struct DebianHal {
     /// Whether the box runs live, from the install stick ([`crate::live`]): fixed for the run, since
     /// the box decides it once, at boot.
     live: bool,
+    /// Why the card the box runs from couldn't take its layout at this boot ([`crate::live`]).
+    card: Option<wrenway_hal::CardProblem>,
     /// The HAL's own Unix socket, beside which its relays' sockets go; none when it listens on TCP.
     socket: Option<PathBuf>,
     /// Test-only timer overrides from the HAL's environment (never set in the shipped image).
@@ -143,11 +166,14 @@ impl DebianHal {
             observations: Arc::default(),
             heard: std::sync::Mutex::default(),
             listening: std::sync::Mutex::default(),
+            holding: std::sync::Mutex::default(),
+            on_vlans: std::sync::Mutex::default(),
             hearing: std::sync::Mutex::default(),
             ask_now: Notify::new(),
             ssh: false,
             internet_off_handed: Notify::new(),
             live: false,
+            card: None,
             socket: None,
             reachable_for_ms: None,
             dhcp_t1_t2: None,
@@ -175,6 +201,12 @@ impl DebianHal {
     /// The same HAL, saying in its handshake whether the box runs live ([`crate::live::of`]).
     pub fn running_live(self, live: bool) -> Self {
         DebianHal { live, ..self }
+    }
+
+    /// The same HAL, saying in its handshake why the card the box runs from couldn't take its
+    /// layout ([`crate::live::of`]).
+    pub fn with_card(self, card: Option<wrenway_hal::CardProblem>) -> Self {
+        DebianHal { card, ..self }
     }
 
     /// The same HAL, with the LAN neighbour reachable time set to `ms` milliseconds instead of
@@ -261,6 +293,12 @@ pub fn left_alone(
     )
 }
 
+/// The addresses in the black hole `now` that weren't `before`, as `iw` names them.
+fn newly_black_holed(before: &[String], now: &[String]) -> BTreeSet<String> {
+    let addresses = |list: &[String]| -> BTreeSet<String> { list.iter().map(|a| a.to_ascii_lowercase()).collect() };
+    addresses(now).difference(&addresses(before)).cloned().collect()
+}
+
 /// A convergence that failed, logged.
 fn failed(e: String) -> HalError {
     tracing::error!("{e}");
@@ -270,13 +308,19 @@ fn failed(e: String) -> HalError {
 #[async_trait]
 impl Hal for DebianHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
+        let radios = wifi::radios(&self.sysfs).await;
         Ok(Handshake {
+            radio: !radios.is_empty(),
+            setup_radio: radios.first().is_some_and(|r| r.pair),
+            fast_handover: !radios.is_empty() && radios.iter().all(|r| r.fast_handover),
+            channel_survey: !radios.is_empty() && radios.iter().all(|r| r.survey),
             contract_version: CONTRACT_VERSION,
             product: PRODUCT.into(),
             ports: self.table.numbers(),
             box_id: self.box_id.clone(),
             model: self.model.clone(),
             live: self.live,
+            card: self.card,
         })
     }
 
@@ -292,6 +336,36 @@ impl Hal for DebianHal {
 
     async fn heard_now(&self) -> Result<wrenway_hal::Heard, HalError> {
         Ok(self.observations.heard_so_far())
+    }
+
+    /// Brings the box's own Wi-Fi to the network asked, and the screen to show it or not, then
+    /// converges the firewall again: the black hole hooks each interface the radio has now.
+    async fn apply_wifi(
+        &self,
+        name: Option<String>,
+        password: Option<String>,
+        country: Option<String>,
+        on_screen: bool,
+    ) -> Result<(), HalError> {
+        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref(), country.as_deref(), on_screen)
+            .await
+            .map_err(HalError::Failed)?;
+        let mut areas = self.areas.lock().await;
+        self.converge(&mut areas, &[Part::Firewall]).await
+    }
+
+    /// Takes a device off the box's own Wi-Fi, so that it joins again.
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        let address: HardwareAddress = hardware_address
+            .parse()
+            .map_err(|_| HalError::Failed(format!("{hardware_address:?} isn't a hardware address")))?;
+        if crate::interfaces::radio(&self.sysfs).is_empty() {
+            return Err(HalError::Failed("this box has no radio of its own".into()));
+        }
+        match wifi::drop_station(&self.sysfs, &address.to_string()).await {
+            true => Ok(()),
+            false => Err(HalError::Failed(format!("{address} isn't on the box's Wi-Fi"))),
+        }
     }
 
     /// Converges the networks area, then the DHCP server, the firewall and the shaping as far as
@@ -318,13 +392,21 @@ impl Hal for DebianHal {
     /// changing nothing before it. A state the firewall can't carry is refused, and the last one
     /// stands: an address that isn't one, or is in two groups. Activate is one such call, and one
     /// convergence: the rules are loaded again in one transaction, with no restart of anything.
+    /// A device this call puts in the black hole is then taken off the box's own Wi-Fi, if it is on
+    /// it.
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
         render::nftables::ruleset(None, &Default::default(), &desired).map_err(HalError::Failed)?;
         render::black_hole::table(&Default::default(), &desired.black_hole, &Default::default())
             .map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
+        let before = areas.reachability.as_ref().map(|r| r.black_hole.clone()).unwrap_or_default();
+        let newly = newly_black_holed(&before, &desired.black_hole);
         areas.reachability = Some(desired);
-        self.converge(&mut areas, &TRAFFIC).await
+        self.converge(&mut areas, &TRAFFIC).await?;
+        for address in newly {
+            wifi::drop_station(&self.sysfs, &address).await;
+        }
+        Ok(())
     }
 
     /// Converges the shaping (each throttled device's class on the LAN bridge and the WAN port) and
@@ -341,10 +423,26 @@ impl Hal for DebianHal {
 
     /// The DHCP area's ports form the LAN bridge, and dnsmasq serves the bridge from the rest of the
     /// LAN subnet. Both wait for the networks area, which holds the subnet.
+    ///
+    /// Before Activate, once another DHCP server is heard on a port the area serves, the box answers
+    /// nobody on the LAN untagged (#318): dnsmasq is quieted and that server's answers blocked first,
+    /// and only then does the port join the bridge, so that the two never serve one network. Once one
+    /// is heard on a VLAN the box uses (#319), it answers nobody at all, dnsmasq quieted first too. The
+    /// probe listens on the VLANs the area lists, at once.
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
         render::dnsmasq::Leases::of(&desired).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
+        let quiet = render::dnsmasq::Quiet::of(&desired);
+        let quiets = quiet != areas.dhcp.as_ref().map(render::dnsmasq::Quiet::of).unwrap_or_default()
+            && quiet != render::dnsmasq::Quiet::No;
+        self.holding().handed(&desired.hold_addresses, quiet != render::dnsmasq::Quiet::No);
+        if self.on_vlans().handed(&desired.listen_vlans) {
+            self.ask_now.notify_one();
+        }
         areas.dhcp = Some(desired);
+        if quiets {
+            self.converge(&mut areas, &QUIET_FIRST).await?;
+        }
         self.converge(&mut areas, &WITH_THE_NETWORKS).await?;
         self.bounce(&mut areas).await;
         Ok(())
@@ -455,5 +553,45 @@ impl Hal for DebianHal {
         start_install().await?;
         tracing::warn!("installing onto {disk}, as the core asked");
         Ok(follow_install(before))
+    }
+
+    /// The slots and the upgrade files, as the upgrade program last left them ([`crate::firmware`]).
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        Ok(firmware_now())
+    }
+
+    /// Starts the image's upgrade unit through PID 1 with the file to write, and follows its status.
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        if let Some(why) = firmware::refuse_upgrade(&firmware_now(), file) {
+            return Err(failed(why));
+        }
+        let before = start_upgrade(&firmware::Request::Upgrade { file: file.to_owned() }).await?;
+        tracing::warn!("upgrading from {file}, as the core asked");
+        Ok(follow_upgrade(before))
+    }
+
+    /// Asks the upgrade program to stop, while it writes.
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        system::cancel_upgrade().await
+    }
+
+    /// Starts the image's upgrade unit through PID 1 to go back, and answers once it has asked the
+    /// box to restart.
+    async fn go_back(&self) -> Result<(), HalError> {
+        if let Some(why) = firmware::refuse_going_back(&firmware_now()) {
+            return Err(failed(why));
+        }
+        let before = start_upgrade(&firmware::Request::Back).await?;
+        tracing::warn!("going back to the previous version, as the core asked");
+        use futures_util::StreamExt;
+        let mut following = follow_upgrade(before);
+        loop {
+            match tokio::time::timeout(Duration::from_secs(60), following.next()).await {
+                Ok(Some(Ok(_))) => continue,
+                Ok(Some(Err(e))) => return Err(e),
+                Ok(None) => return Ok(()),
+                Err(_) => return Err(failed("going back took too long".into())),
+            }
+        }
     }
 }

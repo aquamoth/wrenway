@@ -1,0 +1,28 @@
+#!/bin/sh
+# A retry has two pairs with identical PARTUUIDs. Global by-partuuid links
+# can point to either disk, or even split the pair. Wait for the boot ESP,
+# then match both halves of the kernel's verity hash on that disk alone.
+set -eu
+esp=$(cat /sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f |
+    tail -c +5 | tr -d '\0' | tr 'A-F' 'a-f')
+test -n "$esp"
+hash=$(sed -n 's/^.*usrhash=\([a-f0-9]\{64\}\).*$/\1/p' /proc/cmdline)
+test -n "$hash"
+udevadm wait --timeout=45 "/dev/disk/by-partuuid/$esp"
+boot=$(readlink -f "/dev/disk/by-partuuid/$esp")
+disk=$(cd -P "/sys/class/block/${boot##*/}/.." && pwd -P)
+data=
+verity=
+for partition in "$disk"/*/partition; do
+    path=${partition%/partition}
+    dev=/dev/${path##*/}
+    udevadm wait --timeout=15 "$dev"
+    uuid=$(udevadm info -q property -p "$path" --property=ID_PART_ENTRY_UUID --value | tr -d '-')
+    test "${#uuid}" = 32 || continue
+    case "$hash" in
+        "$uuid"*) data=$dev ;;
+        *"$uuid") verity=$dev ;;
+    esac
+done
+test -n "$data" && test -n "$verity" || exit 1
+exec /usr/lib/systemd/systemd-veritysetup attach usr "$data" "$verity" "$hash" ''

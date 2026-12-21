@@ -6,11 +6,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
-    Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
 };
 
-use crate::world::{self, Power, World};
+use crate::world::{Power, Radio, World};
 
 /// The box's model, as the simulator's handshake names it: a configuration file made on it records it.
 pub const MODEL: &str = "Simulated box";
@@ -20,19 +20,27 @@ pub struct SimHal {
     pub contract_version: u32,
     /// Which box it is, as its handshake names it.
     pub box_id: String,
+    /// Why its card couldn't take its layout, as its handshake says (`run --card`).
+    pub card: Option<wrenway_hal::CardProblem>,
 }
 
 #[async_trait]
 impl Hal for SimHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
         println!("core connected");
+        let radio = self.world.radio();
         Ok(Handshake {
+            radio: radio != Radio::None,
+            setup_radio: radio == Radio::Pair,
+            fast_handover: radio == Radio::Pair,
+            channel_survey: radio == Radio::Pair,
             contract_version: self.contract_version,
             product: "wrenway-simulator".into(),
-            ports: world::PORTS.collect(),
+            ports: self.world.ports().collect(),
             box_id: self.box_id.clone(),
             model: MODEL.into(),
             live: self.world.live(),
+            card: self.card,
         })
     }
 
@@ -50,6 +58,25 @@ impl Hal for SimHal {
 
     async fn heard_now(&self) -> Result<Heard, HalError> {
         Ok(self.world.heard())
+    }
+
+    /// The box's own radio is handed its Wi-Fi: recorded with its country, and never the password
+    /// printed. A radio that serves one network at a time serves the setup Wi-Fi as one open network,
+    /// as the Debian HAL's does.
+    async fn apply_wifi(
+        &self,
+        name: Option<String>,
+        _password: Option<String>,
+        country: Option<String>,
+        on_screen: bool,
+    ) -> Result<(), HalError> {
+        match (&name, self.world.radio()) {
+            (Some(name), _) => println!("core handed Wi-Fi: the household's, {name:?}, country {country:?}"),
+            (None, Radio::Pair) => println!("core handed Wi-Fi: the setup Wi-Fi, the Enhanced Open pair"),
+            (None, _) => println!("core handed Wi-Fi: the setup Wi-Fi, one open network"),
+        }
+        self.world.handed_wifi(name, country, on_screen);
+        Ok(())
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
@@ -79,6 +106,11 @@ impl Hal for SimHal {
     async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
         println!("core bounced port {port}");
         self.world.bounce_port(port).map_err(HalError::Failed)
+    }
+
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        println!("core took {hardware_address} off the box's Wi-Fi");
+        self.world.drop_from_wifi(hardware_address).map_err(HalError::Failed)
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
@@ -169,5 +201,125 @@ impl Hal for SimHal {
             })
             .chain(futures_util::stream::pending());
         Ok(stream.boxed())
+    }
+
+    /// The box's two slots and the upgrade files on its sticks (`upgrade-stick`).
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        Ok(self.world.firmware())
+    }
+
+    /// Streams how much is written, a fifth at a time a moment apart, then restarts the box into it,
+    /// on trial: the stream ends with the HAL's socket. Cancelled meanwhile, it ends with an error at
+    /// its next fifth, and the box runs on.
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        const STEPS: [u32; 6] = [0, 20, 40, 60, 80, 100];
+        let version = self.world.start_upgrade(file).map_err(HalError::Failed)?;
+        println!("upgrading to {version}, from the upgrade file {file}");
+        let world = self.world.clone();
+        let stream = futures_util::stream::unfold(Some(0), move |at| {
+            let (world, version) = (world.clone(), version.clone());
+            async move {
+                let step: usize = at?;
+                if step > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                }
+                if !world.writing_upgrade() {
+                    println!("the upgrade to {version} is cancelled");
+                    return Some((Err(HalError::Failed("the upgrade failed: cancelled".into())), None));
+                }
+                let percent = STEPS[step];
+                if percent == 100 {
+                    println!("upgraded: restarting into {version}, on trial");
+                    world.upgrade_written();
+                    return Some((Ok(UpgradeProgress { percent }), None));
+                }
+                Some((Ok(UpgradeProgress { percent }), Some(step + 1)))
+            }
+        })
+        .chain(futures_util::stream::pending());
+        Ok(stream.boxed())
+    }
+
+    /// Cancels the upgrade being written: its stream ends with an error at its next fifth.
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        self.world.cancel_upgrade().map_err(HalError::Failed)?;
+        println!("cancelling the upgrade");
+        Ok(())
+    }
+
+    /// The HAL's socket closes once this has answered, as a restart's does: into the previous version
+    /// on trial, or, on trial, back on the version before it.
+    async fn go_back(&self) -> Result<(), HalError> {
+        self.world.go_back().map_err(HalError::Failed)?;
+        println!("going back: restarting");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A simulated box as `run` makes it, before the options that shape it.
+    fn hal() -> SimHal {
+        let world = World::new(([127, 0, 0, 1], 8443).into(), 0);
+        SimHal {
+            world: Arc::new(world),
+            contract_version: wrenway_hal::CONTRACT_VERSION,
+            box_id: "a box".into(),
+            card: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_box_has_four_ports_and_no_radio_unless_started_otherwise() {
+        let handshake = hal().handshake().await.unwrap();
+
+        assert_eq!(handshake.ports, [1, 2, 3, 4]);
+        assert_eq!((handshake.radio, handshake.setup_radio), (false, false));
+    }
+
+    #[tokio::test]
+    async fn a_box_started_with_one_port_names_that_port_alone() {
+        let hal = hal();
+        hal.world.set_ports(1);
+
+        assert_eq!(hal.handshake().await.unwrap().ports, [1]);
+        assert_eq!(hal.world.ports(), 1..=1);
+    }
+
+    #[tokio::test]
+    async fn the_handshake_tells_of_the_radio_and_what_it_can_do() {
+        let hal = hal();
+        let says = async |radio| {
+            hal.world.set_radio(radio);
+            let h = hal.handshake().await.unwrap();
+            (h.radio, h.setup_radio, h.fast_handover, h.channel_survey)
+        };
+
+        assert_eq!(says(Radio::None).await, (false, false, false, false));
+        assert_eq!(says(Radio::Pair).await, (true, true, true, true));
+        assert_eq!(says(Radio::OneNetwork).await, (true, false, false, false), "one network, as a Raspberry Pi's")
+    }
+
+    #[tokio::test]
+    async fn the_wifi_the_core_hands_the_radio_is_recorded_and_forgotten_at_a_restart() {
+        let hal = hal();
+        hal.world.set_radio(Radio::OneNetwork);
+        assert_eq!(hal.world.areas().wifi, None);
+
+        hal.apply_wifi(None, None, None, true).await.unwrap();
+        let setup = crate::world::HandedWifi { name: None, country: None, on_screen: true };
+        assert_eq!(hal.world.areas().wifi, Some(setup), "the setup Wi-Fi");
+
+        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), None, true).await.unwrap();
+        assert_eq!(hal.world.areas().wifi.unwrap().name.as_deref(), Some("Attic Loft"));
+
+        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), Some("CA".into()), false).await.unwrap();
+        assert_eq!(hal.world.areas().wifi.unwrap().country.as_deref(), Some("CA"), "the country it follows");
+        assert!(!hal.world.areas().wifi.unwrap().on_screen, "off the screen");
+
+        hal.world.booted();
+        assert_eq!(hal.world.areas().wifi, None, "a fresh HAL has been handed nothing");
     }
 }

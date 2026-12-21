@@ -74,8 +74,11 @@ async fn a_fresh_openwrt_is_found_at_its_factory_address_offered_adopted_and_the
     let (_, kept) = core.get(&format!("{path}/admin-password")).await;
     assert_eq!(Some(kept["admin_password"].clone()), switch.password().map(Value::from), "root's, kept");
 
+    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
+    switch.set_running("firewall", "wrenway", "enabled", json!("0"));
     // Checked again, over its lease and the kept certificate, the plan's verdict over a fresh reading.
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!(switch.running("firewall", "wrenway", "enabled"), Some(json!("1")));
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")), "{checked}");
 }
 
@@ -140,22 +143,35 @@ async fn one_that_shows_another_certificate_after_its_adoption_fails_its_check_a
     let (core, switch, id) = an_openwrt().await;
     let path = format!("/api/v1/infrastructure/{id}");
     until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
-    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+    let job = adopt(&core, &id).await;
+    assert_eq!(job["status"]["state"], "done");
+    assert_eq!(
+        job["status"]["steps"].as_array().unwrap().len(),
+        8,
+        "OpenWrt has no SNMP step: {:?}",
+        job["status"]["steps"]
+    );
     until(&core, &path, |i| i["status"]["check"] == "passed").await;
 
     // Replaced, or reset and set up by someone else, at the same address.
     switch.new_certificate();
-    // A reading that reached it before then may still sign in, under the certificate it had.
+    // A reading that reached it before then may still sign in, under the key it had.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    let before = switch.log();
+    let before = switch.log().len();
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("failed")), "{checked}");
-    assert_eq!(checked["status"]["check_failure"]["reason"], "certificate");
+    assert_eq!(checked["status"]["check_failure"]["reason"], "pin");
     assert_eq!(
         checked["status"]["check_failure"]["why"],
-        "It shows another certificate than the switch that was adopted: replaced or reset?"
+        "It shows a different identity key than the device that was adopted: replaced or reset?"
     );
-    assert_eq!(switch.log(), before, "no sign-in reached it");
+
+    // Read as one never adopted from then on (#314), with OpenWrt's first-boot password alone: set up
+    // by someone, it is to be reset first.
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
+    assert_eq!(item["status"]["adoption"]["why"], "It isn't at its first-boot settings: root has a password.");
+    let after = &switch.log()[before..];
+    assert!(!after.iter().any(|l| l == "login taken"), "the password kept for it never reached it: {after:?}");
 }
 
 /// An OpenWrt adopted, and checked: gives the core, the switch and its path.
@@ -166,6 +182,17 @@ async fn an_adopted_openwrt() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, Str
     assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
     until(&core, &path, |i| i["status"]["check"] == "passed").await;
     (core, switch, path)
+}
+
+#[tokio::test]
+async fn the_guard_follows_the_cable_when_both_ends_move() {
+    let (core, switch, path) = an_adopted_openwrt().await;
+    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
+    switch.set_uplink(Some(2));
+    core.mock.report(heard(&[(OPENWRT, 3)]));
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!(status, 200, "{checked}");
+    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 2).await;
 }
 
 #[tokio::test]
@@ -308,4 +335,35 @@ async fn in_a_chain_the_switch_farther_out_is_refused_until_the_nearer_one_is_ad
     assert_eq!(adopt(&core, &second).await["status"]["state"], "done");
     until(&core, &second_path, |i| i["status"]["check"] == "passed").await;
     until_as_cabled(&core, &first, &second).await;
+}
+
+// ---- an adopted switch follows the plan (#259) ----
+
+const ATTIC_AP: &str = "02:00:00:00:00:44";
+
+#[tokio::test]
+async fn an_access_point_plugged_in_behind_an_adopted_openwrt_gets_a_trunk_there_from_the_router_itself() {
+    let (mut core, switch, path) = an_adopted_openwrt().await;
+    let tagged = |port: &str| {
+        let ports = switch.running("network", &format!("wrenway_vlan{INFRASTRUCTURE_VLAN}"), "ports");
+        ports.is_some_and(|p| p.as_array().unwrap().iter().any(|p| p == &json!(format!("{port}:t"))))
+    };
+    assert!(!tagged("lan1"));
+
+    // An access point on its lan1.
+    core.answering("127.0.5.44", crate::support::Kind::AccessPoint, ATTIC_AP, "attic-ap", "Example AP-2").await;
+    core.behind_openwrt("127.0.5.44", &switch, 1);
+    core.mock.report(heard(&[(OPENWRT, 2), (ATTIC_AP, 2)]));
+    core.mock.report(Observation::presence(Presence::online(ATTIC_AP, Some("127.0.5.44".into()))));
+
+    let item = until(&core, &path, |i| {
+        let port = i["status"]["ports"].as_array().unwrap().iter().find(|p| p["port"] == 1).cloned();
+        port.is_some_and(|p| p["role"] == "trunk") && i["status"]["adoption"]["ports"]["updating"] == false
+    })
+    .await;
+    assert_eq!(item["status"]["adoption"]["ports"]["failure"], Value::Null, "{item}");
+    assert!(tagged("lan1"), "{:?}", switch.running("network", "wrenway_vlan99", "ports"));
+    assert!(!switch.pending(), "confirmed once it answered again");
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, checked["status"]["check"].as_str()), (200, Some("passed")), "{checked}");
 }

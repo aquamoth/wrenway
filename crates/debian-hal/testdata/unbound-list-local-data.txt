@@ -34,6 +34,8 @@ b.e.f.ip6.arpa.	10800	IN	SOA	localhost. nobody.invalid. 1 3600 1200 604800 10800
 
 router.home.arpa.	3600	IN	A	192.168.37.1
 
+wrenway.home.arpa.	3600	IN	A	192.168.37.1
+
 0.in-addr.arpa.	10800	IN	NS	localhost.
 
 0.in-addr.arpa.	10800	IN	SOA	localhost. nobody.invalid. 1 3600 1200 604800 10800

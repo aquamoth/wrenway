@@ -7,6 +7,7 @@
 mod browsers;
 mod control;
 mod hal;
+mod slots;
 mod world;
 
 use std::{net::SocketAddr, process::ExitCode, sync::Arc};
@@ -18,8 +19,8 @@ use wrenway_hal::{
 };
 
 use control::{
-    areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, install::InstallProxy, ports::PortsProxy,
-    snmp::SnmpProxy,
+    areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, firmware::FirmwareProxy, install::InstallProxy,
+    ports::PortsProxy, snmp::SnmpProxy,
 };
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
@@ -60,9 +61,13 @@ enum Command {
         /// `--switch-https-port`. Not 443, which needs privileges to bind.
         #[arg(long, value_name = "PORT", default_value_t = 1443)]
         switch_https_port: u16,
-        /// The port a GS1900 serves its web UI on over plain HTTP: the core's `--switch-http-port`.
+        /// The port a GS1900 or a GS108T serves its web UI on over plain HTTP: the core's `--switch-http-port`.
         #[arg(long, value_name = "PORT", default_value_t = 1080)]
         switch_http_port: u16,
+        /// The port a Zyxel NWA (`zyxel-nwa`) serves its CLI on over SSH: the core's
+        /// `--access-point-ssh-port`. Not 22, which needs privileges to bind.
+        #[arg(long, value_name = "PORT", default_value_t = 1022)]
+        access_point_ssh_port: u16,
         /// How long ago the box booted as the simulator starts: 0s, 90s, 2m, PT2M. An hour unless
         /// given, so the recovery, which only the first ten minutes after boot may open, stays out of
         /// the way of what isn't about it.
@@ -76,6 +81,22 @@ enum Command {
         /// so.
         #[arg(long)]
         live: bool,
+        /// Run as a box whose card couldn't take its `/var` and its second slot (a Raspberry Pi's):
+        /// too small for them, or it failed. It never runs live. The handshake says why.
+        #[arg(long, value_enum, value_name = "PROBLEM")]
+        card: Option<CardKind>,
+        /// How many Ethernet ports the box has, numbered from 1, as its handshake names them: 1 is a
+        /// box with a single port.
+        #[arg(long, value_name = "COUNT", default_value_t = world::DEFAULT_PORTS, value_parser = clap::value_parser!(u32).range(1..))]
+        ports: u32,
+        /// The box's own radio, as its handshake tells of it: none; one that serves the setup Wi-Fi's
+        /// two networks at once (pair); or one that serves a single network at a time, as a Raspberry
+        /// Pi's does (one-network).
+        #[arg(long, value_enum, default_value = "none")]
+        radio: RadioKind,
+        /// The version the box runs, kept, its other slot empty: the simulator's own unless given.
+        #[arg(long, value_name = "VERSION", default_value = env!("CARGO_PKG_VERSION"))]
+        firmware: String,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -84,7 +105,7 @@ enum Command {
         /// The name the device gives for itself.
         #[arg(long)]
         hostname: Option<String>,
-        /// The port of the box it is plugged into, 1 to 4, which moves it there. Left out, it stays
+        /// The port of the box it is plugged into, which moves it there. Left out, it stays
         /// where it is, or is plugged into port 1 when new.
         #[arg(long)]
         port: Option<u32>,
@@ -112,10 +133,32 @@ enum Command {
         #[arg(long, value_name = "CODES", value_delimiter = ',')]
         asks_for: Option<Vec<u8>>,
     },
+    /// A device is on the network at an address it didn't get from the box: another DHCP server handed
+    /// it out (#321), or it was set by hand. The simulator reports it online there, with no lease. It
+    /// asks the box for an address with `lease`.
+    Online {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// Its IPv4 address, such as 192.168.1.50.
+        ip_address: String,
+        /// The port of the box it is plugged into, as with `lease`.
+        #[arg(long)]
+        port: Option<u32>,
+        /// The switch or access point it is plugged into instead, as with `lease`.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+    },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
     /// answering SNMP too, until `snmp` starts it again.
     Leave {
+        /// Its hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+    },
+    /// A device joins the box's own Wi-Fi (`run --radio`), from wherever it was: the box hears it on
+    /// its radio from now, until `lease --port` or `lease --on` plugs it in somewhere. It asks for
+    /// its address with `lease`, before or after.
+    Join {
         /// Its hardware address, such as 02:00:00:00:00:01.
         hardware_address: String,
     },
@@ -130,7 +173,7 @@ enum Command {
     /// appliance a lease, which the simulator reports to the core. It may be the modem, a router
     /// upstream, or an old router left on the LAN side.
     Upstream {
-        /// The port, by its number on the box, from 1 to 4.
+        /// The port, by its number on the box.
         port: u32,
         /// The internet comes through it at once.
         #[arg(long)]
@@ -140,15 +183,25 @@ enum Command {
         /// port N gets 198.51.100.(100 + N).
         #[arg(long, value_name = "IP_ADDRESS")]
         address: Option<String>,
+        /// The hardware address its offers come from, such as 02:00:00:00:01:01: the core names the
+        /// router or access point with it as the one handing out addresses on the LAN before Activate.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        server: Option<String>,
+        /// The router answers on this VLAN behind the port instead, tagged, as someone else's network
+        /// that runs it (#319): the core stops all its DHCP before Activate while it is one the router
+        /// uses. The port's lease on the LAN untagged stays as it is; `--internet` and `--address`
+        /// don't go with it. Its offers come from `--server`, or 02:00:00:00:01:<port in hex>.
+        #[arg(long, value_name = "VLAN_ID", conflicts_with_all = ["internet", "address"])]
+        vlan: Option<u16>,
     },
-    /// The cable on a port is pulled: its upstream and its lease are gone.
+    /// The cable on a port is pulled: its upstream and its lease are gone, on its VLANs too.
     Unplug {
-        /// The port, by its number on the box, from 1 to 4.
+        /// The port, by its number on the box.
         port: u32,
     },
     /// The internet beyond a port's upstream comes up or goes down.
     Internet {
-        /// The port, by its number on the box, from 1 to 4.
+        /// The port, by its number on the box.
         port: u32,
         state: UpOrDown,
     },
@@ -168,7 +221,7 @@ enum Command {
         /// Its make and model, as it describes itself.
         #[arg(long)]
         model: String,
-        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
         /// The switch or access point it is plugged into instead, by its hardware address (one `snmp`
@@ -200,13 +253,31 @@ enum Command {
         ip_address: String,
         /// Its hardware address, such as 02:00:00:00:00:30.
         hardware_address: String,
-        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
         /// The switch it is plugged into instead, by its hardware address: --port is then that
         /// switch's port.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
+    },
+    /// A GS108T v1 on port 8, found at its fallback address until adopted.
+    Gs108t {
+        /// Its address on the computer's loopback, such as 127.0.3.30.
+        ip_address: String,
+        /// Its hardware address, such as 02:00:00:00:00:30.
+        hardware_address: String,
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
+        #[arg(long)]
+        port: Option<u32>,
+        /// The switch it is plugged into instead, by its hardware address: --port is then that
+        /// switch's port.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+        /// Its first SNMP management station is taken but never added: its adoption fails at
+        /// "Enable monitoring", and Try again adopts it.
+        #[arg(long)]
+        ignore_station_once: bool,
     },
     /// An OpenWrt switch at its first boot is plugged in: at its factory address, 192.168.1.1, it asks
     /// for no address and answers no SNMP, but the core finds it there through the simulator's HAL
@@ -217,7 +288,7 @@ enum Command {
     Openwrt {
         /// Its hardware address, such as 02:00:00:00:00:31.
         hardware_address: String,
-        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
         /// The switch it is plugged into instead, by its hardware address: --port is then that
@@ -225,9 +296,26 @@ enum Command {
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },
-    /// A GS1900 (one `gs1900` runs) or an OpenWrt switch (one `openwrt` runs) loses power and starts
-    /// again on what it last saved: as it came, until an adoption saved it. The way back from an
-    /// adoption that failed.
+    /// A Zyxel NWA50AX PRO at its factory settings is plugged in: it asks for a lease with its
+    /// hostname, NWA50AX-PRO, at an address of the computer's loopback of its own, where it serves its
+    /// CLI over SSH on --access-point-ssh-port, and the core offers to adopt it with the password on
+    /// its label. It prints where it is as JSON.
+    ZyxelNwa {
+        /// Its hardware address, such as 02:00:00:00:00:61.
+        hardware_address: String,
+        /// The password on its label.
+        #[arg(long, default_value = "label-password")]
+        label: String,
+        /// The port of the box it is plugged into. Left out, where it was before, or port 1.
+        #[arg(long)]
+        port: Option<u32>,
+        /// The switch it is plugged into instead, by its hardware address: --port is then that
+        /// switch's port.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+    },
+    /// Restart a GS1900, GS108T or OpenWrt switch with the settings it saved.
+    /// A GS108T keeps every change even if adoption stopped halfway.
     PowerCycle {
         /// The switch, by its hardware address.
         hardware_address: String,
@@ -235,7 +323,7 @@ enum Command {
     /// A port runs at a speed, as its NIC tells: the core hears it at once. It prints what the port
     /// reports as JSON.
     Speed {
-        /// The port, by its number on the box, from 1 to 4.
+        /// The port, by its number on the box.
         port: u32,
         /// The speed it runs at, in Mbit/s. Left out, it has no link.
         speed: Option<u32>,
@@ -254,7 +342,7 @@ enum Command {
     Unreachable {
         /// Its management's hardware address.
         hardware_address: String,
-        /// The port of the box it is plugged into, 1 to 4.
+        /// The port of the box it is plugged into.
         #[arg(long)]
         port: u32,
         /// The VLAN its management asks for an address on, tagged, such as 10. Left out, it sends
@@ -326,6 +414,17 @@ enum Command {
     /// The install stick is pulled, once an install made a disk ready: the box restarts from that
     /// disk, installed, no longer live.
     Stick { state: StickState },
+    /// A USB stick holding one upgrade file is plugged into the box (in), or every such stick is
+    /// pulled (out). The HAL lists each file, as the box takes it or with why not, until it is out.
+    /// It prints the box's firmware as JSON.
+    UpgradeStick {
+        #[command(subcommand)]
+        action: UpgradeStickAction,
+    },
+    /// The trial of the version the box runs ends: passed, the version is kept; failed, the box
+    /// restarts, back on the version before it. Refused while no trial runs. It prints the box's
+    /// firmware as JSON.
+    Trial { outcome: TrialOutcome },
     /// Print, as JSON, the desired state the core last handed each area (null: not yet), and what
     /// answers SNMP (`snmp`).
     Show,
@@ -368,6 +467,40 @@ enum Command {
 }
 
 /// What answers SNMP, by what it says of itself.
+/// The box's own radio (`run --radio`).
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum RadioKind {
+    None,
+    Pair,
+    OneNetwork,
+}
+
+impl From<RadioKind> for world::Radio {
+    fn from(kind: RadioKind) -> Self {
+        match kind {
+            RadioKind::None => world::Radio::None,
+            RadioKind::Pair => world::Radio::Pair,
+            RadioKind::OneNetwork => world::Radio::OneNetwork,
+        }
+    }
+}
+
+/// Why the box's card couldn't take its layout (`run --card`).
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum CardKind {
+    TooSmall,
+    Failed,
+}
+
+impl From<CardKind> for wrenway_hal::CardProblem {
+    fn from(kind: CardKind) -> Self {
+        match kind {
+            CardKind::TooSmall => wrenway_hal::CardProblem::TooSmall,
+            CardKind::Failed => wrenway_hal::CardProblem::Failed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum SnmpKind {
     Switch,
@@ -378,6 +511,56 @@ enum SnmpKind {
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum StickState {
     Out,
+}
+
+#[derive(Debug, Subcommand)]
+enum UpgradeStickAction {
+    /// A stick holding one upgrade file is plugged in.
+    In {
+        /// The version the file holds, such as 1.2.0.
+        version: String,
+        /// Its name on the stick: wrenway-VERSION-sim.wwupdate unless given.
+        #[arg(long)]
+        name: Option<String>,
+        /// Why the box doesn't take it, whatever its version. A file of the version running is
+        /// refused as running, an older one as older, by themselves.
+        #[arg(long, value_enum)]
+        refused: Option<RefusedKind>,
+    },
+    /// Every stick holding upgrade files is pulled.
+    Out,
+}
+
+/// Why the box doesn't take an upgrade file (`upgrade-stick in --refused`).
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum RefusedKind {
+    Unreadable,
+    NotSigned,
+    AnotherPlatform,
+    AnotherProfile,
+    AnotherLayout,
+    Older,
+    Running,
+}
+
+impl From<RefusedKind> for wrenway_hal::FileRefusal {
+    fn from(kind: RefusedKind) -> Self {
+        match kind {
+            RefusedKind::Unreadable => wrenway_hal::FileRefusal::Unreadable,
+            RefusedKind::NotSigned => wrenway_hal::FileRefusal::NotSigned,
+            RefusedKind::AnotherPlatform => wrenway_hal::FileRefusal::AnotherPlatform,
+            RefusedKind::AnotherProfile => wrenway_hal::FileRefusal::AnotherProfile,
+            RefusedKind::AnotherLayout => wrenway_hal::FileRefusal::AnotherLayout,
+            RefusedKind::Older => wrenway_hal::FileRefusal::Older,
+            RefusedKind::Running => wrenway_hal::FileRefusal::Running,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum TrialOutcome {
+    Passed,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -419,9 +602,14 @@ async fn run(cli: Cli) -> Result<(), String> {
         snmp_port: wrenway_snmp::DEVELOPMENT_PORT,
         switch_https_port: 1443,
         switch_http_port: 1080,
+        access_point_ssh_port: 1022,
         since_boot: "1h".into(),
         box_id: DEFAULT_BOX.into(),
         live: false,
+        card: None,
+        ports: world::DEFAULT_PORTS,
+        radio: RadioKind::None,
+        firmware: env!("CARGO_PKG_VERSION").into(),
     };
     match cli.command.unwrap_or(run) {
         Command::Run {
@@ -430,17 +618,35 @@ async fn run(cli: Cli) -> Result<(), String> {
             snmp_port,
             switch_https_port,
             switch_http_port,
+            access_point_ssh_port,
             since_boot,
             box_id,
             live,
+            card,
+            ports: box_ports,
+            radio,
+            firmware,
         } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
                 .ok()
                 .filter(|d| !d.is_negative())
                 .ok_or_else(|| format!("--since-boot: not a duration: {since_boot}"))?;
-            let says = Says { contract_version, box_id, live };
-            let ports = Ports { snmp: snmp_port, switch_https: switch_https_port, switch_http: switch_http_port };
+            let says = Says {
+                contract_version,
+                box_id,
+                live,
+                card: card.map(Into::into),
+                ports: box_ports,
+                radio: radio.into(),
+                firmware,
+            };
+            let ports = Ports {
+                snmp: snmp_port,
+                switch_https: switch_https_port,
+                switch_http: switch_http_port,
+                access_point_ssh: access_point_ssh_port,
+            };
             serve(cli.socket, cli.control, says, core_https, ports, since_boot).await
         }
         Command::Snmp { kind, ip_address, hardware_address, name, model, port, on, signal, ports, uplink, no_lldp } => {
@@ -488,10 +694,43 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
+        Command::Gs108t { ip_address, hardware_address, port, on, ignore_station_once } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let answered = conn
+                .gs108t(
+                    &ip_address,
+                    &hardware_address,
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                    Some(ignore_station_once),
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
+            Ok(())
+        }
         Command::Openwrt { hardware_address, port, on } => {
             let mut conn = control::connect(&cli.control).await?;
             let plugged = conn
                 .openwrt(&hardware_address, port.filter(|_| on.is_none()), on.as_deref(), port.filter(|_| on.is_some()))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&plugged).expect("JSON"));
+            Ok(())
+        }
+        Command::ZyxelNwa { hardware_address, label, port, on } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let plugged = conn
+                .zyxel_nwa(
+                    &hardware_address,
+                    &label,
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                )
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
@@ -525,11 +764,32 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&leased.lease).expect("JSON"));
             Ok(())
         }
+        Command::Online { hardware_address, ip_address, port, on } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let present = conn
+                .online(
+                    &hardware_address,
+                    &ip_address,
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
+            Ok(())
+        }
         Command::Leave { hardware_address } => {
             let mut conn = control::connect(&cli.control).await?;
             let present =
                 conn.leave(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
+            Ok(())
+        }
+        Command::Join { hardware_address } => {
+            let mut conn = control::connect(&cli.control).await?;
+            conn.join(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             Ok(())
         }
         Command::Browse { hardware_address } => {
@@ -539,9 +799,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&browsing.browser).expect("JSON"));
             Ok(())
         }
-        Command::Upstream { port, internet, address } => {
+        Command::Upstream { port, vlan: Some(vlan), server, .. } => {
             let mut conn = control::connect(&cli.control).await?;
-            print_upstream(conn.upstream(port, Some(internet), address).await)
+            let on_vlans =
+                conn.vlan_server(port, vlan, server).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&on_vlans.vlan_servers).expect("JSON"));
+            Ok(())
+        }
+        Command::Upstream { port, internet, address, server, vlan: None } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_upstream(conn.upstream(port, Some(internet), address, server).await)
         }
         Command::Unplug { port } => {
             let mut conn = control::connect(&cli.control).await?;
@@ -621,6 +888,25 @@ async fn run(cli: Cli) -> Result<(), String> {
             );
             Ok(())
         }
+        Command::UpgradeStick { action } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let told = match action {
+                UpgradeStickAction::In { version, name, refused } => {
+                    conn.plug_stick(&version, name.as_deref(), refused.map(Into::into)).await
+                }
+                UpgradeStickAction::Out => conn.unplug_sticks().await,
+            };
+            let told = told.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&told.firmware).expect("JSON"));
+            Ok(())
+        }
+        Command::Trial { outcome } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let passed = matches!(outcome, TrialOutcome::Passed);
+            let told = conn.end_trial(passed).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&told.firmware).expect("JSON"));
+            Ok(())
+        }
         Command::Show => {
             let mut conn = control::connect(&cli.control).await?;
             let shown = conn.show().await.map_err(|e| e.to_string())?.map_err(|()| "show failed".to_string())?;
@@ -630,6 +916,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             printed["reboots"] = shown.reboots.into();
             printed["bounced"] = serde_json::to_value(&shown.bounced).expect("JSON");
             printed["disconnected"] = serde_json::to_value(&shown.disconnected).expect("JSON");
+            printed["dropped_from_wifi"] = serde_json::to_value(&shown.dropped_from_wifi).expect("JSON");
             printed["live"] = shown.live.into();
             printed["disks"] = serde_json::to_value(&shown.disks).expect("JSON");
             printed["installed_on"] = serde_json::to_value(&shown.installed_on).expect("JSON");
@@ -683,13 +970,21 @@ struct Says {
     contract_version: u32,
     box_id: String,
     live: bool,
+    /// Why its card couldn't take its layout.
+    card: Option<wrenway_hal::CardProblem>,
+    /// How many Ethernet ports it has.
+    ports: u32,
+    radio: world::Radio,
+    /// The version it runs (`run --firmware`).
+    firmware: String,
 }
 
-/// The ports its switches answer on: SNMP, and a GS1900's web UI over HTTPS and HTTP.
+/// The ports its switches answer on: SNMP, and their web UIs over HTTPS and HTTP.
 struct Ports {
     snmp: u16,
     switch_https: u16,
     switch_http: u16,
+    access_point_ssh: u16,
 }
 
 /// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM, or until the core turns
@@ -702,12 +997,17 @@ async fn serve(
     ports: Ports,
     since_boot: jiff::SignedDuration,
 ) -> Result<(), String> {
-    let world = world::World::new(core_https, ports.snmp).with_switch_web(ports.switch_https, ports.switch_http);
+    let world = world::World::new(core_https, ports.snmp)
+        .with_switch_web(ports.switch_https, ports.switch_http)
+        .with_access_point_ssh(ports.access_point_ssh);
     let world = Arc::new(world);
     world.set_since_boot(since_boot);
-    let Says { contract_version, box_id, live } = says;
+    let Says { contract_version, box_id, live, card, ports: box_ports, radio, firmware } = says;
     world.set_live(live);
-    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id });
+    world.set_firmware(&firmware);
+    world.set_ports(box_ports);
+    world.set_radio(radio);
+    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, card });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
     // Where it listens, with the port it took for a TCP port 0: a restarted box listens there again.
     let socket = hal_server.endpoint().clone();

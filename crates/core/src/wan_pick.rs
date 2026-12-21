@@ -41,6 +41,7 @@ mod tests {
             obtained: at(obtained),
             internet,
             reached_internet: reached.map(at),
+            server_hardware_address: None,
         }
     }
 

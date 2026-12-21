@@ -43,7 +43,7 @@ export function ItemLinks({ item, follow }: { item: Infrastructure; follow?: Fol
     else if (far.item === item.id) rows.push({ key: id, port: far.port, other: name(near.item), to: { kind: 'item', id: near.item, port: near.port ?? undefined }, at: near.port, about })
   }
   rows.sort((a, b) => (a.port ?? Infinity) - (b.port ?? Infinity))
-  const direct = devices.filter((d) => d.status.attachment_point?.item === item.id).length
+  const direct = devices.filter((d) => d.status.attachment_points.some(({ at }) => at.item === item.id)).length
   if (!rows.length && !direct) return null
 
   return (

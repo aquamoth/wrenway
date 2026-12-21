@@ -54,6 +54,10 @@ impl From<state::InfrastructureSpec> for Spec {
 /// What the appliance observes about an item of infrastructure. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct InfrastructureStatus {
+    /// Whether to include this item in lists and maps. Hidden items still have a resource.
+    pub shown: bool,
+    /// The untrusted switch or access point nearest the router that must be trusted first.
+    pub waits_for: Option<InfrastructureId>,
     /// Its make and model, as it describes itself.
     #[schema(example = "Example GS-8 8-port switch")]
     pub model: Option<String>,
@@ -65,10 +69,15 @@ pub struct InfrastructureStatus {
     #[schema(example = "192.0.2.21")]
     pub ip_address: Option<String>,
     /// Whether it is reachable now: the appliance sees a switch's or an access point's hardware
-    /// address on the network, as it sees a device's (`online` of a device); an inferred switch while
+    /// address on the network, as it sees a device's (`online` of a device), or, for one at no
+    /// address, hears it on a box port by its LLDP or its tagged frames; an inferred switch while
     /// any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
     /// is connected, since then the appliance sees nothing.
     pub online: bool,
+    /// Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+    /// hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+    /// untagged, and Activate waits until its DHCP is off: adopting it turns it off.
+    pub dhcp_server: bool,
     /// Whether the appliance ever reached a switch or an access point over an access point's Wi-Fi
     /// (#203): it is an extender, or behind one. Only such a one waits for the owner's trust; one
     /// reached by cable is trusted from the moment it is found. Whether one is reached by cable isn't
@@ -176,11 +185,13 @@ pub struct HandSetup {
     /// network's (`infrastructure_vlan`).
     pub vlans: Vec<u16>,
     /// The Infrastructure network's VLAN, which its management address goes on: the network of the
-    /// switches and access points the owner trusted. Null until the appliance has picked it.
+    /// switches and access points the owner trusted. Null until the appliance has picked it, and for a
+    /// model managed on the LAN, untagged, whose management stays there (#292).
     #[schema(example = 99)]
     pub infrastructure_vlan: Option<u16>,
     /// The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
-    /// from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+    /// from (recommended), or which a fixed address is in. Null until the appliance has picked it, and
+    /// for a model managed on the LAN (#292).
     #[schema(example = "192.168.61.0/24")]
     pub infrastructure_subnet: Option<String>,
     /// The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among
@@ -217,8 +228,8 @@ pub struct HandSetup {
 }
 
 /// Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
-/// appliance knows. No standard MIB tells it, so it comes from a short list of known models
-/// ([`crate::profiles`]).
+/// appliance knows. No standard MIB tells it, so it comes from the registered adoption drivers'
+/// declared model profiles ([`crate::adoption::Catalog`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MacAuthentication {
@@ -285,24 +296,77 @@ pub enum CheckReason {
     /// Its management answers the box on the LAN untagged, not on the Infrastructure network's VLAN
     /// (#199): the anomaly `management_vlan` is on it. `vlan` names that VLAN.
     ManagementVlan,
-    /// An adopted switch reached over HTTPS alone showed another certificate than the one kept
-    /// with it (#218): replaced or reset. The router sent it nothing.
-    Certificate,
-    /// An adopted switch the router signs in to refused the password the router gave it.
+    /// An adopted device showed another identity key (TLS certificate or SSH host key) than the one
+    /// pinned when it was adopted (#218): replaced or reset. The router sent it nothing.
+    Pin,
+    /// An adopted device the router signs in to refused the password the router gave it.
     Password,
 }
 
-/// Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than
-/// the owner by hand, by the same steps, each read back, and saves only once the switch answers
-/// through the router on the Infrastructure VLAN.
+/// Why an offered adoption is untested and needs an explicit go-ahead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UntestedKind {
+    /// Its model matches a driver family, but wasn't tested itself.
+    UntestedModel,
+    /// Its firmware version isn't among those tested for this model.
+    UntestedFirmware,
+}
+
+/// Warning for an untested model or firmware offered with an explicit go-ahead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct UntestedAdoption {
+    pub kind: UntestedKind,
+    /// Plain one-line warning for the owner.
+    #[schema(example = "Untested firmware (V2.80): adopt anyway, or set it up by hand.")]
+    pub warning: String,
+}
+
+/// Adoption of a switch or access point the appliance can adopt (#205): it sets the device up
+/// itself, rather than the owner by hand, step by step through its driver, and commits only once
+/// the router reaches it on the Infrastructure network.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Adoption {
+    /// Only this uplink accepts DHCP server replies and router advertisements on the bridge.
+    /// Absent when the driver cannot verify the guard against the current wiring.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guarded_uplink: Option<u32>,
+    /// The driver has no usable DHCP and IPv6 router advertisement guard on this device.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub guard_unavailable: bool,
+    /// Last check of the Wi-Fi on an adopted access point after activation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio: Option<RadioStatus>,
+    /// On an adopted switch whose ports the router sets itself (#259): how that goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ports: Option<PortsStatus>,
     pub state: AdoptionState,
+    /// Present when the model or firmware wasn't tested for adoption: the owner must confirm
+    /// explicitly (`confirm_untested: true`) to proceed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub untested: Option<UntestedAdoption>,
+    /// An adoption that changed it didn't finish: it has the password the router set, or still its
+    /// factory one. The owner gets it from the admin-password endpoint, across restarts, until it is
+    /// adopted or found back at its factory settings (#309).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recovery_password_available: bool,
+    /// Adopt asks for the password on its label (`label_password`): each unit has its own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks_label_password: bool,
+    /// Try again (#258): the last adoption failed part-way, and another `adopt` picks it up where it
+    /// failed, signed in with the admin password it set, skipping each step it finds done.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
+    /// What the router last saw of it while the last adoption waited for it, for people: where it
+    /// answered, on which VLANs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Last seen on VLAN 99, at 192.0.2.40, not answering the router there.")]
+    pub last_seen: Option<String>,
     /// Why it isn't offered, or why the last adoption failed and what to do, for people; null while
     /// it is offered, under way or adopted.
-    #[schema(example = "It isn't at its factory settings: it has another SNMP community.")]
+    #[schema(example = "It isn't at its factory settings.")]
     pub why: Option<String>,
-    /// Its firmware, as it tells it over SNMP, where it does.
+    /// Its firmware, as it tells it, where it does.
     #[schema(example = "V2.90(AAZI.3)")]
     pub firmware: Option<String>,
     /// The adoption under way, or the last one since the appliance started, by its job's id.
@@ -314,22 +378,80 @@ pub struct Adoption {
     pub user: Option<String>,
 }
 
-/// Where a switch stands with adoption.
+/// Whether an access point model supports a Wi-Fi capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WifiFeatureSupport {
+    /// Supported out of the box on this model.
+    Supported,
+    /// Depends on what is installed or enabled on the device (detected at sync).
+    DependsOnDevice,
+    /// Not supported by this model or driver.
+    Unsupported,
+}
+
+/// What Wi-Fi features an adopted access point's model supports, from its driver manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct WifiCapabilities {
+    /// Per-device group separation over Wi-Fi.
+    pub group_vlans: WifiFeatureSupport,
+    /// Fast handover between access points (802.11r).
+    pub fast_handover: WifiFeatureSupport,
+    /// Whether the router restores hand edits made directly on the access point.
+    pub restores_hand_edits: bool,
+    /// Whether the router reads connected Wi-Fi clients and signal from the access point.
+    pub reads_clients: bool,
+}
+
+/// The last attempt to apply the shared Wi-Fi. A stale access point can still
+/// be broadcasting the previous password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct RadioStatus {
+    /// It broadcasts the shared Wi-Fi as it is now.
+    pub current: bool,
+    /// The shared Wi-Fi changed, or was never set on it, and setting it is under way: no failure.
+    pub updating: bool,
+    /// Why the last attempt to set the shared Wi-Fi on it failed, if it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    pub group_vlans: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_handover: Option<bool>,
+    pub restored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<WifiCapabilities>,
+}
+
+/// How an adopted switch's ports follow the plan (#259): the router sets them itself whenever the
+/// plan for it changes, and puts back a port set otherwise by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PortsStatus {
+    /// Its ports differ from the plan, or the router hasn't set them to it yet, and setting them is
+    /// under way: no failure. One that doesn't answer is set once it does.
+    pub updating: bool,
+    /// Why the router couldn't set its ports to the plan, though it answered: the anomaly on each
+    /// port that differs says what to do by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    /// Its ports whose VLAN settings, as last read back, differ from the plan.
+    pub ports: Vec<u32>,
+}
+
+/// Where a device stands with adoption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AdoptionState {
-    /// It is at its factory settings, on firmware tested for adoption: the owner may adopt it.
+    /// It is at its factory settings: the owner may adopt it (`untested` is set when an explicit
+    /// go-ahead is required).
     Offered,
     /// An adoption runs (`job`).
     Adopting,
     /// The appliance adopted it, and saved its settings on it.
     Adopted,
-    /// The last adoption failed, and nothing was saved on it: `why` says what failed and what to do.
+    /// The last adoption failed. See `why` for what changed and how to recover.
     Failed,
     /// It isn't at its factory settings, so it isn't offered: set it up by hand, or reset it first.
     NeedsFactoryReset,
-    /// Its firmware isn't one adoption was tested with, so it isn't offered: set it up by hand.
-    UntestedFirmware,
     /// It could be adopted, but where it, or another switch or access point on the same box port, is
     /// cabled isn't known yet (#221): its ports' roles would be guessed. `why` says it waits.
     Placing,

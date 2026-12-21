@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use super::Job;
+
 /// The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
 /// `spec`: only its `status`, at its own path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -10,9 +12,9 @@ pub struct System {
 /// What the appliance knows about itself. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SystemStatus {
-    /// The installed firmware's version, such as `0.1.0`. Until there are firmware images, the
-    /// core's own. Nothing says yet whether an update exists: that needs signed release metadata,
-    /// which comes later.
+    /// The version the box runs, such as `0.1.0`: its image's, as the HAL tells it, and the core's
+    /// own while the HAL tells none. Nothing says yet whether an update exists: that needs signed
+    /// release metadata, which comes later; `GET /system/firmware` says what the USB sticks hold.
     #[schema(example = "0.1.0")]
     pub version: String,
     /// Whether the box runs live: from the install stick, its state in memory, so nothing is kept
@@ -23,6 +25,29 @@ pub struct SystemStatus {
     /// named as people tell them apart. Never the install stick, a USB disk, or one too small. Empty
     /// when the box isn't live, or no disk can take an install.
     pub disks: Vec<InstallDisk>,
+    /// Why the card the box runs from couldn't take its `/var` and its second slot at this boot,
+    /// so nothing is kept after power off: on a box that runs from the card it was flashed to (a
+    /// Raspberry Pi), which never runs live. `null` when it could, and on every other box.
+    pub card: Option<CardProblem>,
+}
+
+/// Why the card the box runs from couldn't take its `/var` and its second slot at this boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CardProblem {
+    /// The card is too small for them.
+    TooSmall,
+    /// Making them failed otherwise.
+    Failed,
+}
+
+impl From<wrenway_hal::CardProblem> for CardProblem {
+    fn from(problem: wrenway_hal::CardProblem) -> Self {
+        match problem {
+            wrenway_hal::CardProblem::TooSmall => CardProblem::TooSmall,
+            wrenway_hal::CardProblem::Failed => CardProblem::Failed,
+        }
+    }
 }
 
 /// A disk an install may use, named.
@@ -41,10 +66,142 @@ pub struct InstallDisk {
 }
 
 impl System {
-    /// The appliance as it runs now: live from the install stick, or not, and the disks it may be
-    /// installed onto.
-    pub fn now(live: bool, disks: Vec<InstallDisk>) -> Self {
-        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned(), live, disks } }
+    /// The appliance as it runs now: the version it runs (the core's own when `version` is none),
+    /// live from the install stick or not, the disks it may be installed onto, and why its card
+    /// couldn't take its layout.
+    pub fn now(version: Option<String>, live: bool, disks: Vec<InstallDisk>, card: Option<CardProblem>) -> Self {
+        let version = version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        Self { status: SystemStatus { version, live, disks, card } }
+    }
+}
+
+/// The box's system version and its upgrades (`docs/design/upgrades.md`): what each of its two
+/// slots holds, and the upgrade files on the USB sticks plugged in. There is one and nobody sets
+/// anything on it, so it has only its `status`, at its own path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Firmware {
+    pub status: FirmwareStatus,
+}
+
+/// What the box runs and could run, as its HAL tells it now. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct FirmwareStatus {
+    /// Whether the box takes upgrade files: it is installed, with two slots. `false` on a box that
+    /// runs live, and on one laid out before it could.
+    pub upgradeable: bool,
+    /// The version the box runs; empty when it can't tell.
+    #[schema(example = "1.1.0")]
+    pub version: String,
+    /// Whether the running version is on trial: the box falls back to the other slot's version when
+    /// it restarts before the trial keeps it.
+    pub trial: bool,
+    /// What the other slot holds: null while it holds no version.
+    pub other: Option<OtherSlot>,
+    /// The upgrade files on the USB sticks plugged in now, each taken or with why not.
+    pub files: Vec<UpgradeFile>,
+    /// The versions the box fell back from, or went back from: automatic upgrades will skip them
+    /// until a newer one exists.
+    pub withheld: Vec<String>,
+    /// The upgrade running now, as its job: null while none runs.
+    pub upgrade: Option<Job>,
+}
+
+/// The other slot: the version it holds and what it is to the box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct OtherSlot {
+    #[schema(example = "1.1.0")]
+    pub version: String,
+    pub state: OtherState,
+}
+
+/// What the other slot's version is to the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OtherState {
+    /// The version the box ran before: `POST /system/firmware/back` goes back to it.
+    Previous,
+    /// A version that didn't pass its trial: the box fell back from it.
+    Failed,
+    /// A version the owner went back from.
+    Left,
+}
+
+/// An upgrade file on a USB stick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct UpgradeFile {
+    /// Which file it is, as `POST /system/firmware/upgrade` takes it, for as long as its stick is in.
+    #[schema(example = "1")]
+    pub id: String,
+    /// Its name on the stick.
+    #[schema(example = "wrenway-1.2.0-rpi5.wwupdate")]
+    pub name: String,
+    /// The version it holds; empty when it can't be read.
+    #[schema(example = "1.2.0")]
+    pub version: String,
+    /// Why the box doesn't take it: null when it does.
+    pub refused: Option<FileRefusal>,
+}
+
+/// Why the box doesn't take an upgrade file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileRefusal {
+    /// It isn't an upgrade file, or it is broken.
+    Unreadable,
+    /// It isn't signed by a key the box carries.
+    NotSigned,
+    /// It is for another platform: another router.
+    AnotherPlatform,
+    /// It is of the other build, debug or shipped.
+    AnotherProfile,
+    /// It needs the card or disk written again, in another layout.
+    AnotherLayout,
+    /// It is older than the version running.
+    Older,
+    /// It is the very build running.
+    Running,
+}
+
+impl FirmwareStatus {
+    /// What the HAL told, with the upgrade running now.
+    pub fn of(firmware: wrenway_hal::Firmware, upgrade: Option<Job>) -> Self {
+        FirmwareStatus {
+            upgradeable: firmware.upgradeable,
+            version: firmware.version,
+            trial: firmware.trial,
+            other: firmware.other.map(|o| OtherSlot { version: o.version, state: o.state.into() }),
+            files: firmware
+                .files
+                .into_iter()
+                .map(|f| UpgradeFile { id: f.id, name: f.name, version: f.version, refused: f.refused.map(Into::into) })
+                .collect(),
+            withheld: firmware.withheld,
+            upgrade,
+        }
+    }
+}
+
+impl From<wrenway_hal::OtherState> for OtherState {
+    fn from(state: wrenway_hal::OtherState) -> Self {
+        match state {
+            wrenway_hal::OtherState::Previous => OtherState::Previous,
+            wrenway_hal::OtherState::Failed => OtherState::Failed,
+            wrenway_hal::OtherState::Left => OtherState::Left,
+        }
+    }
+}
+
+impl From<wrenway_hal::FileRefusal> for FileRefusal {
+    fn from(refusal: wrenway_hal::FileRefusal) -> Self {
+        match refusal {
+            wrenway_hal::FileRefusal::Unreadable => FileRefusal::Unreadable,
+            wrenway_hal::FileRefusal::NotSigned => FileRefusal::NotSigned,
+            wrenway_hal::FileRefusal::AnotherPlatform => FileRefusal::AnotherPlatform,
+            wrenway_hal::FileRefusal::AnotherProfile => FileRefusal::AnotherProfile,
+            wrenway_hal::FileRefusal::AnotherLayout => FileRefusal::AnotherLayout,
+            wrenway_hal::FileRefusal::Older => FileRefusal::Older,
+            wrenway_hal::FileRefusal::Running => FileRefusal::Running,
+        }
     }
 }
 
@@ -61,9 +218,36 @@ pub struct Recovery {
 pub struct RecoveryStatus {
     /// Whether the device asking is alone with the router, soon after it started: the router booted
     /// less than 10 minutes ago, and for a minute at least it has heard this device on one of its
-    /// ports and nothing else (no other device, no switch talking, no router upstream). While it is,
-    /// signing in on it moves it into Home whatever its access group, and it may factory reset the
-    /// router without the admin password. Always `false` before the admin password exists, and for a
-    /// request from no device the appliance can tell.
+    /// ports and nothing else (no other device, no switch talking, no router upstream); or, on a
+    /// router with one port that started with nothing in it, on the setup Wi-Fi it brought back.
+    /// While it is, signing in on it moves it into Home whatever its access group, and it may factory
+    /// reset the router without the admin password. Always `false` before the admin password exists,
+    /// and for a request from no device the appliance can tell.
     pub open: bool,
+    /// Whether the device the recovery is open to is on the router's own Wi-Fi, not on a cable, so a
+    /// page says what to do on that device. `false` while the recovery isn't open to it.
+    pub on_wifi: bool,
+}
+
+/// The router's old address, as the request asking sees it (#320): whether it came to the address the
+/// appliance holds in another DHCP server's range once that server is silenced, and how long that
+/// address lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has
+/// only its `status`, at its own path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct OldAddress {
+    pub status: OldAddressStatus,
+}
+
+/// Whether the request came to the router's old address. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct OldAddressStatus {
+    /// Seconds until the appliance drops the address the request came to, when that is one it holds
+    /// in another DHCP server's range (#318) and that server is silenced: the appliance serves its own
+    /// range again, so the device asking gets an address there once it reconnects, and this one stops
+    /// working when the appliance's own lease there would have ended. The appliance can't see the
+    /// device's lease, so its own stands in. A request goes by the address it reached, whatever name
+    /// it came by (`router.local` over mDNS reaches that address too). `null` for a request that
+    /// reached any other address, and while that server still hands out addresses.
+    #[schema(example = 342)]
+    pub stops_in_seconds: Option<u64>,
 }

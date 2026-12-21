@@ -132,6 +132,7 @@ mod tests {
             bus_position: bus_position.into(),
             device_path: format!("/dev/{id}"),
             removable: false,
+            upgradeable: false,
             has_partitions: false,
             boot: false,
         }

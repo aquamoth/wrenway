@@ -1,4 +1,7 @@
+use std::time::Duration;
+
 use serde_json::json;
+use wrenway_hal::{Lease, Observation};
 
 use crate::support::{PASSWORD, TestCore, eventually};
 
@@ -265,6 +268,33 @@ async fn the_device_that_saves_the_password_drives_setup_and_alone_gets_internet
     let laptop = on_the_tablet.get(&format!("/api/v1/devices/{}", laptop["id"].as_str().unwrap())).await.1;
     assert_eq!((&tablet["spec"]["group"], &tablet["spec"]["name"]), (&json!("home"), &json!("tablet")));
     assert_eq!(laptop["spec"]["group"], "home", "found during setup, it is in Home too, without its access");
+}
+
+#[tokio::test]
+async fn a_password_saved_from_an_address_before_the_core_heard_its_lease_waits_for_it_and_that_device_drives_setup() {
+    let core = TestCore::start().await;
+    let mut on_the_tablet = core.client.from("127.0.2.1".parse().unwrap());
+    let lease = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        core.mock.report(Observation::lease(Lease {
+            hardware_address: TABLET.into(),
+            ip_address: "127.0.2.1".into(),
+            hostname: Some("tablet".into()),
+            granted: None,
+            asked_again: false,
+            client: None,
+        }));
+    };
+
+    let ((saved, _), ()) = tokio::join!(on_the_tablet.save_password(PASSWORD), lease);
+
+    assert_eq!(saved, 201);
+    let setup = on_the_tablet.get("/api/v1/setup").await.1;
+    assert_eq!(setup["status"]["driven_by_this_device"], true, "{setup}");
+    assert_eq!(
+        routed(&core),
+        json!({ "groups": { "home": [TABLET], "visitors": [], "untrusted": [], "infrastructure": [], "setup": [] }, "black_hole": [] })
+    );
 }
 
 #[tokio::test]

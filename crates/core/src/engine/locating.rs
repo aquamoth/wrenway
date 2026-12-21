@@ -56,19 +56,20 @@ impl Engine {
         let uplinks: BTreeMap<InfrastructureId, Option<u32>> =
             self.readings().items.iter().map(|(id, r)| (id.clone(), r.uplink)).collect();
 
-        // The switches read over their own channel and read since, by the box port they are on.
+        // The driver-managed devices read since, by the box port they are on: only drivers that
+        // support counter-burst locating return a Watch handle.
         let found: Vec<&SeenInfrastructure> = infrastructure
             .iter()
             .filter(|seen| !derive::forgot_infrastructure(&state, seen) && !derive::black_holed(&state, seen))
             .collect();
-        let mut observers: BTreeMap<u32, Vec<(&SeenInfrastructure, Via)>> = BTreeMap::new();
+        let mut observers: BTreeMap<Option<u32>, Vec<(&SeenInfrastructure, Via)>> = BTreeMap::new();
         for seen in &found {
             if !uplinks.contains_key(&seen.id) {
                 continue;
             }
             let communities = super::readings::communities_for(&state, seen);
             let via = self.via(&state, seen, &communities);
-            if let (Via::Own(_), Some(port)) = (&via, port_of(&seen.hardware_address)) {
+            if let (Via::Driver(_), Some(port)) = (&via, port_of(&seen.hardware_address)) {
                 observers.entry(port).or_default().push((seen, via));
             }
         }
@@ -103,14 +104,14 @@ impl Engine {
                 .collect();
             let mut watched = Vec::new();
             for (seen, via) in on {
-                let Via::Own(own) = via else { continue };
-                match self.watch(seen, &own).await {
+                let Via::Driver(via) = via else { continue };
+                match self.watch(seen, &via).await {
                     Some(watch) => watched.push(Watched {
                         id: seen.id.clone(),
                         watch,
                         uplink: uplinks.get(&seen.id).copied().flatten(),
                     }),
-                    None => tracing::debug!("switch {}'s counters couldn't be read: nothing is located on it", seen.id),
+                    None => tracing::debug!("device {}'s counters aren't watched: nothing is located on it", seen.id),
                 }
             }
             let mut carriers = BTreeMap::new();
@@ -128,7 +129,8 @@ impl Engine {
             if due.is_empty() || watched.is_empty() {
                 continue;
             }
-            tracing::info!("locating {} on port {port}: a burst toward each", due.len());
+            let place = port.map_or("the box's Wi-Fi".to_string(), |port| format!("port {port}"));
+            tracing::info!("locating {} on {place}: a burst toward each", due.len());
             let mut complete = true;
             for target in &due {
                 if self.adoptions().running.is_some() {
@@ -163,14 +165,14 @@ impl Engine {
         self.put_located().await
     }
 
-    /// A session that reads `seen`'s counters, signed in the first of `own`'s ways that signs in.
-    async fn watch(&self, seen: &SeenInfrastructure, own: &super::readings::Own) -> Option<Box<dyn Watch>> {
-        for way in &own.ways {
+    /// A session that reads `seen`'s counters, over the first of `via`'s ways that supports it.
+    async fn watch(&self, seen: &SeenInfrastructure, via: &super::readings::DriverVia) -> Option<Box<dyn Watch>> {
+        for way in &via.ways {
             let Ok(Some(reach)) = self.reach_by(&seen.hardware_address.to_ascii_lowercase(), seen.address(), way).await
             else {
                 continue;
             };
-            if let Ok(watch) = own.driver.watch(&reach, &way.password).await {
+            if let Ok(Some(watch)) = via.driver.watch(&reach, &way.creds).await {
                 return Some(watch);
             }
         }
@@ -184,12 +186,12 @@ impl Engine {
         let before = read_all(watched).await;
         let started = tokio::time::Instant::now();
         match &target.toward {
-            Toward::Relayed(at) => {
+            Toward::Relayed(probe) => {
                 let driver = self.driver_toward(&target.hardware_address);
-                match (driver, self.relay_to(&target.hardware_address, *at).await) {
+                match (driver, self.relay_to(&target.hardware_address, probe.address, probe.port).await) {
                     (Some(driver), Ok(connector)) => {
                         let pin = self.adoptions().pins.get(&target.hardware_address).cloned();
-                        driver.burst(&crate::adoption::Reach { at: *at, connector, pin }).await;
+                        driver.burst(&crate::adoption::Reach { at: probe.address, connector, pin }).await;
                     }
                     (_, Err(e)) => tracing::debug!("no burst toward {}: {e}", target.hardware_address),
                     (None, _) => {}
@@ -218,7 +220,7 @@ impl Engine {
     fn driver_toward(&self, hardware_address: &str) -> Option<Arc<dyn Driver>> {
         let seen = self.store().seen_infrastructure().ok()?;
         let seen = seen.iter().find(|s| s.hardware_address.eq_ignore_ascii_case(hardware_address))?;
-        self.driver_for(seen.model.as_deref())
+        self.driver_for(seen.model.as_deref()).map(|(_, _, driver)| driver)
     }
 
     /// Puts what was located into the readings, hands the HAL what follows and tells clients what the

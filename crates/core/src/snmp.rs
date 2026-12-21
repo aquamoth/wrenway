@@ -595,6 +595,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gs1900_profile_checks_the_community_the_switch_calls_read_only() {
+        use wrenway_fakes::gs1900::{configured_agent, hand_setup_access};
+        let agent = configured_agent(ADDRESS);
+        agent.communities([(OWN, hand_setup_access())]);
+        let at = Ipv4Addr::LOCALHOST;
+        let socket = UdpSocket::bind((at, 0)).await.unwrap();
+        let reader = SnmpReader::snmp(socket.local_addr().unwrap().port());
+        tokio::spawn(agent.serve(socket));
+        let checked = reader.check(at, "02:00:00:00:00:21", Some(OWN)).await;
+        assert_eq!(verdict(&checked, Some("127.0.0.1"), false).unwrap_err().reason, CheckReason::Writes);
+    }
+
+    #[tokio::test]
     async fn a_check_reads_with_the_routers_community_and_public_and_tries_a_write_of_each() {
         let at = Ipv4Addr::new(127, 0, 4, 5);
         let (agent, port) = switch_at(at).await;

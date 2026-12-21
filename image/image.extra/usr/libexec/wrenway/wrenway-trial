@@ -1,0 +1,64 @@
+#!/bin/sh
+# The trial of a version the box restarted into once (docs/design/upgrades.md, "The trial"): it is
+# kept once it has been healthy for three uninterrupted minutes and has routed, and falls back
+# otherwise. wrenway-trial.service runs this on a trial boot only (wrenway-var-generator), and
+# restarts the box when it fails, which falls back: the boot loader tried the version once.
+#
+# 1. It starts: the checks pass within five minutes of boot.
+# 2. It stays healthy: any failed check, at any time, fails the trial.
+# 3. It routes: a packet came back in from the WAN in a connection's reply direction, through the
+#    box, as the HAL's counter in the forward chain counts them. Before Activate nothing is routed by
+#    design, so this step is left out while the HAL keeps the captive chain, which it does only
+#    then.
+# 4. Kept once 2 has lasted three minutes and 3 has happened, in either order: the commit
+#    (wrenway-upgrade commit). Until then it runs on, for as long as it takes: a quiet household is
+#    no reason to fall back.
+set -eu
+
+healthy() {
+    systemctl is-active --quiet wrenway-core.service &&
+    systemctl is-active --quiet wrenway-hal.service &&
+    nft list chain inet wrenway forward >/dev/null &&
+    nft list chain bridge wrenway forward >/dev/null &&
+    ip -4 -o address show dev lan scope global | grep -q ' inet ' &&
+    code=$(curl --noproxy '*' -ksS --max-time 3 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/v1/system/recovery) &&
+    [ "$code" = 200 ]
+}
+
+# Whether the box has routed, or needn't yet.
+routed() {
+    nft list chain inet wrenway captive >/dev/null 2>&1 && return 0
+    nft list chain inet wrenway forward | grep -q 'ct direction reply counter packets [1-9]'
+}
+
+uptime() {
+    read -r seconds rest </proc/uptime
+    echo "${seconds%.*}"
+}
+
+until healthy; do
+    if [ "$(uptime)" -ge 300 ]; then
+        echo "not healthy within five minutes of boot: falling back"
+        exit 1
+    fi
+    sleep 3
+done
+echo "healthy: three minutes to go, and a routed connection"
+
+since=$(uptime)
+said=
+while :; do
+    sleep 5
+    if ! healthy; then
+        echo "a health check failed: falling back"
+        exit 1
+    fi
+    if [ "$(($(uptime) - since))" -ge 180 ]; then
+        routed && break
+        [ -n "$said" ] || echo "healthy for three minutes: waiting for a routed connection"
+        said=yes
+    fi
+done
+sync -f /var
+/usr/libexec/wrenway/wrenway-upgrade commit
+echo "kept"

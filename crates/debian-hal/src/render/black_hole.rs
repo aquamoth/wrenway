@@ -1,5 +1,6 @@
-//! The black hole (pure): the black-holed hardware addresses and the served ports' interfaces in,
-//! the HAL's `netdev` table out, beside the `inet` and `bridge` tables of [`super::nftables`].
+//! The black hole (pure): the black-holed hardware addresses and the interfaces devices come in on
+//! (the served ports', and the box's own radio's) in, the HAL's `netdev` table out, beside the
+//! `inet` and `bridge` tables of [`super::nftables`].
 //!
 //! A black-holed device gets no answer of any kind, not even ARP, so its frames are dropped where
 //! they enter the box, before the bridge, ARP or IP see them:
@@ -15,6 +16,13 @@
 //! it, #180) carries nothing: its ingress chain logs (rate-limited, with the same prefix) and drops
 //! every frame, whoever sent it, and its egress chain drops every frame. Its chains' rules change,
 //! so the rules are loaded again, in one transaction with the rest.
+//!
+//! The box's own radio gets the same two chains on each of its interfaces (each network of it has
+//! one), so a black-holed device on the box's own Wi-Fi is dropped at the radio, both ways, as one
+//! on a port is at the port. The radio is never cut whole.
+//!
+//! From Activate on, each ingress chain but a cut port's also drops other DHCP servers' answers and
+//! router advertisements, after the black hole's rules ([`super::other_servers`], #312).
 //!
 //! The black hole outranks every other rule: a black-holed address in a group, or paused, is
 //! dropped here first. Who is black-holed is the set's elements, added and deleted like the
@@ -53,9 +61,9 @@ pub const SET: &str = "black_hole";
 /// The netdev hooks come before everything else that may ever hook there.
 const FIRST: i32 = -500;
 
-/// The `netdev` table that black-holes `black_hole` on each served port (`served`, the interfaces
-/// of the served ports plugged in now), and every frame on those of them in `cut`, which carry
-/// nothing. Refuses an address that isn't one.
+/// The `netdev` table that black-holes `black_hole` on each interface in `served` (those of the
+/// served ports plugged in now, and of the box's own radio), and every frame on those of them in
+/// `cut`, which carry nothing. Refuses an address that isn't one.
 pub fn table(served: &BTreeSet<String>, black_hole: &[String], cut: &BTreeSet<String>) -> Result<Table, String> {
     let elements = black_hole
         .iter()
@@ -191,6 +199,39 @@ mod tests {
         let names: Vec<&str> = netdev.chains.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["ingress_wp2", "egress_wp2"], "port 1 is the WAN, and port 3 is unplugged");
         assert_eq!(netdev.sets[0].elements.len(), 1);
+    }
+
+    #[test]
+    fn a_black_holed_device_is_dropped_at_the_boxs_own_radio_both_ways_on_each_of_its_networks() {
+        let mut desired = crate::render::tests::desired(Some(1), &[1, 2, 3]);
+        desired.radio = ["wlan0".to_string(), "wwowe5412".to_string()].into();
+        desired.reachability = Some(wrenway_hal::Reachability {
+            black_hole: vec!["02:00:00:00:00:66".into()],
+            black_hole_ports: vec![3],
+            ..crate::render::nftables::tests::reachability()
+        });
+
+        let firewall = crate::render::render(&desired, &crate::render::tests::ports()).unwrap().firewall.unwrap();
+
+        let netdev = firewall.tables.iter().find(|t| t.family == Family::Netdev).expect("the netdev table");
+        for radio in ["wlan0", "wwowe5412"] {
+            let ingress = chain(netdev, &ingress(radio));
+            assert_eq!(ingress.hook.as_ref().and_then(|h| h.device.as_deref()), Some(radio));
+            assert_eq!(ingress.hook.as_ref().map(|h| h.hook), Some("ingress"));
+            assert_eq!(
+                ingress.rules.last(),
+                Some(&vec![is(ether("saddr"), json!("@black_hole")), drop()]),
+                "what it sends is dropped as it comes in on the radio"
+            );
+            let egress = chain(netdev, &egress(radio));
+            assert_eq!(egress.hook.as_ref().map(|h| h.hook), Some("egress"));
+            assert_eq!(
+                egress.rules,
+                [vec![is(ether("daddr"), json!("@black_hole")), drop()]],
+                "what is sent to it is dropped as it leaves by the radio, and a cut port cuts no radio"
+            );
+        }
+        assert_eq!(chain(netdev, "egress_wp3").rules, [vec![drop()]], "the cut port is still cut");
     }
 
     #[test]

@@ -4,7 +4,16 @@
 //
 // One page that scrolls as a whole, with no action bar of its own (#128):
 //
-// - **The everyday rows** first: Download configuration and Restart.
+// - **The firmware** first (docs/design/upgrades.md, #315): the version running ("Wrenway 1.1.0"),
+//   with one status line while there is something to say: "1.2.0 is on trial", or "1.2.0 didn't pass
+//   its trial". Under it a row for each upgrade file on a USB stick that the router takes, "Upgrade to
+//   1.2.0", and a line for each it refuses ("wrenway-1.2.0-x86-64.wwupdate is for another router"),
+//   and "Go back to 1.1.0" while the other slot holds the version before. The router doesn't say when
+//   a stick comes or goes, so the tab asks every few seconds (system/firmware.ts). While an upgrade
+//   writes, and the router restarts into it, the upgrade's own page is shown in place of the tabs
+//   (system/UpgradePage.tsx). Home says the same in its firmware cards (pages/home/FirmwareCards.tsx).
+// - **The everyday rows** next: Download configuration, Restart, and Wi-Fi country on a box with a
+//   radio of its own (#274).
 // - **The danger zone** last, a card outlined red that says what installing, restoring and a factory
 //   reset erase or replace before anything is tapped, with a red row for each: Install on this box
 //   (only while the router runs live from the USB stick and a disk can take it), Restore a
@@ -19,10 +28,12 @@
 // None is in History but the restore, which is pending until a page confirms it: a restart changes
 // nothing, a download neither, and a factory reset erases History too.
 import { useId, type ReactNode } from 'react'
+import { useLive } from '../../api/live'
 import { useOpenSheet } from '../../ui/sheets'
+import { REFUSED, useFirmware } from '../../system/firmware'
 import { useSystem } from '../../system/install'
 import { cx } from '../../ui/cx'
-import { DownloadSheet, FactoryResetSheet, ICON, InstallSheet, RestartSheet, RestoreSheet } from './SettingsSheets'
+import { CountrySheet, DownloadSheet, FactoryResetSheet, GoBackSheet, ICON, InstallSheet, RestartSheet, RestoreSheet, UpgradeSheet } from './SettingsSheets'
 
 /** A row that opens an action's sheet: its icon, its name, and a chevron; red in the danger zone. */
 function ActionRow({ icon, label, danger = false, onOpen }: { icon: string; label: string; danger?: boolean; onOpen: () => void }) {
@@ -44,8 +55,55 @@ function ActionRow({ icon, label, danger = false, onOpen }: { icon: string; labe
   )
 }
 
-function Rows({ children, danger = false }: { children: ReactNode; danger?: boolean }) {
-  return <ul className={cx('divide-y', danger ? 'mt-3 divide-red-100' : 'divide-slate-100 rounded-2xl bg-white px-3 py-1 shadow-sm')}>{children}</ul>
+function Rows({ children, danger = false, className }: { children: ReactNode; danger?: boolean; className?: string }) {
+  return <ul className={cx('divide-y', danger ? 'mt-3 divide-red-100' : 'divide-slate-100 rounded-2xl bg-white px-3 py-1 shadow-sm', className)}>{children}</ul>
+}
+
+/** A line in a list that opens nothing: an icon's room, and its words. */
+function Line({ children }: { children: ReactNode }) {
+  return (
+    <li className="flex min-h-12 items-center gap-3 py-2 text-slate-700">
+      <span className="w-8" aria-hidden="true" />
+      <span className="min-w-0 flex-1 break-words">{children}</span>
+    </li>
+  )
+}
+
+/** The version running, what is going on with it, and the upgrades and going back the router offers. */
+function FirmwareRows({ version: told }: { version?: string }) {
+  const openSheet = useOpenSheet()
+  const firmware = useFirmware()
+  const other = firmware?.other
+
+  const fellBack = !firmware?.trial && other?.state === 'failed'
+  let status: ReactNode = null
+  if (firmware?.trial) status = `${firmware.version} is on trial`
+  else if (fellBack) status = `${other.version} didn't pass its trial`
+
+  const busy = !!firmware?.upgrade
+  const files = firmware?.upgradeable ? firmware.files : []
+  const offered = busy || firmware?.trial ? [] : files.filter((f) => !f.refused)
+  const refused = files.filter((f) => f.refused)
+  const back = !busy && other?.state === 'previous' ? other.version : null
+  const version = firmware?.version || told
+  return (
+    <Rows>
+      <li className="flex min-h-14 items-center gap-3 py-2">
+        <span className="w-8 text-center text-2xl" aria-hidden="true">{ICON.version}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium">{version ? `Wrenway ${version}` : 'Wrenway'}</span>
+          {status && <span className={cx('block text-sm', fellBack ? 'font-semibold text-red-700' : 'text-slate-600')}>{status}</span>}
+        </span>
+      </li>
+      {offered.map((f) => (
+        <ActionRow key={f.id} icon={ICON.upgrade} label={`Upgrade to ${f.version}`} onOpen={() => openSheet((sheet) => <UpgradeSheet file={f.id} version={f.version} {...sheet} />)} />
+      ))}
+      {refused.map((f) => (
+        <Line key={f.id}>{`${f.name} ${REFUSED[f.refused!]}`}</Line>
+      ))}
+      {back && firmware && <ActionRow icon={ICON.goBack} label={`Go back to ${back}`} onOpen={() => openSheet((sheet) => <GoBackSheet version={back} trial={firmware.trial} {...sheet} />)} />}
+    </Rows>
+  )
 }
 
 export function SettingsTab() {
@@ -55,13 +113,16 @@ export function SettingsTab() {
   const live = system?.live ?? false
   const disks = system?.disks ?? []
   const installable = live && disks.length > 0
+  const radio = !!useLive('wifi')?.[0]?.status.built_in
 
   return (
     <div>
       <h1 className="mt-6 mb-3 text-2xl font-bold">Settings</h1>
-      <Rows>
+      <FirmwareRows version={system?.version} />
+      <Rows className="mt-4">
         <ActionRow icon={ICON.download} label="Download configuration" onOpen={() => openSheet((sheet) => <DownloadSheet {...sheet} />)} />
         <ActionRow icon={ICON.restart} label="Restart" onOpen={() => openSheet((sheet) => <RestartSheet live={live} {...sheet} />)} />
+        {radio && <ActionRow icon={ICON.country} label="Wi-Fi country" onOpen={() => openSheet((sheet) => <CountrySheet {...sheet} />)} />}
       </Rows>
       <section aria-labelledby={heading} className="mt-8 rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500">
         <h2 id={heading} className="text-xs font-bold tracking-wide text-red-700 uppercase">Danger zone</h2>

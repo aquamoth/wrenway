@@ -28,7 +28,7 @@ use axum::{
     response::Response,
 };
 
-use super::error::Rejection;
+use super::{caller::Caller, error::Rejection};
 use crate::{
     engine::Engine,
     refusal::Refusal,
@@ -57,11 +57,13 @@ pub const ANTI_FORGERY: &str = "Wrenway-Anti-Forgery";
 /// What must answer before sign-in, once the admin password exists: the sign-in itself, and the
 /// recovery, which a device alone with the box soon after it booted uses when its owner can't sign
 /// in ([`crate::recovery`]): whether it is open to that device, the factory reset without the
-/// password, and the restore of a configuration file with the file's password. Each is a method and a
+/// password, and the restore of a configuration file with the file's password; and whether a request
+/// came to the router's old address (#320), which a browser there shows on the sign-in page too. Each is a method and a
 /// route, as the router names it.
 const BEFORE_SIGN_IN: &[(Method, &str)] = &[
     (Method::POST, "/api/v1/accounts/{id}/sessions"),
     (Method::GET, "/api/v1/system/recovery"),
+    (Method::GET, "/api/v1/system/old-address"),
     (Method::POST, "/api/v1/system/recovery/factory-reset"),
     (Method::POST, "/api/v1/system/recovery/restore"),
 ];
@@ -95,8 +97,11 @@ pub(super) async fn guard(
     if let Some(token) = token(request.headers())
         && let Some(account) = engine.session_account(token)?
     {
-        session = Some(token.to_owned());
-        request.extensions_mut().insert(Author { account, via: Via::Web });
+        let token = token.to_owned();
+        let author = Author { account, via: Via::Web };
+        request.extensions_mut().insert(author.clone());
+        join_setup_device(&engine, &mut request, &token, author).await?;
+        session = Some(token);
     }
     let signed_in = session.is_some();
     let before_sign_in = request.extensions().get::<MatchedPath>().is_some_and(|route| {
@@ -117,6 +122,19 @@ pub(super) async fn guard(
         response.headers_mut().insert(header::SET_COOKIE, cookie);
     }
     Ok(response)
+}
+
+/// Activate's handover from the setup Wi-Fi (#300): a request signed in with a session started on
+/// the device that drove setup, from another device in Untrusted while Activate's confirm window is
+/// open, makes both one machine ([`Engine::join_setup_device`]). The request goes on as from that
+/// machine.
+async fn join_setup_device(engine: &Engine, request: &mut Request, token: &str, by: Author) -> Result<(), Rejection> {
+    let Some(caller) = request.extensions().get::<Caller>().cloned() else { return Ok(()) };
+    let Some(device) = &caller.device else { return Ok(()) };
+    if let Some(machine) = engine.join_setup_device(token, device, caller.by_address.as_ref(), by).await? {
+        request.extensions_mut().insert(Caller { device: Some(machine), ..caller });
+    }
+    Ok(())
 }
 
 /// Whether a client with this session token, or none, may be answered: it is signed in, or the

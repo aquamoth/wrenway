@@ -12,12 +12,17 @@ async fn the_handshake_names_this_contract_and_every_port_plugged_in_or_not() {
     assert_eq!(
         handshake,
         Handshake {
+            radio: false,
+            setup_radio: false,
+            fast_handover: false,
+            channel_survey: false,
             contract_version: CONTRACT_VERSION,
             product: PRODUCT.into(),
             ports: vec![1, 2],
             box_id: String::new(),
             model: String::new(),
             live: false,
+            card: None,
         }
     );
 }
@@ -27,6 +32,14 @@ async fn the_handshake_says_the_box_runs_live_when_it_does() {
     let handshake = hal().running_live(true).handshake().await.unwrap();
 
     assert!(handshake.live);
+}
+
+#[tokio::test]
+async fn the_handshake_says_why_the_card_couldnt_take_its_layout() {
+    let handshake = hal().with_card(Some(wrenway_hal::CardProblem::TooSmall)).handshake().await.unwrap();
+
+    assert!(!handshake.live);
+    assert_eq!(handshake.card, Some(wrenway_hal::CardProblem::TooSmall));
 }
 
 #[tokio::test]
@@ -191,4 +204,13 @@ fn at_its_start_the_hal_says_it_leaves_networkds_files_and_the_trunks_vlans_as_t
         "nothing of networkd's is in place yet: the core's networks area sets it up",
         "the first start since boot"
     );
+}
+
+#[test]
+fn only_a_device_new_in_the_black_hole_is_taken_off_the_boxs_wifi() {
+    let before = ["02:00:00:00:00:66".to_string()];
+    let now = ["02:00:00:00:00:66".to_string(), "02:00:00:00:00:AB".to_string()];
+
+    assert_eq!(super::newly_black_holed(&before, &now), ["02:00:00:00:00:ab".to_string()].into());
+    assert!(super::newly_black_holed(&now, &before).is_empty());
 }

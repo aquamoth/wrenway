@@ -11,6 +11,7 @@
 
 mod accounts;
 mod anomalies;
+mod country;
 mod devices;
 mod groups;
 pub mod icons;
@@ -24,6 +25,7 @@ mod wifi;
 
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use anomalies::{AnomalyKey, AnomalyKind};
+pub use country::{Country, check_country, countries, country_name, suggested_country};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
 pub use infrastructure::{
@@ -131,6 +133,14 @@ pub struct State {
     /// are none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub adopted: std::collections::BTreeMap<String, AdoptedSwitch>,
+    /// What Try again needs of each switch or access point whose last adoption changed it before it
+    /// failed (#258), by hardware address (lowercase): above all the admin password that adoption set
+    /// on it, which the device keeps whatever the appliance does, so it is kept as `adopted`'s are,
+    /// across a restart. It tells the device as it is now, so a rollback, a revert or a restore keeps
+    /// the one there is now ([`crate::adoption::kept_from`]). Gone once the device is adopted, or
+    /// found back at its factory settings. Left out of the document while there are none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub retries: std::collections::BTreeMap<String, AdoptionRetry>,
     /// The anomalies the owner accepted as the household's proper configuration, which closes them
     /// (see [`AnomalyKey`]). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -148,6 +158,16 @@ pub struct State {
     /// heard again, or found again, is a new one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forgotten_infrastructure: BTreeMap<InfrastructureId, u32>,
+    /// The devices the owner said are one machine with another (#287): each one merged, by its id,
+    /// with the id of the device it was merged into, the one the appliance knew first, which keeps
+    /// what was set for it. What was set for the merged one is gone, and it is listed nowhere of its
+    /// own: its hardware addresses are the other's (see [`crate::derive::known_devices`]). The store
+    /// keeps what it observed of it, so a rollback to before the merge has both as they were, and
+    /// splitting its hardware address off has it back as a device with nothing set for it. Always
+    /// one step: a device merged into is never merged into another itself. Left out of the
+    /// document while there are none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub merged_devices: BTreeMap<DeviceId, DeviceId>,
 }
 
 impl State {
@@ -243,17 +263,72 @@ impl Done {
     }
 }
 
-/// A switch the appliance adopted, as the state keeps it (#205).
+/// A switch or access point the appliance adopted, as the state keeps it (#205).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdoptedSwitch {
     /// The admin password the appliance gave it: the owner signs in to its own settings page with
     /// it, as its model's user (`admin` on a GS1900, `root` on OpenWrt).
     pub admin_password: String,
-    /// The SHA-256 fingerprint of the certificate it showed while it was adopted (#218), where it
-    /// was reached over HTTPS: every later connection must show it, or nothing is sent. None for one
-    /// adopted before it was kept, or over plain HTTP.
+    /// The SHA-256 fingerprint of the identity key (TLS certificate or SSH host key) it showed
+    /// while it was adopted (#218): every later connection must show it, or nothing is sent. None
+    /// for one adopted before it was kept, or over an unpinned channel.
+    #[serde(default, alias = "certificate", skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+}
+
+/// What Try again needs of a switch or access point whose last adoption changed it before it failed
+/// (#258), as the state keeps it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptionRetry {
+    /// Whether Try again is offered: not once one found it lost, unrecognised, or at a step that may
+    /// have run and can be neither read back nor run again. The factory reset is the way out then.
+    pub offered: bool,
+    /// The step the last adoption failed at, by id: every step up to it may have run.
+    pub failed_at: String,
+    /// Why it failed, and what to do, as the sheet tells it.
+    pub why: String,
+    /// Where it was reached: where the last adoption started (through the relay to a factory
+    /// address), and where it answered on the Infrastructure network, once it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<RetryPlace>,
+    /// The admin password the last adoption set on it, or was setting when it failed. Kept before
+    /// any step that changes the device runs (#309), so no password set on it is ever forgotten.
+    pub admin_password: String,
+    /// The password on its label the last adoption signed in with, for a model that asks for one:
+    /// the one it has should the router's never have reached it, until it is adopted (#309).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub certificate: Option<String>,
+    pub label_password: Option<String>,
+    /// The last adoption sent it `admin_password`, and its driver didn't put it back at its factory
+    /// settings since: it has that password, or still its factory one, and the owner is shown it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_have_password: bool,
+    /// The identity key (TLS certificate or SSH host key) it showed, pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+    /// What the router last saw of it while it waited for it on the Infrastructure network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<String>,
+}
+
+/// Where an adoption reached a device: at `address`, through the HAL's relay to its factory address
+/// when `factory` says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryPlace {
+    pub address: std::net::Ipv4Addr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factory: Option<wrenway_adoption::FactoryProbe>,
+}
+
+impl std::fmt::Debug for AdoptionRetry {
+    /// Never the password, should the state ever be written out.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdoptionRetry")
+            .field("offered", &self.offered)
+            .field("failed_at", &self.failed_at)
+            .field("places", &self.places)
+            .field("last_seen", &self.last_seen)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for AdoptedSwitch {

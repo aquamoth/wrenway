@@ -5,7 +5,7 @@ import qrcode from 'qrcode-generator'
 /**
  * The text of a QR code that joins the Wi-Fi `name` with `password`, in the WIFI: format phones'
  * cameras read: `WIFI:T:WPA;S:name;P:password;;`, with `\`, `;`, `,`, `:` and `"` escaped by a
- * backslash. WPA, since the access points are set up by hand with a password.
+ * backslash. WPA for the shared household password.
  */
 export function wifiText(name: string, password: string): string {
   return `WIFI:T:WPA;S:${escape(name)};P:${escape(password)};;`

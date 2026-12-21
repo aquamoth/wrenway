@@ -11,16 +11,20 @@ mod changesets;
 mod check;
 mod community;
 mod devices;
+mod dhcp_servers;
 mod factory;
+mod following;
 mod forget;
 mod group_subnets;
 mod groups;
+mod handover;
 mod heard;
 mod heard_on_ports;
 mod infrastructure;
 mod kept_password;
 mod lan;
 mod logging;
+mod merge;
 mod moves;
 mod pauses;
 mod promote;
@@ -141,7 +145,8 @@ pub(super) fn leasing() -> Dhcp {
 
 /// The DHCP area from Activate on, on the mock's box (every port served, none the WAN): these
 /// hardware addresses served from Home's, Visitors' and Untrusted's subnets, nobody from the Black
-/// hole's or the Infrastructure network's, and newcomers from Untrusted's (#206).
+/// hole's or the Infrastructure network's, and newcomers from Untrusted's (#206); every other DHCP
+/// server blocked (#312).
 pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Dhcp {
     let group = |id: &str, devices: &[&str]| DhcpGroup {
         id: id.into(),
@@ -157,6 +162,7 @@ pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) 
             group("infrastructure", &[]),
         ],
         newcomers: Some("untrusted".into()),
+        block_other_servers: true,
         ..leasing()
     }
 }
@@ -166,7 +172,12 @@ pub(super) async fn a_hal_that_connects_is_asked_whom_it_heard_then_handed_every
     let (engine, first) = connected_engine().await;
     // Before Activate, no port is served until the HAL has listened on it, and nobody is served from
     // a group subnet: only the trusted switches and access points from the Infrastructure network's.
-    let no_port = Dhcp { groups: vec![DhcpGroup { id: "infrastructure".into(), devices: vec![] }], ..leasing() };
+    // The HAL listens for another DHCP server on each VLAN the appliance uses (#319).
+    let no_port = Dhcp {
+        groups: vec![DhcpGroup { id: "infrastructure".into(), devices: vec![] }],
+        listen_vlans: vec![10, 20, 30, 40, 99],
+        ..leasing()
+    };
     let networks = first.networks().expect("the HAL was handed the networks");
     assert_eq!(
         first.calls(),

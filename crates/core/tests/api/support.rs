@@ -46,6 +46,10 @@ pub use wrenway_snmp::{Kind, Neighbour, Port};
 /// The Infrastructure network's VLAN, as the appliance picks it while no group has it.
 pub const INFRASTRUCTURE_VLAN: u16 = 99;
 
+/// How often the Wi-Fi loop runs here, in place of every 15 s (`WIFI_EVERY`): a failure shows only
+/// on its next try (#297).
+pub const WIFI_AGAIN: Duration = Duration::from_secs(1);
+
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
 
@@ -68,6 +72,9 @@ pub struct TestCore {
     snmp_port: std::net::UdpSocket,
     /// The port the core's adoption driver reaches an OpenWrt's ubus on, once `openwrt` set one.
     openwrt_https: u16,
+    /// The port the core's adoption driver reaches a Zyxel NWA's SSH on, once `serve_zyxel_nwa` set
+    /// one before `openwrt`.
+    nwa_ssh: u16,
     /// Where each burst's datagrams go (#221): the fake OpenWrt each device is behind, and its port.
     bursts: Arc<Bursts>,
     engine: Arc<Engine>,
@@ -94,6 +101,13 @@ impl TestCore {
     /// on a free port.
     pub async fn start() -> Self {
         Self::with_store(SqliteStore::open_in_memory().unwrap(), None, wrenway_hal::mock::MOCK_BOX, false).await
+    }
+
+    /// A fresh appliance on another box than the mock's own, with four ports and no radio: `the_box`
+    /// makes the mock HAL that box before the core connects, so its handshake tells of it
+    /// (`|hal| hal.set_ports(vec![1])`, a box with one port).
+    pub async fn on_box(the_box: impl FnOnce(&MockHal)) -> Self {
+        Self::with_box(SqliteStore::open_in_memory().unwrap(), None, the_box).await
     }
 
     /// A fresh appliance that runs live, from the install stick: its mock HAL says so.
@@ -147,6 +161,14 @@ impl TestCore {
     }
 
     async fn with_store(store: SqliteStore, files: Option<Files>, box_id: &str, live: bool) -> Self {
+        Self::with_box(store, files, |hal| {
+            hal.set_box_id(box_id);
+            hal.set_live(live);
+        })
+        .await
+    }
+
+    async fn with_box(store: SqliteStore, files: Option<Files>, the_box: impl FnOnce(&MockHal)) -> Self {
         let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let snmp = SnmpReader::snmp(snmp_port.local_addr().unwrap().port());
         let engine = Engine::with_snmp(store, snmp);
@@ -154,8 +176,7 @@ impl TestCore {
             engine.erases(files);
         }
         let mock = MockHal::new();
-        mock.set_box_id(box_id);
-        mock.set_live(live);
+        the_box(&mock);
         let link = tokio::spawn({
             let (engine, mock) = (engine.clone(), mock.clone());
             async move {
@@ -165,6 +186,10 @@ impl TestCore {
         });
         // It reads its switches and access points as the program does.
         let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
+        // And sets the shared Wi-Fi on its access points as the program does, more often (#297).
+        let wifi = tokio::spawn(engine.clone().keep_wifi(WIFI_AGAIN));
+        // And sets its adopted switches to the plan as the program does.
+        let switches = tokio::spawn(engine.clone().keep_switches());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = api::router(engine.clone());
@@ -177,12 +202,13 @@ impl TestCore {
         let core = TestCore {
             mock,
             client,
-            tasks: vec![link, reading, server],
+            tasks: vec![link, reading, wifi, switches, server],
             agents: vec![],
             served: vec![],
             answering: vec![],
             snmp_port,
             openwrt_https: 0,
+            nwa_ssh: 0,
             bursts: Arc::new(Bursts::default()),
             engine,
         };
@@ -265,6 +291,7 @@ impl TestCore {
             obtained: now,
             internet,
             reached_internet: internet.then_some(now),
+            server_hardware_address: None,
         };
         self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease), listened: true }));
     }
@@ -314,7 +341,7 @@ impl TestCore {
     /// ports of its own, which the core's adoption driver is told of. Its management moving to a VLAN
     /// is heard by the HAL there, at the same address. Gives the switch.
     pub async fn gs1900(&mut self, ip_address: &str, mac: &str, ports: &[Port]) -> wrenway_fakes::gs1900::Gs1900 {
-        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_core::adoption::{Timing, WebPorts};
         use wrenway_fakes::gs1900::{Gs1900, TESTED_FIRMWARE};
         self.answering.push((ip_address.into(), Kind::Switch, mac.into(), "GS1900".into()));
         let at: IpAddr = ip_address.parse().unwrap();
@@ -341,8 +368,79 @@ impl TestCore {
             poll: Duration::from_millis(25),
             answer: Duration::from_millis(500),
         };
-        self.engine.adopts_with(Arc::new(Real { snmp_port: port, web, timing }));
+        self.engine.adopts_with(real_drivers(port, web, timing));
         switch
+    }
+
+    /// A GS108T without SNMP, either at its fallback address through the HAL or at a lease
+    /// (`127.0.5.48`). It takes a lease at `127.0.5.49` as it restarts or its management changes.
+    pub async fn gs108t(&mut self, mac: &str, fallback: bool, uplink: usize) -> wrenway_fakes::gs108t::Gs108t {
+        let switch = wrenway_fakes::gs108t::Gs108t::factory(bytes(mac), uplink);
+        let mut ports = vec![Port::default(); 8];
+        ports[uplink - 1] = crate::links::switch_port(Some(1000), &[crate::links::THE_APPLIANCE], None);
+        switch.wire(&ports);
+        self.plug_gs108t(&switch, mac, fallback).await;
+        switch
+    }
+
+    /// `switch` plugged in as [`TestCore::gs108t`] plugs a new one in, as it is: the same one again,
+    /// after the core restarted.
+    pub async fn plug_gs108t(&mut self, switch: &wrenway_fakes::gs108t::Gs108t, mac: &str, fallback: bool) {
+        use wrenway_core::adoption::{Timing, WebPorts};
+        use wrenway_driver_gs108t::FALLBACK_ADDRESS;
+        use wrenway_hal::{FactoryAnswer, Relay};
+        let at = "127.0.5.48";
+        let snmp_port = self.snmp_port.local_addr().unwrap().port();
+        let socket = tokio::net::UdpSocket::bind((at, snmp_port)).await.unwrap();
+        self.agents.push(tokio::spawn(switch.agent().serve(socket)));
+        let http = tokio::net::TcpListener::bind((at, 0)).await.unwrap();
+        let served = http.local_addr().unwrap();
+        self.agents.push(tokio::spawn(switch.clone().serve_http(http)));
+        let web = WebPorts { http: served.port(), https: 0 };
+        let timing = Timing {
+            answer: Duration::from_secs(1),
+            read_back: Duration::from_millis(300),
+            poll: Duration::from_millis(20),
+        };
+        self.engine.adopts_with(real_drivers(snmp_port, web, timing));
+        let factory = FALLBACK_ADDRESS.to_string();
+        if fallback {
+            self.mock.add_factory(&factory, FactoryAnswer { hardware_address: mac.into(), port: Some(2) });
+            self.mock.set_relay(
+                mac,
+                &factory,
+                served.port(),
+                Relay { socket: None, address: Some(served.to_string()) },
+            );
+        }
+        let (mock, hardware_address) = (self.mock.clone(), mac.to_string());
+        switch.on_lease(move || {
+            // Nothing answers at its fallback address once it has a lease, even before a probe sees it go.
+            let gone = Relay { socket: None, address: Some(format!("{at}:1")) };
+            mock.set_relay(&hardware_address, &factory, served.port(), gone);
+            mock.remove_factory(&factory, &hardware_address);
+            let ip_address = "127.0.5.49".to_string();
+            mock.report(Observation::lease(Lease {
+                hardware_address: hardware_address.clone(),
+                ip_address: ip_address.clone(),
+                hostname: None,
+                granted: None,
+                asked_again: false,
+                client: None,
+            }));
+            // Heard on the LAN untagged, as a real one is whatever its management VLAN (#257).
+            mock.report(Observation::presence(Presence::online(hardware_address.as_str(), Some(ip_address))));
+        });
+        let socket = tokio::net::UdpSocket::bind(("127.0.5.49", snmp_port)).await.unwrap();
+        self.agents.push(tokio::spawn(switch.agent().serve(socket)));
+        let http = tokio::net::TcpListener::bind(("127.0.5.49", served.port())).await.unwrap();
+        self.agents.push(tokio::spawn(switch.clone().serve_http(http)));
+        self.mock.report(crate::links::heard(&[(mac, 2)]));
+        // The relay's namespace hears the fallback reply. It doesn't populate
+        // the LAN's neighbour table or generate an ordinary presence event.
+        if !fallback {
+            self.mock.report(Observation::presence(Presence::online(mac, Some(at.into()))));
+        }
     }
 
     /// An OpenWrt switch at its first boot (`wrenway-fakes`), plugged into the box's port `port`: at
@@ -352,7 +450,7 @@ impl TestCore {
     /// there, which the HAL hears; moving back off it, it is at its factory address alone again.
     /// Nothing is heard yet. Gives the switch.
     pub async fn openwrt(&mut self, ip_address: &str, mac: &str, port: u32) -> wrenway_fakes::openwrt::OpenWrt {
-        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_core::adoption::{Timing, WebPorts};
         use wrenway_hal::{FactoryAnswer, Relay};
         const FACTORY: &str = "192.168.1.1";
         let switch = wrenway_fakes::openwrt::OpenWrt::first_boot();
@@ -388,10 +486,72 @@ impl TestCore {
         };
         let web = WebPorts { http: 0, https: served.port() };
         let snmp_port = self.snmp_port.local_addr().unwrap().port();
-        self.engine.adopts_with(Arc::new(Real { snmp_port, web, timing }));
+        self.engine.adopts_with(real_drivers_with_ssh(snmp_port, web, timing, self.nwa_ssh));
         self.engine.sends_bursts_with(self.bursts.clone());
         self.openwrt_https = served.port();
         switch
+    }
+
+    /// A Zyxel NWA access point at its factory settings (`wrenway-fakes`), the password on its
+    /// label `label`, cabled to the box's port `port`: it asks for an address on the LAN as
+    /// `NWA50AX-PRO` and gets `ip_address` (`127.0.5.x`), where its SSH answers. Its management
+    /// stays there, on the LAN untagged (#291). Gives it.
+    pub async fn zyxel_nwa(
+        &mut self,
+        ip_address: &str,
+        mac: &str,
+        port: u32,
+        label: &str,
+    ) -> wrenway_fakes::zyxel_nwa::ZyxelNwa {
+        let unit = wrenway_fakes::zyxel_nwa::ZyxelNwa::factory(label, 3);
+        self.plug_zyxel_nwa(&unit, ip_address, mac, port).await;
+        unit
+    }
+
+    /// The Zyxel NWA `unit`, as it is, cabled to the box's port `port` at `ip_address`, as
+    /// [`TestCore::zyxel_nwa`] cables a new one: to a core started again on its store.
+    pub async fn plug_zyxel_nwa(
+        &mut self,
+        unit: &wrenway_fakes::zyxel_nwa::ZyxelNwa,
+        ip_address: &str,
+        mac: &str,
+        port: u32,
+    ) {
+        use wrenway_core::adoption::{Timing, WebPorts};
+        let ssh_port = self.serve_zyxel_nwa(unit, ip_address).await;
+        let timing = Timing {
+            answer: Duration::from_secs(2),
+            read_back: Duration::from_millis(300),
+            poll: Duration::from_millis(20),
+        };
+        let snmp_port = self.snmp_port.local_addr().unwrap().port();
+        self.engine.adopts_with(real_drivers_with_ssh(snmp_port, WebPorts { http: 0, https: 0 }, timing, ssh_port));
+        self.cable_zyxel_nwa(ip_address, mac, port);
+    }
+
+    /// The SSH of the Zyxel NWA `unit` served at `ip_address`, on a port of its own, which it gives,
+    /// and which an `openwrt` plugged in after it tells the core's adoption driver of; nothing heard.
+    pub async fn serve_zyxel_nwa(&mut self, unit: &wrenway_fakes::zyxel_nwa::ZyxelNwa, ip_address: &str) -> u16 {
+        let ssh = tokio::net::TcpListener::bind((ip_address.parse::<IpAddr>().unwrap(), 0)).await.unwrap();
+        let ssh_port = ssh.local_addr().unwrap().port();
+        self.agents.push(tokio::spawn(unit.clone().serve(ssh)));
+        self.nwa_ssh = ssh_port;
+        ssh_port
+    }
+
+    /// A Zyxel NWA served at `ip_address` is cabled to the box's port `port`, as `mac`: heard there,
+    /// online, and asking for an address as `NWA50AX-PRO`, which it gets.
+    pub fn cable_zyxel_nwa(&self, ip_address: &str, mac: &str, port: u32) {
+        self.mock.report(crate::links::heard(&[(mac, port)]));
+        self.mock.report(Observation::presence(Presence::online(mac, Some(ip_address.into()))));
+        self.mock.report(Observation::lease(Lease {
+            hardware_address: mac.into(),
+            ip_address: ip_address.into(),
+            hostname: Some("NWA50AX-PRO".into()),
+            granted: None,
+            asked_again: false,
+            client: None,
+        }));
     }
 
     /// The device at `ip_address` is cabled to port `port` of the fake OpenWrt `switch` (#221): a
@@ -798,8 +958,49 @@ pub async fn eventually(what: &str, f: impl Fn() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+/// What the store at `db` holds on the disk, as text: its file and its write-ahead log, where what it
+/// wrote last is until the log is moved into the file.
+pub fn store_on_disk(db: &Path) -> String {
+    let mut log = db.as_os_str().to_owned();
+    log.push("-wal");
+    let mut bytes = std::fs::read(db).unwrap();
+    bytes.extend(std::fs::read(log).unwrap_or_default());
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// A hardware address written `02:00:00:00:00:21`, as its six bytes.
 pub fn bytes(mac: &str) -> [u8; 6] {
     let bytes: Vec<u8> = mac.split(':').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
     bytes.try_into().unwrap()
+}
+
+/// The compiled-in adoption drivers configured for a test core's ports and timings.
+fn real_drivers(
+    snmp_port: u16,
+    web: wrenway_core::adoption::WebPorts,
+    timing: wrenway_core::adoption::Timing,
+) -> Arc<wrenway_core::adoption::Registry> {
+    real_drivers_with_ssh(snmp_port, web, timing, 0)
+}
+
+/// [`real_drivers`], the Zyxel NWA's SSH on `ssh_port`.
+fn real_drivers_with_ssh(
+    snmp_port: u16,
+    web: wrenway_core::adoption::WebPorts,
+    timing: wrenway_core::adoption::Timing,
+    ssh_port: u16,
+) -> Arc<wrenway_core::adoption::Registry> {
+    Arc::new(
+        wrenway_core::adoption::Registry::new()
+            .with_driver(Arc::new(wrenway_driver_zyxel_nwa::ZyxelNwa::new(ssh_port, timing)))
+            .with_driver(Arc::new(wrenway_driver_gs108t::Gs108t { web, timing, snmp_port }))
+            .with_driver(Arc::new(wrenway_driver_gs1900::Gs1900 { snmp_port, web, timing }))
+            .with_driver(Arc::new(wrenway_driver_openwrt::OpenWrt {
+                web,
+                timing,
+                rollback: wrenway_driver_openwrt::OpenWrt::ROLLBACK,
+            }))
+            // The fakes come up on the Infrastructure VLAN at once: a wait that ends is one that fails.
+            .with_reached_within(Duration::from_secs(5)),
+    )
 }

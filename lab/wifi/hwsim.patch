@@ -1,0 +1,40 @@
+--- a/mac80211_hwsim.c
++++ b/mac80211_hwsim.c
+@@ -670,7 +670,7 @@
+ 	struct ieee80211_channel channels_s1g[ARRAY_SIZE(hwsim_channels_s1g)];
+ 	struct ieee80211_rate rates[ARRAY_SIZE(hwsim_rates)];
+ 	struct ieee80211_iface_combination if_combination;
+-	struct ieee80211_iface_limit if_limits[3];
++	struct ieee80211_iface_limit if_limits[4];
+ 	int n_if_limits;
+ 
+ 	struct ieee80211_iface_combination if_combination_radio;
+@@ -5094,10 +5094,13 @@
+ #define HWSIM_DEFAULT_IF_LIMIT \
+ 	(BIT(NL80211_IFTYPE_STATION) | \
+ 	 BIT(NL80211_IFTYPE_P2P_CLIENT) | \
+-	 BIT(NL80211_IFTYPE_AP) | \
+-	 BIT(NL80211_IFTYPE_P2P_GO) | \
+ 	 HWSIM_MESH_BIT)
+ 
++/* One access point at a time, as the radio of a Raspberry Pi serves one network. */
++#define HWSIM_ONE_AP \
++	(BIT(NL80211_IFTYPE_AP) | \
++	 BIT(NL80211_IFTYPE_P2P_GO))
++
+ #define HWSIM_IFTYPE_SUPPORT_MASK \
+ 	(BIT(NL80211_IFTYPE_STATION) | \
+ 	 BIT(NL80211_IFTYPE_AP) | \
+@@ -5243,6 +5246,12 @@
+ 		n_limits++;
+ 	}
+ 
++	if (param->iftypes & HWSIM_ONE_AP) {
++		data->if_limits[n_limits].max = 1;
++		data->if_limits[n_limits].types = HWSIM_ONE_AP & param->iftypes;
++		n_limits++;
++	}
++
+ 	if (param->iftypes & BIT(NL80211_IFTYPE_P2P_DEVICE)) {
+ 		data->if_limits[n_limits].max = 1;
+ 		data->if_limits[n_limits].types =

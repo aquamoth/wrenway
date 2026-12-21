@@ -149,18 +149,18 @@ impl Engine {
 
     /// Whether `address`, heard at `ip_address`, is to be asked what it is there: when it was last
     /// asked at another address, or never since the core started. One that doesn't answer is asked
-    /// again only when it is heard at a new address, never on a timer. A core that reads nothing over
-    /// SNMP asks nothing. Kept as asked from now on.
+    /// again only when it is heard at a new address, never on a timer. Kept as asked from now on.
     fn to_ask(&self, address: &str, ip_address: Ipv4Addr) -> bool {
-        if self.snmp.is_none() {
+        let has_lan_probes = self.drivers.get().is_some_and(|d| d.lan_probes().next().is_some());
+        if self.snmp.is_none() && !has_lan_probes {
             return false;
         }
         let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
         asked.insert(address.into(), ip_address) != Some(ip_address)
     }
 
-    /// Asks what answers at `ip_address` over SNMP, in a task of its own, and keeps it as
-    /// [`Engine::found`] says, stamped `at`.
+    /// Asks what answers at `ip_address`, in a task of its own, and keeps it as [`Engine::found`]
+    /// says, stamped `at`.
     fn ask_soon(&self, address: &str, ip_address: Ipv4Addr, at: jiff::Timestamp) {
         let Some(engine) = self.me.upgrade() else { return };
         let asking = Asking::start(&self.asking);
@@ -171,10 +171,89 @@ impl Engine {
         });
     }
 
-    /// Reads what answers at `ip_address`, heard by `address`, and keeps it: with `public`, or for a
-    /// switch or an access point the owner trusted, the router's community first (#194).
+    /// Keeps `address`, leased `ip_address` under `hostname`, as the switch or access point a
+    /// registered driver takes that hostname for (#244), in a task of its own, stamped `at`: nothing
+    /// is sent to it. A hostname no driver knows does nothing.
+    pub(super) fn recognise_hostname_soon(
+        &self,
+        address: &str,
+        ip_address: Ipv4Addr,
+        hostname: &str,
+        at: jiff::Timestamp,
+    ) {
+        let Some(found) = self.by_hostname(address, ip_address, hostname) else { return };
+        let Some(engine) = self.me.upgrade() else { return };
+        let asking = Asking::start(&self.asking);
+        tokio::spawn(async move {
+            let _asking = asking;
+            if let Err(e) = engine.found(&found, at).await {
+                tracing::error!("what asked for {ip_address} wasn't kept: {e}");
+            }
+        });
+    }
+
+    /// What `address`, leased `ip_address` under `hostname`, is found as, by the registered driver
+    /// that takes that hostname for a model of its own (#244); `None` for a hostname no driver knows.
+    fn by_hostname(&self, address: &str, ip_address: Ipv4Addr, hostname: &str) -> Option<Found> {
+        let recognised = self.drivers.get()?.recognise_hostname(hostname)?;
+        tracing::info!("{address} asked for an address as {hostname}: a {}, by its hostname", recognised.model);
+        Some(Found {
+            ip_address,
+            hardware_address: address.into(),
+            kind: Some(crate::adoption::from_device_kind(recognised.kind)),
+            name: recognised.name_prefix.as_deref().map(|prefix| crate::adoption::default_name_with(prefix, address)),
+            model: Some(recognised.model),
+        })
+    }
+
+    /// Asks again what the switch or access point `id`, heard by `address`, is, now that it is read
+    /// as one never adopted (#314), in a task of its own: by the hostname it last asked for an
+    /// address with, when a driver knows it, or else at its address as one heard there anew
+    /// ([`Engine::ask`]). Its model, and its driver with it, follow what it runs now: the same
+    /// hardware on other firmware is another model. Nothing for one at no address.
+    pub(super) fn recognise_again(&self, id: &InfrastructureId, address: &str) {
+        let (ip_address, hostname) = {
+            let store = self.store();
+            let ip_address = store.seen_infrastructure_item(id).ok().flatten().and_then(|seen| seen.ip_address);
+            let hostname = store.leased_hostname(address).ok().flatten();
+            (ip_address.and_then(|a| a.parse::<Ipv4Addr>().ok()), hostname)
+        };
+        let Some(ip_address) = ip_address else { return };
+        let Some(engine) = self.me.upgrade() else { return };
+        let address = address.to_string();
+        let asking = Asking::start(&self.asking);
+        tokio::spawn(async move {
+            let _asking = asking;
+            let hal = engine.connection.lock().await.hal.clone();
+            let at = match hal {
+                Some(hal) => hal.now().await.map(|reading| reading.now.0),
+                None => return,
+            };
+            let at = match at {
+                Ok(at) => at,
+                Err(e) => {
+                    tracing::warn!("what {address} is couldn't be asked again: {e}");
+                    return;
+                }
+            };
+            match hostname.and_then(|hostname| engine.by_hostname(&address, ip_address, &hostname)) {
+                Some(found) => {
+                    if let Err(e) = engine.found(&found, at).await {
+                        tracing::error!("what asked for {ip_address} wasn't kept: {e}");
+                    }
+                }
+                None => {
+                    engine.asked.lock().unwrap_or_else(|p| p.into_inner()).insert(address.clone(), ip_address);
+                    engine.ask(&address, ip_address, at).await;
+                }
+            }
+        });
+    }
+
+    /// Reads what answers at `ip_address`, heard by `address`, and keeps it: over SNMP (with
+    /// `public`, or for a trusted device the router's community first, #194), and when SNMP doesn't
+    /// answer, through any registered driver that declares `probes_lan`.
     async fn ask(&self, address: &str, ip_address: Ipv4Addr, at: jiff::Timestamp) {
-        let Some(snmp) = &self.snmp else { return };
         let communities = match self.communities_of(address) {
             Ok(communities) => communities,
             Err(e) => {
@@ -182,7 +261,74 @@ impl Engine {
                 crate::snmp::Communities::public()
             }
         };
-        let Some((found, _)) = snmp.read(ip_address, Some(address), &communities).await else { return };
+        let snmp_found = match &self.snmp {
+            Some(snmp) => snmp.read(ip_address, Some(address), &communities).await.map(|(found, _)| found),
+            None => None,
+        };
+        let mut recognised_pin = None;
+        let mut found = match snmp_found {
+            Some(found) => found,
+            None => {
+                // Some factory-fresh devices have no SNMP agent. Only probe an address heard on a
+                // served network (or a non-127.0.0.1 loopback address in tests/simulator), once,
+                // through drivers that declare `probes_lan`.
+                let Some(drivers) = self.drivers.get() else { return };
+                let local = self.store().state().ok().is_some_and(|s| {
+                    let served = |n: crate::state::LanSubnet| n.contains(ip_address) && n.address() != ip_address;
+                    s.lan.is_some_and(served)
+                        || s.groups.values().any(|g| g.subnet.is_some_and(served))
+                        || s.infrastructure_network.is_some_and(|n| served(n.subnet))
+                });
+                let allowed = local || (ip_address.is_loopback() && ip_address != Ipv4Addr::LOCALHOST);
+                if !allowed {
+                    return;
+                }
+                let reach = crate::adoption::Reach::direct(ip_address);
+                let mut recognised = None;
+                for (_, driver) in drivers.lan_probes() {
+                    if let Ok(found) = driver.recognise(&reach).await {
+                        recognised = Some(found);
+                        break;
+                    }
+                }
+                let Some(recognised) = recognised else { return };
+                recognised_pin = recognised.pin;
+                let name =
+                    recognised.name_prefix.as_deref().map(|prefix| crate::adoption::default_name_with(prefix, address));
+                Found {
+                    ip_address,
+                    hardware_address: address.into(),
+                    kind: Some(crate::adoption::from_device_kind(recognised.kind)),
+                    name,
+                    model: Some(recognised.model),
+                }
+            }
+        };
+        if let Some(pin) = recognised_pin {
+            self.adoptions().pins.insert(address.to_ascii_lowercase(), pin);
+        }
+        // If a driver already recognised this trusted device with a more specific model than a
+        // later generic SNMP description (which doesn't match that driver), keep the recognised
+        // model and kind. One read as never adopted (#314) takes the model another driver knows it for
+        // now: the same hardware on other firmware.
+        let shut_out = self.adoptions().shut_out.contains_key(&address.to_ascii_lowercase());
+        let anew = shut_out && self.catalog().lookup(found.model.as_deref()).is_some();
+        if communities.trusted()
+            && !anew
+            && let Some(existing) = self
+                .store()
+                .seen_infrastructure()
+                .ok()
+                .and_then(|items| items.into_iter().find(|i| i.hardware_address == address))
+            && let Some((existing_driver, _)) = self.catalog().lookup(existing.model.as_deref())
+        {
+            let still_matches =
+                self.catalog().lookup(found.model.as_deref()).is_some_and(|(m, _)| m.id == existing_driver.id);
+            if !still_matches {
+                found.model = existing.model;
+                found.kind = Some(existing.kind);
+            }
+        }
         // Anything but a switch or an access point is the device it was heard as.
         let found = match found.kind {
             Some(_) => found,
@@ -245,7 +391,8 @@ impl Engine {
             (store.state()?, store.seen_infrastructure()?)
         };
         let serving = derive::wifi_access_points(&before, &infrastructure);
-        let Some(first) = infrastructure.iter().find(|seen| serving.first() == Some(&seen.id)) else {
+        let first = infrastructure.iter().find(|seen| serving.first() == Some(&seen.id));
+        if first.is_none() && !self.onboard() {
             return Ok(vec![]);
         };
         if before.wifi.is_some() {
@@ -264,8 +411,13 @@ impl Engine {
             match made_at {
                 None => store.save_state(&after)?,
                 Some(made_at) => {
-                    let name = derive::infrastructure_spec(&before, first).name;
-                    let summary = format!("Brought in the Wi-Fi for access point \"{name}\"");
+                    let summary = match first {
+                        Some(first) => format!(
+                            "Brought in the Wi-Fi for access point \"{}\"",
+                            derive::infrastructure_spec(&before, first).name
+                        ),
+                        None => "Brought in the router's Wi-Fi".into(),
+                    };
                     let made = RevisionStatus { made_at, made_by: None, summary, same_as_now: true };
                     changed.push(Changed::Revision(store.save_revision(&after, &made, WindowAfter::Unchanged)?));
                 }

@@ -17,7 +17,19 @@ impl Engine {
         // An IPv4 client of a listener on IPv6 shows as `::ffff:192.0.2.10`; leases are IPv4.
         let store = self.store();
         let seen = store.seen_device_at(&address.to_canonical().to_string())?;
-        // A forgotten device is nobody.
+        // A forgotten device is nobody; one merged into another is that machine (#287).
+        let state = store.state()?;
+        Ok(seen
+            .filter(|seen| !derive::forgot_device(&state, seen))
+            .map(|seen| derive::machine(&state, &seen.id).clone()))
+    }
+
+    /// The device the appliance first knew `address` by, before any merge (#287): the one
+    /// [`Engine::device_at`] tells, or a device merged into it. The rules judge a change by it, since
+    /// it tells which of a machine's hardware addresses a request comes from.
+    pub fn device_by_address(&self, address: IpAddr) -> Result<Option<DeviceId>, Error> {
+        let store = self.store();
+        let seen = store.seen_device_at(&address.to_canonical().to_string())?;
         let state = store.state()?;
         Ok(seen.filter(|seen| !derive::forgot_device(&state, seen)).map(|seen| seen.id))
     }
@@ -78,12 +90,53 @@ impl Engine {
         self.write(Operation::ForgetDevice { id: id.clone() }, by, caller, |_, _, _| Ok(())).await
     }
 
+    /// Makes devices `id` and `with` one machine (#287): the one the appliance knew first keeps what
+    /// was set for it, and takes the other's hardware addresses, which are placed as its own from
+    /// now on; what was set for the other goes. It is a revision like any change, and a rollback to
+    /// before it has both back as they were. Answers the machine. `caller` is the device the request
+    /// comes from: the lockout rules keep it from merging itself into a group that cuts it off.
+    pub async fn merge_devices(
+        &self,
+        id: &DeviceId,
+        with: &DeviceId,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<Device, Error> {
+        let operation = Operation::MergeDevices { id: id.clone(), with: with.clone() };
+        self.write(operation, by, caller, |engine, _, state| engine.device_in(state, derive::machine(state, id))).await
+    }
+
+    /// Splits `hardware_address` off device `id` (#287): the device merged into it that has it is a
+    /// device of its own again, with nothing set for it, in Untrusted from Activate on. It is a
+    /// revision like any change. Answers the device split off. `caller` is the device the request
+    /// comes from, as the appliance first knew its address: the lockout rules keep it from splitting
+    /// off the address it uses when that would cut it off.
+    pub async fn split_device(
+        &self,
+        id: &DeviceId,
+        hardware_address: &str,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<Device, Error> {
+        let operation = Operation::SplitDevice { id: id.clone(), hardware_address: hardware_address.to_string() };
+        self.write(operation, by, caller, |engine, _, state| {
+            let holds =
+                |seen: &SeenDevice| seen.hardware_addresses.iter().any(|a| a.eq_ignore_ascii_case(hardware_address));
+            let seen = engine.store().seen_devices()?;
+            let part = seen.iter().filter(|s| !derive::forgot_device(state, s)).find(|s| holds(s));
+            engine.device_in(state, &part.map_or_else(|| id.clone(), |p| p.id.clone()))
+        })
+        .await
+    }
+
     /// Device `id` as it is in `state`.
     pub(super) fn device_in(&self, state: &state::State, id: &DeviceId) -> Result<Device, Error> {
         let (seen, devices, infrastructure) = {
             let store = self.store();
-            let seen = store.seen_device(id)?.filter(|seen| !derive::forgot_device(state, seen));
-            (seen.ok_or_else(|| no_device(id))?, store.seen_devices()?, store.seen_infrastructure()?)
+            let devices = store.seen_devices()?;
+            // Forgotten, or merged into another (#287), it is nobody; a machine has its parts' addresses.
+            let seen = derive::known_device(state, &devices, id);
+            (seen.ok_or_else(|| no_device(id))?, devices, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(state, &devices, &infrastructure);
         let now = self.now();
@@ -223,6 +276,13 @@ impl Engine {
     pub fn admin_password(&self, id: &InfrastructureId) -> Result<String, Error> {
         let item = self.infrastructure_item(id)?;
         let state = self.store().state()?;
+        // One whose adoption changed it and didn't finish: the password it may have (#309).
+        if item.status.adoption.as_ref().is_some_and(|a| a.recovery_password_available)
+            && let Some(kept) =
+                item.status.hardware_address.as_deref().and_then(|a| state.retries.get(&a.to_ascii_lowercase()))
+        {
+            return Ok(kept.admin_password.clone());
+        }
         let kept = item
             .status
             .hardware_address
@@ -305,16 +365,16 @@ impl Engine {
     /// The household's Wi-Fi, or `None` while the appliance has none to configure.
     pub fn wifi(&self) -> Result<Option<Wifi>, Error> {
         let store = self.store();
-        Ok(derive::wifi(&store.state()?, &store.seen_infrastructure()?))
+        Ok(self.wifi_in(&store.state()?, &store.seen_infrastructure()?))
     }
 
     /// Changes the household's Wi-Fi: its name, its password, or both. Refused while there is none
     /// (404 `no_wifi`). It is saved the one way every change is ([`Engine::make`]), a revision from
-    /// Activate on, and clients hear the Wi-Fi as it is now. Nothing reaches the HAL: the access points
-    /// that serve it are set up by hand, and the owner sets the same on each.
+    /// Activate on. The HAL serves local radios and the adoption driver updates managed APs.
+    /// The owner updates any manually configured access points.
     pub async fn update_wifi(&self, patch: &WifiSpecPatch, by: Option<Author>) -> Result<Wifi, Error> {
         self.write(Operation::UpdateWifi { spec: patch.clone() }, by, None, |engine, _, state| {
-            derive::wifi(state, &engine.store().seen_infrastructure()?).ok_or_else(|| no_wifi().into())
+            engine.wifi_in(state, &engine.store().seen_infrastructure()?).ok_or_else(|| no_wifi().into())
         })
         .await
     }
@@ -350,7 +410,7 @@ impl Engine {
         if let Some(refusal) = changeset::not_set_up_by_hand(id) {
             return Err(refusal.into());
         }
-        let seen = {
+        let (state, seen) = {
             let store = self.store();
             let state = store.state()?;
             let seen = store.seen_infrastructure_item(id)?.filter(|seen| !derive::forgot_infrastructure(&state, seen));
@@ -359,24 +419,31 @@ impl Engine {
             if !spec.trusted {
                 return Err(changeset::not_trusted(&spec).into());
             }
-            seen
+            (state, seen)
         };
-        // One whose model's driver reads it over its own channel (an OpenWrt switch, #214) is that
-        // switch when the password the router kept signs it in, over the certificate kept with it.
-        if let Some(driver) = self.driver_for(seen.model.as_deref()).filter(|d| d.reads()) {
-            let signed_in = self.signs_in(&seen, driver.as_ref());
-            let (signed_in, read) = tokio::join!(signed_in, self.read_item(id));
+        // An adopted switch whose ports the router sets is read, and set to the plan first where it
+        // differs (#259): a port set otherwise by hand is put back.
+        if derive::follows(&state, &seen, self.catalog()) {
+            if let Err(e) = self.read_item(id).await {
+                tracing::warn!("{} {id} couldn't be read for its check: {e}", seen.kind.as_str());
+            }
+            self.follow_plan(Some(id)).await?;
+        }
+        // One whose model has a registered driver is checked through its driver.
+        if let Some((manifest, _, driver)) = self.driver_for(seen.model.as_deref()) {
+            let checked = self.driver_check(&state, &seen, manifest, driver.as_ref());
+            let (checked, read) = tokio::join!(checked, self.read_item(id));
             if let Err(e) = read {
                 tracing::warn!("{} {id} couldn't be read for its check: {e}", seen.kind.as_str());
             }
             let _conn = self.connection.lock().await;
-            let outcome = match signed_in? {
+            let outcome = match checked? {
                 Ok(()) => self.plan_verdict(id)?,
                 failed => failed,
             };
             return self.checked(id, &seen, outcome);
         }
-        let own = self.store().state()?.snmp_community;
+        let own = state.snmp_community;
         if own.is_none() {
             tracing::warn!(
                 "the router has no SNMP community yet, so {} {id} is checked with public alone",
@@ -417,7 +484,8 @@ impl Engine {
             (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
-        Ok(crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring), id))
+        let failed = self.adoptions().failed_switches();
+        Ok(crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring, self.catalog(), &failed, None), id))
     }
 
     /// Keeps how the check of `seen` went, logs it, and tells clients: the item as it is now. Under
@@ -452,43 +520,82 @@ impl Engine {
         Ok(item)
     }
 
-    /// Whether the switch `seen`, read over `driver`'s own channel (#214), is the one the router
-    /// adopted: the password the router kept for it signs it in at its address, over the certificate
-    /// kept with it, so one that shows another is sent nothing.
-    async fn signs_in(
+    /// Checks `seen` through its registered `driver`, using the credentials and identity-key pin
+    /// kept for it. When the driver requires a pin and none is kept for an adopted device, no
+    /// password is sent.
+    async fn driver_check(
         &self,
+        state: &state::State,
         seen: &SeenInfrastructure,
+        manifest: &crate::adoption::DriverManifest,
         driver: &dyn crate::adoption::Driver,
     ) -> Result<Result<(), crate::resources::CheckFailure>, Error> {
         use crate::{
-            adoption::{Reach, Unread, http::Connector},
+            adoption::{Credentials, DriverCheckReason, Reach, http::Connector},
             resources::{CheckFailure, CheckReason},
         };
         let fail = |reason, why: &str| Ok(Err(CheckFailure::new(reason, why.to_string())));
-        let kept = self.store().state()?.adopted.get(&seen.hardware_address.to_ascii_lowercase()).cloned();
-        let Some(kept) = kept else {
-            return fail(CheckReason::NoAnswer, "The router can't sign in to it: adopt it first.");
-        };
-        // Its password goes only to the certificate its adoption kept: one kept with none is sent nothing.
-        let Some(certificate) = kept.certificate.clone() else {
-            return fail(
-                CheckReason::Certificate,
-                "No certificate is kept for it: factory reset it, and adopt it again.",
-            );
-        };
+        let mac = seen.hardware_address.to_ascii_lowercase();
+        // Not with the password it refused (#296), nor to another identity key (#314): it fails as it
+        // did then, without being reached, until it is adopted again, as even its own reading for the
+        // check may have just told it.
+        let shut_out = self.adoptions().shut_out.get(&mac).copied();
+        match shut_out.filter(|_| state.adopted.contains_key(&mac)) {
+            Some(crate::adoption::ShutOut::Refused) => {
+                return fail(
+                    CheckReason::Password,
+                    "It refuses the password the router gave it: factory reset it, and adopt it again.",
+                );
+            }
+            Some(crate::adoption::ShutOut::OtherKey) => {
+                return fail(
+                    CheckReason::Pin,
+                    "It shows a different identity key than the device that was adopted: replaced or reset?",
+                );
+            }
+            None => {}
+        }
+        let kept = crate::adoption::kept(state, &self.adoptions(), &mac);
+        if let Some(kept) = kept
+            && manifest.requires_pin
+            && kept.pin.is_none()
+        {
+            return fail(CheckReason::Pin, "No identity key is kept for it: factory reset it, and adopt it again.");
+        }
         let Some(address) = seen.address() else { return fail(CheckReason::NoAnswer, "It has no address.") };
-        let reach = Reach { at: address, connector: Connector::direct(), pin: Some(certificate) };
-        match driver.signs_in(&reach, &kept.admin_password).await {
+        let held_by_another = self.held_by_another(seen)?;
+        let reach = Reach { at: address, connector: Connector::direct(), pin: kept.and_then(|k| k.pin.clone()) };
+        let creds = Credentials {
+            trusted: true,
+            at_factory: false,
+            hardware_address: mac.clone(),
+            snmp_community: state.snmp_community.clone(),
+            admin_password: kept.map(|k| k.admin_password.clone()),
+            held_by_another,
+        };
+        match driver.check(&reach, &creds).await {
             Ok(()) => Ok(Ok(())),
-            Err(Unread::OtherCertificate) => fail(
-                CheckReason::Certificate,
-                "It shows another certificate than the switch that was adopted: replaced or reset?",
-            ),
-            Err(Unread::Password) => fail(
-                CheckReason::Password,
-                "It refuses the password the router gave it: factory reset it, and adopt it again.",
-            ),
-            Err(Unread::NoAnswer(_)) => fail(CheckReason::NoAnswer, &format!("Nothing answers at {address}.")),
+            Err(failed) => {
+                // Refused (#296), or another identity key than the one pinned (#314): as one never
+                // adopted from now on.
+                let shut_out = match failed.reason {
+                    DriverCheckReason::Password if kept.is_some() => Some(ShutOut::Refused),
+                    DriverCheckReason::Pin if kept.is_some_and(|k| k.pin.is_some()) => Some(ShutOut::OtherKey),
+                    _ => None,
+                };
+                if let Some(why) = shut_out {
+                    self.shut_out(&seen.id, &mac, why);
+                }
+                let reason = match failed.reason {
+                    DriverCheckReason::NoAnswer => CheckReason::NoAnswer,
+                    DriverCheckReason::SomethingElse => CheckReason::SomethingElse,
+                    DriverCheckReason::Public => CheckReason::Public,
+                    DriverCheckReason::Writes => CheckReason::Writes,
+                    DriverCheckReason::Pin => CheckReason::Pin,
+                    DriverCheckReason::Password => CheckReason::Password,
+                };
+                Ok(Err(CheckFailure::new(reason, failed.why)))
+            }
         }
     }
 }

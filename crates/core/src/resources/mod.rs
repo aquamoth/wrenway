@@ -21,21 +21,25 @@ mod wifi;
 pub use accounts::{Account, AccountSpec, AccountStatus};
 pub use anomalies::{Anomaly, AnomalyKind, AnomalySpec, AnomalySpecPatch, AnomalyStatus};
 pub use changesets::{
-    AppliedChangeset, AppliedStatus, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference, Preview,
-    PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
+    ACTIVATE_WITHIN, AppliedChangeset, AppliedStatus, CONFIRM_WITHIN, ChangesetSpec, ConfirmWindow,
+    ConfirmWindowStatus, Difference, Preview, PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
-pub use devices::{Device, DeviceStatus, Moving};
+pub use devices::{AttachmentPoint, Device, DeviceStatus, Lockout, Moving};
 pub use groups::{Access, Group, GroupStatus};
 pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{
     Adoption, AdoptionState, Check, CheckFailure, CheckReason, HandSetup, Infrastructure, InfrastructureStatus,
-    MacAuthentication, Port, PortRole, Spec as ItemSpec,
+    MacAuthentication, Port, PortRole, PortsStatus, RadioStatus, Spec as ItemSpec, UntestedAdoption, UntestedKind,
+    WifiCapabilities, WifiFeatureSupport,
 };
-pub use jobs::{AdoptionStep, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Progress};
+pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
-pub use system::{InstallDisk, Recovery, RecoveryStatus, System, SystemStatus};
-pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};
-pub use wifi::{Wifi, WifiStatus};
+pub use system::{
+    CardProblem, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot,
+    OtherState, Recovery, RecoveryStatus, System, SystemStatus, UpgradeFile,
+};
+pub use wans::{HeldAddress, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus};
+pub use wifi::{BuiltInRadio, Wifi, WifiStatus};

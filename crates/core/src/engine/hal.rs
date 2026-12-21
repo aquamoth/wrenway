@@ -88,6 +88,7 @@ impl Engine {
             changed.extend(self.change_ports(|known| *known = None)?);
             Ok(changed)
         });
+        self.adoptions().at_factory.clear();
         match changed {
             Ok(changed) => self.announce_all(changed),
             Err(e) => tracing::error!("clients didn't hear that the HAL went away: {e}"),
@@ -159,6 +160,14 @@ impl Engine {
                 .find(|i| i.hardware_address == address)
                 .map(|i| i.ip_address);
             let recorded = self.store().record_lease(lease, now)?;
+            // A model a driver knows by the hostname it asked for, which is asked nothing (#244): a new
+            // one, or one read as never adopted (#314), whose firmware may be another now.
+            if (item_at.is_none() || self.adoptions().shut_out.contains_key(&address))
+                && let Some(hostname) = lease.hostname.as_deref()
+                && let Ok(ip_address) = lease.ip_address.parse()
+            {
+                self.recognise_hostname_soon(&address, ip_address, hostname, now);
+            }
             if had.is_none() && !self.store().seen_infrastructure()?.iter().any(|i| i.hardware_address == address) {
                 tracing::info!("{address} got a lease of {}: it is new, device {}", lease.ip_address, recorded.id);
             }
@@ -250,7 +259,17 @@ impl Engine {
         }
         if let Some(speed) = observation.port_speed {
             changed.extend(self.change_ports(|known| {
-                known.get_or_insert_with(Ports::default).speeds.insert(speed.port, speed);
+                known.get_or_insert_with(Ports::default).runs_at(speed);
+            })?);
+        }
+        if let Some(held) = observation.held {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).held = held.addresses;
+            })?);
+        }
+        if let Some(heard) = observation.vlan_servers {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).vlan_servers = heard.servers;
             })?);
         }
         let heard_on_ports = observation.dropped_vlans.is_some() || observation.lldp.is_some();
@@ -284,8 +303,9 @@ impl Engine {
                 Some(since) => since,
                 None => hal.now().await?.since_boot(),
             };
-            // Who is heard for the first time, or on another port than before: they moved.
-            let before: std::collections::BTreeMap<String, u32> = self
+            // Who is heard for the first time, or somewhere else than before (another port, or the
+            // box's own Wi-Fi): they moved.
+            let before: std::collections::BTreeMap<String, Option<u32>> = self
                 .ports()
                 .as_ref()
                 .and_then(|p| p.hearing.as_ref())
@@ -453,8 +473,15 @@ impl Engine {
         };
         let ports = self.ports().clone();
         let readings = self.readings().clone();
-        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
-        let Some(attachment) = wiring.attachments.get(&device.id) else { return Ok(None) };
+        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings, self.catalog());
+        // The place that address put it, where it is in several (#256).
+        let mut places = wiring.attachment_points(&device.id);
+        let Some(attachment) = places
+            .find(|a| a.hardware_addresses.iter().any(|h| h == address))
+            .or_else(|| wiring.attachments.get(&device.id))
+        else {
+            return Ok(None);
+        };
         let asked = derive::doing_radius(&state, &infrastructure);
         // Only a reported one: what is on one nobody trusted yet only places it (#175).
         let unasked = infrastructure.iter().find(|seen| {
@@ -505,6 +532,7 @@ impl Engine {
         let handed = self.handed_over().clone();
         let now = self.now();
         let adoptions = self.adoptions().clone();
+        let refused = self.wifi_refused();
         let mut changed: Vec<Changed> = {
             let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, after.as_ref()));
             after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect()
@@ -521,6 +549,8 @@ impl Engine {
                 &handed,
                 now.as_ref(),
                 &adoptions,
+                self.catalog(),
+                refused.as_deref(),
             )
         };
         changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
@@ -540,6 +570,7 @@ impl Engine {
         let readings = self.readings().clone();
         let handed = self.handed_over().clone();
         let adoptions = self.adoptions().clone();
+        let refused = self.wifi_refused();
         let (before, after) = {
             let mut online = self.online();
             let before = online.clone();
@@ -548,6 +579,26 @@ impl Engine {
         };
         let now = self.now();
         let (state, devices, infrastructure) = seen?;
+        // An adopted access point back online has its Wi-Fi brought up to date at once (#260).
+        if after.difference(&before).any(|address| state.adopted.contains_key(address)) {
+            self.wifi_changed.notify_one();
+        }
+        // An adopted switch back online is set to the plan at once (#259): it may have been changed
+        // meanwhile, or the plan may have.
+        let back: Vec<InfrastructureId> = infrastructure
+            .iter()
+            .filter(|seen| {
+                let mac = seen.hardware_address.to_ascii_lowercase();
+                state.adopted.contains_key(&mac)
+                    && after.contains(&seen.hardware_address)
+                    && !before.contains(&seen.hardware_address)
+            })
+            .map(|seen| seen.id.clone())
+            .collect();
+        if !back.is_empty() {
+            self.adoptions().follow_again.extend(back);
+            self.ports_changed();
+        }
         let shown = |online: &Online| {
             Shown::of(
                 &state,
@@ -560,6 +611,8 @@ impl Engine {
                 &handed,
                 now.as_ref(),
                 &adoptions,
+                self.catalog(),
+                refused.as_deref(),
             )
         };
         Ok(shown(&before).changes(shown(&after)))

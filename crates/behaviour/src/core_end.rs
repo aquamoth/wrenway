@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff,
-    Networks, Observation, Radius, RateLimits, Reachability, Relay,
+    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
+    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
     varlink::{Endpoint, VarlinkHal},
 };
 
@@ -193,6 +193,12 @@ impl Hal for Core {
         self.recorded("bounce_port", Some(json!({ "port": port })), result)
     }
 
+    async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
+        let handed = json!({ "hardware_address": hardware_address });
+        let result = self.hal.drop_from_wifi(hardware_address).await;
+        self.recorded("drop_from_wifi", Some(handed), result)
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         let handed = json!(desired);
         let result = self.hal.apply_internet_off(desired).await;
@@ -261,5 +267,21 @@ impl Hal for Core {
             result.as_ref().map(|_| Value::Null),
         );
         result
+    }
+
+    async fn firmware(&self) -> Result<Firmware, HalError> {
+        let result = self.hal.firmware().await;
+        self.recorded("firmware", None, result)
+    }
+
+    async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        let result = self.hal.upgrade(file).await;
+        self.record.call("upgrade", Some(json!({ "file": file })), result.as_ref().map(|_| Value::Null));
+        result
+    }
+
+    async fn go_back(&self) -> Result<(), HalError> {
+        let result = self.hal.go_back().await;
+        self.recorded("go_back", None, result)
     }
 }
