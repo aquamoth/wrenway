@@ -235,6 +235,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn counters_read_as_counters_of_their_size() {
+        let (small, big) =
+            (Oid::new(crate::mib::IF_IN_OCTETS).child(&[1]), Oid::new(crate::mib::IF_HC_IN_OCTETS).child(&[1]));
+        let client = serving(Agent::new([
+            (small.clone(), Value::Counter32(u32::MAX)),
+            (big.clone(), Value::Counter64(5_000_000_000)),
+        ]))
+        .await;
+
+        assert_eq!(
+            client.get(&[small.clone(), big.clone()]).await.unwrap(),
+            vec![Answer::Value(small, Value::Counter32(u32::MAX)), Answer::Value(big, Value::Counter64(5_000_000_000))]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_counts_octets_serves_them_for_each_interface_rising_at_its_rate_and_32_bit_ones_wrap() {
+        let agent = Agent::answering_as(crate::Kind::Switch, [2, 0, 0, 0, 0, 1], "hall", "Example GS-5");
+        agent.counts_octets(false);
+        agent.set_octets(1, (1 << 32) + 5, 7);
+        let client = serving(agent.clone()).await;
+        let (received, hc) =
+            (Oid::new(crate::mib::IF_IN_OCTETS).child(&[1]), Oid::new(crate::mib::IF_HC_IN_OCTETS).child(&[1]));
+
+        let answers = client.get(&[received.clone(), hc.clone()]).await.unwrap();
+        assert_eq!(answers, vec![Answer::Value(received.clone(), Value::Counter32(5)), Answer::Missing]);
+
+        agent.counts_octets(true);
+        agent.traffic(1, 8_000_000_000, 0);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let answers = client.get(std::slice::from_ref(&hc)).await.unwrap();
+        let Answer::Value(_, Value::Counter64(now)) = answers[0] else { panic!("{answers:?}") };
+        assert!(now > (1 << 32) + 5 + 40_000_000, "a gigabyte a second rose by {}", now - (1 << 32) - 5);
+    }
+
+    #[tokio::test]
     async fn nothing_listening_on_the_loopback_is_no_answer_at_once() {
         // A port that was free a moment ago: the system says at once that nothing listens there.
         let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap();

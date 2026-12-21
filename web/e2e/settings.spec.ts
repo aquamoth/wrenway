@@ -28,7 +28,7 @@ test('one page that scrolls as a whole: the everyday rows first, the danger zone
   const page = await settingsTab(testbed)
 
   const rows = page.getByRole('main').getByRole('button')
-  await expect(rows).toHaveText([/Download configuration/, /Restart/, /Restore a configuration/, /Factory reset/])
+  await expect(rows).toHaveText([/Download configuration/, /Restart/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
   const zone = page.getByRole('region', { name: 'Danger zone' })
   await expect(zone.getByRole('button')).toHaveText([/Restore a configuration/, /Factory reset/])
   // Nothing in the page is pinned or scrolls on its own: it scrolls as a whole, under the tab bar.
@@ -41,6 +41,19 @@ test('one page that scrolls as a whole: the everyday rows first, the danger zone
   await screenshot(page, 'settings-top')
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await screenshot(page, 'settings-bottom')
+})
+
+test('traffic is in Mbit/s until this device is set to MB/s, which it keeps (#341)', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const page = await settingsTab(testbed)
+
+  const unit = page.getByRole('group', { name: 'Traffic in' })
+  await expect(unit.getByRole('button', { name: 'Mbit/s' })).toHaveAttribute('aria-pressed', 'true')
+  await unit.getByRole('button', { name: 'MB/s' }).click()
+  await expect(unit.getByRole('button', { name: 'MB/s' })).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(page.getByRole('group', { name: 'Traffic in' }).getByRole('button', { name: 'MB/s' })).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('closing a sheet changes nothing, and opening it again starts afresh', async ({ testbed }) => {

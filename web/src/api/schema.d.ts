@@ -591,6 +591,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/infrastructure/{id}/watch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Watch a switch or an access point (#340): while a page shows it, the router reads its ports'
+         *     links, PoE and byte counters every 3 seconds, not every 2 minutes, so each port's
+         *     `status.ports[].traffic` is that of the last few seconds; live subscribers hear the item as it
+         *     changes. A watch lasts 15 seconds: the page says it again every 10 seconds or so while it shows
+         *     the item. Once no page does, the item is read as every other. Nothing else is read faster. The
+         *     appliance and an inferred switch are taken, and read no faster.
+         */
+        post: operations["watch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs": {
         parameters: {
             query?: never;
@@ -3179,6 +3203,7 @@ export interface components {
              *     switch) doesn't tell.
              */
             speed_mbps?: number | null;
+            traffic?: components["schemas"]["PortTraffic"] | null;
             /** @description Whether it is the WAN's port (the appliance's only). */
             wan: boolean;
             /** @description Whether it is an access point's Wi-Fi rather than a cable's port. */
@@ -3202,6 +3227,21 @@ export interface components {
          * @enum {string}
          */
         PortRole: "trunk" | "mab" | "untagged" | "disabled";
+        /** @description A port's traffic rate, between its last two readings (#340). */
+        PortTraffic: {
+            /**
+             * Format: int64
+             * @description Bits per second it received: what came in from the device or switch on it.
+             * @example 12400000
+             */
+            in_bps: number;
+            /**
+             * Format: int64
+             * @description Bits per second it sent toward it.
+             * @example 830000
+             */
+            out_bps: number;
+        };
         /**
          * @description How an adopted switch's ports follow the plan (#259): the router sets them itself whenever the
          *     plan for it changes, and puts back a port set otherwise by hand.
@@ -5240,6 +5280,35 @@ export interface operations {
             };
             /** @description It isn't trusted yet (`not_trusted`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's or access point's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is read every few seconds for the next 15 seconds */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

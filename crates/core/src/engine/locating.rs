@@ -182,7 +182,7 @@ impl Engine {
     /// One burst toward `target`, under `bursting`, `watched`'s counters read before it, after it, and
     /// after a quiet window as long: where it went on each that could be read throughout.
     async fn burst(&self, watched: &mut [Watched], target: &Target) -> BTreeMap<InfrastructureId, StoodOut> {
-        let _burst = self.bursting.lock().await;
+        let _burst = self.bursting.write().await;
         let before = read_all(watched).await;
         let started = tokio::time::Instant::now();
         match &target.toward {

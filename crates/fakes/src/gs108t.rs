@@ -60,6 +60,8 @@ impl Gs108t {
     pub fn factory(mac: [u8; 6], uplink: usize) -> Self {
         let agent = Agent::default();
         agent.communities([]);
+        // The 32-bit byte counters alone (#340).
+        agent.counts_octets(false);
         let settings = Settings {
             firmware: "3.0.4.7".into(),
             dot1q: false,
@@ -155,6 +157,13 @@ impl Gs108t {
     }
     pub fn power_cycle(&self) {
         self.inner.lock().unwrap().signed_in = false;
+        self.agent.restart_octets();
+    }
+
+    /// Port `port` receives `in_bps` and sends `out_bps` bits per second from now on (#340): its
+    /// 32-bit byte counters rise by as much, and wrap. Port N is interface N.
+    pub fn traffic(&self, port: u32, in_bps: u64, out_bps: u64) {
+        self.agent.traffic(port, in_bps, out_bps);
     }
 
     pub async fn serve_http(self, listener: TcpListener) {

@@ -44,8 +44,8 @@
 //! hand-setup steps ([`crate::plan`]).
 
 pub use wrenway_adoption::{
-    reading::{ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station},
-    snmp::{STATION_TABLES, StationTable, read_wiring as read},
+    reading::{ItemReading, Learned, Neighbour, Octets, PortVlans, PortsReading, ReadPort, Station},
+    snmp::{STATION_TABLES, StationTable, read_ports, read_wiring as read},
 };
 
 #[cfg(test)]
@@ -328,6 +328,54 @@ mod tests {
         let ports: Vec<u32> = read(&client).await.unwrap().ports.iter().map(|p| p.port).collect();
 
         assert_eq!(ports, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn each_ports_byte_counters_are_read_64_bit_where_served_else_32_bit_which_wrap() {
+        // A GS1900 serves both sizes; port 2's counters past what 32 bits hold.
+        let gs1900 = wrenway_fakes::gs1900::Gs1900::factory(HALL, "GS1900-10HP", "V2.90", 10, Duration::ZERO);
+        gs1900.agent().set_octets(2, 5_000_000_000, 1_234);
+        let client = serving(gs1900.agent()).await;
+
+        let reading = read(&client).await.unwrap();
+        assert_eq!(reading.octets.len(), 10, "one for each port");
+        assert_eq!(reading.octets[&2], Octets { received: 5_000_000_000, sent: 1_234, wraps: false });
+        assert_eq!(reading.octets[&1], Octets { received: 0, sent: 0, wraps: false });
+        assert!(reading.octets_at.is_some(), "when they were read");
+        let light = read_ports(&client).await.unwrap();
+        assert_eq!(light.octets[&2], reading.octets[&2]);
+        assert_eq!(light.ports.iter().map(|p| p.port).collect::<Vec<_>>(), (1..=10).collect::<Vec<_>>());
+        assert_eq!(light.poe.len(), 8, "with its PoE");
+
+        // A GS108T serves the 32-bit ones alone: what is left past 2^32.
+        let gs108t = wrenway_fakes::gs108t::Gs108t::factory(DESK, 8);
+        gs108t.wire(&vec![port(Some(1000), &[], None); 8]);
+        gs108t.agent().communities([(wrenway_snmp::PUBLIC, wrenway_snmp::Access::ReadOnly)]);
+        gs108t.agent().set_octets(2, 5_000_000_000, 1_234);
+        let client = serving(gs108t.agent()).await;
+
+        let reading = read(&client).await.unwrap();
+        assert_eq!(reading.octets[&2], Octets { received: 5_000_000_000 - (1 << 32), sent: 1_234, wraps: true });
+    }
+
+    #[tokio::test]
+    async fn a_ports_counters_rise_at_the_rate_it_carries() {
+        let agent = Agent::wired(Kind::Switch, HALL, "hall", "Example GS-5", &[port(Some(1000), &[], None)]);
+        agent.counts_octets(true);
+        agent.traffic(1, 80_000_000, 8_000_000);
+        let client = serving(agent).await;
+
+        let first = read_ports(&client).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let second = read_ports(&client).await.unwrap();
+        let seconds = (second.octets_at.unwrap() - first.octets_at.unwrap()).as_secs_f64();
+        let bps = |before: u64, after: u64| (after - before) as f64 * 8.0 / seconds;
+        let (received, sent) = (
+            bps(first.octets[&1].received, second.octets[&1].received),
+            bps(first.octets[&1].sent, second.octets[&1].sent),
+        );
+        assert!((received / 80_000_000.0 - 1.0).abs() < 0.05, "{received} bit/s in");
+        assert!((sent / 8_000_000.0 - 1.0).abs() < 0.05, "{sent} bit/s out");
     }
 
     #[tokio::test]

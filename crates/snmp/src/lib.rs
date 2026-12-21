@@ -66,6 +66,16 @@ pub mod mib {
     /// The `ifHighSpeed` column (IF-MIB's `ifXTable`, a `Gauge32`): the speed each interface runs at,
     /// in Mbit/s.
     pub const IF_HIGH_SPEED: &[u32] = &[1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 15];
+    /// The `ifInOctets` column (IF-MIB, a `Counter32`): the bytes each interface received, wrapping at
+    /// 2^32, as every agent serves it (#340).
+    pub const IF_IN_OCTETS: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 10];
+    /// The `ifOutOctets` column (a `Counter32`): the bytes each interface sent.
+    pub const IF_OUT_OCTETS: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 16];
+    /// The `ifHCInOctets` column (IF-MIB's `ifXTable`, a `Counter64`): the bytes each interface
+    /// received, where the agent serves the 64-bit counters (a GS1900 does, a GS108T doesn't).
+    pub const IF_HC_IN_OCTETS: &[u32] = &[1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 6];
+    /// The `ifHCOutOctets` column (a `Counter64`): the bytes each interface sent.
+    pub const IF_HC_OUT_OCTETS: &[u32] = &[1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 10];
 
     /// The `dot1dBasePortIfIndex` column (BRIDGE-MIB): the interface (`ifIndex`) of each bridge port,
     /// by the bridge port's number.
@@ -305,6 +315,10 @@ pub enum Value {
     Oid(Oid),
     /// A `Gauge32` (`Unsigned32`), such as `ifHighSpeed`.
     Gauge(u32),
+    /// A `Counter32`, such as `ifInOctets`: it only rises, and wraps at 2^32.
+    Counter32(u32),
+    /// A `Counter64`, such as `ifHCInOctets`.
+    Counter64(u64),
 }
 
 impl Value {
@@ -340,6 +354,12 @@ fn syntax(value: &Value) -> VarBindValue {
         Value::Gauge(n) => {
             ObjectSyntax::ApplicationWide(rasn_smi::v2::ApplicationSyntax::Unsigned(rasn_smi::v1::Gauge(*n)))
         }
+        Value::Counter32(n) => {
+            ObjectSyntax::ApplicationWide(rasn_smi::v2::ApplicationSyntax::Counter(rasn_smi::v1::Counter(*n)))
+        }
+        Value::Counter64(n) => {
+            ObjectSyntax::ApplicationWide(rasn_smi::v2::ApplicationSyntax::BigCounter(rasn_smi::v2::Counter64(*n)))
+        }
     };
     VarBindValue::Value(syntax)
 }
@@ -366,6 +386,12 @@ fn answer_of(bind: VarBind) -> Answer {
         }
         VarBindValue::Value(ObjectSyntax::ApplicationWide(rasn_smi::v2::ApplicationSyntax::Unsigned(gauge))) => {
             Answer::Value(name, Value::Gauge(gauge.0))
+        }
+        VarBindValue::Value(ObjectSyntax::ApplicationWide(rasn_smi::v2::ApplicationSyntax::Counter(counter))) => {
+            Answer::Value(name, Value::Counter32(counter.0))
+        }
+        VarBindValue::Value(ObjectSyntax::ApplicationWide(rasn_smi::v2::ApplicationSyntax::BigCounter(counter))) => {
+            Answer::Value(name, Value::Counter64(counter.0))
         }
         _ => Answer::Missing,
     }

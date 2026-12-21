@@ -29,6 +29,44 @@ pub struct ItemReading {
     /// or on a switch that doesn't tell.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub poe: BTreeMap<u32, Poe>,
+    /// Each port's byte counters, by its number, where the switch tells them (#340): none on a
+    /// switch that doesn't.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub octets: BTreeMap<u32, Octets>,
+    /// When its byte counters were read, by this process's clock, where the reader tells: their rate
+    /// goes by it. Not serialised: another process's clock means nothing here.
+    #[serde(skip)]
+    pub octets_at: Option<tokio::time::Instant>,
+}
+
+/// One port's byte counters as the switch tells them (IF-MIB's `ifHCInOctets` and `ifHCOutOctets`,
+/// or `ifInOctets` and `ifOutOctets` where it serves only those): what its traffic rate is worked
+/// out from, between two readings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Octets {
+    /// The bytes it received: what came in from the far end.
+    pub received: u64,
+    /// The bytes it sent.
+    pub sent: u64,
+    /// Whether they are 32-bit counters, which wrap at 2^32; 64-bit ones never do.
+    #[serde(default)]
+    pub wraps: bool,
+}
+
+/// What a light read of one switch or access point tells (#340): its ports' links, PoE and byte
+/// counters, and nothing else, for reading it every few seconds while a page watches it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortsReading {
+    /// Its ports, in order, as [`ItemReading::ports`] has them; what both ends can do isn't read,
+    /// so it is `None` on each.
+    pub ports: Vec<ReadPort>,
+    /// As [`ItemReading::poe`].
+    pub poe: BTreeMap<u32, Poe>,
+    /// As [`ItemReading::octets`].
+    pub octets: BTreeMap<u32, Octets>,
+    /// As [`ItemReading::octets_at`].
+    #[serde(skip)]
+    pub octets_at: Option<tokio::time::Instant>,
 }
 
 /// One port's PoE, as the switch tells it (POWER-ETHERNET-MIB).

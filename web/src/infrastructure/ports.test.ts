@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Anomaly, Device, Infrastructure, Schemas } from '../api/client'
-import { firstPort, hasPanel, portsOf, type Live } from './ports'
+import { firstPort, hasPanel, portsOf, usageText, type Live } from './ports'
 
 // The household of the network map's tests: the router with the Internet on port 1, a desktop alone on
 // port 2, the hall switch on port 3 (its port 8), an inferred switch on port 4 with a laptop and a
@@ -123,5 +123,28 @@ describe('which sheets have a port panel', () => {
     expect(hasPanel(inferred)).toBe(false)
     // A switch the router hasn't read lists no ports yet.
     expect(hasPanel(infra('6', 'switch', 'New switch'))).toBe(false)
+  })
+})
+
+describe('how much of its link a port uses, in the line under the panel', () => {
+  it('is its busier direction over its speed, in Mbit/s', () => {
+    expect(usageText(1000, { in_bps: 37_200_000, out_bps: 2_000_000 })).toBe('37 / 1000 Mbit/s')
+    expect(usageText(100, { in_bps: 400_000, out_bps: 3_240_000 })).toBe('3.2 / 100 Mbit/s')
+    expect(usageText(1000, { in_bps: 0, out_bps: 0 })).toBe('0 / 1000 Mbit/s')
+  })
+  it('is as precise as it is small', () => {
+    expect(usageText(1000, { in_bps: 31_459, out_bps: 19_360 })).toBe('0.03 / 1000 Mbit/s')
+    expect(usageText(1000, { in_bps: 370, out_bps: 1712 })).toBe('<0.01 / 1000 Mbit/s')
+  })
+  it('is its speed alone while its traffic isn’t known, and its traffic alone while its speed isn’t', () => {
+    expect(usageText(1000)).toBe('1 Gbit/s')
+    expect(usageText(undefined, { in_bps: 12_400_000, out_bps: 0 })).toBe('12 Mbit/s')
+    expect(usageText()).toBeUndefined()
+    expect(usageText(undefined, { in_bps: 0, out_bps: 0 }), 'a free port').toBeUndefined()
+  })
+  it('is in MB/s where the device is set so, the link’s speed too', () => {
+    expect(usageText(1000, { in_bps: 37_200_000, out_bps: 0 }, 'MB/s')).toBe('4.7 / 125 MB/s')
+    expect(usageText(100, { in_bps: 96_000_000, out_bps: 0 }, 'MB/s')).toBe('12 / 12.5 MB/s')
+    expect(usageText(1000, undefined, 'MB/s')).toBe('1 Gbit/s')
   })
 })

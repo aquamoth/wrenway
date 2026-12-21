@@ -1589,6 +1589,40 @@
         }
       }
     },
+    "/api/v1/infrastructure/{id}/watch": {
+      "post": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "Watch a switch or an access point (#340): while a page shows it, the router reads its ports'\nlinks, PoE and byte counters every 3 seconds, not every 2 minutes, so each port's\n`status.ports[].traffic` is that of the last few seconds; live subscribers hear the item as it\nchanges. A watch lasts 15 seconds: the page says it again every 10 seconds or so while it shows\nthe item. Once no page does, the item is read as every other. Nothing else is read faster. The\nappliance and an inferred switch are taken, and read no faster.",
+        "operationId": "watch",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The switch's or access point's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "It is read every few seconds for the next 15 seconds"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/jobs": {
       "get": {
         "tags": [
@@ -7283,6 +7317,17 @@
             "description": "The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC (or the\nswitch) doesn't tell.",
             "minimum": 0
           },
+          "traffic": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PortTraffic",
+                "description": "Its traffic, in bits per second, between its last two readings of its byte counters (#340):\nevery 2 minutes, or every few seconds while a page watches its item\n(`POST /infrastructure/{id}/watch`). Null until it has two readings, after a counter went\nbackwards (its switch restarted), and where its switch doesn't tell its counters."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "wan": {
             "type": "boolean",
             "description": "Whether it is the WAN's port (the appliance's only)."
@@ -7330,6 +7375,30 @@
           "untagged",
           "disabled"
         ]
+      },
+      "PortTraffic": {
+        "type": "object",
+        "description": "A port's traffic rate, between its last two readings (#340).",
+        "required": [
+          "in_bps",
+          "out_bps"
+        ],
+        "properties": {
+          "in_bps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bits per second it received: what came in from the device or switch on it.",
+            "example": 12400000,
+            "minimum": 0
+          },
+          "out_bps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bits per second it sent toward it.",
+            "example": 830000,
+            "minimum": 0
+          }
+        }
       },
       "PortsStatus": {
         "type": "object",
