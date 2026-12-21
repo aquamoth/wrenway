@@ -376,7 +376,8 @@ async fn an_adopted_openwrt_switch_follows_the_plan_when_an_access_point_is_plug
 #[tokio::test]
 async fn factory_router_bridges_its_former_wan_and_carries_a_station_vlan() {
     let (bed, _core) = a_box(&[ACCESS_POINT], &[TABLET], &[OPENWRT_HARDWARE]).await;
-    let ap = bed.plug_openwrt(2).await;
+    // With its reader and the guard's bridge filtering installed (#214).
+    let ap = bed.plug_openwrt_with_reader(2).await;
     ap.as_factory_ap().await;
     let driver = driver(&ap, Duration::from_secs(90));
     let reach = Reach::direct(AT);
