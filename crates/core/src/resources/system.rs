@@ -133,7 +133,7 @@ pub struct UpgradeFile {
     #[schema(example = "1")]
     pub id: String,
     /// Its name on the stick.
-    #[schema(example = "wrenway-1.2.0-rpi5.wwupdate")]
+    #[schema(example = "wrenway-1.2.0-rpi5.img.zst")]
     pub name: String,
     /// The version it holds; empty when it can't be read.
     #[schema(example = "1.2.0")]

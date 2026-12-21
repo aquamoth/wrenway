@@ -13,7 +13,7 @@ Every official build comes from a commit on `main`, built by CI, and is publishe
 | rc | the maintainer pushes `v0.1-rcN` (`release.yml`) | `0.1.9-rc`, tag `v0.1.9-rc` | all |
 | stable | the maintainer pushes `v0.1` (`release.yml`) | `0.1.9`, tag `v0.1.9` | all |
 
-Canary, nightly and rc builds are GitHub prereleases, never its *Latest*. Each release holds, for both platforms, the image compressed with xz (`wrenway-0.1.9-x86-64.img.xz`, `wrenway-0.1.9-rpi5.img.xz`), its upgrade file (`wrenway-0.1.9-rpi5.wwupdate`), and `SHA256SUMS`. Official builds are of the shipped profile only.
+Canary, nightly and rc builds are GitHub prereleases, never its *Latest*. Each release holds, for both platforms, the image compressed with Zstandard (`wrenway-0.1.9-x86-64.img.zst`, `wrenway-0.1.9-rpi5.img.zst`), which installs a box and upgrades one, and `SHA256SUMS`. Official builds are of the shipped profile only.
 
 ## How a build is published
 
@@ -28,6 +28,14 @@ Canary, nightly and rc builds are GitHub prereleases, never its *Latest*. Each r
    ```
 
    `release.yml` counts the commit's version (`0.1.9-rc`, or `0.1.9`), builds it, and once CI has passed on the commit, publishes it on the tag `v0.1.9-rc` (or `v0.1.9`) made on the same commit. The tag must name the minor the commit is in, and a commit has one build of each ring, so a second rc tag on the same commit fails: tag a later commit.
+
+   A later release of the same minor (`0.1.1` after `0.1.0`) moves the minor's tag to the later commit and pushes it again. The patch still counts from the first release's tag (`v0.1.0`), which stays where it is.
+
+   ```sh
+   git switch main && git pull
+   git tag -f -a v0.1 -m "Wrenway 0.1.1"
+   git push -f origin v0.1
+   ```
 
 Every image is built with its version in it (the partition labels, `IMAGE_VERSION`, the upgrade file's manifest), so each ring builds its own: nothing is rebuilt with another version stamped in. A published build doesn't run the tests: it is published only once the CI run of its commit on `main` has passed.
 

@@ -22,7 +22,7 @@ pub struct Told {
 )]
 impl FirmwareInterface {
     /// A USB stick holding one upgrade file is plugged in: `version`, named `name`
-    /// (`wrenway-<version>-sim.wwupdate` unless given), and refused for `refused` whatever its
+    /// (`wrenway-<version>-sim.img.zst` unless given), and refused for `refused` whatever its
     /// version. A file of the version running is refused as `running`, an older one as `older`.
     async fn plug_stick(
         &self,

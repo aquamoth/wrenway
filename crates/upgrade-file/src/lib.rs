@@ -1,24 +1,28 @@
-//! The upgrade file, `wrenway-<version>-<platform>[-debug].wwupdate`: one platform's new system
-//! version, which a box writes into its other slot (`docs/design/upgrades.md`, ADR 0014).
+//! The upgrade file, `wrenway-<version>-<platform>[-debug].img.zst`: one platform's new system
+//! version, which a box writes into its other slot (`docs/design/upgrades.md`, ADR 0014). It is the
+//! image itself, compressed with Zstandard: the file the owner flashes to install is the one a box
+//! takes to upgrade.
 //!
-//! It is an uncompressed tar archive (ustar), read as a stream, so a box reads it straight off a
-//! USB stick without room to unpack it:
+//! A box reads it as a stream, straight off a USB stick, without room to unpack it:
 //!
-//! 1. [`MANIFEST`], first: the [`Manifest`], as JSON.
-//! 2. [`SIGNATURE`]: an Ed25519 signature of the manifest's bytes ([`sign`], [`verify`]).
-//! 3. [`SIGNERS`]: the signers file the build carried (`release/signers.md`), signed by the root
-//!    ([`signers`]), or empty. It isn't part of the manifest: only the root's signature vouches
-//!    for it.
-//! 4. The payloads, in the manifest's order, each checked by its SHA-256 as it is written.
+//! 1. At [`MANIFEST_AT`], in the image's first mebibyte, between the GPT's partition entries and
+//!    the first partition, which nothing else uses: a tar archive (ustar) of the [`MANIFEST`]
+//!    ([`Manifest`], as JSON), its [`SIGNATURE`] (Ed25519, [`sign`], [`verify`]) and the
+//!    [`SIGNERS`] file the build carried (`release/signers.md`, signed by the root, [`signers`]),
+//!    or empty. The signers file isn't part of the manifest: only the root's signature vouches for
+//!    it. [`manifest_block`] makes it.
+//! 2. The payloads, each a range of the image's bytes the manifest names, in the image's order: a
+//!    partition whole, the used part of one, or the kernel image's file in the EFI system
+//!    partition. Each is checked by its SHA-256 as it is written.
 //!
-//! `cargo xtask image` writes it ([`Writer`]); the box reads it ([`open`], [`Reader`]) and decides
-//! whether to take it ([`check`]). Everything here is pure, over [`std::io`].
+//! `cargo xtask image` writes it; the box reads it ([`open`], [`Image`]) and decides whether to
+//! take it ([`check`]). Everything here is pure, over [`std::io`].
 
 pub mod signers;
 
 pub use signers::Signers;
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 
 use ring::{
     digest::{Context, SHA256},
@@ -26,8 +30,17 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The format this crate writes and reads.
-pub const FORMAT: u32 = 2;
+/// The format this crate writes and reads: 3, the image as the upgrade file. (2 was a tar archive
+/// of the payloads, `.wwupdate`.)
+pub const FORMAT: u32 = 3;
+
+/// Where the manifest's archive starts in the image: 64 KiB in, past the GPT's partition entries
+/// (which end at 17 KiB).
+pub const MANIFEST_AT: u64 = 64 * 1024;
+
+/// Where the manifest's archive must end, and the payloads may start: the image's first partition
+/// starts here or later.
+pub const MANIFEST_END: u64 = 1024 * 1024;
 
 /// The manifest's name in the archive: its first member.
 pub const MANIFEST: &str = "manifest.json";
@@ -38,8 +51,8 @@ pub const SIGNATURE: &str = "manifest.sig";
 /// The signers file's name in the archive: its third member, empty when the build had none.
 pub const SIGNERS: &str = "signers.md";
 
-/// An upgrade file's extension.
-pub const EXTENSION: &str = "wwupdate";
+/// An upgrade file's extension: the compressed image's.
+pub const EXTENSION: &str = "img.zst";
 
 /// The platforms, as the manifest and the file's name spell them.
 pub const X86_64: &str = "x86-64";
@@ -52,16 +65,17 @@ pub const DEBUG: &str = "debug";
 /// The largest manifest a box reads: far more than one with a few payloads takes.
 const MOST_MANIFEST: u64 = 64 * 1024;
 
-/// The largest signers file a box reads: a line per signer, and later per genuine release.
-const MOST_SIGNERS: u64 = 1024 * 1024;
+/// The largest signers file a box reads: a line per signer, and later per genuine release. With the
+/// manifest, it must fit before [`MANIFEST_END`].
+const MOST_SIGNERS: u64 = 768 * 1024;
 
-/// An upgrade file's name: `wrenway-0.2.0-rpi5.wwupdate`, `wrenway-0.2.0-x86-64-debug.wwupdate`.
+/// An upgrade file's name: `wrenway-0.2.0-rpi5.img.zst`, `wrenway-0.2.0-x86-64-debug.img.zst`.
 pub fn file_name(version: &str, platform: &str, profile: &str) -> String {
     let debug = if profile == DEBUG { "-debug" } else { "" };
     format!("wrenway-{version}-{platform}{debug}.{EXTENSION}")
 }
 
-/// What an upgrade file holds, as its first member says it.
+/// What an upgrade file holds, as its manifest says it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     /// [`FORMAT`].
@@ -77,17 +91,17 @@ pub struct Manifest {
     /// The disk layout the box needs: its version (1 for the first platform's installed disk and
     /// for the Raspberry Pi's card with a boot partition per slot).
     pub layout: u32,
-    /// What it writes, in the archive's order.
+    /// What it writes, in the image's order.
     pub payloads: Vec<Payload>,
 }
 
-/// One payload: a member of the archive, and where it goes.
+/// One payload: a range of the image's bytes, and where it goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Payload {
-    /// Its name in the archive.
-    pub name: String,
     /// Where it goes in the other slot.
     pub target: Target,
+    /// Where it starts in the image, in bytes.
+    pub offset: u64,
     /// Its size, in bytes.
     pub size: u64,
     /// Its SHA-256, as lowercase hex.
@@ -115,6 +129,18 @@ pub enum Target {
     UsrVerity,
 }
 
+impl Target {
+    /// Its name, as the manifest spells it, for messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Boot => "boot",
+            Target::Uki => "uki",
+            Target::Usr => "usr",
+            Target::UsrVerity => "usr-verity",
+        }
+    }
+}
+
 impl Manifest {
     /// The manifest as the archive holds it.
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -124,6 +150,17 @@ impl Manifest {
     /// The payload going to `target`, if the manifest has one.
     pub fn payload(&self, target: Target) -> Option<&Payload> {
         self.payloads.iter().find(|p| p.target == target)
+    }
+
+    /// Whether the payloads lie in the image as a stream can read them: in its order, each after
+    /// the one before and all after the manifest's archive.
+    fn in_order(&self) -> bool {
+        let mut end = MANIFEST_END;
+        self.payloads.iter().all(|p| {
+            let ok = p.offset >= end;
+            end = p.offset.saturating_add(p.size);
+            ok
+        })
     }
 }
 
@@ -294,10 +331,11 @@ impl Sha256 {
     }
 }
 
-/// An upgrade file opened: its manifest, verified, and the archive positioned at its first payload.
+/// An upgrade file opened: its manifest, verified, and the image, read as far as the manifest's
+/// archive.
 pub struct Opened<R: Read> {
     pub manifest: Manifest,
-    pub reader: Reader<R>,
+    pub image: Image<R>,
 }
 
 /// The keys a box takes upgrade files from: the signers its image carries, and the development key
@@ -321,19 +359,76 @@ impl Trust {
     }
 }
 
-/// Opens an upgrade file read from `from`: reads its manifest, signature and signers file, and
-/// checks the signature with the keys `trust` gives for that signers file. Nothing of the payloads
-/// is read yet.
+/// Opens an upgrade file read from `from`: reads the manifest's archive out of the image, and
+/// checks the manifest's signature with the keys `trust` gives for the signers file it carries.
+/// Nothing of the payloads is read yet.
 pub fn open<R: Read>(from: R, trust: &Trust) -> Result<Opened<R>, Refusal> {
-    let mut reader = Reader::new(from);
-    let manifest = reader.small(MANIFEST, MOST_MANIFEST).map_err(|_| Refusal::Unreadable)?;
-    let signature = reader.small(SIGNATURE, MOST_MANIFEST).map_err(|_| Refusal::Unreadable)?;
-    let signers = reader.small(SIGNERS, MOST_SIGNERS).map_err(|_| Refusal::Unreadable)?;
+    let unreadable = |_| Refusal::Unreadable;
+    let mut image = Image::new(from).map_err(unreadable)?;
+    image.skip_to(MANIFEST_AT).map_err(unreadable)?;
+    let mut archive = Reader::new(&mut image);
+    let manifest = archive.small(MANIFEST, MOST_MANIFEST).map_err(unreadable)?;
+    let signature = archive.small(SIGNATURE, MOST_MANIFEST).map_err(unreadable)?;
+    let signers = archive.small(SIGNERS, MOST_SIGNERS).map_err(unreadable)?;
     if !verify(&manifest, &signature, &trust.keys_for(&signers)) {
         return Err(Refusal::NotSigned);
     }
     let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|_| Refusal::Unreadable)?;
-    Ok(Opened { manifest, reader })
+    if !manifest.in_order() {
+        return Err(Refusal::Unreadable);
+    }
+    Ok(Opened { manifest, image })
+}
+
+/// The manifest's archive, as the image holds it at [`MANIFEST_AT`]: the manifest's bytes, their
+/// signature and the signers file. Fails when it doesn't fit before [`MANIFEST_END`].
+pub fn manifest_block(manifest: &[u8], signature: &[u8], signers: &[u8]) -> io::Result<Vec<u8>> {
+    let mut writer = Writer::new(Vec::new());
+    writer.member(MANIFEST, manifest.len() as u64, &mut &manifest[..])?;
+    writer.member(SIGNATURE, signature.len() as u64, &mut &signature[..])?;
+    writer.member(SIGNERS, signers.len() as u64, &mut &signers[..])?;
+    let block = writer.finish()?;
+    if block.len() as u64 > MANIFEST_END - MANIFEST_AT || signers.len() as u64 > MOST_SIGNERS {
+        return Err(invalid("the manifest's archive doesn't fit in the image's first mebibyte"));
+    }
+    Ok(block)
+}
+
+/// The image, unpacked as it is read, knowing how far it has read: a stream, which only goes on.
+pub struct Image<R: Read> {
+    from: zstd::stream::read::Decoder<'static, BufReader<R>>,
+    at: u64,
+}
+
+impl<R: Read> Image<R> {
+    fn new(from: R) -> io::Result<Self> {
+        Ok(Image { from: zstd::stream::read::Decoder::new(from)?, at: 0 })
+    }
+
+    /// Reads past what lies before `offset`, which mustn't be behind what was read.
+    fn skip_to(&mut self, offset: u64) -> io::Result<()> {
+        let gap = offset.checked_sub(self.at).ok_or_else(|| invalid("a payload lies behind what was read"))?;
+        let skipped = io::copy(&mut (&mut *self).take(gap), &mut io::sink())?;
+        if skipped != gap {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(())
+    }
+
+    /// `payload`'s bytes, up to its end: read on from where the image is, so the manifest's
+    /// payloads are read in its order.
+    pub fn payload(&mut self, payload: &Payload) -> io::Result<io::Take<&mut Self>> {
+        self.skip_to(payload.offset)?;
+        Ok(self.take(payload.size))
+    }
+}
+
+impl<R: Read> Read for Image<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.from.read(buf)?;
+        self.at += read as u64;
+        Ok(read)
+    }
 }
 
 /// Reads a tar archive (ustar) member by member, as a stream.
@@ -482,6 +577,9 @@ impl<W: Write> Writer<W> {
 mod tests {
     use super::*;
 
+    /// Where the one payload of [`manifest`] lies in the image: at its first partition.
+    const PAYLOAD_AT: u64 = MANIFEST_END;
+
     fn manifest() -> Manifest {
         Manifest {
             format: FORMAT,
@@ -491,8 +589,8 @@ mod tests {
             usrhash: "ab".repeat(32),
             layout: 1,
             payloads: vec![Payload {
-                name: "usr.erofs".into(),
                 target: Target::Usr,
+                offset: PAYLOAD_AT,
                 size: 1000,
                 sha256: Sha256::default().finish(),
                 uuid: Some("abababab-abab-abab-abab-abababababab".into()),
@@ -511,20 +609,22 @@ mod tests {
         }
     }
 
-    /// An archive of `manifest`, signed with `key`, carrying the signers file `signers`, and
+    /// An image, compressed, with `block` at [`MANIFEST_AT`] and `payload` at [`PAYLOAD_AT`].
+    fn image(block: &[u8], payload: &[u8]) -> Vec<u8> {
+        let mut raw = vec![0u8; PAYLOAD_AT as usize + payload.len() + 4096];
+        raw[MANIFEST_AT as usize..MANIFEST_AT as usize + block.len()].copy_from_slice(block);
+        raw[PAYLOAD_AT as usize..PAYLOAD_AT as usize + payload.len()].copy_from_slice(payload);
+        zstd::stream::encode_all(raw.as_slice(), 3).unwrap()
+    }
+
+    /// An image of `manifest`, signed with `key`, carrying the signers file `signers`, and
     /// `payload` as its one payload.
     fn carrying(manifest: &Manifest, key: &[u8], signers: &[u8], payload: &[u8]) -> Vec<u8> {
         let bytes = manifest.to_bytes();
-        let signature = sign(&bytes, key).unwrap();
-        let mut writer = Writer::new(Vec::new());
-        writer.member(MANIFEST, bytes.len() as u64, &mut bytes.as_slice()).unwrap();
-        writer.member(SIGNATURE, signature.len() as u64, &mut signature.as_slice()).unwrap();
-        writer.member(SIGNERS, signers.len() as u64, &mut &signers[..]).unwrap();
-        writer.member("usr.erofs", payload.len() as u64, &mut &payload[..]).unwrap();
-        writer.finish().unwrap()
+        image(&manifest_block(&bytes, &sign(&bytes, key).unwrap(), signers).unwrap(), payload)
     }
 
-    /// An archive of `manifest`, signed with `key`, carrying no signers file.
+    /// An image of `manifest`, signed with `key`, carrying no signers file.
     fn archive(manifest: &Manifest, key: &[u8], payload: &[u8]) -> Vec<u8> {
         carrying(manifest, key, b"", payload)
     }
@@ -545,20 +645,18 @@ mod tests {
     }
 
     #[test]
-    fn a_file_signed_by_a_key_the_box_carries_opens_with_its_manifest_and_then_its_payload() {
+    fn an_image_signed_by_a_key_the_box_carries_opens_with_its_manifest_and_then_its_payload() {
         let key = new_key();
         let payload: Vec<u8> = (0..1000u32).map(|i| i as u8).collect();
         let file = archive(&manifest(), &key, &payload);
-        assert_eq!(file.len() % 512, 0);
 
         let mut opened = open(file.as_slice(), &development(&key)).ok().unwrap();
         assert_eq!(opened.manifest, manifest());
-        let member = opened.reader.next_member().unwrap().unwrap();
-        assert_eq!(member, Member { name: "usr.erofs".into(), size: 1000 });
         let mut read = Vec::new();
-        opened.reader.read_to_end(&mut read).unwrap();
+        opened.image.payload(&manifest().payloads[0]).unwrap().read_to_end(&mut read).unwrap();
         assert_eq!(read, payload);
-        assert_eq!(opened.reader.next_member().unwrap(), None, "the archive ends");
+        let behind = opened.image.payload(&manifest().payloads[0]).map(|_| ()).unwrap_err();
+        assert_eq!(behind.kind(), io::ErrorKind::InvalidData, "a stream doesn't go back");
     }
 
     #[test]
@@ -569,31 +667,50 @@ mod tests {
         assert_eq!(open(file.as_slice(), &development(&other)).err(), Some(Refusal::NotSigned));
         assert_eq!(open(file.as_slice(), &Trust::default()).err(), Some(Refusal::NotSigned));
 
-        let mut changed = file.clone();
-        let at = changed.windows(5).position(|w| w == b"0.2.0").unwrap();
-        changed[at..at + 5].copy_from_slice(b"9.2.0");
-        // The header's checksum still matches: only the manifest's bytes changed.
-        assert_eq!(open(changed.as_slice(), &development(&key)).err(), Some(Refusal::NotSigned));
+        let bytes = manifest().to_bytes();
+        let signature = sign(&bytes, &key).unwrap();
+        let changed = String::from_utf8(bytes).unwrap().replace("0.2.0", "9.2.0").into_bytes();
+        let file = image(&manifest_block(&changed, &signature, b"").unwrap(), b"x");
+        assert_eq!(open(file.as_slice(), &development(&key)).err(), Some(Refusal::NotSigned));
     }
 
     #[test]
     fn anything_but_an_upgrade_file_is_unreadable() {
         let key = new_key();
         let trust = development(&key);
-        assert_eq!(open(&b"not a tar archive"[..], &trust).err(), Some(Refusal::Unreadable));
-        assert_eq!(open(&[0u8; 1024][..], &trust).err(), Some(Refusal::Unreadable));
+        assert_eq!(open(&b"not an image"[..], &trust).err(), Some(Refusal::Unreadable));
+        assert_eq!(open(image(b"", b"x").as_slice(), &trust).err(), Some(Refusal::Unreadable), "no manifest");
         let mut writer = Writer::new(Vec::new());
         writer.member("something.txt", 3, &mut &b"abc"[..]).unwrap();
-        assert_eq!(open(writer.finish().unwrap().as_slice(), &trust).err(), Some(Refusal::Unreadable));
+        let other = image(&writer.finish().unwrap(), b"x");
+        assert_eq!(open(other.as_slice(), &trust).err(), Some(Refusal::Unreadable));
 
-        // Format 1: the payloads follow the signature at once.
+        // Format 2: an uncompressed tar archive, the manifest first.
         let bytes = manifest().to_bytes();
         let signature = sign(&bytes, &key).unwrap();
-        let mut writer = Writer::new(Vec::new());
-        writer.member(MANIFEST, bytes.len() as u64, &mut bytes.as_slice()).unwrap();
-        writer.member(SIGNATURE, signature.len() as u64, &mut signature.as_slice()).unwrap();
-        writer.member("usr.erofs", 1, &mut &b"x"[..]).unwrap();
-        assert_eq!(open(writer.finish().unwrap().as_slice(), &trust).err(), Some(Refusal::Unreadable));
+        let tar = manifest_block(&bytes, &signature, b"").unwrap();
+        assert_eq!(open(tar.as_slice(), &trust).err(), Some(Refusal::Unreadable));
+    }
+
+    #[test]
+    fn a_signed_manifest_whose_payloads_a_stream_cant_read_in_order_is_unreadable() {
+        let key = new_key();
+        let mut early = manifest();
+        early.payloads[0].offset = MANIFEST_AT;
+        assert_eq!(open(archive(&early, &key, b"x").as_slice(), &development(&key)).err(), Some(Refusal::Unreadable));
+
+        let mut overlapping = manifest();
+        let second = Payload { target: Target::UsrVerity, offset: PAYLOAD_AT + 999, ..manifest().payloads[0].clone() };
+        overlapping.payloads.push(second);
+        let file = archive(&overlapping, &key, b"x");
+        assert_eq!(open(file.as_slice(), &development(&key)).err(), Some(Refusal::Unreadable));
+    }
+
+    #[test]
+    fn the_manifests_archive_must_fit_in_the_images_first_mebibyte() {
+        let bytes = manifest().to_bytes();
+        assert!(manifest_block(&bytes, b"sig", &vec![b'x'; 512 * 1024]).is_ok());
+        assert!(manifest_block(&bytes, b"sig", &vec![b'x'; 1024 * 1024]).is_err());
     }
 
     #[test]
@@ -655,7 +772,7 @@ mod tests {
         assert_eq!(refused(&|m| m.layout = 0), Some(Refusal::AnotherLayout));
         assert_eq!(refused(&|m| m.version = "0.0.9".into()), Some(Refusal::Older));
         assert_eq!(refused(&|m| m.usrhash = "cd".repeat(32)), Some(Refusal::Running));
-        assert_eq!(refused(&|m| m.format = 1), Some(Refusal::Unreadable));
+        assert_eq!(refused(&|m| m.format = 2), Some(Refusal::Unreadable));
     }
 
     #[test]
@@ -679,13 +796,13 @@ mod tests {
 
     #[test]
     fn names_say_the_version_the_platform_and_a_debug_build() {
-        assert_eq!(file_name("0.2.0", RPI5, SHIPPED), "wrenway-0.2.0-rpi5.wwupdate");
-        assert_eq!(file_name("0.2.0", X86_64, DEBUG), "wrenway-0.2.0-x86-64-debug.wwupdate");
+        assert_eq!(file_name("0.2.0", RPI5, SHIPPED), "wrenway-0.2.0-rpi5.img.zst");
+        assert_eq!(file_name("0.2.0", X86_64, DEBUG), "wrenway-0.2.0-x86-64-debug.img.zst");
     }
 
     #[test]
     fn gnu_tar_reads_what_the_writer_writes() {
-        let dir = std::env::temp_dir().join(format!("wwupdate-tar-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("upgrade-file-tar-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("test.tar");
         let mut writer = Writer::new(Vec::new());

@@ -7,7 +7,7 @@
 // - **The firmware** first (docs/design/upgrades.md, #315): the version running ("Wrenway 1.1.0"),
 //   with one status line while there is something to say: "1.2.0 is on trial", or "1.2.0 didn't pass
 //   its trial". Under it a row for each upgrade file on a USB stick that the router takes, "Upgrade to
-//   1.2.0", and a line for each it refuses ("wrenway-1.2.0-x86-64.wwupdate is for another router"),
+//   1.2.0", and a line for each it refuses ("wrenway-1.2.0-x86-64.img.zst is for another router"),
 //   and "Go back to 1.1.0" while the other slot holds the version before. The router doesn't say when
 //   a stick comes or goes, so the tab asks every few seconds (system/firmware.ts). While an upgrade
 //   writes, and the router restarts into it, the upgrade's own page is shown in place of the tabs

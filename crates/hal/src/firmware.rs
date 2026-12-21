@@ -57,7 +57,7 @@ pub enum OtherState {
 pub struct UpgradeFile {
     // Which file it is, as `Upgrade` takes it, for as long as the stick is in.
     pub id: String,
-    // Its name on the stick (`wrenway-0.2.0-rpi5.wwupdate`).
+    // Its name on the stick (`wrenway-0.2.0-rpi5.img.zst`).
     pub name: String,
     // The version it holds, as its manifest says; empty when it can't be read.
     #[serde(default)]

@@ -560,10 +560,11 @@ pub enum Destination {
 }
 
 /// Checks the payloads a manifest lists against the slot they go into, before anything is written:
-/// the ones the layout needs, in the order that keeps the box bootable (`/usr`, its hashes, then
-/// the boot part), each fitting its partition, `/usr`'s and its hashes' partition UUIDs making up
-/// the verity root hash the manifest names, and sharing no UUID with a partition outside the slot.
-/// Gives each payload's destination, in order.
+/// the ones the layout needs (`/usr`, its hashes and the boot part), each once and fitting its
+/// partition, `/usr`'s and its hashes' partition UUIDs making up the verity root hash the manifest
+/// names, and sharing no UUID with a partition outside the slot. Gives each payload's destination,
+/// in the manifest's order, which is the image's: the program holds the boot part back until the
+/// rest is written, so the box stays bootable.
 pub fn plan(
     manifest: &wrenway_upgrade_file::Manifest,
     layout: Layout,
@@ -575,22 +576,14 @@ pub fn plan(
         Layout::Installed => Target::Uki,
         Layout::Card => Target::Boot,
     };
-    let targets: Vec<Target> = manifest.payloads.iter().map(|p| p.target).collect();
+    let mut targets: Vec<Target> = manifest.payloads.iter().map(|p| p.target).collect();
+    targets.sort_by_key(|t| [Target::Usr, Target::UsrVerity, last].iter().position(|x| x == t));
     if targets != [Target::Usr, Target::UsrVerity, last] {
         return Err("the file's payloads aren't the ones this box takes".into());
     }
-    let mut names: Vec<&str> = manifest.payloads.iter().map(|p| p.name.as_str()).collect();
-    names.sort_unstable();
-    names.dedup();
-    if names.len() != manifest.payloads.len()
-        || names.iter().any(|n| {
-            [wrenway_upgrade_file::MANIFEST, wrenway_upgrade_file::SIGNATURE, wrenway_upgrade_file::SIGNERS].contains(n)
-        })
-    {
-        return Err("the file's payloads aren't the ones this box takes".into());
-    }
-    let uuid = |i: usize| -> Result<String, String> {
-        let p = &manifest.payloads[i];
+    let payload = |target: Target| manifest.payload(target).expect("each target once");
+    let uuid = |target: Target| -> Result<String, String> {
+        let p = payload(target);
         let uuid = p.uuid.as_deref().unwrap_or_default().to_ascii_lowercase();
         let ok = uuid.len() == 36 && uuid.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit());
         let label = p.label.as_deref().unwrap_or_default();
@@ -599,7 +592,7 @@ pub fn plan(
         }
         Ok(uuid)
     };
-    let (usr, verity) = (uuid(0)?, uuid(1)?);
+    let (usr, verity) = (uuid(Target::Usr)?, uuid(Target::UsrVerity)?);
     if format!("{}{}", usr.replace('-', ""), verity.replace('-', "")) != manifest.usrhash.to_ascii_lowercase() {
         return Err("the file's partitions don't make up its root hash".into());
     }
@@ -607,19 +600,29 @@ pub fn plan(
     if parts.iter().filter(|p| !in_slot(p)).any(|p| p.guid == usr || p.guid == verity) {
         return Err("the file's image is already on the disk".into());
     }
-    let fits = |i: usize, part: &Partition| {
-        if manifest.payloads[i].size > part.size || manifest.payloads[i].size == 0 {
+    let fits = |target: Target, part: &Partition| {
+        let size = payload(target).size;
+        if size > part.size || size == 0 {
             Err("the new image is too large for the slot".to_string())
         } else {
             Ok(Destination::Partition { number: part.number, size: part.size })
         }
     };
     let boot = match (&slot.boot, layout) {
-        (Some(boot), Layout::Card) => fits(2, boot)?,
+        (Some(boot), Layout::Card) => fits(last, boot)?,
         (None, Layout::Installed) => Destination::Entry,
         _ => return Err("the slot has no boot partition".into()),
     };
-    Ok(vec![fits(0, &slot.usr)?, fits(1, &slot.verity)?, boot])
+    let (usr, verity) = (fits(Target::Usr, &slot.usr)?, fits(Target::UsrVerity, &slot.verity)?);
+    Ok(manifest
+        .payloads
+        .iter()
+        .map(|p| match p.target {
+            Target::Usr => usr.clone(),
+            Target::UsrVerity => verity.clone(),
+            _ => boot.clone(),
+        })
+        .collect())
 }
 
 /// A boot entry's name for slot `hash`, generation `generation`, with one try.
@@ -820,8 +823,8 @@ pub(crate) mod tests {
     #[test]
     fn file_ids_name_one_file_on_one_device() {
         assert_eq!(
-            parse_file_id(&file_id("sdb1", "wrenway-0.2.0-rpi5.wwupdate")),
-            Some(("sdb1", "wrenway-0.2.0-rpi5.wwupdate"))
+            parse_file_id(&file_id("sdb1", "wrenway-0.2.0-rpi5.img.zst")),
+            Some(("sdb1", "wrenway-0.2.0-rpi5.img.zst"))
         );
         assert_eq!(parse_file_id("sdb1/../etc"), None);
         assert_eq!(parse_file_id("sdb1/a/b"), None);
@@ -848,7 +851,7 @@ pub(crate) mod tests {
 
     #[test]
     fn requests_read_as_the_hal_writes_them() {
-        let upgrade = Request::Upgrade { file: "sdb1/x.wwupdate".into() };
+        let upgrade = Request::Upgrade { file: "sdb1/x.img.zst".into() };
         assert_eq!(serde_json::from_str::<Request>(&serde_json::to_string(&upgrade).unwrap()).unwrap(), upgrade);
         assert_eq!(serde_json::from_str::<Request>(r#"{"action":"back"}"#).unwrap(), Request::Back);
     }
@@ -889,25 +892,26 @@ mod staging {
     const VERITY: &str = "f46ae5c8-e078-de62-81ee-8e642a6b8dc8";
 
     fn manifest(last: Target) -> Manifest {
-        let payload = |name: &str, target, size, uuid: Option<&str>| Payload {
-            name: name.into(),
+        let payload = |target, offset: u64, size, uuid: Option<&str>| Payload {
             target,
+            offset: offset << 20,
             size,
             sha256: "00".repeat(32),
             uuid: uuid.map(Into::into),
             label: uuid.map(|_| "wrenway_0.2.0".into()),
         };
         Manifest {
-            format: 1,
+            format: 3,
             platform: "rpi5".into(),
             profile: "debug".into(),
             version: "0.2.0".into(),
             usrhash: format!("{}{}", USR.replace('-', ""), VERITY.replace('-', "")),
             layout: 1,
+            // In the Raspberry Pi image's order.
             payloads: vec![
-                payload("usr.erofs", Target::Usr, 1 << 20, Some(USR)),
-                payload("usr.verity", Target::UsrVerity, 1 << 16, Some(VERITY)),
-                payload("boot.vfat", last, 1 << 20, None),
+                payload(last, 9, 1 << 20, None),
+                payload(Target::UsrVerity, 521, 1 << 16, Some(VERITY)),
+                payload(Target::Usr, 585, 1 << 20, Some(USR)),
             ],
         }
     }
@@ -919,7 +923,7 @@ mod staging {
     }
 
     #[test]
-    fn a_cards_file_goes_usr_then_hashes_then_the_boot_partition() {
+    fn a_cards_file_goes_in_the_images_order_each_payload_to_its_partition() {
         let (parts, slot) = card();
         let plan = plan(&manifest(Target::Boot), Layout::Card, &parts, &slot).unwrap();
         let numbers: Vec<u32> = plan
@@ -929,19 +933,19 @@ mod staging {
                 Destination::Entry => 0,
             })
             .collect();
-        assert_eq!(numbers, [7, 6, 3]);
+        assert_eq!(numbers, [3, 6, 7]);
     }
 
     #[test]
-    fn a_file_with_other_payloads_or_order_is_refused() {
+    fn a_file_with_other_payloads_is_refused() {
         let (parts, slot) = card();
         assert!(plan(&manifest(Target::Uki), Layout::Card, &parts, &slot).is_err());
-        let mut swapped = manifest(Target::Boot);
-        swapped.payloads.swap(0, 1);
-        assert!(plan(&swapped, Layout::Card, &parts, &slot).is_err());
-        let mut same_name = manifest(Target::Boot);
-        same_name.payloads[2].name = "usr.erofs".into();
-        assert!(plan(&same_name, Layout::Card, &parts, &slot).is_err());
+        let mut twice = manifest(Target::Boot);
+        twice.payloads[0].target = Target::Usr;
+        assert!(plan(&twice, Layout::Card, &parts, &slot).is_err());
+        let mut missing = manifest(Target::Boot);
+        missing.payloads.remove(0);
+        assert!(plan(&missing, Layout::Card, &parts, &slot).is_err());
     }
 
     #[test]
@@ -951,7 +955,7 @@ mod staging {
         other.usrhash = "ab".repeat(32);
         assert!(plan(&other, Layout::Card, &parts, &slot).is_err());
         let mut running = manifest(Target::Boot);
-        running.payloads[0].uuid = Some(parts[4].guid.clone());
+        running.payloads[2].uuid = Some(parts[4].guid.clone());
         running.usrhash = format!("{}{}", parts[4].guid.replace('-', ""), VERITY.replace('-', ""));
         assert!(plan(&running, Layout::Card, &parts, &slot).is_err());
         let mut unlabelled = manifest(Target::Boot);
@@ -963,16 +967,16 @@ mod staging {
     fn a_payload_too_big_for_its_partition_is_refused() {
         let (parts, slot) = card();
         let mut big = manifest(Target::Boot);
-        big.payloads[2].size = slot.boot.as_ref().unwrap().size + 1;
+        big.payloads[0].size = slot.boot.as_ref().unwrap().size + 1;
         assert!(plan(&big, Layout::Card, &parts, &slot).is_err());
     }
 
     #[test]
-    fn an_installed_disk_publishes_a_boot_entry_last() {
+    fn an_installed_disk_publishes_a_boot_entry() {
         let (parts, _) = (upgrade::installed(&crate::upgrade::tests::listing()).unwrap(), ());
         let slot = slot_partitions(Layout::Installed, &parts, Slot::B);
         let plan = plan(&manifest(Target::Uki), Layout::Installed, &parts, &slot).unwrap();
-        assert_eq!(plan[2], Destination::Entry);
+        assert_eq!(plan[0], Destination::Entry);
         assert!(super::plan(&manifest(Target::Boot), Layout::Installed, &parts, &slot).is_err());
     }
 
@@ -1004,10 +1008,10 @@ mod reporting {
     #[test]
     fn files_on_a_stick_pulled_out_are_dropped_and_a_box_without_slots_lists_none() {
         let slots = Slots { upgradeable: true, version: "0.1.0".into(), ..Default::default() };
-        let files = Files { files: vec![found("sdb1", "a.wwupdate", None), found("sdc1", "b.wwupdate", None)] };
+        let files = Files { files: vec![found("sdb1", "a.img.zst", None), found("sdc1", "b.img.zst", None)] };
         let view = view(Some(slots), Some(files.clone()), |d| d == "sdb1");
         assert_eq!(view.files.len(), 1);
-        assert_eq!(view.files[0].id, "sdb1/a.wwupdate");
+        assert_eq!(view.files[0].id, "sdb1/a.img.zst");
         assert_eq!(super::view(None, Some(files), |_| true), Firmware::default());
     }
 
@@ -1016,18 +1020,18 @@ mod reporting {
         let mut firmware = Firmware {
             upgradeable: true,
             files: vec![
-                found("sdb1", "a.wwupdate", None).file,
-                found("sdb1", "b.wwupdate", Some(FileRefusal::Older)).file,
+                found("sdb1", "a.img.zst", None).file,
+                found("sdb1", "b.img.zst", Some(FileRefusal::Older)).file,
             ],
             ..Default::default()
         };
-        assert_eq!(refuse_upgrade(&firmware, "sdb1/a.wwupdate"), None);
-        assert!(refuse_upgrade(&firmware, "sdb1/b.wwupdate").unwrap().starts_with("refused:"));
-        assert!(refuse_upgrade(&firmware, "sdb1/c.wwupdate").unwrap().starts_with("no_such_file:"));
+        assert_eq!(refuse_upgrade(&firmware, "sdb1/a.img.zst"), None);
+        assert!(refuse_upgrade(&firmware, "sdb1/b.img.zst").unwrap().starts_with("refused:"));
+        assert!(refuse_upgrade(&firmware, "sdb1/c.img.zst").unwrap().starts_with("no_such_file:"));
         firmware.trial = true;
-        assert!(refuse_upgrade(&firmware, "sdb1/a.wwupdate").unwrap().starts_with("on_trial:"));
+        assert!(refuse_upgrade(&firmware, "sdb1/a.img.zst").unwrap().starts_with("on_trial:"));
         firmware.upgradeable = false;
-        assert!(refuse_upgrade(&firmware, "sdb1/a.wwupdate").unwrap().starts_with("not_upgradeable:"));
+        assert!(refuse_upgrade(&firmware, "sdb1/a.img.zst").unwrap().starts_with("not_upgradeable:"));
     }
 
     #[test]

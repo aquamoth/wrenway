@@ -120,20 +120,20 @@ test('a file the router refuses says why in one line, and is never offered', asy
   await testbed.startSimulator(['--firmware', '1.1.0'])
   await testbed.startCore()
   await testbed.activate()
-  await testbed.sim('upgrade-stick', 'in', '1.2.0', '--name', 'wrenway-1.2.0-x86-64.wwupdate', '--refused', 'another-platform')
+  await testbed.sim('upgrade-stick', 'in', '1.2.0', '--name', 'wrenway-1.2.0-x86-64.img.zst', '--refused', 'another-platform')
   await testbed.sim('upgrade-stick', 'in', '1.0.0')
   await testbed.sim('upgrade-stick', 'in', '1.3.0', '--refused', 'not-signed')
   const page = await settingsTab(testbed)
 
-  await expect(page.getByText('wrenway-1.2.0-x86-64.wwupdate is for another router')).toBeVisible()
-  await expect(page.getByText('wrenway-1.0.0-sim.wwupdate is older than this version')).toBeVisible()
-  await expect(page.getByText("wrenway-1.3.0-sim.wwupdate isn't signed")).toBeVisible()
+  await expect(page.getByText('wrenway-1.2.0-x86-64.img.zst is for another router')).toBeVisible()
+  await expect(page.getByText('wrenway-1.0.0-sim.img.zst is older than this version')).toBeVisible()
+  await expect(page.getByText("wrenway-1.3.0-sim.img.zst isn't signed")).toBeVisible()
   await expect(page.getByRole('button', { name: /^Upgrade to/ })).toHaveCount(0)
   await screenshot(page, 'upgrade-refused')
 
   // The sticks are pulled: the lines go.
   await testbed.sim('upgrade-stick', 'out')
-  await expect(page.getByText(/wwupdate/)).toHaveCount(0)
+  await expect(page.getByText(/img\.zst/)).toHaveCount(0)
 })
 
 test('a trial that fails falls back, and says so', async ({ testbed }) => {

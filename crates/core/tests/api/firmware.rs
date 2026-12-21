@@ -22,13 +22,13 @@ fn kept() -> Firmware {
         files: vec![
             UpgradeFile {
                 id: "1".into(),
-                name: "wrenway-1.2.0-rpi5.wwupdate".into(),
+                name: "wrenway-1.2.0-rpi5.img.zst".into(),
                 version: "1.2.0".into(),
                 refused: None,
             },
             UpgradeFile {
                 id: "2".into(),
-                name: "wrenway-1.2.0-x86-64.wwupdate".into(),
+                name: "wrenway-1.2.0-x86-64.img.zst".into(),
                 version: "1.2.0".into(),
                 refused: Some(FileRefusal::AnotherPlatform),
             },
@@ -62,8 +62,8 @@ async fn the_firmware_is_what_the_hal_tells_with_no_upgrade_running() {
             "trial": false,
             "other": { "version": "1.0.0", "state": "previous" },
             "files": [
-                { "id": "1", "name": "wrenway-1.2.0-rpi5.wwupdate", "version": "1.2.0", "refused": null },
-                { "id": "2", "name": "wrenway-1.2.0-x86-64.wwupdate", "version": "1.2.0", "refused": "another_platform" },
+                { "id": "1", "name": "wrenway-1.2.0-rpi5.img.zst", "version": "1.2.0", "refused": null },
+                { "id": "2", "name": "wrenway-1.2.0-x86-64.img.zst", "version": "1.2.0", "refused": "another_platform" },
             ],
             "withheld": [],
             "upgrade": null,
@@ -166,7 +166,7 @@ async fn an_upgrade_is_refused_before_the_hal_is_asked_for_a_file_it_doesnt_take
 
     let code = |(status, refused): (u16, Value)| (status, refused["code"].as_str().unwrap_or_default().to_owned());
     assert_eq!(code(another_router.clone()), (422, "file_refused".into()));
-    assert_eq!(another_router.1["message"], "wrenway-1.2.0-x86-64.wwupdate is for another router.");
+    assert_eq!(another_router.1["message"], "wrenway-1.2.0-x86-64.img.zst is for another router.");
     assert_eq!(code(no_such_file), (422, "no_such_file".into()));
     assert_eq!(code(on_trial), (409, "on_trial".into()));
     assert_eq!(code(not_upgradeable), (409, "not_upgradeable".into()));

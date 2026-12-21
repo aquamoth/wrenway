@@ -3713,7 +3713,7 @@ export interface components {
             id: string;
             /**
              * @description Its name on the stick.
-             * @example wrenway-1.2.0-rpi5.wwupdate
+             * @example wrenway-1.2.0-rpi5.img.zst
              */
             name: string;
             refused?: components["schemas"]["FileRefusal"] | null;

@@ -114,6 +114,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The OS trust store, which the Debian HAL's internet check verifies against.
 rustls-native-certs = "0.8"
 ring = "0.17"
+# Zstandard: the compressed image, which is the upgrade file too. The box reads it; `cargo xtask image`
+# writes it, on every processor (`zstdmt`, xtask's own).
+zstd = { version = "0.13", default-features = false }
 # SSH, for the access points whose only channel is their CLI (the Zyxel NWA driver and its fake):
 # client and server, on Tokio, its cryptography on `ring` like every TLS crate here. Only the
 # algorithms such a unit may offer: AES, Diffie-Hellman and ECDH, RSA and ECDSA host keys.

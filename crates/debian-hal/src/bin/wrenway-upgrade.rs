@@ -463,34 +463,36 @@ mod linux {
             (None, None) => unreachable!("a card's slot has a boot partition"),
         }
 
-        // Each byte is written, then read back.
+        // Each byte is written, then read back, in the image's order, the boot part held back: on a
+        // card its first block, on x86 its name, until the rest is written and the partitions are
+        // named.
         let total: u64 = 2 * manifest.payloads.iter().map(|p| p.size).sum::<u64>();
         let mut progress = Progress { done: 0, total, said: 0 };
-        let mut reader = opened.reader;
-        for (i, (payload, destination)) in manifest.payloads.iter().zip(&plan).enumerate() {
-            let member = reader
-                .next_member()
-                .map_err(|e| format!("reading the upgrade file: {e}"))?
-                .ok_or("the upgrade file ends early")?;
-            if member.name != payload.name || member.size != payload.size {
-                return Err("the upgrade file's payloads aren't as its manifest lists them".into());
-            }
-            if i == 2 {
-                // The partitions' UUIDs and labels before the boot part names them.
-                name_partitions(disk, &manifest, &slot)?;
-            }
+        let mut image = opened.image;
+        let mut held = None;
+        for (payload, destination) in manifest.payloads.iter().zip(&plan) {
+            let mut from = image.payload(payload).map_err(|e| format!("reading the upgrade file: {e}"))?;
             match destination {
-                Destination::Partition { number, .. } => write_partition(
-                    &disk.partition(*number),
-                    &mut reader,
-                    payload,
-                    payload.target == Target::Boot,
-                    &mut progress,
-                )?,
-                Destination::Entry => {
-                    let entries = entries.as_ref().expect("x86 has entries");
-                    publish_entry(&mut reader, payload, &manifest, entries.generation, &mut progress)?
+                Destination::Partition { number, .. } if payload.target == Target::Boot => {
+                    let device = disk.partition(*number);
+                    let first = write_partition(&device, &mut from, payload, true, &mut progress)?;
+                    held = Some(Held::Boot { device, first, payload });
                 }
+                Destination::Partition { number, .. } => {
+                    write_partition(&disk.partition(*number), &mut from, payload, false, &mut progress)?;
+                }
+                Destination::Entry => {
+                    write_entry(&mut from, payload, &manifest, &mut progress)?;
+                    held = Some(Held::Entry);
+                }
+            }
+        }
+        name_partitions(disk, &manifest, &slot)?;
+        match held.ok_or("the upgrade file has no boot part")? {
+            Held::Boot { device, first, payload } => finish_boot(&device, &first, payload, &mut progress)?,
+            Held::Entry => {
+                let entries = entries.as_ref().expect("x86 has entries");
+                publish_entry(&manifest, entries.generation)?
             }
         }
 
@@ -610,16 +612,23 @@ mod linux {
         to.sync_all().map_err(failed)
     }
 
+    /// What the writing holds back until the rest of the slot is written and its partitions are
+    /// named: a card's boot partition's first block, or the x86 boot entry's name.
+    enum Held<'a> {
+        Boot { device: String, first: Vec<u8>, payload: &'a file::Payload },
+        Entry,
+    }
+
     /// Writes one payload onto a partition, hashing it as it goes, then reads it back. A boot
-    /// partition's first block goes last, so the firmware finds a file system there only once all
-    /// of it is written.
+    /// partition's first block is held back (`hold_first`) and given back, unwritten: the firmware
+    /// finds a file system there only once [`finish_boot`] writes it, last, and reads it all back.
     fn write_partition(
         device: &str,
         from: &mut impl Read,
         payload: &file::Payload,
-        first_last: bool,
+        hold_first: bool,
         progress: &mut Progress,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<u8>, String> {
         let mut to = open_partition(device)?;
         let failed = |e: std::io::Error| format!("writing {device}: {e}");
         let mut hash = Sha256::default();
@@ -632,7 +641,7 @@ mod linux {
             from.read_exact(&mut buffer[..n]).map_err(|e| format!("reading the upgrade file: {e}"))?;
             hash.update(&buffer[..n]);
             let mut chunk = &buffer[..n];
-            if first_last && first.is_empty() {
+            if hold_first && first.is_empty() {
                 let head = chunk.len().min(4096);
                 first.extend_from_slice(&chunk[..head]);
                 chunk = &chunk[head..];
@@ -648,14 +657,22 @@ mod linux {
             go_on()?;
         }
         if hash.finish() != payload.sha256 {
-            return Err(format!("{} isn't as the upgrade file's manifest says", payload.name));
+            return Err(format!("the {} part isn't as the upgrade file's manifest says", payload.target.name()));
         }
         to.sync_all().map_err(failed)?;
-        if !first.is_empty() {
-            to.seek(SeekFrom::Start(0)).map_err(failed)?;
-            to.write_all(&first).map_err(failed)?;
-            to.sync_all().map_err(failed)?;
+        if !hold_first {
+            read_back(&mut to, device, payload, progress)?;
         }
+        Ok(first)
+    }
+
+    /// Writes a boot partition's first block, held back by [`write_partition`], and reads the whole
+    /// payload back.
+    fn finish_boot(device: &str, first: &[u8], payload: &file::Payload, progress: &mut Progress) -> Result<(), String> {
+        let mut to = open_partition(device)?;
+        let failed = |e: std::io::Error| format!("writing {device}: {e}");
+        to.write_all(first).map_err(failed)?;
+        to.sync_all().map_err(failed)?;
         read_back(&mut to, device, payload, progress)
     }
 
@@ -754,13 +771,12 @@ mod linux {
             .map_err(|e| format!("{}: {e}", dir.display()))
     }
 
-    /// Publishes the new kernel image as the slot's boot entry, with one try: written under a name
-    /// that can't boot, read back, then renamed.
-    fn publish_entry(
+    /// Writes the new kernel image under a name that can't boot, and reads it back: the slot's boot
+    /// entry once [`publish_entry`] renames it, last.
+    fn write_entry(
         from: &mut impl Read,
         payload: &file::Payload,
         manifest: &Manifest,
-        generation: u64,
         progress: &mut Progress,
     ) -> Result<(), String> {
         let pending = Path::new(ENTRIES).join(PENDING);
@@ -786,7 +802,7 @@ mod linux {
             go_on()?;
         }
         if hash.finish() != payload.sha256 {
-            return Err(format!("{} isn't as the upgrade file's manifest says", payload.name));
+            return Err("the kernel image isn't as the upgrade file's manifest says".into());
         }
         let line = upgrade::kernel_command_line(&image)?;
         if !line.contains(&format!("usrhash={}", manifest.usrhash)) || !line.iter().any(|o| o == "wrenway.ab=1") {
@@ -796,9 +812,14 @@ mod linux {
         drop(to);
         sync_dir(Path::new(ENTRIES))?;
         let mut back = File::open(&pending).map_err(failed)?;
-        read_back(&mut back, &pending.display().to_string(), payload, progress)?;
+        read_back(&mut back, &pending.display().to_string(), payload, progress)
+    }
+
+    /// Publishes the kernel image [`write_entry`] wrote as the slot's boot entry, with one try.
+    fn publish_entry(manifest: &Manifest, generation: u64) -> Result<(), String> {
+        let pending = Path::new(ENTRIES).join(PENDING);
         let entry = Path::new(ENTRIES).join(firmware::trial_entry(generation, &manifest.usrhash));
-        std::fs::rename(&pending, &entry).map_err(failed)?;
+        std::fs::rename(&pending, &entry).map_err(|e| format!("{}: {e}", pending.display()))?;
         sync_dir(Path::new(ENTRIES))?;
         tracing::info!("published {}", entry.display());
         Ok(())

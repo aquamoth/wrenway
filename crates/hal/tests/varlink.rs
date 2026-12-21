@@ -883,13 +883,13 @@ fn two_slots() -> Firmware {
         files: vec![
             UpgradeFile {
                 id: "1".into(),
-                name: "wrenway-0.3.0-rpi5.wwupdate".into(),
+                name: "wrenway-0.3.0-rpi5.img.zst".into(),
                 version: "0.3.0".into(),
                 refused: None,
             },
             UpgradeFile {
                 id: "2".into(),
-                name: "wrenway-0.3.0-x86-64.wwupdate".into(),
+                name: "wrenway-0.3.0-x86-64.img.zst".into(),
                 version: "0.3.0".into(),
                 refused: Some(FileRefusal::AnotherPlatform),
             },

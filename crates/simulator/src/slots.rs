@@ -80,11 +80,11 @@ impl Slots {
         })
     }
 
-    /// A stick holding one upgrade file is plugged in: `name` (`wrenway-<version>-sim.wwupdate` unless
+    /// A stick holding one upgrade file is plugged in: `name` (`wrenway-<version>-sim.img.zst` unless
     /// given), holding `version`, refused for `refused` whatever its version.
     pub fn plug(&mut self, version: &str, name: Option<String>, refused: Option<FileRefusal>) {
         self.plugged += 1;
-        let name = name.unwrap_or_else(|| format!("wrenway-{version}-sim.wwupdate"));
+        let name = name.unwrap_or_else(|| format!("wrenway-{version}-sim.img.zst"));
         self.files.push(UpgradeFile { id: self.plugged.to_string(), name, version: version.to_owned(), refused });
     }
 
@@ -230,7 +230,7 @@ mod tests {
     fn a_file_is_taken_when_newer_and_refused_as_plugged_in_or_when_older_or_running() {
         let mut slots = Slots::running("1.1.0");
         slots.plug("1.2.0", None, None);
-        slots.plug("1.2.0", Some("wrenway-1.2.0-x86-64.wwupdate".into()), Some(FileRefusal::AnotherPlatform));
+        slots.plug("1.2.0", Some("wrenway-1.2.0-x86-64.img.zst".into()), Some(FileRefusal::AnotherPlatform));
         slots.plug("1.0.0", None, None);
         slots.plug("1.1.0", None, None);
 
@@ -239,10 +239,10 @@ mod tests {
         assert_eq!(
             refused,
             [
-                ("wrenway-1.2.0-sim.wwupdate".into(), None),
-                ("wrenway-1.2.0-x86-64.wwupdate".into(), Some(FileRefusal::AnotherPlatform)),
-                ("wrenway-1.0.0-sim.wwupdate".into(), Some(FileRefusal::Older)),
-                ("wrenway-1.1.0-sim.wwupdate".into(), Some(FileRefusal::Running)),
+                ("wrenway-1.2.0-sim.img.zst".into(), None),
+                ("wrenway-1.2.0-x86-64.img.zst".into(), Some(FileRefusal::AnotherPlatform)),
+                ("wrenway-1.0.0-sim.img.zst".into(), Some(FileRefusal::Older)),
+                ("wrenway-1.1.0-sim.img.zst".into(), Some(FileRefusal::Running)),
             ]
         );
         assert_eq!(slots.start_upgrade("2", false).map_err(|e| e.starts_with("refused:")), Err(true));
