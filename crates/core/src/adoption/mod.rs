@@ -246,6 +246,7 @@ pub fn ports_plan(state: &State, plan: &Plan, wiring: &Wiring, id: &Infrastructu
         infrastructure_vlan: infrastructure,
         port_roles: item.roles.iter().map(|(port, role)| (*port, to_port_role(*role))).collect(),
         uplink,
+        poe_off: state.infrastructure.get(id).map(|intent| intent.poe_off.clone()).unwrap_or_default(),
     })
 }
 
@@ -320,6 +321,7 @@ pub fn annotate(
         if let Some(adoption) = item.status.adoption.as_mut()
             && adoption.state == AdoptionState::Adopted
         {
+            adoption.sets_poe = follows && catalog.sets_poe(item.status.model.as_deref());
             use wrenway_adoption::reading::Guard;
             match wiring.guards.get(&item.id) {
                 Some(Guard::Trusted(port))
@@ -574,6 +576,7 @@ fn adoption_of(
         Adoption {
             guarded_uplink: None,
             guard_unavailable: false,
+            sets_poe: false,
             radio: radio.clone(),
             ports: ports.clone().filter(|_| state == AdoptionState::Adopted),
             retry: retry.is_some_and(|r| r.offered),

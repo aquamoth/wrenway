@@ -4,7 +4,7 @@ import { checkFailed, settingsPage, offersTrust } from './trust'
 
 const item = (id: string, kind: Infrastructure['spec']['kind'], trusted: boolean | null): Infrastructure => ({
   id,
-  spec: { kind, name: `${id}-name`, black_hole: trusted === null ? null : false, trusted },
+  spec: { poe_off: [], kind, name: `${id}-name`, black_hole: trusted === null ? null : false, trusted },
   status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, ports: [] },
 })
 

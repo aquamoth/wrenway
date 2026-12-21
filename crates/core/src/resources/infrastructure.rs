@@ -43,11 +43,21 @@ pub struct Spec {
     /// nobody trusted yet can't be trusted until that one is. Null for the appliance and an inferred
     /// switch.
     pub trusted: Option<bool>,
+    /// The ports of a switch whose PoE the owner turned off (#237), in order: the router keeps them
+    /// off on an adopted switch whose driver sets PoE (`status.adoption.sets_poe`), and every other
+    /// port with PoE on. Empty for anything else.
+    pub poe_off: Vec<u32>,
 }
 
 impl From<state::InfrastructureSpec> for Spec {
     fn from(spec: state::InfrastructureSpec) -> Self {
-        Spec { kind: spec.kind, name: spec.name, black_hole: Some(spec.black_hole), trusted: Some(spec.trusted) }
+        Spec {
+            kind: spec.kind,
+            name: spec.name,
+            black_hole: Some(spec.black_hole),
+            trusted: Some(spec.trusted),
+            poe_off: spec.poe_off.into_iter().collect(),
+        }
     }
 }
 
@@ -146,6 +156,48 @@ pub struct Port {
     /// What the appliance's plan has it set to, on a reported switch or access point (see `hand_setup`).
     /// Null on the appliance's own ports, which it sets up itself, and on anything else.
     pub role: Option<PortRole>,
+    /// Its PoE, as its switch last told it over SNMP (POWER-ETHERNET-MIB, #237). Null on a port
+    /// without PoE, and where the switch doesn't tell.
+    pub poe: Option<PortPoe>,
+}
+
+/// A port's PoE, as its switch tells it (#237). How much power it draws isn't told per port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PortPoe {
+    /// Whether PoE is turned on for it.
+    pub on: bool,
+    /// What it is doing.
+    pub power: PoePower,
+    /// The class of the device it powers, 0 to 4, while it powers one; null otherwise.
+    #[schema(example = 4)]
+    pub class: Option<u8>,
+}
+
+/// What a port's PoE is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PoePower {
+    /// It is turned off.
+    Off,
+    /// It looks for a device to power: nothing that takes power is plugged in.
+    Searching,
+    /// It powers a device.
+    Delivering,
+    /// It found a fault.
+    Fault,
+}
+
+impl From<wrenway_adoption::Poe> for PortPoe {
+    fn from(poe: wrenway_adoption::Poe) -> Self {
+        use wrenway_adoption::PoePower as Read;
+        let power = match poe.power {
+            Read::Off => PoePower::Off,
+            Read::Searching => PoePower::Searching,
+            Read::Delivering => PoePower::Delivering,
+            Read::Fault => PoePower::Fault,
+        };
+        PortPoe { on: poe.on, power, class: poe.class }
+    }
 }
 
 /// What the appliance's plan has a port of a reported switch or access point set to.
@@ -334,6 +386,10 @@ pub struct Adoption {
     /// The driver has no usable DHCP and IPv6 router advertisement guard on this device.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub guard_unavailable: bool,
+    /// On an adopted switch whose driver sets PoE (#237): the owner may turn each port's PoE off or on
+    /// (`poe` in `PATCH /infrastructure/{id}`), and the router keeps it so with its ports.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sets_poe: bool,
     /// Last check of the Wi-Fi on an adopted access point after activation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radio: Option<RadioStatus>,

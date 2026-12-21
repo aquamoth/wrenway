@@ -317,6 +317,7 @@ async fn an_adopted_openwrt_switch_follows_the_plan_when_an_access_point_is_plug
         infrastructure_vlan: INFRASTRUCTURE_VLAN,
         port_roles: roles,
         uplink: OPENWRT_UPLINK,
+        poe_off: Default::default(),
     };
     assert_eq!(
         driver.configure_ports(&reach, &creds, &ports).await.expect("set"),
@@ -426,6 +427,7 @@ async fn guard_on_openwrt(vlan: Option<u16>) {
         infrastructure_vlan: INFRASTRUCTURE_VLAN,
         port_roles: plan.port_roles,
         uplink: OPENWRT_UPLINK,
+        poe_off: Default::default(),
     };
     driver.configure_ports(&reach, &creds, &ports).await.unwrap().unwrap();
     switch.remove_guard().await;

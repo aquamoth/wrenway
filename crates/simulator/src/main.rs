@@ -320,6 +320,16 @@ enum Command {
         /// The switch, by its hardware address.
         hardware_address: String,
     },
+    /// A device that takes power is plugged into a port of a GS1900 (`gs1900`) with PoE (#237): the
+    /// port powers it while its PoE is on. It prints the port as JSON.
+    Poe {
+        /// The GS1900, by its hardware address.
+        hardware_address: String,
+        /// Its port, by its number.
+        port: u32,
+        /// The device's class, 0 to 4. Left out, the device is unplugged.
+        class: Option<u8>,
+    },
     /// A port runs at a speed, as its NIC tells: the core hears it at once. It prints what the port
     /// reports as JSON.
     Speed {
@@ -742,6 +752,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             let cycled =
                 conn.power_cycle(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&cycled).expect("JSON"));
+            Ok(())
+        }
+        Command::Poe { hardware_address, port, class } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let powered = conn
+                .powered(&hardware_address, port, class)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&powered).expect("JSON"));
             Ok(())
         }
         Command::Lease { hardware_address, hostname, port, on, signal, in_subnet, vendor_class, asks_for } => {

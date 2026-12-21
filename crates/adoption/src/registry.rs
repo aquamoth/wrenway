@@ -91,6 +91,12 @@ impl Catalog {
         self.lookup(model).map_or(crate::PortsSupport::ByHand, |(_, spec)| spec.ports)
     }
 
+    /// Whether the driver of `model` sets its adopted units' PoE per port (#237): it follows the plan
+    /// and says it sets PoE.
+    pub fn sets_poe(&self, model: Option<&str>) -> bool {
+        self.lookup(model).is_some_and(|(_, spec)| spec.ports == crate::PortsSupport::Follows && spec.poe)
+    }
+
     /// Where the adopted units of `model` are managed (#291): on the Infrastructure network's VLAN
     /// unless its driver says otherwise.
     pub fn managed_on(&self, model: Option<&str>) -> crate::ManagedOn {

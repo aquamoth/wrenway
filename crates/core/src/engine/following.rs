@@ -172,12 +172,16 @@ impl Engine {
                     Some(Guard::Drift) => true,
                     _ => false,
                 };
+                // A port's PoE read back otherwise than the owner has it, as set by hand on the switch (#237).
+                let poe_drift = derive::sets_poe(&state, seen, catalog)
+                    && wiring.items.get(&seen.id).is_some_and(|ports| {
+                        ports.iter().any(|p| p.poe.is_some_and(|poe| poe.on == target.poe_off.contains(&p.port)))
+                    });
                 let due = (drift && check == Some(&seen.id))
                     || live.follow_again.contains(&seen.id)
-                    || live
-                        .switches
-                        .get(&seen.id)
-                        .is_none_or(|(set, outcome)| *set != target || (outcome.is_ok() && (out_of_step || drift)));
+                    || live.switches.get(&seen.id).is_none_or(|(set, outcome)| {
+                        *set != target || (outcome.is_ok() && (out_of_step || drift || poe_drift))
+                    });
                 Some(Follow {
                     id: seen.id.clone(),
                     depth: depth(&wiring, &seen.id),

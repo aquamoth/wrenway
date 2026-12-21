@@ -40,6 +40,8 @@ export type PortView = {
   up: boolean
   /** Why, of an anomaly on it that the owner hasn't accepted. */
   anomaly?: string
+  /** Its PoE, as its switch last told it (#237); none on a port without PoE. */
+  poe?: Schemas['PortPoe']
 }
 
 /** Whether an item's sheet has a port panel: the router's, and a switch's or an access point's with more than one port for a cable. */
@@ -61,8 +63,9 @@ export function portsOf(item: Infrastructure, live: Live): PortView[] {
   }
   return item.status.ports
     .filter((p) => !p.wifi)
-    .map(({ port, wan, speed_mbps }) => {
+    .map(({ port, wan, speed_mbps, poe }) => {
       const view: PortView = { port, wan, up: false }
+      if (poe) view.poe = poe
       const link = live.links.find(({ status: { ends } }) => ends.some((e) => e.item === item.id && e.port === port))
       const here = on(item.id).filter((d) => placeAt(d, item.id, port))
       if (wan) view.far = { kind: 'internet' }

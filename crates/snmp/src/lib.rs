@@ -109,6 +109,30 @@ pub mod mib {
     /// community the agent answers, as text.
     pub const SNMP_COMMUNITY_NAME: &[u32] = &[1, 3, 6, 1, 6, 3, 18, 1, 1, 1, 2];
 
+    /// The `pethPsePortAdminEnable` column (POWER-ETHERNET-MIB, RFC 3621, read-write): whether PoE is
+    /// turned on for each port ([`TRUE`]) or off ([`FALSE`]), indexed by the PSE group and the port.
+    pub const PETH_PSE_PORT_ADMIN_ENABLE: &[u32] = &[1, 3, 6, 1, 2, 1, 105, 1, 1, 1, 3];
+    /// The `pethPsePortDetectionStatus` column: what each port's PoE is doing, one of the
+    /// `PETH_*` values below.
+    pub const PETH_PSE_PORT_DETECTION_STATUS: &[u32] = &[1, 3, 6, 1, 2, 1, 105, 1, 1, 1, 6];
+    /// The `pethPsePortPowerClassifications` column: the class of the device a port powers, `class0`
+    /// (1) to `class4` (5).
+    pub const PETH_PSE_PORT_POWER_CLASSIFICATIONS: &[u32] = &[1, 3, 6, 1, 2, 1, 105, 1, 1, 1, 10];
+    /// `pethPsePortDetectionStatus` of a port whose PoE is turned off.
+    pub const PETH_DISABLED: i64 = 1;
+    /// `pethPsePortDetectionStatus` of a port looking for a device to power.
+    pub const PETH_SEARCHING: i64 = 2;
+    /// `pethPsePortDetectionStatus` of a port powering a device.
+    pub const PETH_DELIVERING_POWER: i64 = 3;
+    /// `pethPsePortDetectionStatus` of a port that found a fault (4, and `otherFault`, 6).
+    pub const PETH_FAULT: i64 = 4;
+    /// `pethPsePortDetectionStatus` of a port under test.
+    pub const PETH_TEST: i64 = 5;
+    /// A `TruthValue` (SNMPv2-TC) that is true.
+    pub const TRUE: i64 = 1;
+    /// A `TruthValue` that is false.
+    pub const FALSE: i64 = 2;
+
     /// Zyxel's ES family (ZYXEL-ES-COMMON, `esSysInfo` under `.890.1.15.3.1`), which the GS1900
     /// answers: `sysSwVersionString.0`, its firmware, as `V2.90(AAZI.3) | 10/05/2026`.
     pub const ZYXEL_SYS_SW_VERSION_STRING: &[u32] = &[1, 3, 6, 1, 4, 1, 890, 1, 15, 3, 1, 6, 0];

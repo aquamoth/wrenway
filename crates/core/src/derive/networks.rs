@@ -124,6 +124,7 @@ mod tests {
             both_can_mbps: None,
             link: Some(InfrastructureId(link.into())),
             device: None,
+            poe: None,
         };
         let inferred = crate::wiring::InferredSwitch {
             id: InfrastructureId("inferred-appliance-2".into()),

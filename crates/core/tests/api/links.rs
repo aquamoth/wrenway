@@ -68,23 +68,26 @@ async fn the_router_lists_its_ports_with_their_speeds_and_what_is_on_each() {
 
     assert_eq!(status, 200);
     let switch_id = item(&core.get("/api/v1/infrastructure").await.1, "1")["id"].clone();
-    assert_eq!(router["spec"], json!({ "kind": "appliance", "name": "Router", "black_hole": null, "trusted": null }));
+    assert_eq!(
+        router["spec"],
+        json!({ "kind": "appliance", "name": "Router", "black_hole": null, "trusted": null, "poe_off": [] })
+    );
     assert_eq!(router["status"]["online"], true);
     assert_eq!(
         router["status"]["ports"],
         json!([
-            { "port": 1, "wan": true, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": null, "device": null, "role": null },
+            { "port": 1, "wan": true, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": null, "device": null, "role": null, "poe": null },
             {
                 "port": 2, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": 1000, "link": null,
-                "device": tablet["id"], "role": null
+                "device": tablet["id"], "role": null, "poe": null
             },
             {
                 "port": 3, "wan": false, "wifi": false, "speed_mbps": 100, "both_can_mbps": 1000,
-                "link": "inferred-appliance-3", "device": null, "role": null
+                "link": "inferred-appliance-3", "device": null, "role": null, "poe": null
             },
             {
                 "port": 4, "wan": false, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": switch_id,
-                "device": null, "role": null
+                "device": null, "role": null, "poe": null
             },
         ])
     );
@@ -99,7 +102,7 @@ async fn several_addresses_behind_a_port_are_an_inferred_switch_of_its_own_kind(
     assert_eq!(status, 200);
     assert_eq!(
         inferred["spec"],
-        json!({ "kind": "inferred_switch", "name": "Inferred switch on port 3", "black_hole": null, "trusted": null })
+        json!({ "kind": "inferred_switch", "name": "Inferred switch on port 3", "black_hole": null, "trusted": null, "poe_off": [] })
     );
     assert_eq!(inferred["status"]["ports"], json!([]), "nobody can tell its ports");
     let (status, refusal) =
@@ -258,23 +261,23 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
         json!([
             {
                 "port": 1, "wan": false, "wifi": false, "speed_mbps": 100, "both_can_mbps": null, "link": null,
-                "device": desktop["id"], "role": "mab"
+                "device": desktop["id"], "role": "mab", "poe": null
             },
             {
                 "port": 2, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": null, "link": inferred,
-                "device": null, "role": "untagged"
+                "device": null, "role": "untagged", "poe": null
             },
             {
                 "port": 3, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": null, "link": desk,
-                "device": null, "role": "trunk"
+                "device": null, "role": "trunk", "poe": null
             },
             {
                 "port": 4, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": null,
-                "link": "appliance", "device": null, "role": "trunk"
+                "link": "appliance", "device": null, "role": "trunk", "poe": null
             },
             {
                 "port": 5, "wan": false, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": null,
-                "device": null, "role": "mab"
+                "device": null, "role": "mab", "poe": null
             },
         ])
     );

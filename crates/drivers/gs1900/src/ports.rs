@@ -7,7 +7,8 @@
 //! switch with its own community first and changes nothing while it is as the plan says. Otherwise
 //! it signs in to the web UI with the admin password it kept, adds a community that may write
 //! through the communities' form the adoption drives (a random name, never kept), sets the VLANs
-//! and ports over standard SNMP, deletes that community by its row's Delete link, and saves. A
+//! and ports, and each port's PoE (#237, POWER-ETHERNET-MIB's `pethPsePortAdminEnable`), over standard
+//! SNMP, deletes that community by its row's Delete link, and saves. A
 //! leftover one, from a change cut short, is deleted the next time first.
 
 use std::{collections::BTreeMap, future::Future, net::Ipv4Addr};
@@ -229,6 +230,54 @@ pub(crate) async fn set_admin(
     Ok(())
 }
 
+/// Each port's PoE as the switch tells it (#237), by its number: whether it is turned on. A GS1900 has
+/// one PSE group, and its index there is the port's number. `None` when it doesn't answer; empty on a
+/// model without PoE.
+async fn poe(client: &Client) -> Option<BTreeMap<u32, bool>> {
+    let rows = match client.walk(&Oid::new(mib::PETH_PSE_PORT_ADMIN_ENABLE), 128).await {
+        Ok(rows) => rows,
+        Err(wrenway_snmp::Error::NoAnswer) => return None,
+        Err(_) => Vec::new(),
+    };
+    let column = mib::PETH_PSE_PORT_ADMIN_ENABLE.len();
+    Some(
+        rows.iter()
+            .filter_map(|(oid, value)| match oid.0.get(column..) {
+                Some([1, port]) => Some((*port, number(value)? == mib::TRUE)),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+fn poe_oid(port: u32) -> Oid {
+    Oid::new(mib::PETH_PSE_PORT_ADMIN_ENABLE).child(&[1, port])
+}
+
+/// Each port with PoE whose PoE `plan` has `on` turned so, where it isn't already: on first, before
+/// anything is taken away, and off last.
+pub(crate) async fn set_poe(client: &Client, timing: Timing, plan: &PortsPlan, on: bool) -> Result<(), Failure> {
+    let Some(now) = poe(client).await else { return Err(Failure::new("its PoE couldn't be read")) };
+    let want = if on { mib::TRUE } else { mib::FALSE };
+    let turn = if on { "on" } else { "off" };
+    for (port, is_on) in now {
+        if plan.poe_off.contains(&port) == on || is_on == on {
+            continue;
+        }
+        let admin = poe_oid(port);
+        client.set(&[(admin.clone(), Value::Integer(want))]).await.map_err(|e| {
+            Failure::new(format!("it refused to turn PoE {turn} on port {port} ({})", status_words(&e)))
+        })?;
+        if !read_back(timing, || async { is(client.get(std::slice::from_ref(&admin)).await.ok().as_deref(), want) })
+            .await
+        {
+            return Err(Failure::new(format!("PoE on port {port} didn't turn {turn}")));
+        }
+        tracing::info!("PoE turned {turn} on port {port}");
+    }
+    Ok(())
+}
+
 /// Whether the switch `client` reads is as `plan` says: every VLAN made and named, each VLAN's ports
 /// and each port's PVID and state as its role says. `None` when it doesn't answer.
 async fn in_step(client: &Client, plan: &PortsPlan) -> Option<bool> {
@@ -260,6 +309,9 @@ async fn in_step(client: &Client, plan: &PortsPlan) -> Option<bool> {
         if !is(admin.as_deref(), state) {
             return Some(false);
         }
+    }
+    if poe(client).await?.iter().any(|(port, on)| *on == plan.poe_off.contains(port)) {
+        return Some(false);
     }
     Some(true)
 }
@@ -313,10 +365,12 @@ pub(crate) async fn configure(
         let roles = &plan.port_roles;
         make_vlans(&client, timing, at, &plan.vlans).await?;
         set_admin(&client, timing, roles, false).await?;
+        set_poe(&client, timing, plan, true).await?;
         set_ports(&client, timing, at, roles, &vlans, Pass::Adding).await?;
         set_pvids(&client, timing, roles).await?;
         set_ports(&client, timing, at, roles, &vlans, Pass::Exact).await?;
-        set_admin(&client, timing, roles, true).await
+        set_admin(&client, timing, roles, true).await?;
+        set_poe(&client, timing, plan, false).await
     }
     .await;
     let removed = remove_writers(&mut ui, at, Some((&writer, snmp_port, timing))).await;

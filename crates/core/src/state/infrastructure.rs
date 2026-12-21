@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 use super::{Done, checked_name};
@@ -96,6 +98,9 @@ pub struct InfrastructureSpec {
     /// its RADIUS requests and puts it in the Infrastructure network. The appliance shows it and
     /// reports what it can read from it, but never configures it: the owner sets it up by hand.
     pub trusted: bool,
+    /// The ports whose PoE the owner turned off (#237), on an adopted switch whose driver sets PoE;
+    /// every other port with PoE has it on.
+    pub poe_off: BTreeSet<u32>,
 }
 
 /// What people set for a switch or an access point, as the state document keeps it: everything in
@@ -114,12 +119,21 @@ pub struct InfrastructureIntent {
     /// out of the document while it isn't set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted: bool,
+    /// The ports whose PoE the owner turned off (#237). Left out of the document while there are none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub poe_off: BTreeSet<u32>,
 }
 
 impl InfrastructureSpec {
     /// The spec of an item of `kind` whose intent is `intent`.
     pub fn of(kind: InfrastructureKind, intent: InfrastructureIntent) -> InfrastructureSpec {
-        InfrastructureSpec { kind, name: intent.name, black_hole: intent.black_hole, trusted: intent.trusted }
+        InfrastructureSpec {
+            kind,
+            name: intent.name,
+            black_hole: intent.black_hole,
+            trusted: intent.trusted,
+            poe_off: intent.poe_off,
+        }
     }
 
     /// What people set in it, for the state document; whether the owner untrusted one reached by
@@ -130,6 +144,7 @@ impl InfrastructureSpec {
             black_hole: self.black_hole,
             trusted: self.trusted,
             untrusted: false,
+            poe_off: self.poe_off.clone(),
         }
     }
 
@@ -158,6 +173,26 @@ impl InfrastructureSpec {
                 false => Done { first: format!("Untrusted {item}"), then: "untrusted it".into() },
             });
         }
+        let turned = |on: bool| {
+            let ports: Vec<u32> = match on {
+                true => before.poe_off.difference(&self.poe_off).copied().collect(),
+                false => self.poe_off.difference(&before.poe_off).copied().collect(),
+            };
+            let ports = match ports.as_slice() {
+                [] => return None,
+                [port] => format!("port {port}"),
+                [first @ .., last] => {
+                    let first: Vec<String> = first.iter().map(u32::to_string).collect();
+                    format!("ports {} and {last}", first.join(", "))
+                }
+            };
+            let turn = if on { "on" } else { "off" };
+            Some(Done {
+                first: format!("Turned PoE {turn} for {ports} of {item}"),
+                then: format!("turned PoE {turn} for {ports}"),
+            })
+        };
+        done.extend([turned(false), turned(true)].into_iter().flatten());
         // With nothing else: the name it showed, given to it for good, so it stays when it names
         // itself otherwise.
         Done::summary(&done).unwrap_or_else(|| format!("Named {} \"{}\"", self.kind.word(), self.name))
@@ -184,6 +219,13 @@ pub struct InfrastructureSpecPatch {
     /// trunk: one reached by cable too, which then stays untrusted until it is trusted again (#208).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted: Option<bool>,
+    /// PoE turned on (`true`) or off (`false`) per port, by the port's number (#237), on an adopted
+    /// switch whose driver sets PoE (`status.adoption.sets_poe`); a port left out stays as it is.
+    /// Off only on a port with PoE (`poe` of the port). Turning it off is a risky change from Activate
+    /// on: what the port powers turns off, perhaps the device the caller is using too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<BTreeMap<String, bool>>, example = json!({ "3": false }))]
+    pub poe: Option<BTreeMap<u32, bool>>,
 }
 
 impl InfrastructureSpecPatch {
@@ -203,6 +245,12 @@ impl InfrastructureSpecPatch {
         if let Some(trusted) = self.trusted {
             changed.trusted = trusted;
         }
+        for (port, on) in self.poe.iter().flatten() {
+            match on {
+                true => changed.poe_off.remove(port),
+                false => changed.poe_off.insert(*port),
+            };
+        }
         Ok(changed)
     }
 }
@@ -218,11 +266,12 @@ mod tests {
             name: "hall-switch".into(),
             black_hole: false,
             trusted: false,
+            poe_off: BTreeSet::new(),
         }
     }
 
     fn patch(name: Option<&str>, black_hole: Option<bool>, trusted: Option<bool>) -> InfrastructureSpecPatch {
-        InfrastructureSpecPatch { name: name.map(Into::into), black_hole, trusted }
+        InfrastructureSpecPatch { name: name.map(Into::into), black_hole, trusted, poe: None }
     }
 
     #[test]
@@ -265,7 +314,13 @@ mod tests {
 
         assert_eq!(
             intent,
-            InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false }
+            InfrastructureIntent {
+                name: "Hall switch".into(),
+                black_hole: false,
+                trusted: false,
+                untrusted: false,
+                poe_off: Default::default()
+            }
         );
         let written = serde_json::to_value(&intent).unwrap();
         assert_eq!(
@@ -283,6 +338,32 @@ mod tests {
         assert_eq!(trusted, InfrastructureSpec { trusted: true, ..switch() });
         assert_eq!(trust.apply_to(&trusted), Ok(trusted.clone()), "trusted already");
         assert_eq!(patch(None, None, Some(false)).apply_to(&trusted), Ok(switch()));
+    }
+
+    #[test]
+    fn poe_is_turned_off_and_on_per_port_and_a_revision_says_on_which_ports() {
+        let poe = |ports: &[(u32, bool)]| InfrastructureSpecPatch {
+            poe: Some(ports.iter().copied().collect()),
+            ..InfrastructureSpecPatch::default()
+        };
+        let off = poe(&[(3, false), (5, false), (7, false)]).apply_to(&switch()).unwrap();
+        assert_eq!(off.poe_off, [3, 5, 7].into());
+        assert_eq!(
+            off.summary_since(&switch(), "Black hole"),
+            "Turned PoE off for ports 3, 5 and 7 of switch \"hall-switch\""
+        );
+        let on = poe(&[(5, true), (6, true)]).apply_to(&off).unwrap();
+        assert_eq!(on.poe_off, [3, 7].into(), "port 6 was on already");
+        assert_eq!(on.summary_since(&off, "Black hole"), "Turned PoE on for port 5 of switch \"hall-switch\"");
+        let both = poe(&[(3, true), (4, false)]).apply_to(&off).unwrap();
+        assert_eq!(
+            both.summary_since(&off, "Black hole"),
+            "Turned PoE off for port 4 of switch \"hall-switch\" and turned PoE on for port 3"
+        );
+
+        let written = serde_json::to_value(off.intent()).unwrap();
+        assert_eq!(written["poe_off"], serde_json::json!([3, 5, 7]));
+        assert_eq!(serde_json::to_value(switch().intent()).unwrap().get("poe_off"), None, "left out while none");
     }
 
     #[test]

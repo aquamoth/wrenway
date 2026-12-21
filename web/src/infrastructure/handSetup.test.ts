@@ -6,7 +6,7 @@ type Setup = { trunks: number[]; mab: number[]; untagged: number[]; disabled?: n
 
 const item = (ports: { port: number; wifi?: boolean }[], setup: Setup, kind: 'switch' | 'access_point' = 'switch'): Infrastructure => ({
   id: '1',
-  spec: { kind, name: 'hall-switch', black_hole: false, trusted: true },
+  spec: { poe_off: [], kind, name: 'hall-switch', black_hole: false, trusted: true },
   status: {
     dhcp_server: false,
     adoptable: false,

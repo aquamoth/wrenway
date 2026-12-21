@@ -102,11 +102,13 @@ impl Driver for Gs1900 {
         confirmed.lldp_numeric_ports = Some(profile.lldp_numeric_ports);
         confirmed.steps = steps();
         confirmed.ports = PortsSupport::Follows;
+        confirmed.poe = true;
 
         let mut siblings = ModelSpec::untested_sibling(ModelPattern::prefix(FAMILY_PREFIX), DeviceKind::Switch);
         siblings.mac_authentication = profile.mac_authentication;
         siblings.steps = steps();
         siblings.ports = PortsSupport::Follows;
+        siblings.poe = true;
 
         DriverManifest { admin_user: Some("admin".into()), ..DriverManifest::new("gs1900", vec![confirmed, siblings]) }
     }

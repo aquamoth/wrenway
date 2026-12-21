@@ -395,6 +395,7 @@ fn ports_plan(roles: &[(u32, PortRole)]) -> PortsPlan {
         infrastructure_vlan: 99,
         port_roles: roles.iter().copied().collect(),
         uplink: 10,
+        poe_off: Default::default(),
     }
 }
 
@@ -429,6 +430,60 @@ async fn an_adopted_switch_is_set_to_the_plan_through_a_community_that_writes_on
     let again = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &plan).await.unwrap();
     assert_eq!(again, Some(PortsApplied { changed: false }));
     assert_eq!(bench.switch.log().len(), before);
+}
+
+#[tokio::test]
+async fn an_adopted_switch_s_poe_is_turned_off_and_on_per_port_as_the_plan_says_and_saved() {
+    let bench = adopted().await;
+    let roles = [(1, PortRole::Untagged), (2, PortRole::Untagged), (3, PortRole::Untagged), (10, PortRole::Trunk)];
+    bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &ports_plan(&roles)).await.unwrap();
+    assert_eq!(bench.switch.poe_ports(), (1..=8).collect(), "a GS1900-10HP has PoE on ports 1 to 8");
+    assert!(bench.switch.saved().poe_off.is_empty(), "on, as it comes");
+
+    let before = bench.switch.log().len();
+    let off = PortsPlan { poe_off: [3, 9].into(), ..ports_plan(&roles) };
+    let applied = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &off).await.unwrap();
+    assert_eq!(applied, Some(PortsApplied { changed: true }));
+    assert_eq!(bench.switch.saved().poe_off, [3].into(), "port 9 has no PoE, so it is left alone");
+    assert_eq!(
+        bench.switch.log()[before..],
+        ["web: login", "web: add community", "snmp: PoE off on port 3", "web: delete a community", "web: save"],
+    );
+    let read = wrenway_adoption::snmp::read_own(AT, bench.driver.snmp_port, Duration::from_secs(1), OWN).await.unwrap();
+    assert_eq!(read.poe.len(), 8);
+    assert_eq!(read.poe[&3], wrenway_adoption::Poe { on: false, power: wrenway_adoption::PoePower::Off, class: None });
+
+    // As the plan says: nothing is sent.
+    let before = bench.switch.log().len();
+    let again = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &off).await.unwrap();
+    assert_eq!((again, bench.switch.log().len()), (Some(PortsApplied { changed: false }), before));
+
+    // Back on, and a device that takes power is powered.
+    bench.switch.plug_powered(3, Some(4));
+    bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &ports_plan(&roles)).await.unwrap();
+    assert!(bench.switch.saved().poe_off.is_empty());
+    let read = wrenway_adoption::snmp::read_own(AT, bench.driver.snmp_port, Duration::from_secs(1), OWN).await.unwrap();
+    assert_eq!(
+        read.poe[&3],
+        wrenway_adoption::Poe { on: true, power: wrenway_adoption::PoePower::Delivering, class: Some(4) }
+    );
+    assert_eq!(read.poe[&4].power, wrenway_adoption::PoePower::Searching);
+}
+
+#[tokio::test]
+async fn poe_the_switch_refuses_to_turn_off_fails_saying_which_port_and_saves_nothing() {
+    let bench = adopted().await;
+    let roles = [(1, PortRole::Untagged), (10, PortRole::Trunk)];
+    bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &ports_plan(&roles)).await.unwrap();
+    bench.switch.fail(Fault::Poe);
+    let off = PortsPlan { poe_off: [1].into(), ..ports_plan(&roles) };
+    let refused = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &off).await.unwrap_err();
+    assert!(refused.0.contains("refused to turn PoE off on port 1"), "{refused}");
+    assert!(bench.switch.running().poe_off.is_empty());
+    assert!(
+        !bench.switch.running().communities.iter().any(|(c, _)| c != OWN),
+        "the community it wrote with is gone all the same"
+    );
 }
 
 #[tokio::test]

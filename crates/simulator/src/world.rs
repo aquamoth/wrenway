@@ -708,6 +708,22 @@ impl World {
         true
     }
 
+    /// A device that takes power, of `class`, is plugged into port `port` of the simulated GS1900
+    /// `item` (#237); `None` unplugs it. `Err` when the simulator runs no such GS1900, or that port
+    /// has no PoE.
+    pub fn plug_powered(&self, item: &str, port: u32, class: Option<u8>) -> Result<(), PlugError> {
+        let inner = self.lock();
+        let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == item);
+        let Some(SimulatedSwitch::Zyxel(switch, _)) = answer.and_then(|a| a.switch.as_ref()) else {
+            return Err(PlugError::NoSuchItem);
+        };
+        if !switch.poe_ports().contains(&port) {
+            return Err(PlugError::NoSuchPort);
+        }
+        switch.plug_powered(port, class);
+        Ok(())
+    }
+
     /// An OpenWrt switch at its first boot (`wrenway-fakes`), with the hardware address
     /// `hardware_address`, is plugged in, into `box_port` or behind a switch or an access point (`on`),
     /// as a device is (#213). It sits at its factory address, [`OPENWRT_FACTORY_ADDRESS`], asks for no

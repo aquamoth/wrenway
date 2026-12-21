@@ -30,6 +30,7 @@ fn switch(model: &str) -> Infrastructure {
             name: "Hall switch".into(),
             black_hole: Some(false),
             trusted: Some(true),
+            poe_off: Vec::new(),
         },
         status: InfrastructureStatus {
             shown: true,
