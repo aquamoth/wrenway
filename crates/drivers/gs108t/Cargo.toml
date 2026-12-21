@@ -4,6 +4,7 @@ description = "Adoption driver for Netgear GS108T v1 switches (web UI and SNMP v
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 wrenway-adoption.workspace = true

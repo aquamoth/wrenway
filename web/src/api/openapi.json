@@ -3,6 +3,10 @@
   "info": {
     "title": "Wrenway",
     "description": "The REST API of a Wrenway appliance. Every resource has a `spec` that clients write and a `status` that only the appliance writes. Live updates arrive over the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s. As it opens, and every two seconds from then on, the socket also sends a heartbeat, `{\"topic\": \"heartbeat\", \"now\": …}`, whatever it is subscribed to: a client that hears nothing for about five seconds has lost the appliance, even when the socket seems open, and should open a new one.\n\nA write may carry a deadline, the `Wrenway-Deadline` header, in milliseconds on the core's clock, which each heartbeat's `now` reads: a stopwatch since the core started, not a time of day. A write that arrives after its deadline is refused with 412 `too_late`, and nothing is done, so a client that gave a request up can be sure it never acts later. The client keeps the difference between `now` and its own clock, so the two clocks never have to agree. A write without the header is taken whenever it arrives.\n\nEvery write (`POST`, `PATCH`, `DELETE`) carries the `anti_forgery` header, or it is refused with 403. Until the admin password is saved, nothing else is needed. Once it is, every request and every live subscription needs the `session` cookie, or it is refused with 401 `not_signed_in`; only signing in needs none. Saving the password and signing in set the cookie, and every answer to a signed-in request sets it again.",
+    "license": {
+      "name": "PolyForm-Noncommercial-1.0.0",
+      "identifier": "PolyForm-Noncommercial-1.0.0"
+    },
     "version": "1"
   },
   "paths": {

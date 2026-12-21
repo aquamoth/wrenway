@@ -1,12 +1,12 @@
 # Wrenway
 
-An open-source management system for a home router appliance. It manages; it doesn't route. A REST API sits at the core, with a web UI and an MCP server on top, and one HAL per platform reaches the routing, firewall, DHCP, DNS and VPN packages each platform already has. Features start in the core; optional and third-party ones can become plugins later.
+A source-available management system for a home router appliance. It manages; it doesn't route. A REST API sits at the core, with a web UI and an MCP server on top, and one HAL per platform reaches the routing, firewall, DHCP, DNS and VPN packages each platform already has. Features start in the core; optional and third-party ones can become plugins later.
 
 ## Privacy: nothing sensitive in this repo
 
 This repo is private now and will become public. Never put any of the following in files, commit messages, issues, comments or pull requests:
 
-- names of real people, or anything else that identifies the author or the author's household;
+- names of real people other than the author, who signs `LICENSE.md` and the commits, or anything else that identifies the author's household;
 - addresses, locations, domains, ISPs, public IP addresses, MAC addresses, serial numbers, credentials or tokens;
 - names or paths of the author's private projects.
 
