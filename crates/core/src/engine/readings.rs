@@ -101,6 +101,10 @@ impl Engine {
             if let Err(e) = self.read_infrastructure().await {
                 tracing::warn!("the switches and access points couldn't be read: {e}");
             }
+            // And the box's own ports' traffic (#344).
+            if let Err(e) = self.read_box_traffic().await {
+                tracing::warn!("the box's own ports' traffic couldn't be read: {e}");
+            }
             if let Err(e) = self.locate().await {
                 tracing::warn!("who is behind the switches with no forwarding table couldn't be located: {e}");
             }
@@ -191,7 +195,7 @@ impl Engine {
         {
             let mut readings = self.readings();
             readings.items.retain(|id, _| known.contains(id));
-            readings.traffic.retain(|id, _| known.contains(id));
+            readings.traffic.retain(|id, _| known.contains(id) || *id == crate::wiring::appliance());
             for ((id, reading, _), ended) in read.iter().zip(ended) {
                 let counted = reading.as_ref().map(|r| (r.octets_at.unwrap_or(ended), &r.octets, &r.ports[..]));
                 readings.note_traffic(id, counted);

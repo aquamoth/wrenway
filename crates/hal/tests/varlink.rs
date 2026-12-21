@@ -1161,3 +1161,19 @@ async fn the_hal_gets_setup_and_household_wifi_with_its_country_and_screen_witho
         ]
     );
 }
+
+#[tokio::test]
+async fn each_ports_byte_counters_cross_the_socket_rising_with_its_traffic() {
+    let mock = MockHal::new();
+    mock.set_ports(vec![1, 2]);
+    mock.set_traffic(2, 8_000_000, 800_000);
+    let served = Served::start(mock.clone());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let counted = served.client().port_counters().await.unwrap();
+
+    assert_eq!(counted.iter().map(|c| c.port).collect::<Vec<_>>(), [1, 2], "every port, lowest first");
+    assert_eq!((counted[0].received_bytes, counted[0].sent_bytes), (0, 0), "a port that carries nothing");
+    assert!(counted[1].received_bytes >= 100_000 && counted[1].sent_bytes >= 10_000, "{counted:?}");
+    assert_eq!(mock.calls(), vec![Call::PortCounters]);
+}

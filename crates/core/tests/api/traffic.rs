@@ -1,6 +1,7 @@
 //! Each port's traffic (#340): `status.ports[].traffic`, the rate between a port's last two readings
-//! of its byte counters, and `POST /api/v1/infrastructure/{id}/watch`, which has an item read every
-//! few seconds while a page shows it. Here the watched item is read every 1.5 s and a watch lasts
+//! of its byte counters, a switch's or, for the appliance's own ports, the HAL's (#344), and
+//! `POST /api/v1/infrastructure/{id}/watch`, which has an item read every few seconds while a page
+//! shows it. Here the watched item is read every 1.5 s and a watch lasts
 //! 4 s (`WATCH_AGAIN`, `WATCH_FOR`); the schedule reads every 2 minutes, so it reads nothing more
 //! during a test once the switch is found.
 
@@ -152,14 +153,35 @@ async fn a_counter_that_went_backwards_tells_no_rate_until_the_next_two_readings
 }
 
 #[tokio::test]
-async fn watching_is_refused_for_an_item_that_isnt_there_and_taken_for_the_appliance() {
+async fn watching_is_refused_for_an_item_that_isnt_there() {
     let core = TestCore::signed_in().await;
 
     let (status, body) = core.post("/api/v1/infrastructure/no-such-switch/watch", json!({})).await;
     assert_eq!((status, &body["code"]), (404, &json!("no_such_infrastructure")), "{body}");
-    let (status, _) = core.post("/api/v1/infrastructure/appliance/watch", json!({})).await;
-    assert_eq!(status, 204);
-    let (_, appliance) = core.get("/api/v1/infrastructure/appliance").await;
-    let ports = appliance["status"]["ports"].as_array().unwrap();
-    assert!(ports.iter().all(|p| p["traffic"].is_null()), "the box's own ports tell none: {appliance}");
+}
+
+#[tokio::test]
+async fn the_appliances_own_ports_tell_their_traffic_from_the_hals_counters_once_a_page_watches_it() {
+    let core = TestCore::signed_in().await;
+    core.mock.set_traffic(2, 8_000_000, 800_000);
+    let path = "/api/v1/infrastructure/appliance";
+
+    let (status, body) = core.post(&format!("{path}/watch"), json!({})).await;
+    assert_eq!((status, body), (204, Value::Null));
+    let item = core.get_until(path, |item| about(&port_of(item, 2)["traffic"], 8_000_000, 800_000)).await;
+    assert_eq!(port_of(&item, 3)["traffic"], json!({ "in_bps": 0, "out_bps": 0 }), "a port that carries nothing");
+
+    // It follows the traffic while the page says it watches, and clients hear it.
+    let mut live = core.live().await;
+    live.subscribe("infrastructure").await;
+    core.mock.set_traffic(2, 16_000_000, 0);
+    core.post(&format!("{path}/watch"), json!({})).await;
+    let mut heard = false;
+    while let Some(message) = live.next_message(Duration::from_secs(5)).await {
+        if message["item"]["id"] == "appliance" && about(&port_of(&message["item"], 2)["traffic"], 16_000_000, 0) {
+            heard = true;
+            break;
+        }
+    }
+    assert!(heard, "clients hear the appliance as its traffic changes");
 }

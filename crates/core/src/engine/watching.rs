@@ -1,5 +1,8 @@
 //! Reading a switch or an access point every few seconds while a page watches it (#340): its
 //! ports' links, PoE and byte counters alone, so that its sheet shows each port's traffic as it is.
+//! The appliance is watched the same way (#344): its own ports' byte counters are the HAL's
+//! ([`wrenway_hal::Hal::port_counters`]), read every [`WATCH_EVERY`] while a page watches it, and
+//! with every reading of the switches and access points ([`Engine::read_box_traffic`]).
 //!
 //! A page that shows one says so ([`Engine::watch_item`]), and again every 10 seconds or so while it
 //! does: each says it for [`WATCH_LASTS`]. While any page does, the item is read every
@@ -35,9 +38,9 @@ pub const WATCH_LASTS: Duration = Duration::from_secs(15);
 pub const WATCHED_READ_WITHIN: Duration = Duration::from_secs(5);
 
 impl Engine {
-    /// A page watches the switch or access point `id` (#340): it is read every few seconds from now
-    /// until [`WATCH_LASTS`] after the last time a page said so. Refused for an item that isn't there;
-    /// the appliance and an inferred switch are taken, and read no faster.
+    /// A page watches the switch, access point or appliance `id` (#340, #344): it is read every few
+    /// seconds from now until [`WATCH_LASTS`] after the last time a page said so. Refused for an item
+    /// that isn't there; an inferred switch is taken, and read no faster.
     pub fn watch_item(&self, id: &InfrastructureId) -> Result<(), Error> {
         self.infrastructure_item(id)?;
         let new = lock(&self.watched).insert(id.clone(), tokio::time::Instant::now()).is_none();
@@ -60,7 +63,11 @@ impl Engine {
                 let engine = self.clone();
                 // A task each, so one that doesn't answer holds up none of the others, nor the turns.
                 tokio::spawn(async move {
-                    if let Err(e) = engine.read_watched(&id).await {
+                    let read = match id == crate::wiring::appliance() {
+                        true => engine.read_box_traffic().await,
+                        false => engine.read_watched(&id).await,
+                    };
+                    if let Err(e) = read {
                         tracing::warn!("item {id}, which a page watches, couldn't be read: {e}");
                     }
                 });
@@ -131,6 +138,39 @@ impl Engine {
             drop(_one);
             self.read_item(id).await?;
         }
+        Ok(())
+    }
+
+    /// Reads the byte counters of the box's own ports from the HAL (#344), for their traffic, and tells
+    /// clients the appliance as it is now. While no HAL is connected, or it doesn't answer within
+    /// [`WATCHED_READ_WITHIN`], its ports tell no traffic until two readings again.
+    pub(super) async fn read_box_traffic(&self) -> Result<(), Error> {
+        let hal = self.connection.lock().await.hal.clone();
+        let counted = match hal {
+            Some(hal) => match tokio::time::timeout(WATCHED_READ_WITHIN, hal.port_counters()).await {
+                Ok(Ok(counted)) => Some(counted),
+                Ok(Err(e)) => {
+                    tracing::debug!("the HAL didn't tell the box's port counters: {e}");
+                    None
+                }
+                Err(_) => None,
+            },
+            None => None,
+        };
+        let at = tokio::time::Instant::now();
+        let octets: Option<BTreeMap<u32, wrenway_adoption::Octets>> = counted.map(|counted| {
+            let octets = |c: &wrenway_hal::PortCounters| wrenway_adoption::Octets {
+                received: c.received_bytes,
+                sent: c.sent_bytes,
+                wraps: false,
+            };
+            counted.iter().map(|c| (c.port, octets(c))).collect()
+        });
+        let _conn = self.connection.lock().await;
+        let before = self.shown()?;
+        // 64-bit counters never wrap, so no port's speed bounds them.
+        self.readings().note_traffic(&crate::wiring::appliance(), octets.as_ref().map(|octets| (at, octets, &[][..])));
+        self.announce_all(before.changes(self.shown()?));
         Ok(())
     }
 

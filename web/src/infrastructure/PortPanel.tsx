@@ -6,7 +6,7 @@
 //
 // Under the panel, one line says what is on the selected port: "Port 9 · Storage · 100 Mbit/s",
 // "Port 3 · Free", "Port 2 · Internet", "Port 8 · Router, port 4 · 2.5 Gbit/s", and an anomaly's reason
-// under it in orange. While its switch tells the port's traffic (#340), its speed says how much of it
+// under it in orange. While its switch, or the router for its own ports (#344), tells the port's traffic (#340), its speed says how much of it
 // the busier direction uses: "Port 9 · Storage · 37 / 1000 Mbit/s", or in MB/s where this device is
 // set so (ui/trafficUnit.ts). The panel opens on a port (`firstPort`, or the one a followed cable arrives on),
 // so the line is always there and nothing moves when another port is tapped. The name of what is at

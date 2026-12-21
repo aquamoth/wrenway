@@ -159,10 +159,11 @@ pub struct Port {
     /// Its PoE, as its switch last told it over SNMP (POWER-ETHERNET-MIB, #237). Null on a port
     /// without PoE, and where the switch doesn't tell.
     pub poe: Option<PortPoe>,
-    /// Its traffic, in bits per second, between its last two readings of its byte counters (#340):
-    /// every 2 minutes, or every few seconds while a page watches its item
-    /// (`POST /infrastructure/{id}/watch`). Null until it has two readings, after a counter went
-    /// backwards (its switch restarted), and where its switch doesn't tell its counters.
+    /// Its traffic, in bits per second, between its last two readings of its byte counters (#340),
+    /// its switch's or, on the appliance, its NIC's (#344): every 2 minutes, or every few seconds
+    /// while a page watches its item (`POST /infrastructure/{id}/watch`). Null until it has two
+    /// readings, after a counter went backwards (its switch or the box restarted), and where its
+    /// switch doesn't tell its counters.
     pub traffic: Option<PortTraffic>,
 }
 

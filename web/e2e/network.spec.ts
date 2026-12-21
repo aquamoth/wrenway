@@ -16,7 +16,8 @@
 // sheet has Untrust, no Forget: untrusted, its port is no trunk, Trust brings it back, and one that is
 // gone goes from the map (#208). A hub's
 // sheet shows its ports, opening on its link toward the router, and a cable is followed from it, or
-// from a device's Connected to: the sheet switches and the map's focus moves (#172). The
+// from a device's Connected to: the sheet switches and the map's focus moves (#172); the router's own
+// ports show their traffic there while it is open, as a switch's do (#344). The
 // household's Wi-Fi is on the Home tab (home-wifi.spec.ts). Where each item sits, where its
 // interfaces go and where a badge fits are the unit tests' (src/pages/network/layout.test.ts,
 // scene.test.ts).
@@ -856,6 +857,26 @@ test('a box with one port shows that port alone on its sheet, the Internet on it
   await expect(ports.getByRole('button', { name: 'Port 1' })).toHaveAttribute('aria-pressed', 'true')
   await expect(ports.getByRole('button', { name: 'Port 1' }).getByRole('img', { name: 'Internet' })).toBeVisible()
   await expect(ports).toContainText('Internet')
+})
+
+test('the router’s port panel shows each of its own ports’ traffic while it is open: its lamp blinks, and its line says how much it carries (#344)', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  await testbed.sim('lease', DESKTOP, '--hostname', 'desktop', '--port', '2')
+  await testbed.sim('speed', '2', '1000', '--can', '1000')
+  await testbed.sim('port-traffic', '2', '37000000', '2000000')
+  const page = await networkTab(testbed)
+
+  await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
+  const ports = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Ports' })
+  const port = ports.getByRole('button', { name: 'Port 2' })
+  await port.click()
+  // Read every 3 seconds while the panel is open: two readings tell a rate.
+  await expect(port.locator('[data-traffic]')).toHaveAttribute('data-traffic', 'busy', { timeout: 20_000 })
+  await expect(ports.getByText(/^Port 2 · .* · 37 \/ 1000 Mbit\/s$/)).toBeVisible()
+  // A port that carries nothing has its traffic lamp dark.
+  await expect(ports.getByRole('button', { name: 'Port 3' }).locator('[data-traffic]')).toHaveAttribute('data-traffic', 'idle')
 })
 
 test('a device on the box’s own Wi-Fi hangs off the router on a Wi-Fi line, its sheet says so, and moved to another group it is made to join again (#275)', async ({ testbed }) => {

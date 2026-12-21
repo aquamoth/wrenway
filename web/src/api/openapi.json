@@ -1594,13 +1594,13 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Watch a switch or an access point (#340): while a page shows it, the router reads its ports'\nlinks, PoE and byte counters every 3 seconds, not every 2 minutes, so each port's\n`status.ports[].traffic` is that of the last few seconds; live subscribers hear the item as it\nchanges. A watch lasts 15 seconds: the page says it again every 10 seconds or so while it shows\nthe item. Once no page does, the item is read as every other. Nothing else is read faster. The\nappliance and an inferred switch are taken, and read no faster.",
+        "summary": "Watch a switch, an access point or the appliance (#340, #344): while a page shows it, the router\nreads its ports' links, PoE and byte counters every 3 seconds, not every 2 minutes (the\nappliance's own ports' byte counters alone), so each port's `status.ports[].traffic` is that of\nthe last few seconds; live subscribers hear the item as it changes. A watch lasts 15 seconds: the\npage says it again every 10 seconds or so while it shows the item. Once no page does, the item is\nread as every other. Nothing else is read faster. An inferred switch is taken, and read no faster.",
         "operationId": "watch",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "The switch's or access point's id",
+            "description": "The switch's, access point's or appliance's id",
             "required": true,
             "schema": {
               "type": "string"
@@ -7321,7 +7321,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PortTraffic",
-                "description": "Its traffic, in bits per second, between its last two readings of its byte counters (#340):\nevery 2 minutes, or every few seconds while a page watches its item\n(`POST /infrastructure/{id}/watch`). Null until it has two readings, after a counter went\nbackwards (its switch restarted), and where its switch doesn't tell its counters."
+                "description": "Its traffic, in bits per second, between its last two readings of its byte counters (#340),\nits switch's or, on the appliance, its NIC's (#344): every 2 minutes, or every few seconds\nwhile a page watches its item (`POST /infrastructure/{id}/watch`). Null until it has two\nreadings, after a counter went backwards (its switch or the box restarted), and where its\nswitch doesn't tell its counters."
               },
               {
                 "type": "null"

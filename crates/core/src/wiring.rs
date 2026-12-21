@@ -341,7 +341,8 @@ pub struct WiredPort {
     pub device: Option<DeviceId>,
     /// Its PoE, where it has PoE and its switch tells it (#237).
     pub poe: Option<wrenway_adoption::Poe>,
-    /// Its traffic rate between its last two readings, where its switch tells its counters (#340).
+    /// Its traffic rate between its last two readings, where its switch tells its counters (#340),
+    /// and on the appliance, from the HAL's (#344).
     pub traffic: Option<crate::traffic::Rate>,
 }
 
@@ -462,7 +463,7 @@ pub fn wire(facts: Facts) -> Wiring {
             link: None,
             device: None,
             poe: None,
-            traffic: None,
+            traffic: facts.readings.rate(&appliance(), port),
         };
         let here = ItemPort { item: appliance(), port: Some(port) };
         let everyone = match box_port.wan {

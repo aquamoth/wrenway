@@ -359,6 +359,16 @@ enum Command {
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },
+    /// A port of the box carries traffic (#344): its byte counters rise by as much from now on, and
+    /// the core tells the rate at its next readings. It prints the port as JSON.
+    PortTraffic {
+        /// The port, by its number on the box.
+        port: u32,
+        /// Bits per second it receives: what comes in from the far end. 0 stops it.
+        in_bps: u64,
+        /// Bits per second it sends.
+        out_bps: u64,
+    },
     /// A switch the box can't reach is plugged into a port, as one still set up for someone else's
     /// network: it has no address on the LAN, and the box hears it only by its LLDP and its frames
     /// tagged with a VLAN the port doesn't carry. It prints what the box heard as JSON.
@@ -869,6 +879,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&running.port_speed).expect("JSON"));
+            Ok(())
+        }
+        Command::PortTraffic { port, in_bps, out_bps } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let carrying = conn
+                .port_traffic(port, in_bps, out_bps)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&carrying).expect("JSON"));
             Ok(())
         }
         Command::Unreachable { hardware_address, port, vlan, name, no_lldp } => {
