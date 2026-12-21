@@ -57,7 +57,7 @@ const GRANTS: &[(&str, &[&str])] = &[
 ];
 /// How long its package manager may take to answer (#214): rpcd answers a `file exec` within 30
 /// seconds, done or not.
-const MANAGER_WAIT: Duration = Duration::from_secs(60);
+const MANAGER_WAIT: Duration = Duration::from_secs(45);
 /// The UCI configs it writes.
 const WRITTEN: &[&str] = &["network"];
 
@@ -299,8 +299,6 @@ impl Driver for OpenWrt {
             Err(Unread::Password) => return Err(Failure::refused("it refuses the password the router gave it")),
             Err(Unread::OtherPin) => return Err(Failure::new("couldn't verify the access point")),
         };
-        let changing = table::changing(self.key(reach.at));
-        let _changing = changing.lock().await;
         wifi::reconcile(&mut ubus, reach.at, house).await.map(Some)
     }
 

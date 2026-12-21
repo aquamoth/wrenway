@@ -3,10 +3,10 @@
 //!
 //! - **Its ports**: each `lanN` device, as OpenWrt's DSA names a switch's front ports, is port N, its
 //!   link and speed as `network.device status` tells them (`carrier`, and `speed` as `1000F`).
-//! - **Its uplink** ([`uplink`]): where its forwarding table can't be read ([`crate::table`]), the
-//!   port the box is learned on can't be read either. Its ports' received-packet counters can: they are read
-//!   before and after a burst of [`BURST`] calls from the router, each a connection of its own, and
-//!   again after a quiet window as long as the burst took.
+//! - **Its uplink** ([`uplink`]): its ports' received-packet counters, read before and after a
+//!   burst of [`BURST`] calls from the router, each a connection of its own, and again after a quiet
+//!   window as long as the burst took. Its forwarding table ([`crate::table`]) can't tell it for sure:
+//!   the router is one address there, and one device talking only to its neighbours is as many.
 //! - **Its VLAN settings**: from UCI's `bridge-vlan` sections on its bridge.
 //! - **Who is behind it**: its forwarding table where the router installed its reader
 //!   ([`crate::table`], #214), else none, and bursts locate them (#221); no LLDP neighbours. Access
@@ -35,14 +35,12 @@ pub const STANDS_OUT: u64 = BASE_STANDS_OUT;
 const TRIES: usize = 2;
 
 /// Reads the switch or access point at `at` in `ubus`'s signed-in session, with its forwarding
-/// table where it was read (`table`, #214): its uplink is then where it learned the box's addresses,
-/// as a switch read over SNMP tells it, so no burst finds it.
+/// table where it was read (`table`, #214).
 pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) -> Result<ItemReading, Failure> {
     let mut status = devices(ubus, at).await?;
     let ports = ports(&status);
     let mut uplink = None;
-    let tries = if table.is_some() { 0 } else { TRIES };
-    for _ in 0..tries {
+    for _ in 0..TRIES {
         let before = received(&status);
         let started = tokio::time::Instant::now();
         for _ in 0..BURST {
@@ -60,7 +58,7 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) ->
             break;
         }
     }
-    if uplink.is_none() && table.is_none() {
+    if uplink.is_none() {
         tracing::info!("the OpenWrt at {at}: no port stood out under a burst of calls, so its uplink isn't known");
     }
     let vlans = vlans(ubus, at, &ports).await?;

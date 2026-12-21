@@ -761,12 +761,18 @@ async fn only_the_uplink_is_trusted_even_when_both_ports_are_trunks() {
 #[tokio::test]
 async fn an_unrelated_firewall_file_is_left_alone_even_if_the_include_remains() {
     let bench = bench().await;
+    bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, ALL).await.unwrap();
     let reach = pinned(&bench.device);
     let creds = adopted_creds(PASSWORD);
     let plan = ports_plan(roles());
     bench.driver.configure_ports(&reach, &creds, &plan).await.unwrap().unwrap();
+    assert_eq!(
+        bench.device.running("firewall", "wrenway", "path"),
+        Some(json!("/etc/firewall.user")),
+        "its guard's include"
+    );
     let mut owner = bench.driver.signed_in(&reach, PASSWORD).await.unwrap();
     let path = "/etc/firewall.user";
     let other = "# Local firewall settings\n";

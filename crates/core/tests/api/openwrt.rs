@@ -437,14 +437,13 @@ async fn an_adopted_openwrt_gets_its_forwarding_table_read_and_a_tablet_behind_i
 }
 
 #[tokio::test]
-async fn a_firmware_upgrade_wipes_its_packages_and_the_next_reading_installs_them_again_and_sets_its_guard() {
+async fn a_firmware_upgrade_wipes_its_packages_and_the_next_reading_installs_them_again() {
     let (core, switch, path) = an_adopted_openwrt().await;
     until_installed(&core, &switch, &path).await;
     until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
     switch.upgrade_firmware();
     assert!(switch.packages().is_empty());
     until_installed(&core, &switch, &path).await;
-    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
 }
 
 #[tokio::test]

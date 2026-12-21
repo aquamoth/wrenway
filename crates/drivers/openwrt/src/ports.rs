@@ -40,7 +40,7 @@ pub(crate) async fn configure(
     let at = reach.at;
     // Not while it installs packages or another change applies (#214): left under way until then.
     let changing = crate::table::changing(driver.key(at));
-    let Ok(_changing) = changing.try_lock() else { return Ok(None) };
+    let Ok(changing) = changing.try_lock_owned() else { return Ok(None) };
     stage_plan(&mut ubus, at, plan).await?;
     let guarding = crate::guard::prepare(&mut ubus, at, plan.uplink).await?;
     let changes = ubus
@@ -56,6 +56,8 @@ pub(crate) async fn configure(
         Ok(_) | Err(ubus::Error::NoAnswer(_)) => {}
         Err(e) => return Err(e.failure("it refused to apply its ports")),
     }
+    // Until it is confirmed, its rollback is pending: nothing else changes it before that runs out.
+    let mut pending = Pending(Some(changing), driver.rollback);
     // Confirmed only once it answers a session of the router's own again, well before it would put
     // the change back by itself.
     let deadline = tokio::time::Instant::now() + driver.timing.read_back.min(driver.rollback / 2);
@@ -82,10 +84,28 @@ pub(crate) async fn configure(
     }
     match ubus.call(at, "uci", "confirm", json!({})).await {
         Ok(_) => {
+            pending.0.take();
             tracing::info!("the OpenWrt at {at} has its ports as the plan says");
             Ok(Some(PortsApplied { changed: true }))
         }
         Err(e) => Err(e.failure("it didn't keep its ports")),
+    }
+}
+
+/// The lock on a switch's changes ([`crate::table::changing`]) while an apply waits for its
+/// confirm: dropped unconfirmed, as when it fails or is given up on, it is kept until the switch's
+/// rollback has run out.
+struct Pending(Option<tokio::sync::OwnedMutexGuard<()>>, std::time::Duration);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(changing) = self.0.take() {
+            let rollback = self.1;
+            tokio::spawn(async move {
+                tokio::time::sleep(rollback).await;
+                drop(changing);
+            });
+        }
     }
 }
 

@@ -1914,7 +1914,6 @@ fn rehear(inner: &mut Inner) -> bool {
     moved
 }
 
-/// Everything behind `item`, however far.
 /// What `item`'s forwarding table holds: everything online behind each of its ports.
 fn forwarding_of(inner: &Inner, item: &str) -> BTreeMap<String, u32> {
     let mut table = BTreeMap::new();
@@ -1929,6 +1928,7 @@ fn forwarding_of(inner: &Inner, item: &str) -> BTreeMap<String, u32> {
     table
 }
 
+/// Everything behind `item`, however far.
 fn under(inner: &Inner, item: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let mut next = vec![item.to_string()];

@@ -21,5 +21,5 @@ Root's ubus session on an OpenWrt can't read the bridge's forwarding table, so t
 ## Consequences
 
 - An adopted OpenWrt carries about 100 KiB more, and a software-bridged one (x86/64) its bridge filtering module too, and LuCI's Custom Commands page lists the router's command, `Forwarding table (Wrenway)`.
-- Reading the table costs one LuCI sign-in and one command per reading. In return, the uplink burst and the bursts toward devices behind that switch stop.
+- Reading the table costs one LuCI sign-in and one command per reading. In return, the bursts toward devices behind that switch stop. Its uplink is still found by a burst: in the table the router is one address, and a device that talks only to its neighbours is as many.
 - With no internet, the switch is placed by bursts until a later read installs the packages.

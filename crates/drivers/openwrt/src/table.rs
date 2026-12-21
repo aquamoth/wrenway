@@ -41,9 +41,8 @@ pub const LINE: &str = "/usr/sbin/bridge -j fdb show";
 pub const MANAGER: &str = "/usr/libexec/package-manager-call";
 /// Where LuCI signs in.
 const LUCI: &str = "/cgi-bin/luci/";
-/// How long an install that outlived its call is waited for: rpcd answers no `file exec` after 30
-/// seconds, and luci-app-commands reloads rpcd as it installs.
-const INSTALL_WAIT: Duration = Duration::from_secs(180);
+/// How many times an install whose call went unanswered is made ([`install_these`]).
+const TRIES: usize = 6;
 /// How long after a failed install the next is tried.
 pub const RETRY_AFTER: Duration = Duration::from_secs(600);
 
@@ -206,27 +205,47 @@ async fn installing(
     packages: &[(&'static str, &'static str)],
 ) -> Result<(), Failure> {
     sign_in(ubus, at, password).await?;
-    match manage(ubus, at, &["update"]).await {
-        Ok(()) | Err(Unmanaged::Unanswered(_)) => {}
-        Err(Unmanaged::Told(failure)) => return Err(failure),
+    // An update that failed may have failed for one feed alone: the install tells.
+    if let Err(Unmanaged::Told(failure) | Unmanaged::Unanswered(failure)) = manage(ubus, at, &["update"]).await {
+        tracing::info!("the OpenWrt at {at}: {failure}");
     }
+    // The reader's packages apart from the guard's module: one that can't be installed keeps
+    // neither of the others out.
+    let (reader, module): (Vec<&str>, Vec<&str>) =
+        packages.iter().map(|(package, _)| *package).partition(|p| READER.iter().any(|(r, _)| r == p));
+    let mut failed = None;
+    for group in [reader, module].into_iter().filter(|g| !g.is_empty()) {
+        if let Err(failure) = install_these(ubus, at, password, &group).await {
+            failed.get_or_insert(failure);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// Installs `packages` in one call. One that went unanswered (rpcd answers no `file exec` after 30
+/// seconds, and luci-app-commands reloads it as it installs) is made again, signed in again: the
+/// package manager runs one at a time, so the call waits for the one before and tells how it went.
+async fn install_these(ubus: &mut Ubus, at: Ipv4Addr, password: &str, packages: &[&str]) -> Result<(), Failure> {
     let mut params = vec!["install"];
-    params.extend(packages.iter().map(|(package, _)| *package));
-    let unanswered = match manage(ubus, at, &params).await {
-        Ok(()) => return Ok(()),
-        Err(Unmanaged::Told(failure)) => return Err(failure),
-        Err(Unmanaged::Unanswered(failure)) => failure,
-    };
-    // Its call went unanswered, as when luci-app-commands reloads rpcd or rpcd stops waiting: the
-    // install may still run, and what is installed tells, signed in again.
-    let deadline = Instant::now() + INSTALL_WAIT;
-    while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        match ubus.login(at, crate::ROOT, password).await {
-            Ok(Some(_)) if missing(ubus, at, packages).await.is_ok_and(|m| m.is_empty()) => return Ok(()),
-            // Not the switch it was: nothing to wait for.
-            Ok(None) | Err(Error::OtherPin) => break,
-            _ => {}
+    params.extend(packages);
+    let mut unanswered = Failure::new("its package manager never answered");
+    for attempt in 0..TRIES {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            match ubus.login(at, crate::ROOT, password).await {
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(Failure::new("it refused the password")),
+                Err(Error::OtherPin) => return Err(Failure::new("it showed another identity key")),
+                Err(e) => {
+                    unanswered = e.failure("couldn't sign in again");
+                    continue;
+                }
+            }
+        }
+        match manage(ubus, at, &params).await {
+            Ok(()) => return Ok(()),
+            Err(Unmanaged::Told(failure)) => return Err(failure),
+            Err(Unmanaged::Unanswered(failure)) => unanswered = failure,
         }
     }
     Err(unanswered)
@@ -252,9 +271,10 @@ enum Unmanaged {
 async fn manage(ubus: &mut Ubus, at: Ipv4Addr, params: &[&str]) -> Result<(), Unmanaged> {
     let what = params.join(" ");
     let ran = ubus.call(at, "file", "exec", json!({ "command": MANAGER, "params": params })).await.map_err(|e| {
-        let other = matches!(e, Error::OtherPin);
+        // No answer, or rpcd's own timeout (7): it may still run.
+        let unanswered = matches!(e, Error::NoAnswer(_) | Error::Status(7));
         let failure = e.failure(&format!("its package manager's {what}"));
-        if other { Unmanaged::Told(failure) } else { Unmanaged::Unanswered(failure) }
+        if unanswered { Unmanaged::Unanswered(failure) } else { Unmanaged::Told(failure) }
     })?;
     managed(&ran).map_err(|why| Unmanaged::Told(Failure::new(format!("its package manager's {what}: {why}"))))
 }

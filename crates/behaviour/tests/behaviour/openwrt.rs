@@ -180,7 +180,7 @@ async fn an_openwrt_switch_at_its_first_boot_is_adopted_and_a_client_behind_it_i
 
 /// Adopted, an OpenWrt with its forwarding-table reader installed (#214) is read by its forwarding
 /// table, as LuCI's Custom Commands runs `bridge -j fdb show`: the tablet on its lan1, the box on its
-/// uplink, and no burst made to find that.
+/// uplink.
 #[tokio::test]
 async fn an_adopted_openwrt_with_its_reader_tells_who_is_behind_which_port_from_its_forwarding_table() {
     let (bed, _core) = the_box().await;
@@ -205,7 +205,6 @@ async fn an_adopted_openwrt_with_its_reader_tells_who_is_behind_which_port_from_
     };
     assert_eq!(on(1), [TABLET], "the tablet on its lan1: {reading:?}");
     assert!(!on(OPENWRT_UPLINK).is_empty(), "the box on its uplink: {reading:?}");
-    assert_eq!(reading.uplink, None, "no burst: the wiring finds it by the box: {reading:?}");
     let line = switch.setting("luci.wrenway_fdb.command").await;
     assert_eq!(line.as_deref(), Some(wrenway_driver_openwrt::table::LINE), "kept for LuCI's Custom Commands");
 }
