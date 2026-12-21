@@ -160,28 +160,28 @@ impl Engine {
                 .iter()
                 .filter(|seen| !derive::black_holed(&state, seen))
                 .filter(|seen| only.is_none_or(|id| seen.id == *id))
-                .map(|seen| {
-                    let communities = communities_for(&state, seen).answered_last(self.answered_last(&seen.id));
-                    Reads {
-                        id: seen.id.clone(),
-                        kind: seen.kind,
-                        address: seen.address(),
-                        hardware_address: seen.hardware_address.to_ascii_lowercase(),
-                        via: self.via(&state, seen, &communities),
-                        communities,
-                    }
-                })
+                .map(|seen| self.reads(&state, seen))
                 .collect();
             (known.into_iter().map(|seen| seen.id).collect::<Vec<_>>(), found)
         };
-        let read = futures_util::future::join_all(found.iter().map(|reads| async move {
-            match &reads.via {
-                Via::Driver(via) => self.read_via_driver(reads, via).await,
-                Via::Snmp => self.read_over_snmp(reads).await,
-                Via::Nothing => (reads.id.clone(), None, None),
-            }
-        }))
-        .await;
+        if only.is_none() {
+            lock(&self.reading_one).retain(|id, _| known.contains(id));
+        }
+        // Each after any watched read of it (#340), and when it ended: what its counters' rate goes
+        // by where the reader doesn't tell when it read them.
+        let (read, ended): (Vec<Read>, Vec<tokio::time::Instant>) =
+            futures_util::future::join_all(found.iter().map(|reads| async move {
+                let _one = self.one_at_a_time(&reads.id).lock_owned().await;
+                let read = match &reads.via {
+                    Via::Driver(via) => self.read_via_driver(reads, via).await,
+                    Via::Snmp => self.read_over_snmp(reads).await,
+                    Via::Nothing => (reads.id.clone(), None, None),
+                };
+                (read, tokio::time::Instant::now())
+            }))
+            .await
+            .into_iter()
+            .unzip();
         // Kept, handed and told under the connection lock (not held for the reads themselves, which
         // may take seconds), so that clients never hear the wiring as it was before a change made
         // meanwhile.
@@ -191,6 +191,11 @@ impl Engine {
         {
             let mut readings = self.readings();
             readings.items.retain(|id, _| known.contains(id));
+            readings.traffic.retain(|id, _| known.contains(id));
+            for ((id, reading, _), ended) in read.iter().zip(ended) {
+                let counted = reading.as_ref().map(|r| (r.octets_at.unwrap_or(ended), &r.octets, &r.ports[..]));
+                readings.note_traffic(id, counted);
+            }
             readings.items.extend(read.iter().filter_map(|(id, reading, ..)| Some((id.clone(), reading.clone()?))));
             // What the bursts located behind a switch with no forwarding table is what it learned
             // (#221): its reading tells none of its own.
@@ -213,6 +218,24 @@ impl Engine {
         hand_over_saved(&mut conn, self.handing()?).await;
         self.announce_all(before.changes(self.shown()?));
         Ok(())
+    }
+
+    /// How `seen` is read, in `state`.
+    pub(super) fn reads(&self, state: &state::State, seen: &SeenInfrastructure) -> Reads {
+        let communities = communities_for(state, seen).answered_last(self.answered_last(&seen.id));
+        Reads {
+            id: seen.id.clone(),
+            kind: seen.kind,
+            address: seen.address(),
+            hardware_address: seen.hardware_address.to_ascii_lowercase(),
+            via: self.via(state, seen, &communities),
+            communities,
+        }
+    }
+
+    /// What is held for each read of the switch or access point `id`: two never overlap.
+    pub(super) fn one_at_a_time(&self, id: &InfrastructureId) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.reading_one).entry(id.clone()).or_default().clone()
     }
 
     /// Reads a driverless item over SNMP at its address.
@@ -269,7 +292,7 @@ impl Engine {
         let what = format!("{} {} at {}", reads.kind.as_str(), reads.id, reach.at);
         // Drivers that find their uplink by a traffic burst must not collide with locating bursts.
         let read = {
-            let _burst = self.bursting.lock().await;
+            let _burst = self.bursting.write().await;
             via.driver.read(&reach, &way.creds).await
         };
         let deferred = read.survey.as_ref().is_some_and(|survey| survey.deferred);
@@ -511,14 +534,14 @@ impl Engine {
 }
 
 /// A switch or an access point to read, and how.
-struct Reads {
-    id: InfrastructureId,
+pub(super) struct Reads {
+    pub(super) id: InfrastructureId,
     kind: state::InfrastructureKind,
-    address: Option<std::net::Ipv4Addr>,
+    pub(super) address: Option<std::net::Ipv4Addr>,
     /// Its hardware address, lowercase.
-    hardware_address: String,
-    communities: crate::snmp::Communities,
-    via: Via,
+    pub(super) hardware_address: String,
+    pub(super) communities: crate::snmp::Communities,
+    pub(super) via: Via,
 }
 
 /// How a switch or an access point is read.
@@ -579,7 +602,7 @@ impl Engine {
 
     /// Whether the switch or access point `id` answered its last reading (and with which community
     /// class: `Own` for the router's credentials, `Public` for factory settings).
-    fn answered_last(&self, id: &InfrastructureId) -> Option<crate::snmp::Community> {
+    pub(super) fn answered_last(&self, id: &InfrastructureId) -> Option<crate::snmp::Community> {
         self.answered.lock().unwrap_or_else(|p| p.into_inner()).get(id).copied().flatten()
     }
 

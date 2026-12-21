@@ -20,8 +20,9 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use wrenway_adoption::{
     AdoptionPlan, BURST, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, FactoryProbe,
-    Failure, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsSupport,
-    Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing, WebPorts, firmware_token,
+    Failure, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsReading,
+    PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing, WebPorts,
+    firmware_token,
     http::{self, Web},
     snmp,
 };
@@ -97,6 +98,14 @@ impl Driver for Gs108t {
             return DriverRead { reading: None, survey: Some(Survey::deferred()), auth: ReadAuth::Factory };
         }
         DriverRead::no_answer(format!("nothing answers on GS108T at {}", reach.at))
+    }
+
+    fn reads_ports(&self) -> bool {
+        true
+    }
+
+    async fn read_ports(&self, reach: &Reach, creds: &Credentials) -> Option<PortsReading> {
+        snmp::read_ports_own(reach.at, self.snmp_port, SNMP_WAIT, creds).await
     }
 
     async fn check(&self, reach: &Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
