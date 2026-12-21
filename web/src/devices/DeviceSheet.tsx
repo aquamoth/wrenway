@@ -5,7 +5,7 @@
 // warning when it didn't take its new address after a move (#197, ./moving.ts), and what the appliance
 // knows about it, where "Right now" says it is moving to its group while it is, and its address is
 // marked old. Before Activate, one that hands out addresses on the LAN says to turn that off, under
-// its head (#318), and one still on the old network says to reconnect it, there too, before Activate
+// its head (#318), and one still on an old IP says to reconnect it, there too, before Activate
 // and after (#321). Each part is a component of its own, in the order the sheet
 // shows them; a control for the device goes in under the head. With several hardware addresses, they
 // are listed, each but the first with Not this machine, which splits it off as a device of its own
@@ -41,7 +41,7 @@ import { SameMachineSheet } from './SameMachine'
 import { useOpenSheet } from '../ui/sheets'
 import { dbmText } from './signal'
 import { movingLine, overdueWarning } from './moving'
-import { OLD_NETWORK } from './oldNetwork'
+import { OLD_IP } from './oldIp'
 import { useGroup } from '../groups/live'
 import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
 import type { Follow } from '../infrastructure/follow'
@@ -58,7 +58,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
       <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={[{ label: 'Done', primary: true, leaves: true }]}>
         <DeviceHead device={device} firstBoot />
         <ServerNotice device={device} />
-        <OldNetworkNotice device={device} />
+        <OldIpNotice device={device} />
         <GroupChooser device={device} />
       </BottomSheet>
     )
@@ -81,7 +81,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
     <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={actions}>
       <DeviceHead device={device} />
       <ServerNotice device={device} />
-      <OldNetworkNotice device={device} />
+      <OldIpNotice device={device} />
       {!offNetwork && (
         <div className="mt-4">
           <DevicePause device={device} />
@@ -104,10 +104,10 @@ function ServerNotice({ device }: { device: Device }) {
   return <p className="mt-4 rounded-2xl bg-amber-50 p-4 text-amber-900">Turn off its DHCP server.</p>
 }
 
-/** While the device is still on the old network, what to do about it (#321). */
-function OldNetworkNotice({ device }: { device: Device }) {
-  if (!device.status.old_network) return null
-  return <p className="mt-4 rounded-2xl bg-orange-50 p-4 text-orange-900">{OLD_NETWORK}</p>
+/** While the device is still on an old IP, what to do about it (#321). */
+function OldIpNotice({ device }: { device: Device }) {
+  if (!device.status.old_ip) return null
+  return <p className="mt-4 rounded-2xl bg-orange-50 p-4 text-orange-900">{OLD_IP}</p>
 }
 
 /** The device's icon, which opens the icon picker (not on first boot's Devices step), and its name, renamed in place. */

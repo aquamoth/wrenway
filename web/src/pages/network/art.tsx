@@ -9,7 +9,7 @@
 //
 // A label sits over the lines running under it on a halo of the page's grey. A device's name is
 // semibold, with its access group under it as a quiet mark (its icon and name, small and grey; its
-// words orange while it is still on the old network, #321); a
+// words orange while it is still on an old IP, #321); a
 // hub's name is bold, with the dot before it that says whether it is reachable (`ReachDot`), and the
 // quiet mark of its group under it while it is apart in the Black hole. One that waits for trust
 // (`dim`, #175) is greyed (`GREYED`), disc, interfaces and name, its line too, with no mark: the grey
@@ -31,7 +31,7 @@ const GREEN = '#10b981'
 const SELECTED = '#2563eb'
 const INK = '#0f172a'
 const QUIET = '#64748b'
-/** A mark that asks for something: a device still on the old network (#321). */
+/** A mark that asks for something: a device still on an old IP (#321). */
 const WARN = '#c2410c'
 
 /** The halo that lets a label sit over the lines running under it. */

@@ -8,7 +8,7 @@
 // marks from mark.ts), and draws what that one draws at first (#321): the router, the Internet, every
 // switch and access point, and every device online, with the inferred switches they reveal; there is
 // no funnel to change it, and no anomaly is drawn. A device has its group's mark, orange while it is
-// still on the old network (#321), and a tap opens its sheet as the Devices step has it (DeviceSheet,
+// still on an old IP (#321), and a tap opens its sheet as the Devices step has it (DeviceSheet,
 // `firstBoot`): its name, and its group. A switch or an access point reached by cable is trusted from
 // the moment it is found (#203): its colour at once, and a tap opens its sheet (InfrastructureSheet)
 // with the hand-setup steps, Open settings and Check settings. One reached over Wi-Fi, an extender, is

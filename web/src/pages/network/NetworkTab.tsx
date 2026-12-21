@@ -14,7 +14,7 @@
 // carry out the router's plan, an anomaly the owner hasn't accepted draws what it is on orange: a
 // hub's outline, an interface, the line leaving it. A device on its way to its group's subnet (#197)
 // says so after its group in its mark: "moving, by 12:02", or "not moved" once it is past then
-// (devices/moving.ts); one still on the old network (#321) says that, orange (mark.ts). First boot's
+// (devices/moving.ts); one still on an old IP (#321) says that, orange (mark.ts). First boot's
 // Your network step draws the same map (setup/scan/ScanStep.tsx).
 //
 // The Internet, the router and each switch and access point have a dot before their names that says

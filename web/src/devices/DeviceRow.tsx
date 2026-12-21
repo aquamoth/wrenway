@@ -3,8 +3,8 @@
 // moves to its group's subnet, that it does and by when, #197, ./moving.ts), the pill of
 // its access group where the list mixes groups, and a chevron. A tap opens its bottom sheet. On first
 // boot's Devices step (`firstBoot`) nothing is routed yet, so it has no status line, and its sheet
-// only names it and places it in a group (./DeviceSheet.tsx). A device still on the old network
-// (#321, ./oldNetwork.ts) says so in its status line instead, orange, on first boot too.
+// only names it and places it in a group (./DeviceSheet.tsx). A device still on an old IP
+// (#321, ./oldIp.ts) says so in its status line instead, orange, on first boot too.
 import type { Device } from '../api/client'
 import { GroupPill } from '../groups/GroupPill'
 import { useGroup } from '../groups/live'
@@ -13,14 +13,14 @@ import { useOpenSheet } from '../ui/sheets'
 import { DeviceSheet } from './DeviceSheet'
 import { DeviceIcon } from './DeviceIcon'
 import { movingLine } from './moving'
-import { OLD_NETWORK } from './oldNetwork'
+import { OLD_IP } from './oldIp'
 import { ThisDeviceTag } from './ThisDeviceTag'
 
 export function DeviceRow({ device, showGroup = false, firstBoot = false }: { device: Device; showGroup?: boolean; firstBoot?: boolean }) {
   const openSheet = useOpenSheet()
-  const { online, moving, old_network: old } = device.status
+  const { online, moving, old_ip: old } = device.status
   const group = useGroup(device.spec.group)?.spec.name ?? device.spec.group
-  const line = old ? OLD_NETWORK : moving ? movingLine(moving, group) : online ? 'Online' : 'Offline'
+  const line = old ? OLD_IP : moving ? movingLine(moving, group) : online ? 'Online' : 'Offline'
   const colour = old || moving?.overdue ? 'text-orange-700' : moving ? 'text-amber-700' : online ? 'text-emerald-700' : 'text-slate-500'
   return (
     <button

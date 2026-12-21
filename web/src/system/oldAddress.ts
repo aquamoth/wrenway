@@ -1,4 +1,4 @@
-// Whether this page came to the router at its address on the old network (GET
+// Whether this page came to the router at its old address, an old IP (GET
 // /api/v1/system/old-address, #320): the address the router holds in another DHCP server's range,
 // once that server is silenced. The router serves its own range by then, so this device gets a new
 // address once it reconnects; the old one stops working when the router's own lease there would have
@@ -16,7 +16,7 @@ import { api } from '../api/client'
 const ASK_EVERY_MS = 5000
 
 /**
- * The seconds left before the router's address on the old network stops working, when this page came
+ * The seconds left before the router's old address stops working, when this page came
  * by it; `undefined` at any other address, and once the time is up.
  */
 export function useOldAddress(): number | undefined {

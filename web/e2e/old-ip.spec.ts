@@ -1,4 +1,4 @@
-// The old network (#320, #321, part of #316): once another DHCP server on the LAN is silenced, the
+// An old IP (#320, #321, part of #316): once another DHCP server on the LAN is silenced, the
 // router serves its own range again but keeps its address in that server's range until its lease
 // there runs out. A browser that came to the router at that address, and only such a browser, shows a
 // banner at the top of every page counting down to then. A device still at an address in that range
@@ -14,7 +14,7 @@ import { expect, test, type Testbed } from './testbed'
 const OLD = '192.168.1.100'
 
 /** The banner, as a page at the old address shows it. */
-const banner = (page: Page) => page.getByRole('alert').filter({ hasText: "You're on the old network." })
+const banner = (page: Page) => page.getByRole('alert').filter({ hasText: "You're on an old IP." })
 
 /** The addresses the router holds in another DHCP server's range, with when each ends. */
 async function held(testbed: Testbed) {
@@ -22,7 +22,7 @@ async function held(testbed: Testbed) {
   return wan.status.held_addresses
 }
 
-/** Opens `url` on `page`, and resolves once the page has asked the router whether it came by the old network. */
+/** Opens `url` on `page`, and resolves once the page has asked the router whether it came to the router's old address. */
 async function open(page: Page, url: string) {
   const asked = page.waitForResponse((r) => r.url().endsWith('/api/v1/system/old-address'))
   await page.goto(url)
@@ -45,7 +45,7 @@ test('a browser at the router\'s old address counts down to when it stops workin
 
   // Its DHCP is turned off: the router serves its own range again, and keeps the old address until its lease ends, an hour on.
   await testbed.sim('unplug', '3')
-  await expect(banner(old)).toHaveText(/^You're on the old network\. Reconnect to get a new address\. This one stops working in 59:\d\d\.$/, { timeout: 10_000 })
+  await expect(banner(old)).toHaveText(/^You're on an old IP\. Reconnect to get a new one\. It stops working in 59:\d\d\.$/, { timeout: 10_000 })
   await expect(old.getByRole('heading', { name: 'Welcome to Wrenway' })).toBeVisible()
   // It counts down, second by second.
   const first = await banner(old).textContent()
@@ -54,7 +54,7 @@ test('a browser at the router\'s old address counts down to when it stops workin
   // The router's clock reaches 5 minutes 42 seconds before the lease ends.
   const until = Date.parse((await held(testbed))[0].until)
   await testbed.sim('clock', new Date(until - 342_000).toISOString())
-  await expect(banner(old)).toHaveText(/This one stops working in 5:[0-4]\d\.$/, { timeout: 10_000 })
+  await expect(banner(old)).toHaveText(/It stops working in 5:[0-4]\d\.$/, { timeout: 10_000 })
 
   // A browser at the router's own name, or its own address, never shows it.
   const lan = (JSON.parse(await testbed.sim('show')) as { networks: { lan_address: string } }).networks.lan_address
@@ -69,19 +69,19 @@ test('a browser at the router\'s old address counts down to when it stops workin
   await testbed.savePassword()
   await open(old, `https://${OLD}:${testbed.httpsPort}/`)
   await expect(old.getByRole('heading', { name: 'Sign in' })).toBeVisible()
-  await expect(banner(old)).toHaveText(/This one stops working in 5:\d\d\.$/)
+  await expect(banner(old)).toHaveText(/It stops working in 5:\d\d\.$/)
 })
 
 /** A laptop behind port 3, at an address the access point there handed out (#321). */
 const LAPTOP = '02:00:00:00:00:51'
-/** What a device on the old network says, in its row and on its sheet. */
-const TAG = 'On the old network: unplug it and plug it in again.'
+/** What a device on an old IP says, in its row and on its sheet. */
+const TAG = 'Old IP: unplug it and plug it in again.'
 
 /** The laptop on the network map, as it is named there. */
 const onMap = (page: Page): Locator => page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /^Device 00:51 / })
 
 /** An access point at its factory settings hands out 192.168.1.0/24 behind port 3, where the laptop took an address. */
-async function laptopOnTheOldNetwork(testbed: Testbed) {
+async function laptopOnAnOldIp(testbed: Testbed) {
   await testbed.start()
   await testbed.sim('upstream', '1')
   await testbed.sim('upstream', '3', '--address', OLD, '--server', '02:00:00:00:01:01')
@@ -89,9 +89,9 @@ async function laptopOnTheOldNetwork(testbed: Testbed) {
   await testbed.sim('online', LAPTOP, '192.168.1.50', '--port', '3')
 }
 
-test('a device still on the old network is tagged on setup\'s map, on its sheet and in the Devices step, until it gets an address in the router\'s range (#321)', async ({ testbed }) => {
+test('a device still on an old IP is tagged on setup\'s map, on its sheet and in the Devices step, until it gets an address in the router\'s range (#321)', async ({ testbed }) => {
   test.setTimeout(60_000)
-  await laptopOnTheOldNetwork(testbed)
+  await laptopOnAnOldIp(testbed)
   await testbed.savePassword()
   await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
   const page = await testbed.phone({ signedIn: true })
@@ -103,7 +103,7 @@ test('a device still on the old network is tagged on setup\'s map, on its sheet 
 
   // Its DHCP is turned off: the router serves its own range again, and the laptop is still on the old one.
   await testbed.sim('unplug', '3')
-  await expect(onMap(page)).toHaveAccessibleName('Device 00:51 Home · on the old network', { timeout: 10_000 })
+  await expect(onMap(page)).toHaveAccessibleName('Device 00:51 Home · old IP', { timeout: 10_000 })
   await onMap(page).click()
   const sheet = page.getByRole('dialog')
   await expect(sheet.getByText(TAG, { exact: true })).toBeVisible()
@@ -124,9 +124,9 @@ test('a device still on the old network is tagged on setup\'s map, on its sheet 
   await expect(onMap(page)).toHaveAccessibleName('Device 00:51 Home')
 })
 
-test('after Activate a device still on the old network is tagged in the Devices tab, on its sheet and on the map, until it gets an address in its group\'s range (#321)', async ({ testbed }) => {
+test('after Activate a device still on an old IP is tagged in the Devices tab, on its sheet and on the map, until it gets an address in its group\'s range (#321)', async ({ testbed }) => {
   test.setTimeout(60_000)
-  await laptopOnTheOldNetwork(testbed)
+  await laptopOnAnOldIp(testbed)
   await testbed.sim('unplug', '3')
   await expect.poll(async () => ((await testbed.get('/api/v1/wans/1')).body as { status: { other_routers: number[] } }).status.other_routers).toEqual([])
   await testbed.activate()
@@ -143,7 +143,7 @@ test('after Activate a device still on the old network is tagged in the Devices 
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
   await tabs.getByRole('button', { name: 'Network' }).click()
-  await expect(onMap(page)).toHaveAccessibleName('Device 00:51 Home · on the old network')
+  await expect(onMap(page)).toHaveAccessibleName('Device 00:51 Home · old IP')
 
   // Plugged in again, it gets an address in Home's subnet.
   await testbed.sim('lease', LAPTOP, '--port', '3', '--in-subnet')
