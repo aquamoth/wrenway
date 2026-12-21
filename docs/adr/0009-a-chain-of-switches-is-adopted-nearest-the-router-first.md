@@ -19,7 +19,7 @@ A switch may sit behind another switch: a chain on one port of the router. Befor
 
 - **Farthest first:** it needs no trunk on the nearer switch until last, but its management is cut off at once, as above. It works only if the nearer switch already carries every VLAN, which a fresh one doesn't.
 - **Any order, with the router fixing up afterwards:** the farther switch would sit unreachable until the nearer one is adopted, and an adoption that can't confirm itself is undone (ADR 0005). That is more steps that can fail, for no gain to the owner.
-- **Reading a forwarding table from the switch:** no ubus call the driver reads tells a bridge's learned addresses, and nothing may be installed on the switch to add one.
+- **Reading a forwarding table from the switch:** a factory-fresh switch's ubus tells no bridge's learned addresses. Once adopted, it gets packages that read its table (ADR 0015), and bursts stop for it; before that, bursts are all there is.
 - **Receive counters rather than sent ones:** the uplink sees every burst arriving, and a port behind which a device sits sees it leave. Sent counters on the far port tell where it went; received ones tell only where it came from.
 
 ## Consequences

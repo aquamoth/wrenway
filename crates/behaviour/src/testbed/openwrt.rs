@@ -202,6 +202,22 @@ impl Testbed {
         .await
     }
 
+    /// Plugs an OpenWrt switch into `port` as [`Testbed::plug_openwrt`] does, with the two packages
+    /// its forwarding table is read with installed (#214), as the router installs them from OpenWrt's
+    /// feed once it is adopted, which the testbed has no internet to reach.
+    pub async fn plug_openwrt_with_reader(&self, port: u32) -> OpenWrtSwitch {
+        let tag = format!("ow{port}");
+        self.boot_openwrt(
+            &prepared().openwrt_reader,
+            &format!("{}-openwrt{port}", self.container),
+            &tag,
+            port,
+            OPENWRT_HARDWARE,
+            &format!("cable{port}"),
+        )
+        .await
+    }
+
     /// Plugs OpenWrt's router build into `port` as [`Testbed::plug_openwrt`] plugs its switch build
     /// (#316), as an access point at its factory settings, with no radios: the same board and the
     /// same LAN at `192.168.1.1/24`, but its dnsmasq hands out `192.168.1.100` to `192.168.1.249`

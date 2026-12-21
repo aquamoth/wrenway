@@ -1,9 +1,9 @@
 //! Locating a hardware address on the ports of a switch that has no forwarding table to read (#221):
 //! an OpenWrt switch read over ubus, whose root session may not read its bridge's forwarding table
-//! and which has no LLDP (#214). Its ports' packet counters can be read, so the router sends a burst
-//! of traffic toward the address and watches them: the port whose sent-packet count rises by the
-//! burst, more with it than in a quiet window as long without it, is the port the address is behind,
-//! on every switch the burst crossed at once.
+//! until the router installed its reader (#214, ADR 0015), and which has no LLDP. Its ports' packet
+//! counters can be read, so the router sends a burst of traffic toward the address and watches them:
+//! the port whose sent-packet count rises by the burst, more with it than in a quiet window as long
+//! without it, is the port the address is behind, on every switch the burst crossed at once.
 //!
 //! - **The burst** ([`BURST`] frames at least): toward a switch at a factory address, calls to its
 //!   ubus through the HAL's relay to it; toward anything with an address, [`POKES`] UDP datagrams
