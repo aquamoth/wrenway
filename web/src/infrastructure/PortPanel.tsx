@@ -9,7 +9,9 @@
 // under it in orange. The panel opens on a port (`firstPort`, or the one a followed cable arrives on),
 // so the line is always there and nothing moves when another port is tapped. The name of what is at
 // the other end follows the cable there (FollowLink.tsx). A port with PoE has a second line, its PoE,
-// with a switch that turns it on or off where the router sets it (PoeLine.tsx, #237).
+// with a switch that turns it on or off where the router sets it (PoeLine.tsx, #237), and a dot in its
+// upper right corner (#337): yellow while its PoE is on, dark orange while it is off, blinking in the
+// colour it is turning to until the switch has followed. A port without PoE has no dot.
 import { useState, type ReactNode } from 'react'
 import type { Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
@@ -20,6 +22,7 @@ import { plural } from '../ui/plural'
 import type { Follow } from './follow'
 import { FollowLink } from './FollowLink'
 import { speedText } from './ItemLinks'
+import { poeState } from './poe'
 import { PoeLine } from './PoeLine'
 import { firstPort, portsOf, type PortView } from './ports'
 
@@ -50,6 +53,7 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
       >
         {ports.map((p) => {
           const fill = p.anomaly ? ATTENTION : p.far ? GREEN : face.port
+          const poe = p.poe && poeState(item, p.port, p.poe)
           return (
             <button
               key={p.port}
@@ -57,10 +61,18 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
               aria-label={`Port ${p.port}`}
               aria-pressed={p.port === selected.port}
               onClick={() => setChosen(p.port)}
-              className={cx('flex aspect-square w-full items-center justify-center rounded-md text-xs font-semibold', p.port === selected.port && 'outline-2 outline-offset-2 outline-blue-600')}
+              className={cx('relative flex aspect-square w-full items-center justify-center rounded-md text-xs font-semibold', p.port === selected.port && 'outline-2 outline-offset-2 outline-blue-600')}
               style={{ background: fill, color: p.far ? '#ffffff' : face.label }}
             >
               {p.wan ? <Globe /> : <span className={p.far ? undefined : 'opacity-60'}>{p.port}</span>}
+              {poe && (
+                <span
+                  aria-hidden="true"
+                  data-poe={poe.on ? 'on' : 'off'}
+                  data-changing={poe.changing || undefined}
+                  className={cx('absolute top-0.5 right-0.5 size-2 rounded-full ring-1 ring-black/40', poe.on ? 'bg-yellow-300' : 'bg-orange-700', poe.changing && 'motion-safe:animate-blink')}
+                />
+              )}
             </button>
           )
         })}

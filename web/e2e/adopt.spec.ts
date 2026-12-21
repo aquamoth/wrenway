@@ -347,16 +347,23 @@ test('on an adopted GS1900 the owner turns PoE off and on per port from its port
   const poe = sheet.getByRole('switch', { name: 'PoE on port 3' })
   await expect(poe).toBeChecked()
   await expect(sheet.getByText('Powering, class 4')).toBeVisible()
+  // Its port has a dot: yellow while its PoE is on (#337).
+  const dot = ports.getByRole('button', { name: 'Port 3', exact: true }).locator('[data-poe]')
+  await expect(dot).toHaveAttribute('data-poe', 'on')
 
   await poe.click()
   await expect(poe).not.toBeChecked()
+  // Dark orange at once, as the owner turned it, and steady once the switch has followed.
+  await expect(dot).toHaveAttribute('data-poe', 'off')
   await expect(sheet.getByText('Off', { exact: true })).toBeVisible({ timeout: 30_000 })
+  await expect(dot).not.toHaveAttribute('data-changing')
 
   await poe.click()
   await expect(poe).toBeChecked()
   await expect(sheet.getByText('Powering, class 4')).toBeVisible({ timeout: 30_000 })
 
-  // A port without PoE has no PoE line.
+  // A port without PoE has no PoE line, and no dot.
   await ports.getByRole('button', { name: 'Port 9' }).click()
   await expect(sheet.getByRole('switch', { name: /^PoE/ })).toHaveCount(0)
+  await expect(ports.getByRole('button', { name: 'Port 9' }).locator('[data-poe]')).toHaveCount(0)
 })
