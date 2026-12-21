@@ -158,7 +158,10 @@ async fn upgrade(
         (status = 422, description = "The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
     )
 )]
-async fn cancel_upgrade(State(engine): State<Arc<Engine>>, by: Option<Extension<Author>>) -> Result<StatusCode, Rejection> {
+async fn cancel_upgrade(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+) -> Result<StatusCode, Rejection> {
     engine.cancel_upgrade(by.map(|Extension(author)| author)).await?;
     Ok(StatusCode::ACCEPTED)
 }

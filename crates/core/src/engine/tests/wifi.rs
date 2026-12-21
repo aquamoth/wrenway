@@ -1,7 +1,7 @@
 //! The engine's tests: the household's Wi-Fi.
 
-use super::*;
 use super::groups::rename_group;
+use super::*;
 use crate::resources::{AnomalyKind, BuiltInRadio};
 
 /// An engine that heard the switch `hall-switch` (`02:00:00:00:00:15`) and the access point
@@ -234,7 +234,10 @@ async fn on_a_radio_that_serves_one_network_an_unconfirmed_activate_brings_the_s
     engine.update_group(&GroupId::home(), &rename_group("Family"), root(), None).await.unwrap();
     clock_at(&engine, &mock, "2030-01-01T00:01:30Z").await;
     assert!(engine.activated().unwrap(), "after the 90 seconds of other changes, it is still pending");
-    assert_eq!(engine.confirm_window().unwrap().expect("open").status.deadline.0.timestamp(), "2030-01-01T00:06:30Z".parse().unwrap());
+    assert_eq!(
+        engine.confirm_window().unwrap().expect("open").status.deadline.0.timestamp(),
+        "2030-01-01T00:06:30Z".parse().unwrap()
+    );
 
     clock_at(&engine, &mock, "2030-01-01T00:06:30Z").await;
 

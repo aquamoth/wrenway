@@ -242,12 +242,7 @@ impl Engine {
     /// logged, and kept in memory still.
     pub(super) fn note_revert(&self, summary: String, at: jiff::Timestamp, confirm_seconds: i64) -> Changed {
         let notice = RevertNotice {
-            status: RevertNoticeStatus {
-                confirm_seconds,
-                summary,
-                reverted_at: at,
-                wifi_refused: self.wifi_refused(),
-            },
+            status: RevertNoticeStatus { confirm_seconds, summary, reverted_at: at, wifi_refused: self.wifi_refused() },
         };
         // Held while the file is written, so a dismiss never comes in between.
         let mut kept = self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
