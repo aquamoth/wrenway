@@ -8,19 +8,28 @@
 //!
 //! The suite plays the core: the core's own tests show when it quiets the box and which ports it
 //! lists. The access point is the old router's namespace serving `192.168.1.0/24`, as OpenWrt does
-//! at its factory settings.
+//! at its factory settings; and, in the last test, OpenWrt's router build itself, its own dnsmasq
+//! serving that range until the core's driver adopts it.
 
 use std::{
+    collections::BTreeMap,
     net::Ipv4Addr,
     time::{Duration, Instant},
 };
 
-use wrenway_behaviour::{Client, Core, FACTORY_ROUTER, Testbed};
-use wrenway_hal::{AccessGroup, Dhcp, Hal, HeldAddress, Networks, Reachability};
+use wrenway_adoption::{DeviceKind, Driver, PortRole, Reach};
+use wrenway_behaviour::{Client, Core, FACTORY_ROUTER, OPENWRT_HARDWARE, OPENWRT_UPLINK, Testbed};
+use wrenway_hal::{
+    AccessGroup, Dhcp, DhcpGroup, GroupNetwork, Hal, HeldAddress, Networks, Reachability, UpstreamLease,
+};
 
 use crate::{
     group_subnets,
     networks::LAN,
+    openwrt::{
+        AT, INFRASTRUCTURE, INFRASTRUCTURE_VLAN, adopt_up_to_management, driver, factory_creds, infrastructure_address,
+        plan_for,
+    },
     reachability::{expect, tcp},
 };
 
@@ -155,4 +164,124 @@ async fn once_the_other_dhcp_server_is_silenced_the_box_serves_the_lan_untagged_
     assert!(dropped.held.unwrap().addresses.is_empty());
     let half = Duration::from_secs(u64::from(LEASE_SECONDS / 2 - 5));
     assert!(silenced.elapsed() > half, "kept until its lease ended, not {:?}", silenced.elapsed());
+}
+
+/// The DHCP area before Activate, as the core hands it with the Infrastructure network (#179) and
+/// OpenWrt trusted in it, its cable a trunk: listening on the box's VLANs, and with `serving` the
+/// ports served. With `quiet`, another DHCP server is on port 2: quiet on the LAN untagged, that
+/// server blocked, and an address held in its range there.
+fn before_activate_with_openwrt(serving: &[u32], quiet: bool) -> Dhcp {
+    Dhcp {
+        ports: serving.to_vec(),
+        groups: vec![DhcpGroup { id: "infrastructure".into(), devices: vec![OPENWRT_HARDWARE.into()] }],
+        lan_lease_seconds: Some(120),
+        group_lease_seconds: Some(240),
+        block_other_servers: quiet,
+        quiet_untagged: quiet,
+        hold_addresses: if quiet { vec![2] } else { vec![] },
+        listen_vlans: vec![10, 20, INFRASTRUCTURE_VLAN],
+        ..Dhcp::default()
+    }
+}
+
+/// What port 2 sees upstream, the first time after the first `since` observations that `matches`,
+/// waiting up to `within`.
+async fn upstream_on_port_2(
+    core: &Core,
+    since: usize,
+    within: Duration,
+    matches: impl Fn(Option<&UpstreamLease>) -> bool,
+) -> Option<UpstreamLease> {
+    let heard = core
+        .heard(since, within, |o| o.upstream.as_ref().is_some_and(|u| u.port == 2 && matches(u.lease.as_ref())))
+        .await
+        .unwrap_or_else(|e| panic!("port 2 upstream: {e}"));
+    heard.upstream.unwrap().lease
+}
+
+/// OpenWrt's router build at its factory settings on port 2 before Activate (#316), as an access
+/// point comes: its own dnsmasq, not a stand-in, hands out `192.168.1.0/24` on its LAN. The HAL
+/// hears its offers, from its bridge's hardware address, which the core names the item by
+/// (`dhcp_server`) and refuses Activate for (`dhcp_server_on_the_lan`, the core's own test shows
+/// both); quiet, the box holds an address in that range and serves nobody untagged on another port,
+/// and a tablet behind the access point is on its network. Adopted with the core's own driver, its
+/// LAN takes its address by DHCP on the Infrastructure VLAN, which the box goes on serving, and
+/// OpenWrt's dnsmasq serves only an interface at a fixed address: it goes silent. The HAL hears no
+/// offer from it once 35 seconds pass, which clears the core's warning and lets Activate through;
+/// the box then serves the LAN untagged, the tablet behind the access point included.
+#[tokio::test]
+async fn an_openwrt_access_point_handing_out_addresses_before_activate_goes_silent_once_adopted() {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    let mut networks = group_subnets::networks();
+    networks.groups.push(GroupNetwork {
+        id: "infrastructure".into(),
+        address: INFRASTRUCTURE.into(),
+        prefix: 24,
+        vlan: Some(INFRASTRUCTURE_VLAN),
+    });
+    core.apply_networks(Networks { trunks: vec![2], ..networks }).await.expect("the networks area converges");
+    core.apply_reachability(before_activate()).await.unwrap();
+    // Port 2 isn't served before something is plugged in there and the box listened.
+    core.apply_dhcp(before_activate_with_openwrt(&[3], false)).await.unwrap();
+    let laptop = bed.plug_dhcp_client(3, "laptop", LAPTOP).await;
+    let since = core.heard_so_far();
+    let ap = bed.plug_openwrt_router(2).await;
+
+    // A lease in its range on port 2, outside the bridge; then, the port served and the box quiet,
+    // its offers to the probe, from its bridge.
+    let lease = upstream_on_port_2(&core, since, Duration::from_secs(60), |l| l.is_some()).await.unwrap();
+    assert!(in_the_factory_range(&lease.address), "{lease:?}: in its range");
+    core.apply_dhcp(before_activate_with_openwrt(&[2, 3], true))
+        .await
+        .expect("the DHCP area converges, quiet on the LAN untagged");
+    let from = |l: Option<&UpstreamLease>| l.is_some_and(|l| l.server_hardware_address.is_some());
+    let offer = upstream_on_port_2(&core, since, Duration::from_secs(30), from).await.unwrap();
+    assert_eq!(offer.server_hardware_address.as_deref(), Some(OPENWRT_HARDWARE), "{offer:?}");
+    assert!(in_the_factory_range(&offer.address), "{offer:?}: in its range");
+    let held = held_on_port_2(&core).await;
+    assert!(in_the_factory_range(&held.address), "{held:?}: in its range");
+    let tablet = bed.plug_dhcp_client_into_openwrt(&ap, 1, "tablet", TABLET).await;
+    let tablets = bed.ask_for_address(&tablet).await.expect("the tablet gets an address from the access point");
+    assert!(in_the_factory_range(&tablets), "{tablets}: the access point's");
+    assert_eq!(bed.ask_for_address(&laptop).await, None, "nobody answers on the LAN untagged on another port");
+
+    // Adopted, read as the switch it is laid out as: it has no radios.
+    let driver = driver(&ap, Duration::from_secs(120));
+    assert_eq!(driver.recognise(&Reach::direct(AT)).await.unwrap().kind, DeviceKind::Switch);
+    let survey = driver.read(&Reach::direct(AT), &factory_creds()).await.survey.expect("its ubus answers");
+    assert_eq!(survey.fresh, Ok(()), "at its first-boot settings");
+    let plan = plan_for(BTreeMap::from([
+        (1, PortRole::Untagged),
+        (2, PortRole::Untagged),
+        (3, PortRole::Disabled),
+        (OPENWRT_UPLINK, PortRole::Trunk),
+    ]));
+    let mut session = driver.session(&Reach::direct(AT)).await;
+    adopt_up_to_management(&mut *session, &plan).await;
+    let address = infrastructure_address(&ap, Duration::from_secs(60))
+        .await
+        .expect("its lease on the Infrastructure VLAN, which the box serves while quiet");
+    assert!(group_subnets::in_subnet_of(&address, INFRASTRUCTURE), "{address}: in the Infrastructure subnet");
+    assert!(session.answers(AT, &plan).await);
+    session.run_step("save", &plan, AT).await.expect("saved");
+    let saved = core.heard_so_far();
+    assert_eq!(ap.setting("network.lan.proto").await.as_deref(), Some("dhcp"));
+    assert_eq!(ap.setting("dhcp.lan.interface").await.as_deref(), Some("lan"), "its DHCP settings as they came");
+
+    // Its dnsmasq is silent: no offer on port 2 within 35 seconds, and none to the tablet.
+    upstream_on_port_2(&core, saved, Duration::from_secs(90), |l| l.is_none()).await;
+    assert_eq!(bed.ask_for_address(&tablet).await, None, "the access point offers the tablet nothing");
+    core.apply_dhcp(before_activate_with_openwrt(&[2, 3], false))
+        .await
+        .expect("the DHCP area converges, serving the LAN untagged");
+    let tablets = bed.ask_for_address(&tablet).await.expect("the tablet gets an address from the box");
+    assert!(group_subnets::in_subnet_of(&tablets, LAN), "{tablets}: the box's, on the LAN");
+    let laptops = bed.ask_for_address(&laptop).await.expect("the laptop gets an address from the box");
+    assert!(group_subnets::in_subnet_of(&laptops, LAN), "{laptops}: the box's, on the LAN");
+    let now = core.heard_after(saved).into_iter().filter_map(|o| o.upstream).rfind(|u| u.port == 2);
+    assert!(now.as_ref().is_none_or(|u| u.lease.is_none()), "no offer on port 2 now: {now:?}");
+    let on_vlans: Vec<_> = core.heard_after(0).into_iter().filter_map(|o| o.vlan_servers).collect();
+    assert!(on_vlans.iter().all(|v| v.servers.is_empty()), "it serves nobody on the box's VLANs: {on_vlans:?}");
 }
