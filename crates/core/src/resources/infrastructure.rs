@@ -159,6 +159,28 @@ pub struct Port {
     /// Its PoE, as its switch last told it over SNMP (POWER-ETHERNET-MIB, #237). Null on a port
     /// without PoE, and where the switch doesn't tell.
     pub poe: Option<PortPoe>,
+    /// Its traffic, in bits per second, between its last two readings of its byte counters (#340):
+    /// every 2 minutes, or every few seconds while a page watches its item
+    /// (`POST /infrastructure/{id}/watch`). Null until it has two readings, after a counter went
+    /// backwards (its switch restarted), and where its switch doesn't tell its counters.
+    pub traffic: Option<PortTraffic>,
+}
+
+/// A port's traffic rate, between its last two readings (#340).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PortTraffic {
+    /// Bits per second it received: what came in from the device or switch on it.
+    #[schema(example = 12_400_000)]
+    pub in_bps: u64,
+    /// Bits per second it sent toward it.
+    #[schema(example = 830_000)]
+    pub out_bps: u64,
+}
+
+impl From<crate::traffic::Rate> for PortTraffic {
+    fn from(rate: crate::traffic::Rate) -> Self {
+        PortTraffic { in_bps: rate.in_bps, out_bps: rate.out_bps }
+    }
 }
 
 /// A port's PoE, as its switch tells it (#237). How much power it draws isn't told per port.

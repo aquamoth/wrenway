@@ -35,6 +35,41 @@ pub struct Agent {
     hooks: Arc<RwLock<BTreeMap<Oid, Hook>>>,
     /// Whether it answers SNMP-COMMUNITY-MIB's `snmpCommunityName`, from its communities.
     community_table: Arc<std::sync::atomic::AtomicBool>,
+    /// Each interface's byte counters, once it counts them ([`Agent::counts_octets`], #340).
+    octets: Arc<std::sync::Mutex<Option<Octets>>>,
+}
+
+/// The byte counters an agent serves: IF-MIB's 32-bit ones, and the 64-bit ones too where
+/// `high_capacity`, of every interface, each rising at the rate set for it.
+#[derive(Debug, Default)]
+struct Octets {
+    high_capacity: bool,
+    counts: BTreeMap<u32, Count>,
+}
+
+/// One interface's byte counters: what they were at `since`, and how fast each rises, in bits per
+/// second; received first, then sent.
+#[derive(Debug, Clone, Copy)]
+struct Count {
+    since: tokio::time::Instant,
+    at: [u64; 2],
+    bps: [u64; 2],
+}
+
+impl Count {
+    fn new() -> Count {
+        Count { since: tokio::time::Instant::now(), at: [0, 0], bps: [0, 0] }
+    }
+
+    /// What each counter is now.
+    fn now(&self) -> [u64; 2] {
+        let nanos = self.since.elapsed().as_nanos();
+        let grown = |at: u64, bps: u64| {
+            let grown = u128::from(bps) * nanos / 8_000_000_000;
+            at.wrapping_add(u64::try_from(grown).unwrap_or(u64::MAX))
+        };
+        [grown(self.at[0], self.bps[0]), grown(self.at[1], self.bps[1])]
+    }
 }
 
 /// What a write of one value does instead of setting it: `Err` with an error-status refuses it.
@@ -157,7 +192,80 @@ impl Agent {
             keep: Arc::default(),
             hooks: Arc::default(),
             community_table: Arc::default(),
+            octets: Arc::default(),
         }
+    }
+
+    /// From now on it serves each interface's byte counters (#340), from 0, each rising at the rate
+    /// [`Agent::traffic`] sets (none until then): IF-MIB's `ifInOctets` and `ifOutOctets`
+    /// (`Counter32`, wrapping), and where `high_capacity` its `ifHCInOctets` and `ifHCOutOctets` too
+    /// (`Counter64`), as a GS1900 does; a GS108T serves the 32-bit ones alone.
+    pub fn counts_octets(&self, high_capacity: bool) {
+        let mut octets = self.octets.lock().unwrap_or_else(|p| p.into_inner());
+        octets.get_or_insert_with(Octets::default).high_capacity = high_capacity;
+    }
+
+    /// Interface `interface` receives `in_bps` and sends `out_bps` bits per second from now on: its
+    /// byte counters rise by as much, once it counts them ([`Agent::counts_octets`]).
+    pub fn traffic(&self, interface: u32, in_bps: u64, out_bps: u64) {
+        let mut octets = self.octets.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(octets) = octets.as_mut() else { return };
+        let count = octets.counts.entry(interface).or_insert_with(Count::new);
+        *count = Count { since: tokio::time::Instant::now(), at: count.now(), bps: [in_bps, out_bps] };
+    }
+
+    /// Interface `interface`'s byte counters are `received` and `sent` now, as after a restart (0)
+    /// or a jump; they rise at the rate they did.
+    pub fn set_octets(&self, interface: u32, received: u64, sent: u64) {
+        let mut octets = self.octets.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(octets) = octets.as_mut() else { return };
+        let count = octets.counts.entry(interface).or_insert_with(Count::new);
+        *count = Count { since: tokio::time::Instant::now(), at: [received, sent], bps: count.bps };
+    }
+
+    /// Every byte counter starts again from 0, as when the switch restarts; each rises at the rate it
+    /// did.
+    pub fn restart_octets(&self) {
+        let mut octets = self.octets.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(octets) = octets.as_mut() else { return };
+        for count in octets.counts.values_mut() {
+            *count = Count { since: tokio::time::Instant::now(), at: [0, 0], bps: count.bps };
+        }
+    }
+
+    /// The rate interface `interface` receives and sends at, in bits per second.
+    pub fn traffic_of(&self, interface: u32) -> (u64, u64) {
+        let octets = self.octets.lock().unwrap_or_else(|p| p.into_inner());
+        let bps = octets.as_ref().and_then(|o| o.counts.get(&interface)).map_or([0, 0], |c| c.bps);
+        (bps[0], bps[1])
+    }
+
+    /// Each interface's byte counters as they are now, for every interface it lists (`ifType`).
+    fn octets_now(&self, values: &BTreeMap<Oid, Value>) -> Vec<(Oid, Value)> {
+        let mut octets = self.octets.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(octets) = octets.as_mut() else { return Vec::new() };
+        let column = Oid::new(mib::IF_TYPE);
+        let interfaces: Vec<u32> = values
+            .range(column.clone()..)
+            .take_while(|(oid, _)| column.contains(oid))
+            .filter_map(|(oid, _)| match oid.0[column.0.len()..] {
+                [n] => Some(n),
+                _ => None,
+            })
+            .collect();
+        let mut served = Vec::new();
+        for n in interfaces {
+            let [received, sent] = octets.counts.entry(n).or_insert_with(Count::new).now();
+            // A Counter32 is the low 32 bits: it wraps.
+            let low = |n: u64| Value::Counter32(n as u32);
+            served.push((row(mib::IF_IN_OCTETS, &[n]), low(received)));
+            served.push((row(mib::IF_OUT_OCTETS, &[n]), low(sent)));
+            if octets.high_capacity {
+                served.push((row(mib::IF_HC_IN_OCTETS, &[n]), Value::Counter64(received)));
+                served.push((row(mib::IF_HC_OUT_OCTETS, &[n]), Value::Counter64(sent)));
+            }
+        }
+        served
     }
 
     /// From now on it answers its static VLANs, PVIDs and `ifAdminStatus` from `config`, and takes
@@ -233,6 +341,8 @@ impl Agent {
                 values.insert(Oid::new(mib::SNMP_COMMUNITY_NAME).child(&index), Value::text(&community));
             }
         }
+        let octets = self.octets_now(&values);
+        values.extend(octets);
         values
     }
 

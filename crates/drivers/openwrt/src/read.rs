@@ -18,8 +18,8 @@ use std::{
 
 use serde_json::{Value, json};
 use wrenway_adoption::{
-    BURST as BASE_BURST, Counters, Failure, ItemReading, PortVlans, ReadPort, STANDS_OUT as BASE_STANDS_OUT, Station,
-    StoodOut, rises, stands_out,
+    BURST as BASE_BURST, Counters, Failure, ItemReading, Octets, PortVlans, PortsReading, ReadPort,
+    STANDS_OUT as BASE_STANDS_OUT, Station, StoodOut, rises, stands_out,
 };
 
 use crate::{INTERFACE, list, sections, text, ubus::Ubus};
@@ -35,8 +35,11 @@ const TRIES: usize = 2;
 
 /// Reads the switch or access point at `at` in `ubus`'s signed-in session.
 pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure> {
+    let octets_at = tokio::time::Instant::now();
     let mut status = devices(ubus, at).await?;
     let ports = ports(&status);
+    // Before the burst, at the start of every reading, as the SNMP reader reads them (#340).
+    let octets = octets(&status);
     let mut uplink = None;
     for _ in 0..TRIES {
         let before = received(&status);
@@ -62,7 +65,28 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure>
     let vlans = vlans(ubus, at, &ports).await?;
     let stations =
         if status.contains_key("br-lan") { stations(ubus, at).await.unwrap_or_default() } else { Vec::new() };
-    Ok(ItemReading { ports, stations, vlans: Some(vlans), uplink, ..ItemReading::default() })
+    let octets_at = Some(octets_at);
+    Ok(ItemReading { ports, stations, vlans: Some(vlans), uplink, octets, octets_at, ..ItemReading::default() })
+}
+
+/// Reads only its ports' links and byte counters (#340), in `ubus`'s signed-in session at `at`.
+pub async fn read_ports(ubus: &mut Ubus, at: Ipv4Addr) -> Result<PortsReading, Failure> {
+    let octets_at = Some(tokio::time::Instant::now());
+    let status = devices(ubus, at).await?;
+    Ok(PortsReading { ports: ports(&status), octets: octets(&status), octets_at, ..PortsReading::default() })
+}
+
+/// Each front port's byte counters (#340), as `network.device status` tells them (`rx_bytes` and
+/// `tx_bytes`: 64-bit, from the kernel).
+pub fn octets(status: &BTreeMap<String, Value>) -> BTreeMap<u32, Octets> {
+    status
+        .iter()
+        .filter_map(|(name, device)| {
+            let port = port_number(name)?;
+            let count = |name: &str| device.pointer(&format!("/statistics/{name}")).and_then(Value::as_u64);
+            Some((port, Octets { received: count("rx_bytes")?, sent: count("tx_bytes")?, wraps: false }))
+        })
+        .collect()
 }
 
 /// Linux moves an authorized station to the per-VLAN interface when hostapd

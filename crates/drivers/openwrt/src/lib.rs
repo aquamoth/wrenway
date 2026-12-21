@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 use wrenway_adoption::{
     AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
     DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ModelPattern, ModelSpec,
-    PortRole, PortsApplied, PortsPlan, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome,
-    StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
+    PortRole, PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session,
+    StepOutcome, StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
 };
 
 use crate::ubus::Ubus;
@@ -263,6 +263,17 @@ impl Driver for OpenWrt {
         plan: &PortsPlan,
     ) -> Result<Option<PortsApplied>, Failure> {
         ports::configure(self, reach, creds, plan).await
+    }
+
+    fn reads_ports(&self) -> bool {
+        true
+    }
+
+    /// Signed in with the password the router gave it alone: none before it is adopted.
+    async fn read_ports(&self, reach: &Reach, creds: &Credentials) -> Option<PortsReading> {
+        let password = creds.admin_password.as_deref().filter(|_| creds.trusted && !creds.at_factory)?;
+        let mut ubus = self.signed_in(reach, password).await.ok()?;
+        read::read_ports(&mut ubus, reach.at).await.ok()
     }
 
     async fn watch(&self, reach: &Reach, creds: &Credentials) -> Result<Option<Box<dyn Watch>>, Unread> {
