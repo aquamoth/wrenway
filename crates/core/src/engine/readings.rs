@@ -602,7 +602,7 @@ impl Engine {
 
     /// Whether the switch or access point `id` answered its last reading (and with which community
     /// class: `Own` for the router's credentials, `Public` for factory settings).
-    fn answered_last(&self, id: &InfrastructureId) -> Option<crate::snmp::Community> {
+    pub(super) fn answered_last(&self, id: &InfrastructureId) -> Option<crate::snmp::Community> {
         self.answered.lock().unwrap_or_else(|p| p.into_inner()).get(id).copied().flatten()
     }
 

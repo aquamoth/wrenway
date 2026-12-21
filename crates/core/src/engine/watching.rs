@@ -141,7 +141,13 @@ impl Engine {
             Via::Driver(via) if via.driver.reads_ports() => {
                 let way = via.ways.iter().find(|way| way.factory.is_none())?;
                 let reach = self.reach_by(&reads.hardware_address, reads.address, way).await.ok()??;
-                via.driver.read_ports(&reach, &way.creds).await
+                // One that answered its last reading at its factory settings isn't asked with the
+                // router's community first, which it would leave unanswered every time.
+                let mut creds = way.creds.clone();
+                if self.answered_last(&reads.id) == Some(crate::snmp::Community::Public) {
+                    creds.snmp_community = None;
+                }
+                via.driver.read_ports(&reach, &creds).await
             }
             Via::Snmp => self.snmp.as_ref()?.read_ports(reads.address?, &reads.communities).await,
             Via::Driver(_) | Via::Nothing => None,
