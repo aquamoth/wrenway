@@ -15,6 +15,7 @@
 // end's too: its own cable's, as the sheet shows it.
 import type { Anomaly, Device, Infrastructure, Schemas } from '../api/client'
 import { isShown } from '../devices/shown'
+import { speedSaid } from '../pages/network/speed'
 import { plural } from '../ui/plural'
 
 /** What the sheet reads live, to say what is on each port. */
@@ -42,8 +43,22 @@ export type PortView = {
   anomaly?: string
   /** Its PoE, as its switch last told it (#237); none on a port without PoE. */
   poe?: Schemas['PortPoe']
-  /** Its traffic in and out together, in bits per second, between its switch's last two readings (#340). */
-  bps?: number
+  /** Its traffic in and out, in bits per second, between its switch's last two readings (#340). */
+  traffic?: Traffic
+}
+
+export type Traffic = { in_bps: number; out_bps: number }
+
+/**
+ * What a port carries against what its link can, for the line under the panel: its busier direction
+ * in Mbit/s over its speed in Mbit/s ("37 / 1000 Mbit/s"); its speed alone ("1 Gbit/s") while its
+ * traffic isn't known, and its traffic alone while its speed isn't.
+ */
+export function usageText(speed?: number, traffic?: Traffic): string | undefined {
+  if (!traffic) return speed ? speedSaid(speed) : undefined
+  const used = Math.max(traffic.in_bps, traffic.out_bps) / 1e6
+  const shown = used < 10 ? String(Math.round(used * 10) / 10) : String(Math.round(used))
+  return speed ? `${shown} / ${speed} Mbit/s` : `${shown} Mbit/s`
 }
 
 /** Whether an item's sheet has a port panel: the router's, and a switch's or an access point's with more than one port for a cable. */

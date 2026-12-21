@@ -6,7 +6,8 @@
 //
 // Under the panel, one line says what is on the selected port: "Port 9 · Storage · 100 Mbit/s",
 // "Port 3 · Free", "Port 2 · Internet", "Port 8 · Router, port 4 · 2.5 Gbit/s", and an anomaly's reason
-// under it in orange. The panel opens on a port (`firstPort`, or the one a followed cable arrives on),
+// under it in orange. While its switch tells the port's traffic (#340), its speed says how much of it
+// the busier direction uses: "Port 9 · Storage · 37 / 1000 Mbit/s". The panel opens on a port (`firstPort`, or the one a followed cable arrives on),
 // so the line is always there and nothing moves when another port is tapped. The name of what is at
 // the other end follows the cable there (FollowLink.tsx). A port with PoE has a second line, its PoE,
 // with a switch that turns it on or off where the router sets it (PoeLine.tsx, #237).
@@ -19,11 +20,10 @@ import { cx } from '../ui/cx'
 import { plural } from '../ui/plural'
 import type { Follow } from './follow'
 import { FollowLink } from './FollowLink'
-import { speedText } from './ItemLinks'
 import { poeState } from './poe'
 import { PoeLine } from './PoeLine'
 import { PortLamps } from './PortLamps'
-import { firstPort, portsOf, type PortView } from './ports'
+import { firstPort, portsOf, usageText, type PortView } from './ports'
 
 export function PortPanel({ item, initial, follow }: { item: Infrastructure; initial?: number; follow?: Follow }) {
   const infrastructure = useLive('infrastructure') ?? []
@@ -61,7 +61,7 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
               style={{ background: face.port, color: face.label, boxShadow: p.anomaly ? `inset 0 0 0 2px ${ATTENTION}` : undefined }}
             >
               {p.wan ? <Globe /> : <span className={p.far ? undefined : 'opacity-60'}>{p.port}</span>}
-              <PortLamps linked={!!p.far || p.speed !== undefined} bps={p.bps} poe={poe || undefined} />
+              <PortLamps linked={!!p.far || p.speed !== undefined} bps={p.traffic && p.traffic.in_bps + p.traffic.out_bps} poe={poe || undefined} />
             </button>
           )
         })}
@@ -88,7 +88,7 @@ function PortLine({ port, numbered, follow }: { port: PortView; numbered: boolea
         {far.port !== undefined && `, port ${far.port}`}
       </>
     )
-  const parts = [numbered && `Port ${port.port}`, what, port.speed && speedText(port.speed)].filter(Boolean)
+  const parts = [numbered && `Port ${port.port}`, what, usageText(port.speed, port.traffic)].filter(Boolean)
   return (
     <div className="mt-3 text-sm">
       <p className={cx('font-medium', port.anomaly ? 'text-orange-700' : !far && 'text-slate-500')}>
