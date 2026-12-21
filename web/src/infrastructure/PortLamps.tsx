@@ -3,8 +3,9 @@
 // while it carries any (`status.ports[].traffic`, #340), faster the more it carries, dark while idle
 // or unknown. Lower right, its PoE where it has PoE: yellow while on, unlit (a dark amber, a yellow LED
 // that is off) while off, blinking until the switch has followed a change. A lamp that blinks goes
-// between its unlit and lit colours: it never disappears.
-import type { CSSProperties } from 'react'
+// between its unlit and lit colours: it never disappears. Every PoE lamp blinks in step with every
+// other, however long apart their changes began; traffic lamps each keep their own pace.
+import { useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { cx } from '../ui/cx'
 import type { PoeState } from './poe'
 
@@ -31,6 +32,7 @@ export function PortLamps({ linked, bps, poe }: { linked: boolean; bps?: number;
           colours={POE}
           lit={poe.on}
           blinkMs={poe.changing ? 1000 : undefined}
+          inStep
           data={{ 'data-poe': poe.on ? 'on' : 'off', 'data-changing': poe.changing || undefined }}
         />
       )}
@@ -38,8 +40,16 @@ export function PortLamps({ linked, bps, poe }: { linked: boolean; bps?: number;
   )
 }
 
-/** One lamp at `at`, `lit` or not; while it blinks it goes from lit to unlit and back every `blinkMs`. */
-function Lamp({ at, colours, lit, blinkMs, data }: { at: string; colours: { lit: string; dark: string }; lit: boolean; blinkMs?: number; data: Record<string, string | boolean | undefined> }) {
+/**
+ * One lamp at `at`, `lit` or not; while it blinks it goes from lit to unlit and back every `blinkMs`,
+ * `inStep` with the page's clock, so every lamp that blinks so blinks together.
+ */
+function Lamp({ at, colours, lit, blinkMs, inStep, data }: { at: string; colours: { lit: string; dark: string }; lit: boolean; blinkMs?: number; inStep?: boolean; data: Record<string, string | boolean | undefined> }) {
+  const lamp = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    // Its blink started from the page's first moment, as every other's.
+    if (inStep && blinkMs) lamp.current?.getAnimations?.().forEach((blink) => (blink.startTime = 0))
+  }, [inStep, blinkMs])
   const style = { '--lamp-lit': colours.lit, '--lamp-dark': colours.dark, animationDuration: blinkMs && `${blinkMs}ms` } as CSSProperties
-  return <span aria-hidden="true" {...data} className={cx('absolute size-[5px] rounded-[1px] ring-1 ring-black/50', at, blinkMs ? 'lamp-blink' : lit ? 'lamp-lit' : 'lamp-dark')} style={style} />
+  return <span ref={lamp} aria-hidden="true" {...data} className={cx('absolute size-[5px] rounded-[1px] ring-1 ring-black/50', at, blinkMs ? 'lamp-blink' : lit ? 'lamp-lit' : 'lamp-dark')} style={style} />
 }
