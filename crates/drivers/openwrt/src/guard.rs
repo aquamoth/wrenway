@@ -77,7 +77,7 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Guard {
         && options().as_object().unwrap().iter().all(|(k, v)| include[k] == *v)
         && let Some(settings) = settings
         && let Some(port) = live(ubus, at).await
-        && settings["uplink"] == port.to_string()
+        && settings["uplink"].as_str().and_then(|v| v.parse::<u32>().ok()) == Some(port)
     {
         return Guard::Trusted(port);
     }
