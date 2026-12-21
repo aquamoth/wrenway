@@ -19,6 +19,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(list_infrastructure))
         .routes(routes!(get_infrastructure, update_infrastructure))
         .routes(routes!(check))
+        .routes(routes!(watch))
         .routes(routes!(adopt))
         .routes(routes!(admin_password))
 }
@@ -140,6 +141,27 @@ async fn update_infrastructure(
 )]
 async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Result<Json<Infrastructure>, Rejection> {
     Ok(Json(engine.check(&InfrastructureId(id)).await?))
+}
+
+/// Watch a switch or an access point (#340): while a page shows it, the router reads its ports'
+/// links, PoE and byte counters every 3 seconds, not every 2 minutes, so each port's
+/// `status.ports[].traffic` is that of the last few seconds; live subscribers hear the item as it
+/// changes. A watch lasts 15 seconds: the page says it again every 10 seconds or so while it shows
+/// the item. Once no page does, the item is read as every other. Nothing else is read faster. The
+/// appliance and an inferred switch are taken, and read no faster.
+#[utoipa::path(
+    post,
+    path = "/infrastructure/{id}/watch",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's or access point's id")),
+    responses(
+        (status = 204, description = "It is read every few seconds for the next 15 seconds"),
+        (status = 404, body = ApiError)
+    )
+)]
+async fn watch(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Result<StatusCode, Rejection> {
+    engine.watch_item(&InfrastructureId(id))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Optional body for `POST /infrastructure/{id}/adopt`.

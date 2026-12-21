@@ -724,6 +724,23 @@ impl World {
         Ok(())
     }
 
+    /// Port `port` of the simulated GS1900 or GS108T `item` receives `in_bps` and sends `out_bps`
+    /// bits per second from now on (#340): its byte counters rise by as much. `Err` when the simulator
+    /// runs no such switch, or it has no such port.
+    pub fn traffic(&self, item: &str, port: u32, in_bps: u64, out_bps: u64) -> Result<(), PlugError> {
+        let inner = self.lock();
+        let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == item).ok_or(PlugError::NoSuchItem)?;
+        if !(1..=answer.answering.ports.unwrap_or(0)).contains(&port) {
+            return Err(PlugError::NoSuchPort);
+        }
+        match &answer.switch {
+            Some(SimulatedSwitch::Zyxel(switch, _)) => switch.traffic(port, in_bps, out_bps),
+            Some(SimulatedSwitch::Netgear(switch, _)) => switch.traffic(port, in_bps, out_bps),
+            None => return Err(PlugError::NoSuchItem),
+        }
+        Ok(())
+    }
+
     /// An OpenWrt switch at its first boot (`wrenway-fakes`), with the hardware address
     /// `hardware_address`, is plugged in, into `box_port` or behind a switch or an access point (`on`),
     /// as a device is (#213). It sits at its factory address, [`OPENWRT_FACTORY_ADDRESS`], asks for no

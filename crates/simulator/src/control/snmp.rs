@@ -130,6 +130,15 @@ pub struct Powered {
     pub class: Option<u8>,
 }
 
+/// What `traffic` set: the rate a switch's port carries, in bits per second.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Carried {
+    pub on: String,
+    pub port: u32,
+    pub in_bps: u64,
+    pub out_bps: u64,
+}
+
 /// How many ports a switch has unless told: eight, as many small switches.
 const SWITCH_PORTS: u32 = 8;
 
@@ -421,6 +430,16 @@ impl SnmpInterface {
         Ok(Powered { on: item, port, class })
     }
 
+    /// Port `port` of the GS1900 or GS108T `on` receives `in_bps` and sends `out_bps` bits per second
+    /// from now on (#340): its byte counters rise by as much, and the core works out the rate from them
+    /// at its next readings.
+    async fn traffic(&self, on: String, port: u32, in_bps: u64, out_bps: u64) -> Result<Carried, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        self.0.traffic(&item, port, in_bps, out_bps)?;
+        println!("traffic on {item}, port {port}: {in_bps} in, {out_bps} out");
+        Ok(Carried { on: item, port, in_bps, out_bps })
+    }
+
     /// Port `port` of the switch with the hardware address `on` (one `answer` runs) is set to carry
     /// the LAN untagged as `pvid` says (1 when left out), the VLANs in `tagged` tagged (none when left
     /// out), and those in `untagged` untagged (`pvid` when left out), replacing what it was set to.
@@ -554,6 +573,13 @@ pub trait SnmpProxy {
     ) -> zlink::Result<Result<PluggedZyxelNwa, SnmpError>>;
     async fn power_cycle(&mut self, on: &str) -> zlink::Result<Result<PowerCycled, SnmpError>>;
     async fn powered(&mut self, on: &str, port: u32, class: Option<u8>) -> zlink::Result<Result<Powered, SnmpError>>;
+    async fn traffic(
+        &mut self,
+        on: &str,
+        port: u32,
+        in_bps: u64,
+        out_bps: u64,
+    ) -> zlink::Result<Result<Carried, SnmpError>>;
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]
@@ -570,7 +596,8 @@ pub enum SnmpError {
     /// The simulated box has no such port, or the switch has no such port.
     InvalidPort { port: u32 },
     /// The simulator runs no switch or access point with the hardware address `on` names (for
-    /// `power_cycle`, no GS1900, GS108T or OpenWrt switch; for `powered`, no GS1900).
+    /// `power_cycle`, no GS1900, GS108T or OpenWrt switch; for `powered`, no GS1900; for `traffic`, no
+    /// GS1900 or GS108T).
     NoSuchSwitch,
     /// The switch `on` names has no such port, or none was given; an access point takes things on its
     /// Wi-Fi, with no port. For `powered`, the port has no PoE.
