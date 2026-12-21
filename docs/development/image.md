@@ -117,7 +117,7 @@ It needs KVM, QEMU x86-64, OVMF and e2fsprogs' `debugfs` (with `--pi`, QEMU aarc
   | --- | --- | --- |
   | `usr.erofs` | `usr` | slot A's `/usr` partition, whole, with its partition UUID and label (`wrenway_<version>`) |
   | `usr.verity` | `usr-verity` | slot A's verity hashes' partition up to the end of the hash tree (the zeros after it left out: the tree's last block is never all zeros), with its UUID and label |
-  | `boot.vfat` (Pi) | `boot` | boot A, whole but for the zeros at its end; the box zeroes the other slot's boot partition whole, then writes it from its start |
+  | `boot.vfat` (Pi) | `boot` | boot A, whole but for the zeros at its end; the box zeroes the first mebibyte of the other slot's boot partition (its boot sector, FAT32's backup of it and the start of the FAT), then writes it from its start, the first block last |
   | `wrenway.efi` (x86) | `uki` | the unified kernel image, the one file in the EFI system partition's `EFI/Linux/` |
 
   The manifest names format 1, the platform, the profile, the version (the workspace's, as the image's `IMAGE_VERSION`), layout 1, and `usrhash`, slot A's verity root hash: the `/usr` partition's UUID and then its hashes', without dashes, which the build checks against the root hash mkosi wrote (`.roothash`). Each payload has its size and SHA-256.
