@@ -8,6 +8,7 @@ const item = (ports: { port: number; wifi?: boolean }[], setup: Setup, kind: 'sw
   id: '1',
   spec: { kind, name: 'hall-switch', black_hole: false, trusted: true },
   status: {
+    dhcp_server: false,
     adoptable: false,
     over_wifi: false,
     shown: true,

@@ -13,8 +13,8 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{
-    ClockReading, DhcpClient, Drift, DroppedVlans, Heard, Lease, LldpNeighbours, Observation, PortSpeed, Presence,
-    RadiusRequest, Time, Upstream, live_until_behind,
+    ClockReading, DhcpClient, Drift, DroppedVlans, Heard, HeldAddresses, Lease, LldpNeighbours, Observation, PortSpeed,
+    Presence, RadiusRequest, Time, Upstream, VlanServer, VlanServers, live_until_behind,
 };
 
 use crate::leases::{self, Held};
@@ -73,6 +73,10 @@ struct Known {
     dropped_vlans: Option<DroppedVlans>,
     /// The neighbours heard by LLDP on the ports, as last reported.
     lldp: Option<LldpNeighbours>,
+    /// The addresses the box holds in another DHCP server's range, as last reported (#318).
+    held: Option<HeldAddresses>,
+    /// The DHCP servers heard on a VLAN the box uses, as last reported (#319).
+    vlan_servers: Option<VlanServers>,
 }
 
 impl Known {
@@ -330,6 +334,36 @@ impl Observations {
         }
     }
 
+    /// The addresses the box holds in another DHCP server's range now (#318): sent to every observing
+    /// core when they changed.
+    pub fn held(&self, held: HeldAddresses) {
+        let mut known = self.lock();
+        if known.held.as_ref() != Some(&held) {
+            let _ = self.live.send(Observation::held(held.clone()));
+            known.held = Some(held);
+        }
+    }
+
+    /// The DHCP servers heard on a VLAN the box uses now (#319): sent to every observing core when
+    /// they changed, and each logged as it is heard or goes.
+    pub fn vlan_servers(&self, servers: VlanServers) {
+        let mut known = self.lock();
+        let before = known.vlan_servers.as_ref().map(|s| s.servers.as_slice()).unwrap_or_default();
+        if known.vlan_servers.as_ref() == Some(&servers) {
+            return;
+        }
+        for server in servers.servers.iter().filter(|s| !before.contains(s)) {
+            let VlanServer { port, vlan, hardware_address } = server;
+            tracing::warn!("port {port}: {hardware_address} hands out addresses on VLAN {vlan}, a VLAN the box uses");
+        }
+        for server in before.iter().filter(|s| !servers.servers.contains(s)) {
+            let VlanServer { port, vlan, hardware_address } = server;
+            tracing::info!("port {port}: {hardware_address} no longer hands out addresses on VLAN {vlan}");
+        }
+        let _ = self.live.send(Observation::vlan_servers(servers.clone()));
+        known.vlan_servers = Some(servers);
+    }
+
     /// The HAL found an area no longer as the core handed it, and converged it back (or tried to):
     /// sent to every observing core, and logged. It is about its moment, so nothing is kept.
     pub fn drift(&self, drift: Drift) {
@@ -379,8 +413,18 @@ impl Observations {
         let speeds = known.speeds.values().cloned().map(Observation::port_speed);
         let dropped = known.dropped_vlans.clone().map(Observation::dropped_vlans);
         let lldp = known.lldp.clone().map(Observation::lldp);
-        let first: Vec<Observation> =
-            leases.chain(online).chain(upstream).chain(heard).chain(speeds).chain(dropped).chain(lldp).collect();
+        let held = known.held.clone().map(Observation::held);
+        let vlan_servers = known.vlan_servers.clone().map(Observation::vlan_servers);
+        let first: Vec<Observation> = leases
+            .chain(online)
+            .chain(upstream)
+            .chain(heard)
+            .chain(speeds)
+            .chain(dropped)
+            .chain(lldp)
+            .chain(held)
+            .chain(vlan_servers)
+            .collect();
         let known_then_live = futures_util::stream::iter(first).chain(live_until_behind(self.live.subscribe()));
         drop(known);
         let readings = live_until_behind(clock).map(Observation::clock);
@@ -485,6 +529,7 @@ mod tests {
             obtained: Time("2030-01-01T10:00:00Z".parse().unwrap()),
             internet: false,
             reached_internet: None,
+            server_hardware_address: None,
         };
         Upstream { port, lease: Some(lease), listened: true }
     }

@@ -2,14 +2,24 @@
 //!
 //! A served port is in the LAN bridge, so no DHCP client runs on it. The HAL asks for an address
 //! itself instead: every [`ASK_EVERY`] it sends a DHCPDISCOVER out of each served port, and reads
-//! the offers that come back. It never sends a DHCPREQUEST, so it never takes the lease, and
-//! nothing of an offer is configured on the box: no address, no route, no DNS server. What it heard
-//! is reported upstream as that port's lease ([`crate::upstream`]), so the core names the other
-//! router on the check page.
+//! the offers that come back. On its own it never sends a DHCPREQUEST, so it never takes the lease,
+//! and nothing of an offer is configured on the box: no address, no route, no DNS server. What it
+//! heard is reported upstream as that port's lease ([`crate::upstream`]), so the core names the
+//! other router. The HAL takes a lease itself only where the DHCP area has it hold an address in
+//! that router's range ([`crate::holding`], #318), with [`request`], and reads the answer with
+//! [`answer`].
 //!
 //! It asks too, every [`crate::listening::ASK_EVERY`], on each port the HAL is listening on, in the
 //! bridge or not, so that another router there is heard before the port is served
 //! ([`crate::listening`]).
+//!
+//! **On each VLAN the appliance uses** (#319), before Activate, the DHCP area lists the VLANs to
+//! listen on (`listen_vlans`), and the probe asks on each served port on each of them too, tagged
+//! ([`tagged`]), as that port, every [`ASK_EVERY`]: out of the port itself, never through the bridge,
+//! so that the answer tells the port, and the box's own DHCP server, behind the bridge, never sees
+//! the request. Its socket tells each frame's VLAN tag (`PACKET_AUXDATA`), so an offer that comes back
+//! tagged is that VLAN's ([`OnVlans`]), never the port's lease. Each server heard there is reported
+//! ([`wrenway_hal::VlanServers`]) until it hasn't answered for [`FORGET_AFTER`].
 //!
 //! Its socket ([`crate::packet`]) sees every frame on the box, and the box's own DHCP server sends
 //! offers on the bridge too, to the devices asking it. So an offer counts only when it answers the
@@ -18,7 +28,7 @@
 //! ([`Look::port_of`]).
 //!
 //! Here: [`offer`] reads a frame, [`discover`] makes one, [`Look`] tells which offers count, and
-//! [`Heard`] remembers them for a while.
+//! [`Heard`] and [`OnVlans`] remember them for a while.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -85,9 +95,10 @@ const UDP: u8 = 17;
 const SERVER_PORT: u16 = 67;
 const CLIENT_PORT: u16 = 68;
 
-/// The DHCPOFFER in an Ethernet `frame`, as the probe's socket reads it; `None` for any other
-/// frame, or one it can't read.
-pub fn offer(frame: &[u8]) -> Option<Offer> {
+/// The DHCP server's reply in an Ethernet `frame`, as the probe's socket reads it: its type, the
+/// message, and who sent the frame, by its hardware and its IPv4 address; `None` for any other frame,
+/// or one it can't read.
+fn reply(frame: &[u8]) -> Option<(MessageType, Message, HardwareAddress, Ipv4Addr)> {
     let (ethernet, packet) = frame.split_at_checked(ETHERNET)?;
     if ethernet[12..14] != IPV4 {
         return None;
@@ -108,22 +119,85 @@ pub fn offer(frame: &[u8]) -> Option<Offer> {
         return None;
     }
     let message = Message::decode(&mut Decoder::new(&udp[8..])).ok()?;
-    if message.opcode() != Opcode::BootReply || message.opts().msg_type() != Some(MessageType::Offer) {
+    if message.opcode() != Opcode::BootReply || message.hlen() != 6 {
         return None;
     }
-    if message.hlen() != 6 {
-        return None;
-    }
-    let client = HardwareAddress(message.chaddr().get(..6)?.try_into().ok()?);
-    let server = match message.opts().get(OptionCode::ServerIdentifier) {
+    Some((message.opts().msg_type()?, message, source, sender))
+}
+
+/// The hardware address a reply is for (`chaddr`).
+fn client_of(message: &Message) -> Option<HardwareAddress> {
+    Some(HardwareAddress(message.chaddr().get(..6)?.try_into().ok()?))
+}
+
+/// The DHCP server a reply names: its server identifier, or the sender's address when it names none.
+fn server_of(message: &Message, sender: Ipv4Addr) -> Ipv4Addr {
+    match message.opts().get(OptionCode::ServerIdentifier) {
         Some(DhcpOption::ServerIdentifier(server)) => *server,
         _ => sender,
-    };
+    }
+}
+
+/// The DHCPOFFER in an Ethernet `frame`, as the probe's socket reads it; `None` for any other
+/// frame, or one it can't read.
+pub fn offer(frame: &[u8]) -> Option<Offer> {
+    let (kind, message, source, sender) = reply(frame)?;
+    if kind != MessageType::Offer {
+        return None;
+    }
     let gateway = match message.opts().get(OptionCode::Router) {
         Some(DhcpOption::Router(routers)) => routers.first().copied(),
         _ => None,
     };
-    Some(Offer { source, client, server, address: message.yiaddr(), gateway })
+    let server = server_of(&message, sender);
+    Some(Offer { source, client: client_of(&message)?, server, address: message.yiaddr(), gateway })
+}
+
+/// A DHCP server's answer to a request for an address ([`request`]): a lease (a DHCPACK) or a
+/// refusal (a DHCPNAK).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Answer {
+    /// Whether it leases the address.
+    pub leased: bool,
+    /// The request's transaction.
+    pub xid: u32,
+    /// Whom it answers.
+    pub client: HardwareAddress,
+    /// The DHCP server: its server identifier, or the sender's address when it names none.
+    pub server: Ipv4Addr,
+    /// The address it leases.
+    pub address: Ipv4Addr,
+    /// The subnet mask it names, as a prefix length.
+    pub prefix: Option<u8>,
+    /// How long the lease lasts, in seconds.
+    pub seconds: Option<u32>,
+}
+
+/// The DHCPACK or DHCPNAK in an Ethernet `frame`; `None` for any other frame, or one it can't read.
+pub fn answer(frame: &[u8]) -> Option<Answer> {
+    let (kind, message, _, sender) = reply(frame)?;
+    let leased = match kind {
+        MessageType::Ack => true,
+        MessageType::Nak => false,
+        _ => return None,
+    };
+    let prefix = match message.opts().get(OptionCode::SubnetMask) {
+        Some(DhcpOption::SubnetMask(mask)) => Some(u32::from(*mask).leading_ones() as u8),
+        _ => None,
+    };
+    let seconds = match message.opts().get(OptionCode::AddressLeaseTime) {
+        Some(DhcpOption::AddressLeaseTime(seconds)) => Some(*seconds),
+        _ => None,
+    };
+    Some(Answer {
+        leased,
+        xid: message.xid(),
+        client: client_of(&message)?,
+        server: server_of(&message, sender),
+        address: message.yiaddr(),
+        prefix,
+        seconds,
+    })
 }
 
 /// The smallest DHCP message some servers take, as BOOTP had it.
@@ -133,16 +207,34 @@ const SMALLEST_MESSAGE: usize = 300;
 /// `xid`, asking for the reply to be broadcast too, so it comes back whatever the client's
 /// address. It asks for the subnet mask, the router and the DNS servers, as a DHCP client does.
 pub fn discover(from: HardwareAddress, xid: u32) -> Vec<u8> {
+    broadcast(from, xid, MessageType::Discover, |_| {})
+}
+
+/// A DHCPREQUEST from `from` for `address` from `server`, as a client sends it once it has the
+/// server's offer (RFC 2131, SELECTING): transaction `xid`, the address and the server named in its
+/// options, to everyone on the link, asking for the answer to be broadcast. The HAL asks so to renew
+/// the lease too ([`crate::holding`]): a server leases the address it holds for the client again.
+pub fn request(from: HardwareAddress, xid: u32, address: Ipv4Addr, server: Ipv4Addr) -> Vec<u8> {
+    broadcast(from, xid, MessageType::Request, |message| {
+        message.opts_mut().insert(DhcpOption::RequestedIpAddress(address));
+        message.opts_mut().insert(DhcpOption::ServerIdentifier(server));
+    })
+}
+
+/// A DHCP message of `kind` from `from`, as a whole Ethernet frame to everyone on the link, with
+/// whatever `more` adds to it.
+fn broadcast(from: HardwareAddress, xid: u32, kind: MessageType, more: impl FnOnce(&mut Message)) -> Vec<u8> {
     let none = Ipv4Addr::UNSPECIFIED;
     let mut message = Message::new_with_id(xid, none, none, none, none, &from.0);
     message.set_flags(Flags::default().set_broadcast());
-    message.opts_mut().insert(DhcpOption::MessageType(MessageType::Discover));
+    message.opts_mut().insert(DhcpOption::MessageType(kind));
     message.opts_mut().insert(DhcpOption::ParameterRequestList(vec![
         OptionCode::SubnetMask,
         OptionCode::Router,
         OptionCode::DomainNameServer,
     ]));
-    let mut dhcp = message.to_vec().expect("a DHCPDISCOVER encodes");
+    more(&mut message);
+    let mut dhcp = message.to_vec().expect("a DHCP message encodes");
     if dhcp.len() < SMALLEST_MESSAGE {
         dhcp.resize(SMALLEST_MESSAGE, 0);
     }
@@ -171,6 +263,23 @@ pub fn discover(from: HardwareAddress, xid: u32) -> Vec<u8> {
     frame
 }
 
+/// `frame`, a whole Ethernet frame, tagged with `vlan` (an 802.1Q tag, priority 0), as a trunk
+/// carries it.
+pub fn tagged(frame: &[u8], vlan: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(frame.len() + 4);
+    out.extend_from_slice(&frame[..12]);
+    out.extend_from_slice(&[0x81, 0x00]);
+    out.extend_from_slice(&(vlan & 0x0fff).to_be_bytes());
+    out.extend_from_slice(&frame[12..]);
+    out
+}
+
+/// The VLAN a frame's tag (its TCI, as the socket tells it) names; `None` for an untagged frame, or
+/// one with a priority tag only (VLAN 0).
+pub fn vlan_of(tag: Option<u16>) -> Option<u16> {
+    tag.map(|tci| tci & 0x0fff).filter(|vlan| *vlan != 0)
+}
+
 /// The Internet checksum of an IPv4 header.
 fn checksum(header: &[u8]) -> u16 {
     let mut sum: u32 = header.chunks(2).map(|w| u32::from(u16::from_be_bytes([w[0], w[1]]))).sum();
@@ -196,6 +305,9 @@ pub struct Look {
     served: BTreeMap<u32, u32>,
     /// The LAN bridge's hardware address: the box's on the LAN.
     lan_hardware: Option<HardwareAddress>,
+    /// Whether the DHCP area has the box answer nobody on the LAN untagged: another DHCP server is
+    /// there before Activate (#318), so a renewal with it is that server's to answer.
+    quiet: bool,
 }
 
 impl Look {
@@ -226,14 +338,41 @@ impl Look {
                 .filter_map(|l| Some((l.index, ports.iter().find(|p| p.interface.as_ref() == Some(&l.name))?.number)))
                 .collect(),
             lan_hardware: links.iter().find(|l| l.name == BRIDGE).and_then(hardware),
+            quiet: false,
         }
+    }
+
+    /// The same, refusing no renewal while the DHCP area has the box answer nobody on the LAN
+    /// untagged (`quiet`, #318): another DHCP server is there, whose renewals are its own.
+    pub fn quiet(self, quiet: bool) -> Self {
+        Look { quiet, ..self }
+    }
+
+    /// Port `port`'s interface index and hardware address, when the probe asks there.
+    pub fn port(&self, port: u32) -> Option<(u32, HardwareAddress)> {
+        self.asked.iter().find(|(_, (number, _))| *number == port).map(|(index, (_, hardware))| (*index, *hardware))
+    }
+
+    /// The port an `answer` to the HAL's own request came in on, the interface `index`: one it asks
+    /// on, the answer being for that port's hardware address ([`crate::holding`]).
+    pub fn asked_on(&self, index: u32, answer: &Answer) -> Option<u32> {
+        let (port, hardware) = self.asked.get(&index)?;
+        (*hardware == answer.client).then_some(*port)
+    }
+
+    /// Whether `port` is served now: in the LAN bridge.
+    pub fn served(&self, port: u32) -> bool {
+        self.served.values().any(|p| *p == port)
     }
 
     /// Whether the HAL refuses `renewal`, which came in on the interface `index` ([`crate::renewal`]):
     /// when it came in on a served port, from someone other than the box, to a server that is none of
-    /// the box's addresses. Gives the port, and the hardware address to refuse it from: the box's on
-    /// the LAN.
+    /// the box's addresses, unless the box answers nobody on the LAN untagged ([`Look::quiet`]). Gives
+    /// the port, and the hardware address to refuse it from: the box's on the LAN.
     pub fn refuses(&self, index: u32, renewal: &Renewal) -> Option<(u32, HardwareAddress)> {
+        if self.quiet {
+            return None;
+        }
         let port = self.served.get(&index)?;
         let from = self.lan_hardware?;
         let foreign = !self.own_addresses.contains(&renewal.server) && !self.own_hardware.contains(&renewal.source);
@@ -248,6 +387,12 @@ impl Look {
             .iter()
             .filter(move |(_, (port, _))| all || self.listening.contains(port))
             .map(|(index, (_, hardware))| (*index, *hardware))
+    }
+
+    /// Where the probe asks tagged, on each VLAN it listens on (#319), and as whom: each served port's
+    /// interface index and hardware address. Never a port outside the bridge, so never the WAN.
+    pub fn asking_tagged(&self) -> impl Iterator<Item = (u32, HardwareAddress)> + '_ {
+        self.served.keys().filter_map(|index| Some((*index, self.asked.get(index)?.1)))
     }
 
     /// The ports the probe asks on, by number.
@@ -290,6 +435,57 @@ impl Heard {
             .filter(|(_, (_, at))| now.saturating_duration_since(*at) < FORGET_AFTER)
             .map(|(port, (offer, _))| (*port, *offer))
             .collect()
+    }
+}
+
+/// What the probe hears tagged (#319): the VLANs the DHCP area has it listen on, and the offer each
+/// port heard last on each, and when.
+#[derive(Debug, Clone, Default)]
+pub struct OnVlans {
+    vlans: Vec<u16>,
+    heard: BTreeMap<(u32, u16), (Offer, Instant)>,
+}
+
+impl OnVlans {
+    /// The DHCP area as handed: the VLANs to listen on. Whether they changed. What was heard on any
+    /// other is forgotten.
+    pub fn handed(&mut self, vlans: &[u16]) -> bool {
+        self.heard.retain(|(_, vlan), _| vlans.contains(vlan));
+        let changed = self.vlans != vlans;
+        self.vlans = vlans.to_vec();
+        changed
+    }
+
+    /// The VLANs to listen on.
+    pub fn vlans(&self) -> &[u16] {
+        &self.vlans
+    }
+
+    /// `port` heard `offer` on `vlan` `at`; nothing on a VLAN it doesn't listen on.
+    pub fn heard(&mut self, port: u32, vlan: u16, offer: Offer, at: Instant) {
+        if self.vlans.contains(&vlan) {
+            self.heard.insert((port, vlan), (offer, at));
+        }
+    }
+
+    /// Forgets what every port but those in `up` heard, as [`Heard::keep_only`] does.
+    pub fn keep_only(&mut self, up: &[u32]) {
+        self.heard.retain(|(port, _), _| up.contains(port));
+    }
+
+    /// Each server heard within [`FORGET_AFTER`] of `now`, by port and VLAN.
+    pub fn report(&self, now: Instant) -> wrenway_hal::VlanServers {
+        let servers = self
+            .heard
+            .iter()
+            .filter(|(_, (_, at))| now.saturating_duration_since(*at) < FORGET_AFTER)
+            .map(|((port, vlan), (offer, _))| wrenway_hal::VlanServer {
+                port: *port,
+                vlan: *vlan,
+                hardware_address: offer.source.to_string(),
+            })
+            .collect();
+        wrenway_hal::VlanServers { servers }
     }
 }
 
@@ -403,6 +599,79 @@ mod tests {
     }
 
     #[test]
+    fn while_another_dhcp_server_is_on_the_lan_before_activate_no_renewal_is_refused() {
+        let to_that_server = renewal_to("192.0.2.1", "02:00:00:00:00:21");
+
+        assert_eq!(look().quiet(true).refuses(index("wp2"), &to_that_server), None);
+    }
+
+    #[test]
+    fn a_dhcp_servers_lease_and_refusal_read_with_the_transaction_the_address_and_how_long() {
+        let laptop = hw("02:00:00:00:00:04");
+        let ack = with_type(&request(laptop, 7, ip("192.168.1.152"), ip("192.168.1.1")), MessageType::Ack, |m| {
+            m.set_yiaddr(ip("192.168.1.152"));
+            m.opts_mut().insert(DhcpOption::SubnetMask(ip("255.255.255.0")));
+            m.opts_mut().insert(DhcpOption::AddressLeaseTime(120));
+        });
+        let nak = with_type(&request(laptop, 8, ip("192.168.1.152"), ip("192.168.1.1")), MessageType::Nak, |_| {});
+
+        let ack = answer(&ack).expect("a lease");
+        assert_eq!(
+            ack,
+            Answer {
+                leased: true,
+                xid: 7,
+                client: laptop,
+                server: ip("192.168.1.1"),
+                address: ip("192.168.1.152"),
+                prefix: Some(24),
+                seconds: Some(120)
+            }
+        );
+        assert_eq!(answer(&nak).map(|a| (a.leased, a.xid)), Some((false, 8)));
+        assert_eq!(answer(&frame(FOREIGN)), None, "an offer is neither");
+        assert_eq!(offer(&frame(FOREIGN)).map(|o| o.client), Some(hw("02:00:00:00:00:04")));
+    }
+
+    /// The request in `frame` turned into a server's reply of `kind` (BOOTREPLY, from the server's
+    /// port to the client's), with whatever `more` sets.
+    fn with_type(frame: &[u8], kind: MessageType, more: impl FnOnce(&mut Message)) -> Vec<u8> {
+        let mut message = Message::decode(&mut Decoder::new(&frame[42..])).unwrap();
+        message.set_opcode(Opcode::BootReply);
+        message.opts_mut().insert(DhcpOption::MessageType(kind));
+        more(&mut message);
+        let dhcp = message.to_vec().unwrap();
+        let mut out = frame[..42].to_vec();
+        let total = (20 + 8 + dhcp.len()) as u16;
+        out[16..18].copy_from_slice(&total.to_be_bytes());
+        out[34..36].copy_from_slice(&SERVER_PORT.to_be_bytes());
+        out[36..38].copy_from_slice(&CLIENT_PORT.to_be_bytes());
+        out[38..40].copy_from_slice(&((8 + dhcp.len()) as u16).to_be_bytes());
+        out[26..30].copy_from_slice(&ip("192.168.1.1").octets());
+        out.extend_from_slice(&dhcp);
+        out
+    }
+
+    #[test]
+    fn a_request_names_the_address_and_the_server_and_asks_for_a_broadcast_answer() {
+        let frame = request(hw("02:00:00:00:00:04"), 9, ip("192.168.1.152"), ip("192.168.1.1"));
+
+        let message = Message::decode(&mut Decoder::new(&frame[42..])).unwrap();
+        assert_eq!(message.opts().msg_type(), Some(MessageType::Request));
+        assert_eq!(message.xid(), 9);
+        assert!(message.flags().broadcast());
+        assert_eq!(
+            message.opts().get(OptionCode::RequestedIpAddress),
+            Some(&DhcpOption::RequestedIpAddress(ip("192.168.1.152")))
+        );
+        assert_eq!(
+            message.opts().get(OptionCode::ServerIdentifier),
+            Some(&DhcpOption::ServerIdentifier(ip("192.168.1.1")))
+        );
+        assert_eq!(checksum(&frame[14..34]), 0, "a valid IPv4 header");
+    }
+
+    #[test]
     fn a_renewal_to_one_of_the_boxs_addresses_is_dnsmasqs_and_the_boxs_own_is_never_refused() {
         assert_eq!(look().refuses(index("wp2"), &renewal_to("192.168.37.1", "02:00:00:00:00:21")), None, "the LAN's");
         assert_eq!(look().refuses(index("wp2"), &renewal_to("198.51.100.108", "02:00:00:00:00:21")), None, "the WAN's");
@@ -434,6 +703,52 @@ mod tests {
         );
         assert_eq!(look.asking(true).count(), 3);
         assert_eq!(look.port_of(index("wp1"), &to_port_1), Some(1), "port 1 is outside the bridge");
+    }
+
+    #[test]
+    fn the_probe_asks_tagged_only_on_the_served_ports() {
+        let look = listening_on(&[1]);
+
+        assert_eq!(
+            look.asking_tagged().collect::<Vec<_>>(),
+            [(index("wp2"), hw("02:00:00:00:00:03")), (index("wp3"), hw("02:00:00:00:00:04"))],
+            "not port 1, outside the bridge"
+        );
+    }
+
+    #[test]
+    fn a_tagged_discover_carries_its_vlan_and_reads_as_the_same_request_once_the_tag_is_off() {
+        let untagged = discover(hw("02:00:00:00:00:04"), 7);
+        let frame = tagged(&untagged, 20);
+
+        assert_eq!(frame[12..16], [0x81, 0x00, 0x00, 20]);
+        assert_eq!(frame.len(), untagged.len() + 4);
+        assert_eq!([&frame[..12], &frame[16..]].concat(), untagged, "as the kernel hands it on");
+        assert_eq!(
+            (vlan_of(Some(20)), vlan_of(Some(0x2014)), vlan_of(Some(0x2000)), vlan_of(None)),
+            (Some(20), Some(20), None, None)
+        );
+    }
+
+    #[test]
+    fn a_server_heard_on_a_vlan_is_reported_for_a_while_and_only_on_a_vlan_listened_on() {
+        let offer = offer(&frame(FOREIGN)).unwrap();
+        let start = Instant::now();
+        let mut on_vlans = OnVlans::default();
+        assert!(on_vlans.handed(&[10, 20]));
+        assert!(!on_vlans.handed(&[10, 20]), "the same");
+        on_vlans.heard(3, 20, offer, start);
+        on_vlans.heard(3, 50, offer, start);
+        on_vlans.heard(2, 10, offer, start);
+
+        let report = on_vlans.report(start + ASK_EVERY);
+        let server = |port, vlan| wrenway_hal::VlanServer { port, vlan, hardware_address: "02:00:00:00:01:01".into() };
+        assert_eq!(report.servers, [server(2, 10), server(3, 20)], "nothing on VLAN 50");
+        assert!(on_vlans.report(start + FORGET_AFTER).servers.is_empty(), "silent for a while");
+        on_vlans.keep_only(&[3]);
+        assert_eq!(on_vlans.report(start).servers, [server(3, 20)], "port 2's link went down");
+        on_vlans.handed(&[]);
+        assert!(on_vlans.report(start).servers.is_empty(), "from Activate on it listens on none");
     }
 
     #[test]

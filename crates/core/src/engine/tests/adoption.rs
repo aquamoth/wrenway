@@ -721,3 +721,49 @@ pub(super) async fn an_adopted_ap_that_shows_another_host_key_is_offered_again_a
     engine.read_infrastructure().await.unwrap();
     assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopted);
 }
+
+/// An access point at its factory settings that hands out addresses on the box's port 2 (#318):
+/// found, trusted and adopted as on the box's own LAN, the warning on it meanwhile and Activate
+/// refused; adopted, its DHCP is off, the HAL hears no offer from it any more, and Activate goes
+/// through.
+#[tokio::test]
+pub(super) async fn an_access_point_handing_out_addresses_before_activate_is_found_and_adopted_and_activate_waits_for_it()
+ {
+    let ap = Arc::new(SshApState {
+        host_key: Mutex::new("ssh-ed25519-sha256:aaa".into()),
+        password: Mutex::new(SSH_AP_FACTORY_PW.into()),
+        steps_run: Mutex::new(Vec::new()),
+        engine: OnceLock::new(),
+    });
+    let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+    engine.adopts_with(Arc::new(
+        Registry::new().with_driver(Arc::new(SshApDriver(ap.clone()))).with_reached_within(Duration::from_secs(2)),
+    ));
+    let _ = ap.engine.set(Arc::downgrade(&engine));
+    engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    listened_on_every_port(&engine).await;
+    engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
+    let mut serving = upstream(2, 1, None, false);
+    serving.upstream.as_mut().unwrap().lease.as_mut().unwrap().server_hardware_address = Some(SSH_AP_MAC.into());
+    engine.observed(serving).await.unwrap();
+    engine.observed(online_at(SSH_AP_MAC, &SSH_AP_IP.to_string())).await.unwrap();
+    engine.asked_all().await;
+    engine.observed(super::wiring::heard(&[(SSH_AP_MAC, 2)])).await.unwrap();
+    engine.read_infrastructure().await.unwrap();
+
+    let id = found_items(&engine)[0].id.clone();
+    let item = engine.infrastructure_item(&id).unwrap();
+    assert!(item.status.dhcp_server, "the warning is on it");
+    assert!(item.status.adoptable, "adopted as on the box's own LAN");
+    let refused = activate::refusal(engine.activate(activate::root_on_the_web()).await);
+    assert_eq!(refused.code(), "dhcp_server_on_the_lan");
+    assert!(refused.message().starts_with(&format!("{} hands out addresses", item.spec.name)), "{}", refused.message());
+    let job = engine.adopt(&id, None, false).await.unwrap();
+    assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
+
+    // Adopted, its DHCP is off: no offer from it for a while.
+    engine.observed(quiet(2)).await.unwrap();
+    assert!(!engine.infrastructure_item(&id).unwrap().status.dhcp_server);
+    assert!(engine.activate(activate::root_on_the_web()).await.is_ok());
+}

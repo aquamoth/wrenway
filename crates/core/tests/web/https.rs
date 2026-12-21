@@ -81,6 +81,20 @@ async fn the_appliance_is_served_at_router_home_arpa_too_with_the_same_certifica
 }
 
 #[tokio::test]
+async fn the_appliance_is_served_at_its_wrenway_names_too_with_the_same_certificate() {
+    let web = TestWeb::start().await;
+
+    for name in ["wrenway.local", "wrenway.home.arpa"] {
+        let client = web.https_client_as(name, web.certificate());
+        let page = client.get(format!("https://{name}:{}/", web.https.port())).send().await;
+
+        let page = page.unwrap_or_else(|e| panic!("the certificate names {name}: {e:?}"));
+        assert_eq!(page.status(), 200, "{name}");
+        assert_eq!(page.text().await.unwrap(), INDEX_HTML, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn a_restarted_core_serves_the_certificate_it_made_on_its_first_start() {
     let store_dir = tempfile::tempdir().unwrap();
     let first = TestWeb::start_in(store_dir.path()).await;

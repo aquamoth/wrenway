@@ -81,15 +81,12 @@ pub fn networks(os: &Os, seen: &Seen) -> Vec<String> {
             let lan = (os.bridge.address, os.bridge.prefix);
             let groups = os.bridge.groups.iter().map(|g| (g.address, g.prefix));
             let mut expected: Vec<(std::net::Ipv4Addr, u8)> = std::iter::once(lan).chain(groups).collect();
-            let mut held = bridge.ipv4.clone();
+            // One that ends is an address the HAL holds in another DHCP server's range (#318).
+            let mut held: Vec<_> = bridge.ipv4.iter().filter(|(a, _)| !bridge.ending.contains(a)).copied().collect();
             expected.sort();
             held.sort();
             if held != expected {
-                differences.push(format!(
-                    "the bridge holds {}, not only {}",
-                    addresses(&bridge.ipv4),
-                    addresses(&expected)
-                ));
+                differences.push(format!("the bridge holds {}, not only {}", addresses(&held), addresses(&expected)));
             }
         }
     }
@@ -402,6 +399,21 @@ mod tests {
         let bridge = seen.links.iter_mut().find(|l| l.name == "lan").unwrap();
         bridge.ipv4.insert(0, ("192.168.42.1".parse().unwrap(), 24));
         assert_eq!(networks(&grouped, &seen), Vec::<String>::new(), "in any order");
+    }
+
+    #[test]
+    fn an_address_the_bridge_holds_in_another_dhcp_servers_range_until_its_lease_ends_is_no_drift() {
+        let (os, mut seen) = recorded();
+        let bridge = seen.links.iter_mut().find(|l| l.name == "lan").unwrap();
+        bridge.ipv4.push(("192.168.1.163".parse().unwrap(), 24));
+        assert_eq!(
+            networks(&os, &seen),
+            ["the bridge holds 192.168.1.163/24 and 192.168.37.1/24, not only 192.168.37.1/24"]
+        );
+
+        let bridge = seen.links.iter_mut().find(|l| l.name == "lan").unwrap();
+        bridge.ending.push("192.168.1.163".parse().unwrap());
+        assert_eq!(networks(&os, &seen), Vec::<String>::new());
     }
 
     #[test]

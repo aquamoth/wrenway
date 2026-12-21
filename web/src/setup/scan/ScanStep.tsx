@@ -4,8 +4,12 @@
 //
 // There is no scan: whatever the router hears shows up by itself, and the router asks each new one
 // over SNMP what it is, so the switches and access points appear on the map, live, as they are heard,
-// placed by what they and their neighbours tell. The map draws the router, the Internet, and every
-// switch and access point; no device, and so no inferred switch. One reached by cable is trusted from
+// placed by what they and their neighbours tell. The map is the Network tab's (NetworkMap, with its
+// marks from mark.ts), and draws what that one draws at first (#321): the router, the Internet, every
+// switch and access point, and every device online, with the inferred switches they reveal; there is
+// no funnel to change it, and no anomaly is drawn. A device has its group's mark, orange while it is
+// still on an old IP (#321), and a tap opens its sheet as the Devices step has it (DeviceSheet,
+// `firstBoot`): its name, and its group. A switch or an access point reached by cable is trusted from
 // the moment it is found (#203): its colour at once, and a tap opens its sheet (InfrastructureSheet)
 // with the hand-setup steps, Open settings and Check settings. One reached over Wi-Fi, an extender, is
 // greyed with only its name until the owner trusts it, and so is everything behind it, which waits for
@@ -14,13 +18,12 @@
 // button is Next.
 import { useMemo } from 'react'
 import { useLive, useReachable } from '../../api/live'
-import { isShown } from '../../devices/shown'
-import { useGroups } from '../../groups/live'
-import { isSetUpByHand } from '../../infrastructure/InfrastructureRow'
+import { DeviceSheet } from '../../devices/DeviceSheet'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
 import type { Reach } from '../../pages/network/art'
+import { useMark } from '../../pages/network/mark'
 import { NetworkMap } from '../../pages/network/NetworkMap'
-import { EVERY_DEVICE, ROUTER, tree, type Node } from '../../pages/network/tree'
+import { ONLINE_ONLY, ROUTER, tree, type Node } from '../../pages/network/tree'
 import { useOpenSheet } from '../../ui/sheets'
 import { StepActions, type StepProps } from '../step'
 
@@ -28,19 +31,18 @@ export function ScanStep({ next }: StepProps) {
   const wan = useLive('wans')?.[0]
   const infrastructure = useLive('infrastructure')
   const links = useLive('links')
-  const groups = useGroups()
+  const devices = useLive('devices')
   const reached = useReachable()
   const openSheet = useOpenSheet()
+  const mark = useMark()
 
-  // The router and the switches and access points: no device, no inferred switch.
-  const root = useMemo(() => infrastructure && links && tree(infrastructure.filter((i) => i.id === ROUTER || (isSetUpByHand(i) && isShown(i))), links, [], EVERY_DEVICE), [infrastructure, links])
+  const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, devices, ONLINE_ONLY), [infrastructure, links, devices])
 
   const reach = (node: Node): Reach => (!reached ? 'unknown' : node.id === ROUTER || node.online ? 'reachable' : 'unreachable')
   const internet: Reach = !reached || !wan || wan.status.checking ? 'unknown' : wan.status.lease && wan.status.internet ? 'reachable' : 'unreachable'
-  // Only one in the Black hole has a mark: one that waits for trust is greyed instead.
-  const mark = (node: Node) => (node.apart ? { group: node.apart, text: groups?.find((g) => g.id === node.apart)?.spec.name ?? node.apart } : undefined)
   const onOpen = (node: Node) => {
-    if (node.id !== ROUTER) openSheet((sheet) => <InfrastructureSheet id={node.id} {...sheet} />)
+    if (node.kind === 'device') openSheet((sheet) => <DeviceSheet id={node.id} firstBoot {...sheet} />)
+    else if (node.id !== ROUTER) openSheet((sheet) => <InfrastructureSheet id={node.id} {...sheet} />)
   }
 
   return (

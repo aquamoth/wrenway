@@ -81,6 +81,7 @@ impl Engine {
     pub async fn activate(&self, by: Option<Author>) -> Result<Revision, Error> {
         let mut conn = self.connection.lock().await;
         state::check_activate(&self.store().state()?)?;
+        self.check_no_server_on_the_lan()?;
         // While no HAL is connected nobody knows what the ports see either, so the WAN couldn't be
         // fixed.
         let Stamp { made_at, made_by } = stamp_revision(&conn, by, "it can't be activated").await?;
@@ -228,5 +229,79 @@ impl Engine {
     /// The appliance's own address on the LAN, once it has picked a LAN subnet.
     pub fn lan_address(&self) -> Result<Option<std::net::Ipv4Addr>, Error> {
         Ok(self.store().state()?.lan.map(|lan| lan.address()))
+    }
+
+    /// The appliance's addresses in another DHCP server's range, on the LAN side (#318): a browser
+    /// on that server's network reaches the appliance there.
+    pub fn held_addresses(&self) -> Vec<std::net::Ipv4Addr> {
+        let ports = self.ports();
+        let held = ports.as_ref().map(|p| p.held.as_slice()).unwrap_or_default();
+        held.iter().filter_map(|h| h.address.parse().ok()).collect()
+    }
+
+    /// How long until the appliance drops the old address a request came to (#320),
+    /// by a fresh reading of the HAL's clock: one of `arrived_at`, held in another DHCP server's range
+    /// once that server is silenced ([`derive::old_address`]). `None` for any other request, and while
+    /// nobody can tell the time.
+    pub async fn old_address_stops_in(
+        &self,
+        arrived_at: &[std::net::IpAddr],
+    ) -> Result<Option<jiff::SignedDuration>, Error> {
+        let until = {
+            let state = self.store().state()?;
+            let ports = self.ports();
+            let Some(held) = ports.as_ref().and_then(|ports| derive::old_address(&state, ports, arrived_at)) else {
+                return Ok(None);
+            };
+            held.until.0
+        };
+        let Some(hal) = self.connection.lock().await.hal.clone() else { return Ok(None) };
+        let now = match hal.now().await {
+            Ok(reading) => reading.now.0,
+            Err(e) => {
+                tracing::warn!("the HAL's clock couldn't be read, so how long the old address lasts isn't told: {e}");
+                return Ok(None);
+            }
+        };
+        Ok(Some(until.duration_since(now)).filter(|left| left.is_positive()))
+    }
+
+    /// Refuses Activate while another DHCP server hands out addresses on a VLAN the appliance uses
+    /// (#319), or on the LAN (#318), naming it: the switch or access point, or the device, its offers
+    /// come from, or else its port. One on a VLAN comes first: the box is likely plugged into someone
+    /// else's network.
+    fn check_no_server_on_the_lan(&self) -> Result<(), Error> {
+        let (on_vlans, on_the_lan) = {
+            let state = self.store().state()?;
+            let ports = self.ports();
+            let on_the_lan = derive::servers_on_the_lan(&state, ports.as_ref().map(|p| &p.leases));
+            (derive::servers_on_vlans(&state, ports.as_ref()), on_the_lan)
+        };
+        let named = |hardware_address: Option<&str>| -> Result<Option<String>, Error> {
+            let Some(address) = hardware_address else { return Ok(None) };
+            let shown = self.shown()?;
+            let is = |a: &String| a.eq_ignore_ascii_case(address);
+            let item = shown.infrastructure.iter().find(|i| i.status.hardware_address.as_ref().is_some_and(is));
+            let device = || shown.devices.iter().find(|d| d.status.hardware_addresses.iter().any(is));
+            let name = item.map(|i| i.spec.name.clone()).or_else(|| device().map(|d| d.spec.name.clone()));
+            Ok(name.filter(|name| !name.is_empty()))
+        };
+        if let Some(server) = on_vlans.first() {
+            let (port, vlan) = (server.port, server.vlan);
+            let named =
+                named(Some(&server.hardware_address))?.unwrap_or_else(|| format!("A router behind port {port}"));
+            return Err(Refusal::invalid(
+                "dhcp_server_on_a_vlan",
+                format!("{named} hands out addresses on VLAN {vlan}. Turn its DHCP off, or unplug port {port}, before Activate."),
+            )
+            .into());
+        }
+        let Some((port, server)) = on_the_lan.first() else { return Ok(()) };
+        let named = named(server.as_deref())?.unwrap_or_else(|| format!("The router on port {port}"));
+        Err(Refusal::invalid(
+            "dhcp_server_on_the_lan",
+            format!("{named} hands out addresses on the LAN. Turn its DHCP off, or adopt it, before Activate."),
+        )
+        .into())
     }
 }

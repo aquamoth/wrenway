@@ -19,8 +19,11 @@ mod ui;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
-use axum_server::tls_rustls::RustlsConfig;
+use axum::{Extension, middleware::AddExtension};
+use axum_server::{accept::Accept, tls_rustls::RustlsConfig};
 use certificate::Certificate;
+use tokio::net::TcpStream;
+use tower::Layer;
 
 use crate::{api, engine::Engine};
 
@@ -51,6 +54,8 @@ pub async fn serve(
     // axum-server does the TLS handshakes, each in a task of its own, so a slow client can't hold
     // up the others; axum alone serves plain HTTP only.
     let secure = axum_server::from_tcp_rustls(https, RustlsConfig::from_config(certificate.tls()))
+        // And the appliance's own end of each, which tells which of its addresses a browser came by.
+        .map(|tls| tls.acceptor(WithLocalAddress))
         // Each connection's address goes with its requests: it is how the API tells which device a
         // request comes from (`api::caller`).
         .serve(app.into_make_service_with_connect_info::<SocketAddr>());
@@ -58,5 +63,21 @@ pub async fn serve(
     tokio::select! {
         served = secure => served,
         served = plain => served,
+    }
+}
+
+/// Puts the address each connection was made to on every request over it ([`api::LocalAddress`]),
+/// before the TLS handshake: which of the appliance's addresses a browser came by (#320).
+#[derive(Debug, Clone, Copy)]
+struct WithLocalAddress;
+
+impl<S> Accept<TcpStream, S> for WithLocalAddress {
+    type Stream = TcpStream;
+    type Service = AddExtension<S, api::LocalAddress>;
+    type Future = std::future::Ready<std::io::Result<(TcpStream, Self::Service)>>;
+
+    fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
+        let local = stream.local_addr().map(|address| Extension(api::LocalAddress(address)).layer(service));
+        std::future::ready(local.map(|service| (stream, service)))
     }
 }

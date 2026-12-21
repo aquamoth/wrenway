@@ -8,7 +8,8 @@
 // A hub's sheet shows the same disc beside its name, without its interfaces (`HubDisc`, #176).
 //
 // A label sits over the lines running under it on a halo of the page's grey. A device's name is
-// semibold, with its access group under it as a quiet mark (its icon and name, small and grey); a
+// semibold, with its access group under it as a quiet mark (its icon and name, small and grey; its
+// words orange while it is still on an old IP, #321); a
 // hub's name is bold, with the dot before it that says whether it is reachable (`ReachDot`), and the
 // quiet mark of its group under it while it is apart in the Black hole. One that waits for trust
 // (`dim`, #175) is greyed (`GREYED`), disc, interfaces and name, its line too, with no mark: the grey
@@ -30,6 +31,8 @@ const GREEN = '#10b981'
 const SELECTED = '#2563eb'
 const INK = '#0f172a'
 const QUIET = '#64748b'
+/** A mark that asks for something: a device still on an old IP (#321). */
+const WARN = '#c2410c'
 
 /** The halo that lets a label sit over the lines running under it. */
 const HALO = { paintOrder: 'stroke', stroke: '#f1f5f9', strokeWidth: 4, strokeLinejoin: 'round' } as const
@@ -207,7 +210,7 @@ function QuietMark({ mark, y }: { mark: Mark; y: number }) {
     <g color={QUIET}>
       <rect x={x - 1} y={top - 1} width={MARK + 2} height={MARK + 2} rx={3} fill={HALO.stroke} />
       <GroupIcon id={mark.group} size={MARK} x={x} y={top} />
-      <text x={x + MARK + 2} y={y} fontSize={MARK} fill={QUIET} style={HALO}>
+      <text x={x + MARK + 2} y={y} fontSize={MARK} fill={mark.warn ? WARN : QUIET} fontWeight={mark.warn ? 600 : undefined} style={HALO}>
         {mark.text}
       </text>
     </g>

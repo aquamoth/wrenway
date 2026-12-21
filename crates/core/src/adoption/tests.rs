@@ -47,6 +47,7 @@ fn switch(model: &str) -> Infrastructure {
             last_seen: None,
             ports: Vec::new(),
             hand_setup: None,
+            dhcp_server: false,
         },
     }
 }

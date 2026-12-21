@@ -11,6 +11,10 @@ pub const FOREIGN_ROUTER: &str = "192.0.2.1";
 /// The foreign router's hardware address.
 pub const FOREIGN_ROUTER_HARDWARE: &str = "02:00:00:00:01:01";
 
+/// An access point at its factory settings, as OpenWrt's: its own address, which it names the
+/// router in the offers its DHCP server makes, from `192.168.1.100` up, in private space (#318).
+pub const FACTORY_ROUTER: &str = "192.168.1.1";
+
 /// The leases the foreign router's DHCP server has handed out, inside the container.
 pub(super) const FOREIGN_LEASES: &str = "/run/wrenway-testbed/old-router.leases";
 
@@ -620,7 +624,7 @@ impl Testbed {
     /// ([`Self::foreign_router_leases`]).
     pub async fn plug_foreign_router(&self, port: u32) -> Client {
         let router = self.plug_device(port, "old-router", FOREIGN_ROUTER_HARDWARE).await;
-        self.serve_as_foreign_router(600, None).await;
+        self.serve_as_foreign_router(FOREIGN_ROUTER, 600, None).await;
         router
     }
 
@@ -641,7 +645,28 @@ impl Testbed {
         t1_t2: Option<(u32, u32)>,
     ) -> Client {
         let router = self.plug_dhcp_client_into(switch, "old-router", FOREIGN_ROUTER_HARDWARE).await;
-        self.serve_as_foreign_router(lease_seconds, t1_t2).await;
+        self.serve_as_foreign_router(FOREIGN_ROUTER, lease_seconds, t1_t2).await;
+        router
+    }
+
+    /// Plugs an access point at its factory settings into `switch`, as
+    /// [`Self::plug_foreign_router_into`] plugs the old router, with [`FOREIGN_ROUTER_HARDWARE`]:
+    /// its DHCP server at [`FACTORY_ROUTER`] hands out addresses in `192.168.1.0/24`, private space,
+    /// its leases lasting `lease_seconds` (two minutes at least). It goes as the old router does
+    /// ([`Self::unplug_foreign_router`]).
+    pub async fn plug_factory_router_into(&self, switch: &Switch, lease_seconds: u32) -> Client {
+        let router = self.plug_dhcp_client_into(switch, "old-router", FOREIGN_ROUTER_HARDWARE).await;
+        self.serve_as_foreign_router(FACTORY_ROUTER, lease_seconds, None).await;
+        router
+    }
+
+    /// Plugs another router into an access port of `vlan` on `switch` ([`Self::plug_vlan_switch`]), as
+    /// someone else's network that runs that VLAN already (#319): [`Self::plug_foreign_router_into`]'s
+    /// old router, its DHCP server at [`FOREIGN_ROUTER`] answering only on `vlan`, tagged towards the
+    /// box. It goes as the old router does ([`Self::unplug_foreign_router`]).
+    pub async fn plug_foreign_router_on_vlan(&self, switch: &Switch, vlan: u16) -> Client {
+        let router = self.plug_dhcp_client_on_vlan(switch, "old-router", FOREIGN_ROUTER_HARDWARE, vlan).await;
+        self.serve_as_foreign_router(FOREIGN_ROUTER, 600, None).await;
         router
     }
 
@@ -651,19 +676,21 @@ impl Testbed {
         self.run("systemctl stop wrenway-old-router-dhcp\nip netns del old-router\n").await;
     }
 
-    /// Starts the foreign router's DHCP server in `old-router`, at [`FOREIGN_ROUTER`], its leases
-    /// lasting `lease_seconds` and optionally advertising `t1_t2` (T1 renewal, T2 rebinding).
-    async fn serve_as_foreign_router(&self, lease_seconds: u32, t1_t2: Option<(u32, u32)>) {
+    /// Starts the foreign router's DHCP server in `old-router`, at `address` (`x.y.z.1`), handing out
+    /// `x.y.z.100` to `x.y.z.199`, its leases lasting `lease_seconds` and optionally advertising
+    /// `t1_t2` (T1 renewal, T2 rebinding).
+    async fn serve_as_foreign_router(&self, address: &str, lease_seconds: u32, t1_t2: Option<(u32, u32)>) {
         let timers = t1_t2
             .map(|(t1, t2)| format!(" --dhcp-option=option:T1,{t1} --dhcp-option=option:T2,{t2}"))
             .unwrap_or_default();
+        let network = address.rsplit_once('.').map_or(address, |(network, _)| network);
         self.run(&format!(
             "set -e\n\
-             nsenter --net=/run/netns/old-router ip address add {FOREIGN_ROUTER}/24 dev eth0\n\
+             nsenter --net=/run/netns/old-router ip address add {address}/24 dev eth0\n\
              touch {FOREIGN_LEASES}\n\
              systemd-run --quiet --unit=wrenway-old-router-dhcp nsenter --net=/run/netns/old-router \
                dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
-                 --dhcp-range=192.0.2.100,192.0.2.199,{lease_seconds} --dhcp-option=option:router,{FOREIGN_ROUTER}{timers} \
+                 --dhcp-range={network}.100,{network}.199,{lease_seconds} --dhcp-option=option:router,{address}{timers} \
                  --dhcp-leasefile={FOREIGN_LEASES} --pid-file= --log-dhcp\n"
         ))
         .await;

@@ -2,10 +2,10 @@
 //! `src/bin/`), which the HAL writes into its own runtime directory, where the image's
 //! `wrenway-mdns.service` has the responder read it (and skips the unit until the file is there).
 //!
-//! It names the interfaces the responder answers `router.local` on: the LAN side only, the bridge
-//! and each group VLAN's device on it, so never the WAN. On each it answers every device from the
-//! appliance's address in the device's own subnet, with that address (`crate::mdns`): on the bridge
-//! the LAN address or the appliance's address in a group subnet or the Infrastructure network's, on a
+//! It names the interfaces the responder answers `router.local` and `wrenway.local` on: the LAN
+//! side only, the bridge and each group VLAN's device on it, so never the WAN. On each it answers
+//! every device from the appliance's address in the device's own subnet, with that address
+//! (`crate::mdns`): on the bridge the LAN address or the appliance's address in a group subnet or the Infrastructure network's, on a
 //! group VLAN's device the appliance's address in its group's subnet. The addresses it reads from
 //! the interfaces as each query comes, and interfaces that appear later it joins by itself; a new
 //! set of interfaces (a group VLAN added or renumbered) restarts it.
@@ -21,8 +21,8 @@ pub const UNIT: &str = "wrenway-mdns.service";
 /// The file for answering on `interfaces`, the LAN side's.
 pub fn config(interfaces: &[String]) -> String {
     format!(
-        "# Written by the Wrenway HAL: the mDNS responder, which answers router.local on these\n\
-         # interfaces only, the LAN side's. Anything else here is drift, which the HAL puts back.\n\
+        "# Written by the Wrenway HAL: the mDNS responder, which answers router.local and\n\
+         # wrenway.local on these interfaces only, the LAN side's. Anything else here is drift, which the HAL puts back.\n\
          [Responder]\n\
          Interfaces={}\n",
         interfaces.join(" ")

@@ -14,6 +14,8 @@
 // offers none before either. Trusted, until the check has passed the sheet lists every step it needs
 // between them, VLANs and RADIUS included (HandSetupSteps). Once it has, the steps are a row that
 // opens a sheet of their own (HandSetupSheet).
+// Before Activate, one that hands out addresses on the LAN says to turn that off, or adopt it, under its
+// name (#318).
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
 // One with more than one port for a cable shows its port panel first, right under its name (PortPanel,
 // #172), so a cable followed to it shows the port it arrives on. Under the rest, its anomalies
@@ -96,6 +98,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
         <Disc item={item} />
         <InlineField label="Name" value={item.spec.name} save={(name) => change(item, { name })} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
+      {item.status.dhcp_server && <p className="mt-4 rounded-2xl bg-amber-50 p-4 text-amber-900">{item.status.adoptable ? 'Turn off its DHCP server, or adopt it.' : 'Turn off its DHCP server.'}</p>}
       {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} />}
       {holed ? (
         <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">

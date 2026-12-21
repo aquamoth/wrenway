@@ -60,6 +60,8 @@ export type Node = {
   os?: string | null
   /** A device on its way to its group's subnet, which it hasn't taken its new address in yet (#197). */
   moving?: Schemas['Moving']
+  /** A device still at an address another DHCP server handed out, once the router serves its own range again (#321). */
+  oldIp?: boolean
   /** Its ports by number, as the appliance lists them, which is the WAN's, which is an access point's radio (`wifi`), and which has an open anomaly. */
   ports: { port: number; wan: boolean; wifi?: boolean; attention?: boolean }[]
   /** A switch or an access point the router doesn't rely on, by its group: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). A tap opens its sheet. */
@@ -68,7 +70,7 @@ export type Node = {
   dim?: boolean
   /** A switch or an access point the owner trusted, which waited for Trust since it was reached over Wi-Fi (#203); not one reached by cable, which is trusted from the moment it is found. */
   trusted?: boolean
-  /** Whether an anomaly the owner hasn't accepted is on it. */
+  /** Whether an anomaly the owner hasn't accepted is on it, or, before Activate, it hands out addresses on the LAN (#318). */
   attention?: boolean
   /** What hangs off it: by port, in port order, then what is on no port. */
   children: Attach[]
@@ -142,7 +144,7 @@ export function isDrawn(filter: Filter, item: Infrastructure): boolean {
   return isShown(item) && !(apart && filter.hidden.has(apart))
 }
 
-/** An item of infrastructure as the map draws it, with nothing hanging off it yet: its sheet's disc too. Marked by the anomalies the owner hasn't accepted. */
+/** An item of infrastructure as the map draws it, with nothing hanging off it yet: its sheet's disc too. Marked by the anomalies the owner hasn't accepted, and while it hands out addresses on the LAN before Activate (#318). */
 export function itemNode(item: Infrastructure, anomalies: Anomaly[] = []): Node {
   const open = anomalies.filter((a) => !a.spec.accepted && a.status.on.item === item.id)
   return {
@@ -155,7 +157,7 @@ export function itemNode(item: Infrastructure, anomalies: Anomaly[] = []): Node 
     apart: apartIn(item),
     trusted: (item.spec.trusted === true && item.status.over_wifi) || undefined,
     ports: item.status.ports.map(({ port, wan, wifi }) => ({ port, wan, wifi, attention: open.some(({ status: { on } }) => on.port === port) })),
-    attention: open.some(({ status: { on } }) => on.port == null),
+    attention: open.some(({ status: { on } }) => on.port == null) || item.status.dhcp_server,
     children: [],
   }
 }
@@ -194,7 +196,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     const parent = (point && nodes.get(point.item)) || root
     const port = parent === root && point?.item !== ROUTER ? undefined : (point?.port ?? undefined)
     const wifi = port === undefined && (parent.kind === 'access_point' || point?.item === ROUTER)
-    const item: Node = { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, os: device.status.likely_os, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, ports: [], children: [] }
+    const item: Node = { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, os: device.status.likely_os, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, oldIp: device.status.old_ip || undefined, ports: [], children: [] }
     parent.children.push({
       port,
       wifi,
@@ -204,7 +206,8 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       speed: device.status.link_speed_mbps ?? undefined,
       slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
-      attention: onPort(parent.id, port),
+      // A device that hands out addresses on the LAN before Activate marks its cable (#318).
+      attention: onPort(parent.id, port) || device.status.dhcp_server,
       item,
     })
     // Each other place it is on, where its item is drawn.

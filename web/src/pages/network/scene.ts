@@ -38,8 +38,8 @@ export const DEVICE_LABEL = { size: 11.5, name: 35, mark: 47 }
 /** A quiet mark's type size: a device's access group, or the group of a switch or an access point apart. */
 export const MARK = 9.5
 
-/** A quiet mark: the access group's icon (drawn as `GroupIcon` draws it, by the group's id) and words after it, its name and, for a device on its way to the group's subnet, that it moves. */
-export type Mark = { group: string; text: string }
+/** A quiet mark: the access group's icon (drawn as `GroupIcon` draws it, by the group's id) and words after it, its name and, for a device on its way to the group's subnet, that it moves; orange (`warn`) for a device still on an old IP (#321), and that it is. */
+export type Mark = { group: string; text: string; warn?: boolean }
 
 /** A quiet mark's width: its icon, a gap, its words. */
 export const markWidth = (mark: Mark) => MARK + 2 + textWidth(mark.text, MARK)

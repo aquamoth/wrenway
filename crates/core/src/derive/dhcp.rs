@@ -1,6 +1,6 @@
 use wrenway_hal::{Dhcp, DhcpGroup};
 
-use super::{devices, infrastructure, other_routers, wan_port};
+use super::{devices, infrastructure, own_vlans, servers_on_the_lan, servers_on_vlans, wan_port};
 use crate::{
     moves,
     observations::{Ports, SeenDevice, SeenInfrastructure},
@@ -8,13 +8,31 @@ use crate::{
 };
 
 /// The DHCP area: the appliance's DHCP server serves every port of the box except the WAN, where the
-/// appliance asks for an address itself, and, until Activate, any port where another router hands
-/// out addresses already, so that the household's devices never get two answers.
+/// appliance asks for an address itself.
 ///
 /// Until Activate it serves a port only once the HAL has listened there long enough to have heard
 /// another router ([`Ports::listened`]): a box plugged into someone's network at its first boot
 /// never answers a device there, not even for the seconds it takes to find the WAN. Nothing is
 /// routed before Activate anyway, so holding a port back costs a few seconds of setup.
+///
+/// **Until Activate, while another DHCP server hands out addresses on the LAN untagged** (on a port
+/// that isn't the WAN, [`servers_on_the_lan`], #318), its port is served all the same, in the LAN
+/// with its VLANs, so that it and the switches behind it are found and adopted as on the
+/// appliance's own LAN; but the appliance answers nobody on the LAN untagged, on any port
+/// (`quiet_untagged`): two DHCP servers on one network are never acceptable. It goes on serving
+/// its VLANs. The other server's answers are dropped where they come in (`block_other_servers`), so
+/// devices on the box's other ports never hear it. And the appliance holds an address in that
+/// server's range (`hold_addresses`), the lease it offers the port, where its management and mDNS
+/// answer, so that a device on that network reaches setup: only an address in private space
+/// (RFC 1918), since one elsewhere is someone's public network. Once the server is silenced the
+/// appliance serves the LAN untagged again, and keeps that address until its lease ends.
+///
+/// **Until Activate the HAL listens for a DHCP server on each VLAN the appliance uses** (`listen_vlans`,
+/// [`own_vlans`], #319): its group VLANs and the Infrastructure network's, tagged, on every port it
+/// serves. One heard there, on a port that isn't the WAN ([`servers_on_vlans`]), means the box is
+/// likely cabled into someone else's network, which runs that VLAN already: the appliance answers
+/// nobody at all, on any port or VLAN, untagged or tagged (`quiet_everywhere`), and only warns. Once
+/// none has been heard for a while it serves again, by the rules above.
 ///
 /// **From Activate on, every port but the WAN is served**, whatever the ports see: the ports' roles
 /// are settled. A link that comes up is served at once, since holding it back would cut the
@@ -59,9 +77,14 @@ pub fn dhcp(
     let (seen, items) = (super::known_devices(state, seen), super::known_infrastructure(state, items));
     let (seen, items) = (seen.as_ref(), items.as_ref());
     let wan = wan_port(state, Some(&ports.leases));
-    let others = other_routers(state, Some(&ports.leases));
-    let settled = |port: &u32| state.activated || (ports.listened.contains(port) && !others.contains(port));
+    let settled = |port: &u32| state.activated || ports.listened.contains(port);
     let served = ports.all.iter().copied().filter(|p| Some(*p) != wan && settled(p));
+    let others = servers_on_the_lan(state, Some(&ports.leases));
+    let private = |port: &u32| {
+        let address = ports.leases.get(port).and_then(|lease| lease.address.parse::<std::net::Ipv4Addr>().ok());
+        address.is_some_and(|address| address.is_private())
+    };
+    let hold_addresses = others.iter().map(|(port, _)| *port).filter(private).collect();
     let mut groups = match state.activated {
         false => Vec::new(),
         true => super::groups(state, None)
@@ -98,7 +121,11 @@ pub fn dhcp(
         lan_lease_seconds: Some(moves::LAN_LEASE_SECONDS),
         group_lease_seconds: Some(moves::GROUP_LEASE_SECONDS),
         newcomers: super::newcomers(state).map(|group| group.0),
-        block_other_servers: state.activated,
+        block_other_servers: state.activated || !others.is_empty(),
+        quiet_untagged: !others.is_empty(),
+        hold_addresses,
+        listen_vlans: if state.activated { Vec::new() } else { own_vlans(state) },
+        quiet_everywhere: !servers_on_vlans(state, Some(ports)).is_empty(),
     }
 }
 
@@ -118,6 +145,7 @@ mod tests {
             obtained: Time(format!("2030-01-01T10:0{port}:00Z").parse().unwrap()),
             internet: false,
             reached_internet: None,
+            server_hardware_address: None,
         };
         Ports {
             all: vec![1, 2, 3, 4],
@@ -130,6 +158,8 @@ mod tests {
             lldp: Vec::new(),
             answers_on: Default::default(),
             heard_before: Vec::new(),
+            held: Default::default(),
+            vlan_servers: Vec::new(),
         }
     }
 
@@ -152,14 +182,65 @@ mod tests {
     }
 
     #[test]
-    fn neither_the_wan_nor_a_port_where_another_router_hands_out_addresses_is_served() {
-        // Port 2 got its lease first, so it is the WAN; port 3 is another router.
-        assert_eq!(dhcp(&State::default(), &ports(&[2, 3]), &[], &[], None).ports, vec![1, 4]);
+    fn the_wan_is_not_served_and_before_activate_a_port_with_another_dhcp_server_is_but_nobody_untagged() {
+        // Port 2 got its lease first, so it is the WAN; port 3 is another DHCP server on the LAN
+        // (#318): its port stays in the LAN, and the box answers nobody on the LAN untagged.
+        let area = dhcp(&State::default(), &ports(&[2, 3]), &[], &[], None);
+
+        assert_eq!(area.ports, vec![1, 3, 4]);
+        assert!(area.quiet_untagged);
+        assert!(area.block_other_servers, "its answers reach no other port");
+        assert_eq!(area.hold_addresses, Vec::<u32>::new(), "198.51.100.103 is nobody's private range");
+    }
+
+    /// The same box, with a factory access point on port 3 handing out `192.168.1.0/24` from
+    /// `02:00:00:00:00:31`.
+    fn with_a_factory_access_point() -> Ports {
+        let mut ports = ports(&[2, 3]);
+        let lease = ports.leases.get_mut(&3).unwrap();
+        lease.address = "192.168.1.152".into();
+        lease.gateway = Some("192.168.1.1".into());
+        lease.server_hardware_address = Some("02:00:00:00:00:31".into());
+        ports
+    }
+
+    #[test]
+    fn before_activate_the_box_holds_an_address_in_another_dhcp_servers_private_range_and_never_on_the_wan() {
+        let area = dhcp(&State::default(), &with_a_factory_access_point(), &[], &[], None);
+
+        assert_eq!(area.hold_addresses, vec![3], "not port 2, the WAN, whatever its range");
+        assert_eq!(
+            servers_on_the_lan(&State::default(), Some(&with_a_factory_access_point().leases)),
+            [(3, Some("02:00:00:00:00:31".into()))]
+        );
+    }
+
+    #[test]
+    fn once_the_other_dhcp_server_is_silenced_the_box_serves_the_lan_untagged_again() {
+        // No offer heard for a while: the HAL reports port 3 with no lease.
+        let area = dhcp(&State::default(), &ports(&[2]), &[], &[], None);
+
+        assert!(!area.quiet_untagged);
+        assert!(!area.block_other_servers);
+        assert_eq!(area.hold_addresses, Vec::<u32>::new());
+        assert_eq!(area.ports, vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn from_activate_on_no_dhcp_server_on_the_lan_quiets_the_box_or_has_it_hold_an_address() {
+        let fixed = State { wan_port: Some(2), ..activated() };
+
+        let area = dhcp(&fixed, &with_a_factory_access_point(), &[], &[], None);
+
+        assert!(!area.quiet_untagged, "#312 blocks it instead");
+        assert_eq!(area.hold_addresses, Vec::<u32>::new());
+        assert!(servers_on_the_lan(&fixed, Some(&with_a_factory_access_point().leases)).is_empty());
     }
 
     #[test]
     fn a_wan_set_by_hand_is_not_served_even_with_no_lease() {
-        assert_eq!(dhcp(&by_hand(4), &ports(&[2]), &[], &[], None).ports, vec![1, 3]);
+        // The lease on port 2 is another DHCP server's, on the LAN side: port 2 is served (#318).
+        assert_eq!(dhcp(&by_hand(4), &ports(&[2]), &[], &[], None).ports, vec![1, 2, 3]);
     }
 
     #[test]
@@ -186,20 +267,76 @@ mod tests {
     #[test]
     fn from_activate_on_a_port_where_another_router_hands_out_addresses_is_served_and_that_router_blocked() {
         // An access point at its factory settings plugged in behind port 3, the box's one LAN port
-        // in use (#312): before Activate port 3 would leave the LAN.
+        // in use (#312).
         let fixed = State { wan_port: Some(1), ..activated() };
 
         let area = dhcp(&fixed, &listened_on(&[2], &[1, 3]), &[], &[], None);
 
         assert_eq!(area.ports, vec![2, 3, 4]);
         assert!(area.block_other_servers);
-        assert_eq!(other_routers(&fixed, Some(&ports(&[1, 3]).leases)), vec![3], "still named");
+        assert_eq!(super::super::other_routers(&fixed, Some(&ports(&[1, 3]).leases)), vec![3], "still named");
     }
 
     #[test]
-    fn before_activate_no_other_dhcp_server_is_blocked() {
-        assert!(!dhcp(&State::default(), &ports(&[2, 3]), &[], &[], None).block_other_servers);
-        assert!(!dhcp(&by_hand(4), &ports(&[]), &[], &[], None).block_other_servers);
+    fn before_activate_with_no_other_dhcp_server_nothing_is_blocked_or_quiet() {
+        for area in
+            [dhcp(&State::default(), &ports(&[2]), &[], &[], None), dhcp(&by_hand(4), &ports(&[]), &[], &[], None)]
+        {
+            assert!(!area.block_other_servers);
+            assert!(!area.quiet_untagged);
+        }
+    }
+
+    /// Every built-in group with its group VLAN (10, 20, 30, 40) and the Infrastructure network on
+    /// VLAN 99, the WAN set by hand on port 1.
+    fn with_vlans(activated: bool) -> State {
+        let mut state = State { activated, wan_port: Some(1), ..State::default() };
+        for (n, id) in GroupId::built_in().into_iter().enumerate() {
+            let (subnet, vlan) = (LanSubnet::slash_24(192, 168, 40 + n as u8), 10 * (n as u16 + 1));
+            state
+                .groups
+                .insert(id.clone(), GroupSpec { subnet: Some(subnet), vlan: Some(vlan), ..id.default_spec().unwrap() });
+        }
+        let subnet = LanSubnet::slash_24(192, 168, 99);
+        state.infrastructure_network = Some(crate::state::InfrastructureNetwork { subnet, vlan: 99 });
+        state
+    }
+
+    /// The same box, hearing a DHCP server tagged on `port` with each of `vlans`.
+    fn hearing_on_vlans(port: u32, vlans: &[u16]) -> Ports {
+        let server =
+            |vlan: &u16| wrenway_hal::VlanServer { port, vlan: *vlan, hardware_address: "02:00:00:00:01:01".into() };
+        Ports { vlan_servers: vlans.iter().map(server).collect(), ..ports(&[]) }
+    }
+
+    #[test]
+    fn before_activate_the_hal_listens_on_each_vlan_the_appliance_uses_and_on_none_from_activate_on() {
+        assert_eq!(dhcp(&with_vlans(false), &ports(&[]), &[], &[], None).listen_vlans, [10, 20, 30, 40, 99]);
+        assert_eq!(dhcp(&with_vlans(true), &ports(&[]), &[], &[], None).listen_vlans, Vec::<u16>::new());
+    }
+
+    #[test]
+    fn before_activate_a_dhcp_server_on_a_vlan_the_appliance_uses_quiets_it_everywhere() {
+        // Someone else's network on port 3, running Visitors' VLAN (#319).
+        let area = dhcp(&with_vlans(false), &hearing_on_vlans(3, &[20]), &[], &[], None);
+
+        assert!(area.quiet_everywhere);
+        assert_eq!(area.ports, vec![2, 3, 4], "the ports stay as they are");
+        assert!(!area.quiet_untagged && !area.block_other_servers, "it only warns");
+        let infrastructure = dhcp(&with_vlans(false), &hearing_on_vlans(2, &[99]), &[], &[], None);
+        assert!(infrastructure.quiet_everywhere, "the Infrastructure network's VLAN too");
+    }
+
+    #[test]
+    fn a_dhcp_server_on_a_vlan_the_appliance_doesnt_use_on_the_wan_or_once_silenced_quiets_nothing() {
+        for (state, ports) in [
+            (with_vlans(false), hearing_on_vlans(3, &[50])),
+            (with_vlans(false), hearing_on_vlans(1, &[20])),
+            (with_vlans(false), hearing_on_vlans(3, &[])),
+            (with_vlans(true), hearing_on_vlans(3, &[20])),
+        ] {
+            assert!(!dhcp(&state, &ports, &[], &[], None).quiet_everywhere, "{:?}", ports.vlan_servers);
+        }
     }
 
     fn seen(id: &str, address: &str) -> SeenDevice {

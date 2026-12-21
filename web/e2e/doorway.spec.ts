@@ -1,7 +1,7 @@
 // How a browser reaches the web UI: over plain HTTP by the doorway (the way into setup before
 // Activate, the way in to manage the router after), or over HTTPS directly. The doorway sends a
-// browser on as `router.local` when it came by that name, and as `router.home.arpa`, the name the
-// box's own DNS answers on every system, otherwise (#202).
+// browser on by the appliance's name it came by (`router.local`, `wrenway.local`, `wrenway.home.arpa`),
+// and as `router.home.arpa`, the name the box's own DNS answers on every system, otherwise (#202, #317).
 // The browser trusts the core's certificate by its pinned key, as every test's browser does.
 import { expect, PASSWORD, test } from './testbed'
 
@@ -35,6 +35,19 @@ test('once activated, the doorway opens the router, warns about the certificate 
 
   await expect(page).toHaveURL(`${testbed.url}/`)
   await expect(page.getByRole('navigation', { name: 'Tabs' })).toBeVisible()
+})
+
+test('a browser that came by a wrenway name stays on it', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+
+  for (const name of ['wrenway.local', 'wrenway.home.arpa']) {
+    await page.goto(`http://${name}:${testbed.httpPort}/`)
+    await page.getByRole('link', { name: 'Continue' }).click()
+
+    await expect(page).toHaveURL(`https://${name}:${testbed.httpsPort}/`)
+    await expect(page.getByRole('heading', { name: 'Welcome to Wrenway' })).toBeVisible()
+  }
 })
 
 test('at router.home.arpa the router is managed as at router.local, with a session of its own', async ({ testbed }) => {

@@ -74,6 +74,10 @@ pub struct InfrastructureStatus {
     /// any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
     /// is connected, since then the appliance sees nothing.
     pub online: bool,
+    /// Whether it hands out addresses on the LAN, before Activate (#318): another DHCP server, by the
+    /// hardware address its offers come from. Meanwhile the appliance serves nobody on the LAN
+    /// untagged, and Activate waits until its DHCP is off: adopting it turns it off.
+    pub dhcp_server: bool,
     /// Whether the appliance ever reached a switch or an access point over an access point's Wi-Fi
     /// (#203): it is an extender, or behind one. Only such a one waits for the owner's trust; one
     /// reached by cable is trusted from the moment it is found. Whether one is reached by cable isn't

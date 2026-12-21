@@ -297,6 +297,7 @@ mod tests {
             hardware_address: Some(address.into()),
             master: master.map(String::from),
             ipv4: Vec::new(),
+            ending: Vec::new(),
         };
         links.push(radio(last + 1, "wlan0", "02:00:00:ba:54:12", Some("lan")));
         links.push(radio(last + 2, "wwowe5412", "02:00:00:ba:54:13", Some("lan")));
@@ -473,6 +474,7 @@ mod tests {
             hardware_address: Some("02:00:00:00:09:01".into()),
             master: Some("lan".into()),
             ipv4: Vec::new(),
+            ending: Vec::new(),
         });
         let mut hearing = Hearing::default();
         hearing.links(&ports(), &BTreeSet::new(), &links);

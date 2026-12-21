@@ -17,6 +17,7 @@ pub(super) fn upstream(port: u32, obtained: u32, reached: Option<u32>, internet:
             obtained: at(obtained),
             internet,
             reached_internet: reached.map(at),
+            server_hardware_address: None,
         }),
         listened: true,
     })
@@ -286,7 +287,8 @@ pub(super) async fn with_nothing_upstream_the_dhcp_server_serves_every_port_of_t
 }
 
 #[tokio::test]
-pub(super) async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_that_port_gets_no_dhcp() {
+pub(super) async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_before_activate_nobody_untagged_gets_dhcp()
+ {
     let (engine, mock) = connected_engine().await;
     listened_on_every_port(&engine).await;
     // The modem on port 2 reaches the internet; an old router left on port 3 hands out
@@ -296,7 +298,9 @@ pub(super) async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_th
     engine.observed(upstream(3, 1, None, false)).await.unwrap();
 
     assert_eq!(wan_port(&mock), Some(2));
-    assert_eq!(dhcp_ports(&mock), vec![1, 4]);
+    // Its port stays in the LAN, and the box answers nobody on the LAN untagged meanwhile (#318).
+    assert_eq!(dhcp_ports(&mock), vec![1, 3, 4]);
+    assert!(mock.dhcp().unwrap().quiet_untagged);
     let wan = &engine.wans().unwrap()[0];
     assert_eq!(wan.status.other_routers, vec![3]);
     assert_eq!(live.try_recv().unwrap(), Changed::Wan(wan.clone()), "clients hear it");
@@ -304,6 +308,7 @@ pub(super) async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_th
     // The old router is taken away, and a device plugged in in its place.
     engine.observed(quiet(3)).await.unwrap();
     assert_eq!(dhcp_ports(&mock), vec![1, 3, 4]);
+    assert!(!mock.dhcp().unwrap().quiet_untagged);
     assert_eq!(engine.wans().unwrap()[0].status.other_routers, Vec::<u32>::new());
 }
 
@@ -315,7 +320,8 @@ pub(super) async fn a_wan_set_by_hand_gets_no_dhcp_even_with_no_lease_and_the_mo
 
     engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
 
-    assert_eq!(dhcp_ports(&mock), vec![1, 3]);
+    assert_eq!(dhcp_ports(&mock), vec![1, 2, 3], "the modem on port 2 is another DHCP server on the LAN now");
+    assert!(mock.dhcp().unwrap().quiet_untagged);
     assert_eq!(engine.wans().unwrap()[0].status.other_routers, vec![2]);
 }
 

@@ -49,6 +49,14 @@ pub struct Observation {
     // replaces the one before (#207).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lldp: Option<LldpNeighbours>,
+    // Every address the appliance holds on the LAN side in another DHCP server's range now
+    // (contract version 46, #318): a new report replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldAddresses>,
+    // Every DHCP server the HAL hears on a VLAN it listens on now, tagged, on a served port
+    // (contract version 47, #319): a new report replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlan_servers: Option<VlanServers>,
 }
 
 impl Observation {
@@ -90,6 +98,14 @@ impl Observation {
 
     pub fn lldp(neighbours: LldpNeighbours) -> Self {
         Observation { lldp: Some(neighbours), ..Observation::default() }
+    }
+
+    pub fn held(held: HeldAddresses) -> Self {
+        Observation { held: Some(held), ..Observation::default() }
+    }
+
+    pub fn vlan_servers(servers: VlanServers) -> Self {
+        Observation { vlan_servers: Some(servers), ..Observation::default() }
     }
 
     /// Whether it is about its moment only (a clock reading, a drift, a RADIUS request), so that a
@@ -208,6 +224,36 @@ pub struct UpstreamLease {
     // has. It stays for as long as the lease lasts, even while the internet is down again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reached_internet: Option<Time>,
+    // The hardware address the DHCP server's offers come from on this port, lowercase, when the HAL
+    // heard one (contract version 46, #318): the device that hands out addresses there. Absent when
+    // the HAL heard no offer there itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_hardware_address: Option<String>,
+}
+
+/// Every address the appliance holds on the LAN side in another DHCP server's range, as it is now
+/// (contract version 46, #318). Before Activate, while another DHCP server hands out addresses on a
+/// LAN port, the core has the HAL hold one ([`crate::Dhcp::hold_addresses`]), so that the devices on
+/// that server's network reach the appliance: its management and its mDNS answer there. Each is the
+/// lease the server gave the appliance, renewed for as long as the core lists the port and the
+/// server answers, and held until that lease would end. A new report replaces the one before.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct HeldAddresses {
+    // Each address held, by its port.
+    pub addresses: Vec<HeldAddress>,
+}
+
+/// One address the appliance holds in another DHCP server's range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct HeldAddress {
+    // The port the server is on, by the number printed on the box.
+    pub port: u32,
+    // The IPv4 address, dotted: `192.168.1.152`.
+    pub address: String,
+    // Its prefix length, from the subnet mask the server named.
+    pub prefix: u8,
+    // When the lease ends, by the HAL's clock: the HAL drops the address then, unless it renewed it.
+    pub until: Time,
 }
 
 /// A lease the appliance's DHCP server handed a device: granted to it just now, or one the server
@@ -531,4 +577,28 @@ mod tests {
 
         assert_eq!(stream.next().await, None);
     }
+}
+
+/// Every DHCP server the HAL hears on a VLAN the DHCP area has it listen on, tagged, on a port it
+/// serves, as it is now (contract version 47, #319). On each such port the HAL asks for an address on
+/// each of [`crate::Dhcp::listen_vlans`] as it asks untagged; a server that answers is reported until
+/// it hasn't answered for 35 seconds, as an upstream lease is. Before Activate one there means the
+/// box is likely cabled into someone else's network: the core has the appliance answer nobody
+/// ([`crate::Dhcp::quiet_everywhere`]). A new report replaces the one before.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct VlanServers {
+    // Each server heard, by its port and VLAN, lowest first.
+    pub servers: Vec<VlanServer>,
+}
+
+/// A DHCP server the HAL heard on one VLAN of one port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct VlanServer {
+    // The port, by the number printed on the box.
+    pub port: u32,
+    // The VLAN ID it answered on.
+    pub vlan: u16,
+    // The hardware address its offers come from, lowercase: the device that hands out addresses
+    // there, or a switch that relays them.
+    pub hardware_address: String,
 }
