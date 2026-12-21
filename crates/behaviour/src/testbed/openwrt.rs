@@ -92,6 +92,9 @@ impl OpenWrtSwitch {
             uci set network.switch.name=br-lan
             uci add_list network.switch.ports=lan4
             uci delete network.@device[1]
+            uci set network.wan=interface
+            uci set network.wan.device=lan2
+            uci set network.wan.proto=dhcp
             uci set network.lan.device=br-lan
             uci commit network
             printf '%s\n' 'config wifi-device radio0' ' option type mac80211' \

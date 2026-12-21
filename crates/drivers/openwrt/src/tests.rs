@@ -776,3 +776,40 @@ async fn an_unrelated_firewall_file_is_left_alone_even_if_the_include_remains() 
         wrenway_adoption::reading::Guard::Unavailable
     );
 }
+
+#[tokio::test]
+async fn router_socket_joins_the_lan_and_only_the_observed_uplink_is_trusted() {
+    let bench = bench().await;
+    let device = &bench.device;
+    device.lay_out_as_wifi_router();
+    let reach = pinned(device);
+    let found = bench.driver.recognise(&reach).await.unwrap();
+    assert_eq!(found.model, MODEL_ROUTER);
+    assert_eq!(found.name_prefix.as_deref(), Some("Router"));
+    let catalog = Catalog::from_manifests(vec![bench.driver.manifest()]);
+    assert!(catalog.wifi_capabilities(Some(&found.model)).is_some());
+    assert_eq!(catalog.ports_support(Some(&found.model)), PortsSupport::Follows);
+    let mut session = bench.driver.session(&reach).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    assert!(!device.runs("network", "wan"));
+    assert!(!device.runs("network", "wan6"));
+    assert_eq!(device.running("dhcp", "lan", "ignore"), Some(json!("1")));
+    assert_eq!(device.running("network", "cfg030f15", "ports"), Some(json!(["lan1", "lan2", "lan3", "lan4", "wan"])));
+    assert_eq!(
+        device.running("network", "wrenway_native", "ports"),
+        Some(json!(["lan1:u*", "lan2:u*", "lan4:u*", "wan:u*"]))
+    );
+    let creds = adopted_creds(PASSWORD);
+    let mut target = ports_plan(roles());
+    target.port_roles.insert(5, PortRole::Trunk);
+    for uplink in [4, 5] {
+        device.set_uplink(Some(uplink));
+        target.uplink = uplink;
+        bench.driver.configure_ports(&reach, &creds, &target).await.unwrap().unwrap();
+        let reading = bench.driver.read(&reach, &creds).await.reading.unwrap();
+        assert_eq!(reading.uplink, Some(uplink));
+        assert_eq!(reading.guard, wrenway_adoption::reading::Guard::Trusted(uplink));
+        assert!(reading.vlans.unwrap()[&5].tagged.contains(&10));
+        assert_eq!(device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan4:t", "wan:t"])));
+    }
+}

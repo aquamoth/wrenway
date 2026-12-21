@@ -343,8 +343,8 @@ async fn an_adopted_openwrt_switch_follows_the_plan_when_an_access_point_is_plug
 }
 
 #[tokio::test]
-async fn factory_ap_moves_management_retires_servers_and_carries_a_station_vlan() {
-    let (bed, _core) = a_box(&[], &[TABLET], &[OPENWRT_HARDWARE]).await;
+async fn factory_router_bridges_its_former_wan_and_carries_a_station_vlan() {
+    let (bed, _core) = a_box(&[ACCESS_POINT], &[TABLET], &[OPENWRT_HARDWARE]).await;
     let ap = bed.plug_openwrt(2).await;
     ap.as_factory_ap().await;
     let driver = driver(&ap, Duration::from_secs(90));
@@ -374,6 +374,9 @@ async fn factory_ap_moves_management_retires_servers_and_carries_a_station_vlan(
     ] {
         assert_eq!(ap.setting(setting).await.as_deref(), Some(expected), "{setting}");
     }
+    assert!(ap.setting("network.wan").await.is_none());
+    let wired = bed.plug_dhcp_client_into_openwrt(&ap, 2, "wired", ACCESS_POINT).await;
+    assert!(in_subnet_of(&bed.ask_for_address(&wired).await.expect("lease through the former WAN"), HOME));
     ap.attach_station(VISITORS_VLAN).await;
     let tablet = bed.plug_dhcp_client_into_openwrt(&ap, 1, "tablet", TABLET).await;
     let ip = bed.ask_for_address(&tablet).await.expect("station address");
@@ -392,6 +395,7 @@ async fn factory_ap_that_never_reaches_management_recovers_its_original_settings
     adopt_up_to_management(&mut *session, &plan).await;
     assert!(session.undo(AT).await);
     assert_eq!(ap.setting("network.lan.device").await.as_deref(), Some("br-lan"));
+    assert_eq!(ap.setting("network.wan.device").await.as_deref(), Some("lan2"));
     assert_eq!(ap.setting("dhcp.@dnsmasq[0].port").await.as_deref(), Some("53"));
     assert_eq!(driver.read(&reach, &factory_creds()).await.survey.unwrap().fresh, Ok(()));
 }

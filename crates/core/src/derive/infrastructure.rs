@@ -211,11 +211,12 @@ pub fn plan(
     })
 }
 
-/// Whether `seen` is an adopted switch whose model's driver sets its ports to the plan (#259).
+/// Whether `seen` is an adopted unit whose model's driver sets its ports to the plan (#259).
 pub fn follows(state: &State, seen: &SeenInfrastructure, catalog: &Catalog) -> bool {
-    seen.kind == InfrastructureKind::Switch
-        && state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
-        && catalog.ports_support(seen.model.as_deref()) == crate::adoption::PortsSupport::Follows
+    state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
+        && crate::adoption::to_device_kind(seen.kind)
+            .and_then(|kind| catalog.lookup_for_kind(kind, seen.model.as_deref()))
+            .is_some_and(|(_, spec)| spec.ports == crate::adoption::PortsSupport::Follows)
 }
 
 /// Whether the router sets switch `seen`'s PoE per port (#237): it follows the plan, and its driver
