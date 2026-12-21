@@ -52,15 +52,26 @@ export type Traffic = Schemas['PortTraffic']
 
 /**
  * What a port carries against what its link can, for the line under the panel: its busier direction
- * over its speed, in `unit` ("37 / 1000 Mbit/s", "4.6 / 125 MB/s"); its speed alone ("1 Gbit/s") while
- * its traffic isn't known, and its traffic alone while its speed isn't.
+ * over its speed, in `unit` ("37 / 1000 Mbit/s", "4.6 / 125 MB/s", "0.03 / 1000 Mbit/s"); its speed
+ * alone ("1 Gbit/s") while its traffic isn't known, and its traffic alone while its speed isn't, but
+ * nothing for a port with no speed that carries nothing, such as a free one.
  */
 export function usageText(speed?: number, traffic?: Traffic, unit: TrafficUnit = 'Mbit/s'): string | undefined {
   if (!traffic) return speed ? speedSaid(speed) : undefined
+  const busier = Math.max(traffic.in_bps, traffic.out_bps)
+  if (!speed && !busier) return undefined
   const per = unit === 'MB/s' ? 8e6 : 1e6
-  const number = (value: number) => (value < 10 ? String(Math.round(value * 10) / 10) : String(Math.round(value)))
-  const used = number(Math.max(traffic.in_bps, traffic.out_bps) / per)
+  const used = amount(busier / per)
   return speed ? `${used} / ${Math.round((speed * 1e7) / per) / 10} ${unit}` : `${used} ${unit}`
+}
+
+/** A rate in Mbit/s or MB/s, as precise as it is small: "0", "<0.01", "0.03", "4.6", "37". */
+function amount(value: number): string {
+  if (value === 0) return '0'
+  if (value < 0.01) return '<0.01'
+  if (value < 1) return String(Math.round(value * 100) / 100)
+  if (value < 10) return String(Math.round(value * 10) / 10)
+  return String(Math.round(value))
 }
 
 /** Whether an item's sheet has a port panel: the router's, and a switch's or an access point's with more than one port for a cable. */
