@@ -447,7 +447,7 @@ async fn an_adopted_switch_s_poe_is_turned_off_and_on_per_port_as_the_plan_says_
     assert_eq!(bench.switch.saved().poe_off, [3].into(), "port 9 has no PoE, so it is left alone");
     assert_eq!(
         bench.switch.log()[before..],
-        ["web: login", "web: add community", "snmp: PoE off on port 3", "web: delete a community", "web: save"],
+        ["web: login", "web: add community", "web: PoE off on port 3", "web: delete a community", "web: save"],
     );
     let read = wrenway_adoption::snmp::read_own(AT, bench.driver.snmp_port, Duration::from_secs(1), OWN).await.unwrap();
     assert_eq!(read.poe.len(), 8);
@@ -471,19 +471,64 @@ async fn an_adopted_switch_s_poe_is_turned_off_and_on_per_port_as_the_plan_says_
 }
 
 #[tokio::test]
-async fn poe_the_switch_refuses_to_turn_off_fails_saying_which_port_and_saves_nothing() {
+async fn poe_the_switch_doesnt_turn_off_fails_saying_which_port_and_saves_nothing() {
     let bench = adopted().await;
     let roles = [(1, PortRole::Untagged), (10, PortRole::Trunk)];
     bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &ports_plan(&roles)).await.unwrap();
     bench.switch.fail(Fault::Poe);
     let off = PortsPlan { poe_off: [1].into(), ..ports_plan(&roles) };
     let refused = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &off).await.unwrap_err();
-    assert!(refused.0.contains("refused to turn PoE off on port 1"), "{refused}");
+    assert!(refused.0.contains("it didn't turn PoE off on port 1"), "{refused}");
     assert!(bench.switch.running().poe_off.is_empty());
     assert!(
         !bench.switch.running().communities.iter().any(|(c, _)| c != OWN),
         "the community it wrote with is gone all the same"
     );
+}
+
+#[tokio::test]
+async fn poe_is_set_by_the_real_poe_pages_as_a_browser_sends_them_since_snmp_may_not_write_it() {
+    let bench = adopted().await;
+    let mut ui = web::Ui { web: Web::new(bench.driver.web, bench.driver.timing.answer) };
+    assert!(ui.login(AT, PASSWORD, bench.driver.timing.read_back).await.unwrap());
+    let real = |page: &str| page.replace(&web::field_value(page, "XSSID").unwrap(), "0123456789ABCDEF0123456789ABCDEF");
+    let (page, _) = ui.page(AT, 773).await.unwrap();
+    assert_eq!(real(&page), include_str!("../pages/v2.90-aazi.3/773-poe-ports.html"));
+    // Port 3 ticked, and Edit, whose script submits the form without a button.
+    let list = web::form_on(&page, 773, 774).unwrap();
+    let edit = ui.submit(AT, 773, &list, &[("port", "3")], None).await.unwrap().unwrap();
+    assert_eq!(real(&edit), include_str!("../pages/v2.90-aazi.3/774-poe-port-edit.html"));
+    // As the switch took them by hand: the limit by class, so no power limit.
+    let form = web::form_on(&edit, 774, 775).unwrap();
+    let token = web::field_value(&edit, "XSSID").unwrap();
+    let by_hand: Vec<(String, String)> = [
+        ("XSSID", token.as_str()),
+        ("portlist", "3"),
+        ("state", "0"),
+        ("portPriority", "3"),
+        ("portPowerMode", "3"),
+        ("portRangeDetection", "0"),
+        ("portLimitMode", "0"),
+        ("poeTimeRange", "20"),
+        ("cmd", "775"),
+        ("sysSubmit", "Apply"),
+    ]
+    .map(|(n, v)| (n.to_string(), v.to_string()))
+    .into();
+    assert_eq!(
+        crate::ports::poe_edit(&form, false).unwrap(),
+        by_hand,
+        "every field as the page gave it, but the disabled one"
+    );
+
+    // Over SNMP it is read-only, even with a community that may write, as the real one's.
+    bench.switch.agent().communities([("writer", wrenway_snmp::Access::ReadWrite)]);
+    let at = std::net::SocketAddr::from((AT, bench.driver.snmp_port));
+    let writer = wrenway_snmp::Client::connect(at, "writer", Duration::from_secs(1)).await.unwrap();
+    let admin = wrenway_snmp::Oid::new(wrenway_snmp::mib::PETH_PSE_PORT_ADMIN_ENABLE).child(&[1, 3]);
+    let off = wrenway_snmp::Value::Integer(wrenway_snmp::mib::FALSE);
+    assert!(matches!(writer.set(&[(admin, off)]).await, Err(wrenway_snmp::Error::Status(17))), "notWritable");
+    assert!(bench.switch.running().poe_off.is_empty());
 }
 
 #[tokio::test]

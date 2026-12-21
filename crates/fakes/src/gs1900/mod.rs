@@ -7,10 +7,10 @@
 //!   static VLANs and PVIDs, writable with the agent's quirks ([`wrenway_snmp::Quirks::gs1900`]); and
 //!   the private MIB's save and restart; and on a PoE model (`…HP`, `…P`) POWER-ETHERNET-MIB's port
 //!   table, every port but the last two with PoE, as the bench unit's ports 1 to 8 (#237): turned on,
-//!   searching, and writable with a community that may write. [`Gs1900::plug_powered`] plugs a
-//!   device it powers into a port.
+//!   searching, and read-only, as the real one's. [`Gs1900::plug_powered`] plugs a device it powers
+//!   into a port.
 //! - **Its web UI** ([`web`]): the admin password, `admin`/`1234`, which it forces a change of at the
-//!   first login; the SNMP communities; the management VLAN with DHCP; save; restart.
+//!   first login; the SNMP communities; the management VLAN with DHCP; each port's PoE; save; restart.
 //! - **Running and saved**: every change applies to the running configuration at once; a save makes it
 //!   the saved one; a restart or a power cycle ([`Gs1900::power_cycle`]) brings back the saved one.
 //!
@@ -53,7 +53,7 @@ pub const TESTED_FIRMWARE: &str = "V2.90(AAZI.3) | 10/05/2026";
 pub enum Fault {
     /// Its SNMP agent refuses every VLAN write (`genErr`).
     Vlans,
-    /// Its SNMP agent refuses every write of a port's PoE (`genErr`).
+    /// Its web UI's PoE port page takes a port's PoE turned on or off, but turns nothing.
     Poe,
     /// It makes VLANs, but refuses every write of a VLAN's ports (`genErr`).
     Ports,
@@ -180,38 +180,27 @@ impl Gs1900 {
         switch
     }
 
-    /// Its PoE ports' rows: each port's `pethPsePortAdminEnable` takes `true` or `false`, from a
-    /// community that may write, and its detection status and class follow.
+    /// Its PoE ports' rows, read-only as the real one's: a write of `pethPsePortAdminEnable` is
+    /// refused (`notWritable`), whatever the community; its web UI's PoE port page turns a port's
+    /// PoE on or off ([`Gs1900::turn_poe`]).
     fn hook_poe(&self) {
-        let ports = self.inner().poe.clone();
         self.agent.keep(Oid::new(&[1, 3, 6, 1, 2, 1, 105]));
-        for port in ports {
-            let me = self.clone();
-            self.agent.on_write(
-                Oid::new(mib::PETH_PSE_PORT_ADMIN_ENABLE).child(&[1, port]),
-                Some(Arc::new(move |value| {
-                    if me.fails(Fault::Poe) {
-                        return Err(5);
-                    }
-                    let on = match value {
-                        Value::Integer(mib::TRUE) => true,
-                        Value::Integer(mib::FALSE) => false,
-                        _ => return Err(10), // wrongValue
-                    };
-                    me.note(format!("snmp: PoE {} on port {port}", if on { "on" } else { "off" }));
-                    {
-                        let mut inner = me.inner();
-                        match on {
-                            true => inner.running.poe_off.remove(&port),
-                            false => inner.running.poe_off.insert(port),
-                        };
-                    }
-                    me.show_poe();
-                    Ok(())
-                })),
-            );
-        }
+        self.agent.on_write(Oid::new(mib::PETH_PSE_PORT_ADMIN_ENABLE), Some(Arc::new(|_| Err(17))));
         self.show_poe();
+    }
+
+    /// Its PoE on `port` turned on or off by its web UI's PoE port page, in its running
+    /// configuration: nothing when it fails at [`Fault::Poe`].
+    pub(crate) fn turn_poe(&self, port: u32, on: bool) {
+        if self.fails(Fault::Poe) || !self.inner().poe.contains(&port) {
+            return;
+        }
+        self.turn_poe_by_hand(port, on);
+    }
+
+    /// Whether its PoE is turned on on `port`, by its running configuration.
+    pub(crate) fn poe_on(&self, port: u32) -> bool {
+        !self.inner().running.poe_off.contains(&port)
     }
 
     /// Its PoE table as its running configuration and what is plugged in say.

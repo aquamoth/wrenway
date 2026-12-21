@@ -7,9 +7,10 @@
 //! switch with its own community first and changes nothing while it is as the plan says. Otherwise
 //! it signs in to the web UI with the admin password it kept, adds a community that may write
 //! through the communities' form the adoption drives (a random name, never kept), sets the VLANs
-//! and ports, and each port's PoE (#237, POWER-ETHERNET-MIB's `pethPsePortAdminEnable`), over standard
-//! SNMP, deletes that community by its row's Delete link, and saves. A
-//! leftover one, from a change cut short, is deleted the next time first.
+//! and ports over standard SNMP, and each port's PoE (#237) by its web UI's PoE port page: the
+//! agent reads POWER-ETHERNET-MIB's `pethPsePortAdminEnable` but refuses to write it
+//! (`notWritable`, firmware V2.90), so the driver only reads it back there. Then it deletes that community by its row's Delete link, and saves. A leftover one, from a
+//! change cut short, is deleted the next time first.
 
 use std::{collections::BTreeMap, future::Future, net::Ipv4Addr};
 
@@ -254,9 +255,17 @@ fn poe_oid(port: u32) -> Oid {
     Oid::new(mib::PETH_PSE_PORT_ADMIN_ENABLE).child(&[1, port])
 }
 
-/// Each port with PoE whose PoE `plan` has `on` turned so, where it isn't already: on first, before
-/// anything is taken away, and off last.
-pub(crate) async fn set_poe(client: &Client, timing: Timing, plan: &PortsPlan, on: bool) -> Result<(), Failure> {
+/// Each port with PoE whose PoE `plan` has `on` turned so, where it isn't already, by its web UI
+/// ([`turn_poe`]), and read back with `client`: on first, before anything is taken away, and off
+/// last.
+pub(crate) async fn set_poe(
+    ui: &mut web::Ui,
+    at: Ipv4Addr,
+    client: &Client,
+    timing: Timing,
+    plan: &PortsPlan,
+    on: bool,
+) -> Result<(), Failure> {
     let Some(now) = poe(client).await else { return Err(Failure::new("its PoE couldn't be read")) };
     let want = if on { mib::TRUE } else { mib::FALSE };
     let turn = if on { "on" } else { "off" };
@@ -264,18 +273,48 @@ pub(crate) async fn set_poe(client: &Client, timing: Timing, plan: &PortsPlan, o
         if plan.poe_off.contains(&port) == on || is_on == on {
             continue;
         }
+        turn_poe(ui, at, port, on).await?;
         let admin = poe_oid(port);
-        client.set(&[(admin.clone(), Value::Integer(want))]).await.map_err(|e| {
-            Failure::new(format!("it refused to turn PoE {turn} on port {port} ({})", status_words(&e)))
-        })?;
         if !read_back(timing, || async { is(client.get(std::slice::from_ref(&admin)).await.ok().as_deref(), want) })
             .await
         {
-            return Err(Failure::new(format!("PoE on port {port} didn't turn {turn}")));
+            return Err(Failure::new(format!("it didn't turn PoE {turn} on port {port}")));
         }
         tracing::info!("PoE turned {turn} on port {port}");
     }
     Ok(())
+}
+
+/// Turns PoE on or off on `port` as the owner does on its PoE port page (`cmd=773`): ticks the
+/// port, presses Edit, whose script submits the list's form (`cmd=774`) without a button, and
+/// applies the edit page's form (`cmd=775`) with `state` changed and every other field as the page
+/// gave it. The power limit's field goes only when the limit is the owner's: the page's script
+/// disables it as the page loads while the limit is by class, and a browser sends no disabled
+/// field.
+async fn turn_poe(ui: &mut web::Ui, at: Ipv4Addr, port: u32, on: bool) -> Result<(), Failure> {
+    let number = port.to_string();
+    let (page, _) = ui.page(at, 773).await?;
+    let list = web::form_on(&page, 773, 774)?;
+    let edit = ui
+        .submit(at, 773, &list, &[("port", &number)], None)
+        .await?
+        .ok_or_else(|| Failure::new(format!("its web UI didn't answer the Edit of port {port}'s PoE")))?;
+    let form = web::form_on(&edit, 774, 775)?;
+    if form.value("portlist").as_deref() != Some(number.as_str()) {
+        return Err(Failure::new(format!("its web UI's PoE edit page isn't port {port}'s")));
+    }
+    ui.send(at, &form, &poe_edit(&form, on)?).await?;
+    Ok(())
+}
+
+/// The PoE edit page's `form` as a browser sends it to turn the port's PoE `on` or off: see
+/// [`turn_poe`].
+pub(crate) fn poe_edit(form: &web::Form, on: bool) -> Result<Vec<(String, String)>, Failure> {
+    let mut fields = web::fill(form, 774, &[("state", if on { "1" } else { "0" })], web::pressed(form))?;
+    if form.value("portLimitMode").as_deref() != Some("1") {
+        fields.retain(|(name, _)| name != "portPowerLimit");
+    }
+    Ok(fields)
 }
 
 /// Whether the switch `client` reads is as `plan` says: every VLAN made and named, each VLAN's ports
@@ -365,12 +404,12 @@ pub(crate) async fn configure(
         let roles = &plan.port_roles;
         make_vlans(&client, timing, at, &plan.vlans).await?;
         set_admin(&client, timing, roles, false).await?;
-        set_poe(&client, timing, plan, true).await?;
+        set_poe(&mut ui, at, &client, timing, plan, true).await?;
         set_ports(&client, timing, at, roles, &vlans, Pass::Adding).await?;
         set_pvids(&client, timing, roles).await?;
         set_ports(&client, timing, at, roles, &vlans, Pass::Exact).await?;
         set_admin(&client, timing, roles, true).await?;
-        set_poe(&client, timing, plan, false).await
+        set_poe(&mut ui, at, &client, timing, plan, false).await
     }
     .await;
     let removed = remove_writers(&mut ui, at, Some((&writer, snmp_port, timing))).await;
