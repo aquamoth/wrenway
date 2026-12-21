@@ -1004,9 +1004,7 @@ impl Vm {
                 }
                 "running" => {}
                 "cancelled" if cancelled => break,
-                _ => {
-                    return Err(format!("the upgrade ended {state}, not cancelled: {job} (see {})", self.log.display()));
-                }
+                _ => return Err(format!("the upgrade ended {state}, not cancelled: {job} ({})", self.log.display())),
             }
             if Instant::now() >= deadline {
                 return Err(format!("the upgrade wasn't cancelled in time: {job} (see {})", self.log.display()));
