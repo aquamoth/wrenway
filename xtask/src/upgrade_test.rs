@@ -12,6 +12,8 @@
 //! 1. `base` is installed from its stick, through the install API, as the welcome page does (the
 //!    Pi's card is flashed with it), and the admin password is saved on it: an upgrade is the root
 //!    account's.
+//!    Then `second`'s upgrade is started and cancelled once some of it is written: the job ends
+//!    cancelled, and `base` runs on, nothing restarted.
 //! 2. `broken`'s file is plugged in on a stick and upgraded to, through the API, into slot B: its
 //!    trial boot fails, and the box starts `base` again by itself. The version is withheld.
 //! 3. `second` (slot B): its trial passes on its health alone (the box isn't activated, so nothing
@@ -209,6 +211,11 @@ fn test(board: Board, reuse: bool) -> Result<PathBuf, String> {
     vm.core_active()?;
     vm.save_password()?;
     let step = vm.step()?;
+
+    // 1b. second, cancelled while it writes: base runs on, nothing restarted.
+    vm.cancelled(&second_stick, &second)?;
+    vm.check(&base, Slot::A)?;
+    vm.not_on_trial()?;
 
     // 2. broken into slot B: it fails, and base comes back; its version is withheld.
     vm.upgrade(&broken_stick, &broken)?;
@@ -955,6 +962,64 @@ impl Vm {
     /// does, and follows the box's restart into it. The stick comes out once the box is back.
     fn upgrade(&mut self, stick: &Path, image: &Image) -> Result<(), String> {
         say(&format!("upgrading to {}", image.name));
+        let id = self.plug(stick, image)?;
+        let (code, answer) = self.api("POST", "/system/firmware/upgrade", Some(&json!({"file": id})))?;
+        if code != 202 {
+            return Err(format!("the upgrade wasn't accepted: {code} {answer} (see {})", self.log.display()));
+        }
+        self.restarted()?;
+        if self.board == Board::Pi {
+            // The Pi's QEMU ended at the restart, and the stick with it.
+            return Ok(());
+        }
+        self.unplug()
+    }
+
+    /// Starts upgrading to `image`, and cancels it once some of it is written: the job ends
+    /// cancelled, nothing restarts, and the stick is taken out again.
+    fn cancelled(&mut self, stick: &Path, image: &Image) -> Result<(), String> {
+        say(&format!("upgrading to {}, then cancelling", image.name));
+        let id = self.plug(stick, image)?;
+        let (code, answer) = self.api("POST", "/system/firmware/upgrade", Some(&json!({"file": id})))?;
+        if code != 202 {
+            return Err(format!("the upgrade wasn't accepted: {code} {answer} (see {})", self.log.display()));
+        }
+        let job: Value = serde_json::from_str(&answer).map_err(|e| format!("the upgrade's job: {e}: {answer}"))?;
+        let path = format!("/jobs/{}", job["id"].as_str().unwrap_or_default());
+        let deadline = Instant::now() + self.board.patience() * Duration::from_secs(120);
+        let mut cancelled = false;
+        loop {
+            let (_, answer) = self.api("GET", &path, None)?;
+            let job: Value = serde_json::from_str(&answer).map_err(|e| format!("GET {path}: {e}: {answer}"))?;
+            let state = job["status"]["state"].as_str().unwrap_or_default().to_owned();
+            let done = job["status"]["progress"]["done"].as_u64().unwrap_or_default();
+            match state.as_str() {
+                "running" if !cancelled && done >= 1 => {
+                    say(&format!("cancelling at {done}%"));
+                    let (code, answer) = self.api("DELETE", "/system/firmware/upgrade", None)?;
+                    if code != 202 {
+                        return Err(format!("Cancel wasn't accepted at {done}%: {code} {answer}"));
+                    }
+                    cancelled = true;
+                }
+                "running" => {}
+                "cancelled" if cancelled => break,
+                _ => return Err(format!("the upgrade ended {state}, not cancelled: {job} (see {})", self.log.display())),
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("the upgrade wasn't cancelled in time: {job} (see {})", self.log.display()));
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        let firmware = self.firmware()?;
+        if !firmware["status"]["upgrade"].is_null() || firmware["status"]["trial"] != json!(false) {
+            return Err(format!("the box isn't as it was after Cancel: {firmware}"));
+        }
+        self.unplug()
+    }
+
+    /// Plugs `stick` in, and waits for the box to list its file of `image`: its id.
+    fn plug(&mut self, stick: &Path, image: &Image) -> Result<String, String> {
         qmp::execute_with(
             &self.qmp,
             "blockdev-add",
@@ -983,15 +1048,11 @@ impl Vm {
                 thread::sleep(Duration::from_secs(2));
             }
         }
-        let (code, answer) = self.api("POST", "/system/firmware/upgrade", Some(&json!({"file": id})))?;
-        if code != 202 {
-            return Err(format!("the upgrade wasn't accepted: {code} {answer} (see {})", self.log.display()));
-        }
-        self.restarted()?;
-        if self.board == Board::Pi {
-            // The Pi's QEMU ended at the restart, and the stick with it.
-            return Ok(());
-        }
+        Ok(id)
+    }
+
+    /// Takes the stick out.
+    fn unplug(&mut self) -> Result<(), String> {
         qmp::execute_with(&self.qmp, "device_del", json!({"id": "stick"}))?;
         // The device goes once the guest lets it go; its drive after it.
         let deadline = Instant::now() + Duration::from_secs(30);
