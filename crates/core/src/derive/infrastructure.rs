@@ -368,7 +368,12 @@ pub fn wiring(
         }
     }
     known.sort_by_key(|(_, address)| !matches!(direct.get(address), Some(Some(_))));
-    let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
+    let asked = super::doing_radius(state, infrastructure);
+    let asked_radius = infrastructure
+        .iter()
+        .filter(|seen| asked.contains_key(&seen.id))
+        .map(|seen| (seen.id.clone(), from_mac_auth(catalog.mac_authentication(seen.model.as_deref()))))
+        .collect();
     let mut wiring = wiring::wire(Facts {
         ports: &ports.all,
         wan: super::wan_port(state, Some(&ports.leases)),
