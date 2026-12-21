@@ -35,8 +35,13 @@ pub const REQUEST: &str = "/run/wrenway-hal/upgrade.json";
 pub const UNIT: &str = "wrenway-upgrade.service";
 /// The unit that scans the USB sticks for upgrade files.
 pub const SCAN_UNIT: &str = "wrenway-upgrade-scan.service";
-/// The public keys the box takes upgrade files from, one per file, as hex.
+/// The development key a development image takes upgrade files from, one per file, as hex. An
+/// official image has no such folder.
 pub const KEYS: &str = "/usr/lib/wrenway/upgrade-keys";
+
+/// The signers file the image carries: its root, and the release keys official files are signed
+/// with (`crates/upgrade-file/src/signers.rs`).
+pub const SIGNERS: &str = "/usr/lib/wrenway/signers.md";
 /// The image's `autoboot.txt`, as the selector holds it when the box was flashed.
 pub const SELECTOR_TEMPLATE: &str = "/usr/lib/wrenway/selector/autoboot.txt";
 
@@ -578,7 +583,9 @@ pub fn plan(
     names.sort_unstable();
     names.dedup();
     if names.len() != manifest.payloads.len()
-        || names.iter().any(|n| *n == wrenway_upgrade_file::MANIFEST || *n == wrenway_upgrade_file::SIGNATURE)
+        || names.iter().any(|n| {
+            [wrenway_upgrade_file::MANIFEST, wrenway_upgrade_file::SIGNATURE, wrenway_upgrade_file::SIGNERS].contains(n)
+        })
     {
         return Err("the file's payloads aren't the ones this box takes".into());
     }
