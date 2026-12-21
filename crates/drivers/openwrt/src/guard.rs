@@ -12,9 +12,8 @@ use wrenway_adoption::{Failure, reading::Guard};
 const PATH: &str = "/etc/firewall.user";
 const NAME: &str = "wrenway";
 
-fn rules(port: u32) -> String {
-    include_str!("guard.nft").replace("{uplink}", &port.to_string())
-}
+const SETTINGS: &str = "wrenway_guard";
+const SCRIPT: &str = include_str!("guard.sh");
 
 async fn file(ubus: &mut Ubus, at: Ipv4Addr) -> Result<String, Failure> {
     match ubus.call(at, "file", "read", json!({"path":PATH})).await {
@@ -25,7 +24,7 @@ async fn file(ubus: &mut Ubus, at: Ipv4Addr) -> Result<String, Failure> {
 }
 
 fn options() -> Value {
-    json!({"type":"nftables","position":"ruleset-append","path":PATH,"enabled":"1"})
+    json!({"type":"script","fw4_compatible":"1","path":PATH,"enabled":"1"})
 }
 
 async fn live(ubus: &mut Ubus, at: Ipv4Addr) -> Option<u32> {
@@ -65,20 +64,20 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Guard {
     }
     let Ok(contents) = file(ubus, at).await else { return Guard::Unavailable };
     let Ok(include) = section(ubus, at, "firewall", NAME).await else { return Guard::Unavailable };
-    // A name collision alone never gives us ownership of a user's firewall file.
-    let ours =
-        include.as_ref().is_some_and(|s| s[".type"] == "include" && s["path"] == PATH && s["type"] == "nftables");
-    if !ours
-        && !contents.starts_with("add table bridge wrenway\n")
-        && (include.is_some() || !contents.trim().is_empty())
+    let Ok(settings) = section(ubus, at, "firewall", SETTINGS).await else { return Guard::Unavailable };
+    // Check ownership separately. Never replace an unrelated file or section.
+    if (!contents.trim().is_empty() && !contents.starts_with("# Wrenway bridge guard."))
+        || include.as_ref().is_some_and(|s| s[".type"] != "include" || s["path"] != PATH)
+        || settings.as_ref().is_some_and(|s| s[".type"] != "wrenway")
     {
         return Guard::Unavailable;
     }
-    if let Some(include) = include
-        && include[".type"] == "include"
+    if contents == SCRIPT
+        && let Some(include) = include
         && options().as_object().unwrap().iter().all(|(k, v)| include[k] == *v)
+        && let Some(settings) = settings
         && let Some(port) = live(ubus, at).await
-        && contents == rules(port)
+        && settings["uplink"] == port.to_string()
     {
         return Guard::Trusted(port);
     }
@@ -90,20 +89,31 @@ pub async fn prepare(ubus: &mut Ubus, at: Ipv4Addr, port: u32) -> Result<bool, F
     if guard == Guard::Unavailable || guard == Guard::Trusted(port) {
         return Ok(false);
     }
-    // Recreate just this include so fw4 reloads even after a live-only edit.
-    if section(ubus, at, "firewall", NAME).await?.is_some() {
-        ubus.call(at, "uci", "delete", json!({"config":"firewall","section":NAME}))
+    // Recreate our sections so fw4 reloads even after a live-only edit.
+    for (name, kind, values) in
+        [(NAME, "include", options()), (SETTINGS, "wrenway", json!({"uplink":port.to_string()}))]
+    {
+        if section(ubus, at, "firewall", name).await?.is_some() {
+            ubus.call(at, "uci", "delete", json!({"config":"firewall","section":name}))
+                .await
+                .map_err(|e| e.failure("couldn't reset the guard"))?;
+        }
+        ubus.call(at, "uci", "add", json!({"config":"firewall","name":name,"type":kind}))
             .await
-            .map_err(|e| e.failure("couldn't reset the guard"))?;
+            .map_err(|e| e.failure("couldn't add the guard"))?;
+        stage(ubus, at, "firewall", name, values, "its DHCP and router advertisement guard").await?;
     }
-    ubus.call(at, "uci", "add", json!({"config":"firewall","name":NAME,"type":"include"}))
-        .await
-        .map_err(|e| e.failure("couldn't add the guard"))?;
-    stage(ubus, at, "firewall", NAME, options(), "its DHCP and router advertisement guard").await?;
-    if file(ubus, at).await? != rules(port) {
-        ubus.call(at, "file", "write", json!({"path":PATH,"data":rules(port)}))
+    let current = file(ubus, at).await?;
+    if current != SCRIPT {
+        if !current.trim().is_empty() && !current.starts_with("# Wrenway bridge guard.") {
+            return Err(Failure::new("its firewall file changed while setting the guard"));
+        }
+        ubus.call(at, "file", "write", json!({"path":PATH,"data":SCRIPT}))
             .await
             .map_err(|e| e.failure("couldn't write the guard"))?;
+        if file(ubus, at).await? != SCRIPT {
+            return Err(Failure::new("its firewall file didn't read back"));
+        }
     }
     Ok(true)
 }

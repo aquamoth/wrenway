@@ -3178,6 +3178,10 @@
             "description": "Its firmware, as it tells it, where it does.",
             "example": "V2.90(AAZI.3)"
           },
+          "guard_unavailable": {
+            "type": "boolean",
+            "description": "The driver has no usable DHCP and IPv6 router advertisement guard on this device."
+          },
           "guarded_uplink": {
             "type": [
               "integer",

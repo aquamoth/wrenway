@@ -311,20 +311,25 @@ pub fn annotate(
 ) {
     for item in items.iter_mut() {
         let follows = catalog.ports_support(item.status.model.as_deref()) == PortsSupport::Follows;
+        let target = follows.then(|| ports_plan(state, plan, wiring, &item.id)).flatten();
         let ports = follows.then(|| {
-            let target = ports_plan(state, plan, wiring, &item.id);
             let out_of_step = plan.items.get(&item.id).map(|p| p.out_of_step.iter().copied().collect());
             ports_status(adoptions, &item.id, target.as_ref(), out_of_step.unwrap_or_default())
         });
         item.status.adoption = adoption_of(item, state, adoptions, tagged, ports, catalog).map(Box::new);
         if let Some(adoption) = item.status.adoption.as_mut()
             && adoption.state == AdoptionState::Adopted
-            && item.status.online
-            && follows
-            && let Some(wrenway_adoption::reading::Guard::Trusted(port)) = wiring.guards.get(&item.id)
-            && ports_plan(state, plan, wiring, &item.id).is_some_and(|target| target.uplink == *port)
         {
-            adoption.guarded_uplink = Some(*port);
+            use wrenway_adoption::reading::Guard;
+            match wiring.guards.get(&item.id) {
+                Some(Guard::Trusted(port))
+                    if item.status.online && target.is_some_and(|target| target.uplink == *port) =>
+                {
+                    adoption.guarded_uplink = Some(*port)
+                }
+                Some(Guard::Unavailable) => adoption.guard_unavailable = true,
+                _ => {}
+            }
         }
     }
     let waits: Vec<Option<(AdoptionState, String)>> = items
@@ -568,6 +573,7 @@ fn adoption_of(
         let retry = retry.filter(|_| beside);
         Adoption {
             guarded_uplink: None,
+            guard_unavailable: false,
             radio: radio.clone(),
             ports: ports.clone().filter(|_| state == AdoptionState::Adopted),
             retry: retry.is_some_and(|r| r.offered),

@@ -703,16 +703,17 @@ async fn one_that_answers_nothing_once_applied_is_left_to_put_its_change_back() 
     let bench = bench().await;
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, ALL).await.unwrap();
+    let mut plan = ports_plan(roles());
+    let reach = pinned(&bench.device);
+    let creds = adopted_creds(PASSWORD);
+    bench.driver.configure_ports(&reach, &creds, &plan).await.unwrap().unwrap();
     bench.device.fail_at(Fault::Unreached);
-    let mut roles = roles();
-    roles.insert(2, PortRole::Trunk);
-    let failed = bench
-        .driver
-        .configure_ports(&pinned(&bench.device), &adopted_creds(PASSWORD), &ports_plan(roles))
-        .await
-        .unwrap_err();
+    plan.port_roles.insert(2, PortRole::Trunk);
+    plan.uplink = 2;
+    let failed = bench.driver.configure_ports(&reach, &creds, &plan).await.unwrap_err();
     assert!(failed.0.contains("puts them back"), "{}", failed.0);
     bench.device.time_out();
+    assert_eq!(bench.device.running("firewall", "wrenway_guard", "uplink"), Some(json!("4")));
     assert_eq!(bench.device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan4:t"])), "put back");
 }
 
@@ -746,10 +747,31 @@ async fn only_the_uplink_is_trusted_even_when_both_ports_are_trunks() {
             bench.driver.read(&reach, &creds).await.reading.unwrap().guard,
             wrenway_adoption::reading::Guard::Trusted(port)
         );
-        assert_eq!(device.running("firewall", "wrenway", "position"), Some(json!("ruleset-append")));
+        assert_eq!(device.running("firewall", "wrenway_guard", "uplink"), Some(json!(port.to_string())));
         assert!(!bench.driver.configure_ports(&reach, &creds, &plan).await.unwrap().unwrap().changed);
         if port == 2 {
-            device.set_running("firewall", "wrenway", "position", json!("table-append"));
+            device.set_running("firewall", "wrenway_guard", "uplink", json!("4"));
         }
     }
+}
+
+#[tokio::test]
+async fn an_unrelated_firewall_file_is_left_alone_even_if_the_include_remains() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    let reach = pinned(&bench.device);
+    let creds = adopted_creds(PASSWORD);
+    let plan = ports_plan(roles());
+    bench.driver.configure_ports(&reach, &creds, &plan).await.unwrap().unwrap();
+    let mut owner = bench.driver.signed_in(&reach, PASSWORD).await.unwrap();
+    let path = "/etc/firewall.user";
+    let other = "# Local firewall settings\n";
+    owner.call(AT, "file", "write", json!({"path":path,"data":other})).await.unwrap();
+    assert!(!bench.driver.configure_ports(&reach, &creds, &plan).await.unwrap().unwrap().changed);
+    assert_eq!(owner.call(AT, "file", "read", json!({"path":path})).await.unwrap()["data"], other);
+    assert_eq!(
+        bench.driver.read(&reach, &creds).await.reading.unwrap().guard,
+        wrenway_adoption::reading::Guard::Unavailable
+    );
 }

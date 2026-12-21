@@ -66,7 +66,7 @@ async fn a_factory_gs1900_is_offered_adopted_by_a_job_and_then_passes_its_check(
     assert_eq!(saved.communities.len(), 1, "the router's community alone");
     let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
     assert_eq!(item["status"]["adoption"]["state"], "adopted");
-    assert!(item["status"]["adoption"]["guarded_uplink"].is_null());
+    assert_eq!(item["status"]["adoption"]["guard_unavailable"], true);
     // Its admin password is in no status, only handed out alone, and never cached.
     assert_eq!(item["status"]["adoption"].get("admin_password"), None, "{item}");
     let response = core.client.request(Method::GET, &format!("{path}/admin-password")).send().await.unwrap();
@@ -362,7 +362,7 @@ async fn the_gs108t_is_adopted_from_its_fallback_address_or_a_lease_using_its_ac
         assert_eq!(switch.sign_ins(), 2);
         let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
         assert_eq!(item["status"]["adoption"]["state"], "adopted");
-        assert!(item["status"]["adoption"]["guarded_uplink"].is_null());
+        assert_eq!(item["status"]["adoption"]["guard_unavailable"], true);
         assert!(item["status"]["adoption"]["user"].is_null());
         assert_eq!(item["status"]["ip_address"], at);
         let (_, kept) = core.get(&format!("{path}/admin-password")).await;

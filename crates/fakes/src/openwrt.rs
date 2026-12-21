@@ -537,12 +537,15 @@ impl OpenWrt {
             }
             ("file", "exec") if arg("command") == "/usr/sbin/nft" => {
                 let port = inner
-                    .firewall_file
-                    .as_deref()
-                    .and_then(|s| s.split_once("iifname \""))
-                    .and_then(|(_, s)| s.split('"').next())
-                    .unwrap_or("none");
-                let listing = include_str!("openwrt-nft.json").replace("lan4", port);
+                    .running
+                    .get("firewall")
+                    .into_iter()
+                    .flatten()
+                    .find(|(name, _)| name == "wrenway_guard")
+                    .and_then(|(_, section)| section.options.get("uplink"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("0");
+                let listing = include_str!("openwrt-nft.json").replace("lan4", &format!("lan{port}"));
                 Called::Result(0, Some(json!({"code":0,"stdout":listing})))
             }
             ("network.device", "status") => {

@@ -1354,6 +1354,8 @@ export interface components {
              * @example V2.90(AAZI.3)
              */
             firmware?: string | null;
+            /** @description The driver has no usable DHCP and IPv6 router advertisement guard on this device. */
+            guard_unavailable?: boolean;
             /**
              * Format: int32
              * @description Only this uplink accepts DHCP server replies and router advertisements on the bridge.
