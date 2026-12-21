@@ -207,9 +207,11 @@ pub trait Hal: Send + Sync {
     /// country allows. The setup Wi-Fi comes with none. Refused when the household's Wi-Fi doesn't come
     /// up, with what the radio refused, in its own words where it said any.
     ///
-    /// With `on_screen`, the box's screen shows the Wi-Fi it serves as a QR code that joins it, with
-    /// its name: the setup Wi-Fi's, open, or the household's, with its password. Without, and while
-    /// the radio serves none, the screen shows neither.
+    /// With `on_screen`, the box's screen shows the Wi-Fi as a QR code that joins it, with its name:
+    /// the household's, with its password, whatever serves it and whether or not the radio took it,
+    /// so the core hands it on a box with no radio of its own too, for the screen alone, and the
+    /// refusal that brings is no fault; the setup Wi-Fi's, open, while the radio serves it. Without,
+    /// the screen shows neither.
     async fn apply_wifi(
         &self,
         _name: Option<String>,
