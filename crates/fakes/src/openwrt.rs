@@ -437,6 +437,17 @@ impl OpenWrt {
             .insert("firewall".into(), vec![("defaults".into(), section("defaults", json!({"forward":"ACCEPT"})))]);
     }
 
+    /// An extra physical socket, shared by the two factory WAN interfaces.
+    pub fn lay_out_as_wifi_router(&self) {
+        self.lay_out_as_an_access_point();
+        let mut inner = self.inner();
+        inner.received.insert(PORTS + 1, 0);
+        inner.running.get_mut("network").unwrap().extend([
+            ("wan".into(), section("interface", json!({"device":"wan","proto":"dhcp"}))),
+            ("wan6".into(), section("interface", json!({"device":"@wan","proto":"dhcpv6"}))),
+        ]);
+    }
+
     /// Whether an apply waits for its confirm.
     pub fn pending(&self) -> bool {
         self.inner().pending.is_some()
@@ -670,18 +681,18 @@ impl OpenWrt {
                 Called::Result(0, None)
             }
             ("file", "exec") if arg("command") == "/usr/sbin/nft" => {
-                let port = inner
+                let device = inner
                     .running
                     .get("firewall")
                     .into_iter()
                     .flatten()
                     .find(|(name, _)| name == "wrenway_guard")
-                    .and_then(|(_, section)| section.options.get("uplink"))
+                    .and_then(|(_, section)| section.options.get("device"))
                     .and_then(Value::as_str)
                     .unwrap_or("0");
                 // Its guard's rules load only with the kernel's bridge filtering (#214).
                 let listing = if inner.packages.contains("kmod-nft-bridge") {
-                    include_str!("openwrt-nft.json").replace("lan4", &format!("lan{port}"))
+                    include_str!("openwrt-nft.json").replace("lan4", device)
                 } else {
                     r#"{"nftables":[]}"#.to_string()
                 };
@@ -822,6 +833,12 @@ impl Inner {
                         "tx_packets": self.sent.get(&port).copied().unwrap_or(0),
                     },
                 }),
+            );
+        }
+        if let Some(count) = self.received.get(&(PORTS + 1)) {
+            all.insert(
+                "wan".into(),
+                json!({"carrier":self.carrier.contains(&(PORTS + 1)), "statistics":{"rx_packets":count}}),
             );
         }
         let members: Vec<String> = (1..=PORTS).map(|p| format!("lan{p}")).collect();

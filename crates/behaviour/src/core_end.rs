@@ -14,7 +14,7 @@ use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
     varlink::{Endpoint, VarlinkHal},
 };
 
@@ -197,6 +197,11 @@ impl Hal for Core {
         let handed = json!({ "hardware_address": hardware_address });
         let result = self.hal.drop_from_wifi(hardware_address).await;
         self.recorded("drop_from_wifi", Some(handed), result)
+    }
+
+    async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
+        let result = self.hal.port_counters().await;
+        self.recorded("port_counters", None, result)
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

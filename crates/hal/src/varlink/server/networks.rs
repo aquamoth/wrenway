@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
-use crate::{GroupNetwork, Hal, HalError, Networks};
+use serde::Serialize;
+
+use crate::{GroupNetwork, Hal, HalError, Networks, PortCounters};
 
 pub(super) struct NetworksInterface(pub(super) Arc<dyn Hal>);
 
-#[zlink::interface("org.wrenway.hal.Networks", types = [Networks, GroupNetwork])]
+#[zlink::interface("org.wrenway.hal.Networks", types = [Networks, GroupNetwork, PortCounters])]
 impl NetworksInterface {
     /// Serve setup or the household network on the router's own radio, the household's by the rules of
     /// `country` (ISO 3166-1, two capital letters) once there is one; with `on_screen`, shown on the
@@ -35,6 +37,18 @@ impl NetworksInterface {
     async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), NetworksError> {
         self.0.drop_from_wifi(hardware_address).await.map_err(Into::into)
     }
+
+    /// Each port's byte counters now, lowest port first: every port whose NIC is there.
+    async fn counters(&self) -> Result<CountersReply, NetworksError> {
+        Ok(CountersReply { ports: self.0.port_counters().await? })
+    }
+}
+
+/// Each port's byte counters, as [`Hal::port_counters`] tells them.
+#[derive(Debug, Serialize, zlink::introspect::Type)]
+pub(super) struct CountersReply {
+    // Each port whose NIC is there, lowest first.
+    ports: Vec<PortCounters>,
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

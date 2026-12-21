@@ -1,7 +1,8 @@
 // The WAN in a bottom sheet, opened from the WAN row: the box's ports, where the owner makes any
 // port the WAN by hand (with a cable in it or not), and the WAN's address and upstream gateway. A
 // tap on a port applies at once, as every edit in a sheet does; the chosen port is the one drawn in
-// blue, and a port the appliance refused is outlined red. The details stay, as "—" with no lease,
+// blue, and a port the appliance refused is outlined red, with its one line under the ports, such as
+// the port the device driving setup is on (#355). The details stay, as "—" with no lease,
 // so the sheet keeps its height and the ports never move under the owner's finger. While the page
 // can't reach the router the ports are grayed out and do nothing; a tapped port shows a spinner under
 // its socket, in place of its number, until the appliance has answered (ui/send.ts).
@@ -20,14 +21,14 @@ const heading = 'mt-6 mb-2 px-1 text-xs font-bold tracking-wide text-slate-500 u
 export function WanSheet({ wan, open, onClose }: { wan: Wan; open: boolean; onClose: () => void }) {
   const state = internetState(wan)
   const lease = wan.status.lease
-  const [refused, setRefused] = useState<number | null>(null)
+  const [refused, setRefused] = useState<{ port: number; message: string } | null>(null)
   const { hint, pending, send } = useSend()
   const choose = async (port: number) => {
     setRefused(null)
     // The port outlined red says the appliance refused it; the client's words for a request that
     // didn't get through go over the screen, since it is not the port's fault.
     const { refusal } = await write(api.PATCH('/api/v1/wans/{id}', { params: { path: { id: wan.id } }, body: { spec: { port } } }), IN_PLACE)
-    if (refusal && !isUnreachable(refusal)) setRefused(port)
+    if (refusal && !isUnreachable(refusal)) setRefused({ port, message: refusal.message })
   }
   return (
     <BottomSheet open={open} onClose={onClose} label="Internet">
@@ -39,9 +40,10 @@ export function WanSheet({ wan, open, onClose }: { wan: Wan; open: boolean; onCl
       <h3 id="wan-port" className={heading}>Internet port</h3>
       <div role="radiogroup" aria-labelledby="wan-port" className="grid grid-cols-4 gap-2">
         {wan.status.ports.map((port) => (
-          <Port key={port} port={port} chosen={port === wan.spec.port} refused={port === refused} why={hint} pending={pending === String(port)} onChoose={() => send(String(port), () => choose(port))} />
+          <Port key={port} port={port} chosen={port === wan.spec.port} refused={port === refused?.port} why={hint} pending={pending === String(port)} onChoose={() => send(String(port), () => choose(port))} />
         ))}
       </div>
+      {refused && <p role="alert" className="mt-2 px-1 text-sm text-red-600">{refused.message}</p>}
       <h3 className={heading}>Details</h3>
       <div className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">
         {([

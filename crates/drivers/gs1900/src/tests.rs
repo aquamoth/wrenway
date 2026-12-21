@@ -645,3 +645,20 @@ async fn one_that_doesnt_answer_is_left_for_later_and_one_that_refuses_its_passw
 async fn unused_udp_port() -> u16 {
     UdpSocket::bind((AT, 0)).await.unwrap().local_addr().unwrap().port()
 }
+
+#[tokio::test]
+async fn an_adopted_switch_s_ports_are_read_lightly_with_the_routers_community() {
+    let bench = adopted().await;
+    bench.switch.agent().set_octets(2, 5_000_000_000, 77);
+    bench.switch.plug_powered(2, Some(3));
+
+    let read = bench.driver.read_ports(&Reach::direct(AT), &kept_creds()).await.unwrap();
+    assert!(bench.driver.reads_ports());
+    assert_eq!(read.ports.len(), 10);
+    assert_eq!(read.octets[&2], wrenway_adoption::Octets { received: 5_000_000_000, sent: 77, wraps: false });
+    assert_eq!(read.poe[&2].power, wrenway_adoption::PoePower::Delivering);
+
+    // As its full read: `public` once it doesn't answer the router's, which it no longer answers.
+    let untrusted = Credentials { trusted: false, ..kept_creds() };
+    assert_eq!(bench.driver.read_ports(&Reach::direct(AT), &untrusted).await, None);
+}

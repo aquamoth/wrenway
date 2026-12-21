@@ -14,7 +14,7 @@ use wrenway_snmp::{Answer, Client, Error, Oid, PUBLIC, Value, mib};
 
 use crate::{
     Credentials, DriverCheckFailure, DriverCheckReason, Factory, FactorySigns, ReadAuth, Survey,
-    reading::{ItemReading, Learned, Neighbour, Poe, PoePower, PortVlans, ReadPort, Station},
+    reading::{ItemReading, Learned, Neighbour, Octets, Poe, PoePower, PortVlans, PortsReading, ReadPort, Station},
 };
 
 /// The most rows of one SNMP table read from one device.
@@ -91,18 +91,86 @@ async fn walk_columns(
     Some(columns.iter().copied().zip(rows).collect())
 }
 
+/// The interface table's columns read first, together: what each port is, its link and speed, which
+/// interface each bridge port is, and its byte counters (#340), both sizes, since which an agent
+/// serves is only told by asking. Read at the start of every reading, so the counters are read at
+/// the same moment of each.
+const PORT_COLUMNS: &[&[u32]] = &[
+    mib::IF_TYPE,
+    mib::IF_OPER_STATUS,
+    mib::IF_HIGH_SPEED,
+    mib::DOT1D_BASE_PORT_IF_INDEX,
+    mib::IF_HC_IN_OCTETS,
+    mib::IF_HC_OUT_OCTETS,
+    mib::IF_IN_OCTETS,
+    mib::IF_OUT_OCTETS,
+];
+
+/// POWER-ETHERNET-MIB's port table's columns read (#237).
+const POE_COLUMNS: &[&[u32]] =
+    &[mib::PETH_PSE_PORT_ADMIN_ENABLE, mib::PETH_PSE_PORT_DETECTION_STATUS, mib::PETH_PSE_PORT_POWER_CLASSIFICATIONS];
+
+/// Reads `table`'s ports and their counters into it, and gives when the walk began, which the
+/// counters' rate goes by; `None` when the agent doesn't answer.
+async fn read_ports_into(client: &Client, table: &mut Table) -> Option<tokio::time::Instant> {
+    let began = tokio::time::Instant::now();
+    for (column, rows) in walk_columns(client, PORT_COLUMNS, true).await? {
+        table.add(column, rows);
+    }
+    Some(began)
+}
+
+/// Reads POWER-ETHERNET-MIB's port table into `table`, where the agent serves it.
+async fn read_poe_into(client: &Client, table: &mut Table) {
+    if let Some(poe) = walk_columns(client, POE_COLUMNS, false).await
+        && poe.first().is_some_and(|(_, rows)| !rows.is_empty())
+    {
+        for (column, rows) in poe {
+            table.add(column, rows);
+        }
+    }
+}
+
+/// Reads only each port's link, PoE and byte counters over `client` (#340): what a page watching a
+/// switch sees change every few seconds, and nothing else.
+pub async fn read_ports(client: &Client) -> Option<PortsReading> {
+    let mut table = Table::default();
+    let octets_at = read_ports_into(client, &mut table).await?;
+    read_poe_into(client, &mut table).await;
+    let mut ports = table.ports();
+    for port in &mut ports {
+        port.both_can_mbps = None;
+    }
+    let octets = table.octets(&ports);
+    Some(PortsReading { ports, poe: table.poe(), octets, octets_at: Some(octets_at) })
+}
+
+/// Reads ports, PoE and counters at `at:port` with the router's own community alone (#340), as
+/// [`read_own`] reads the rest: `None` where it doesn't answer, or no community was given.
+pub async fn read_ports_own(at: Ipv4Addr, port: u16, wait: Duration, creds: &Credentials) -> Option<PortsReading> {
+    let own = creds.snmp_community.as_deref().filter(|_| creds.trusted && !creds.at_factory)?;
+    let client = Client::connect(SocketAddr::from((at, port)), own, wait).await.ok()?;
+    read_ports(&client).await
+}
+
+/// Reads ports, PoE and counters at `at:port` with the communities [`read`] reads the rest with
+/// (#340): the router's own first when trusted, then `public`.
+pub async fn read_ports_with(at: Ipv4Addr, port: u16, wait: Duration, creds: &Credentials) -> Option<PortsReading> {
+    if creds.trusted
+        && let Some(own) = creds.snmp_community.as_deref()
+        && let Ok(client) = Client::connect(SocketAddr::from((at, port)), own, wait).await
+        && let Some(reading) = read_ports(&client).await
+    {
+        return Some(reading);
+    }
+    let client = Client::connect(SocketAddr::from((at, port)), PUBLIC, wait).await.ok()?;
+    read_ports(&client).await
+}
+
 /// Reads wiring, ports, VLANs, neighbours, forwarding table and Wi-Fi stations over `client`.
 pub async fn read_wiring(client: &Client) -> Option<ItemReading> {
     let mut table = Table::default();
-    let base = walk_columns(
-        client,
-        &[mib::IF_TYPE, mib::IF_OPER_STATUS, mib::IF_HIGH_SPEED, mib::DOT1D_BASE_PORT_IF_INDEX, mib::DOT1Q_PVID],
-        true,
-    )
-    .await?;
-    for (column, rows) in base {
-        table.add(column, rows);
-    }
+    let octets_at = read_ports_into(client, &mut table).await?;
     for group in [
         &[
             mib::DOT1Q_TP_FDB_PORT,
@@ -115,7 +183,7 @@ pub async fn read_wiring(client: &Client) -> Option<ItemReading> {
             mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS,
             mib::IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS,
         ][..],
-        &[mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS, mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS][..],
+        &[mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS, mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS, mib::DOT1Q_PVID][..],
     ] {
         if let Some(found) = walk_columns(client, group, false).await {
             for (column, rows) in found {
@@ -123,22 +191,7 @@ pub async fn read_wiring(client: &Client) -> Option<ItemReading> {
             }
         }
     }
-    if let Some(poe) = walk_columns(
-        client,
-        &[
-            mib::PETH_PSE_PORT_ADMIN_ENABLE,
-            mib::PETH_PSE_PORT_DETECTION_STATUS,
-            mib::PETH_PSE_PORT_POWER_CLASSIFICATIONS,
-        ],
-        false,
-    )
-    .await
-        && poe.first().is_some_and(|(_, rows)| !rows.is_empty())
-    {
-        for (column, rows) in poe {
-            table.add(column, rows);
-        }
-    }
+    read_poe_into(client, &mut table).await;
     if table.rows(mib::DOT1Q_TP_FDB_PORT).is_empty()
         && let Some(fdb) = walk_columns(client, &[mib::DOT1D_TP_FDB_PORT, mib::DOT1D_TP_FDB_STATUS], false).await
     {
@@ -146,7 +199,7 @@ pub async fn read_wiring(client: &Client) -> Option<ItemReading> {
             table.add(column, rows);
         }
     }
-    let mut reading = table.reading();
+    let mut reading = ItemReading { octets_at: Some(octets_at), ..table.reading() };
     if reading.ports.iter().any(|p| p.wifi) {
         for stations in STATION_TABLES {
             reading.stations =
@@ -394,6 +447,7 @@ impl Table {
 
     fn reading(&self) -> ItemReading {
         let ports = self.ports();
+        let octets = self.octets(&ports);
         ItemReading {
             vlans: self.vlans(&ports),
             ports,
@@ -404,6 +458,43 @@ impl Table {
             uplink: None,
             guard: Default::default(),
             poe: self.poe(),
+            octets,
+            octets_at: None,
+        }
+    }
+
+    /// Each of `ports`' byte counters (#340), by its interface: the 64-bit ones where the agent
+    /// serves them, else the 32-bit ones, which wrap; none for a port it tells neither of.
+    fn octets(&self, ports: &[ReadPort]) -> BTreeMap<u32, Octets> {
+        let counter = |column: &'static [u32], interface: u32| match self.rows(column).get(&[interface][..])? {
+            Value::Counter64(n) => Some(*n),
+            Value::Counter32(n) => Some(u64::from(*n)),
+            _ => None,
+        };
+        ports
+            .iter()
+            .filter_map(|p| {
+                let interface = self.interface_of(p.port);
+                let high = counter(mib::IF_HC_IN_OCTETS, interface).zip(counter(mib::IF_HC_OUT_OCTETS, interface));
+                let (received, sent, wraps) = match high {
+                    Some((received, sent)) => (received, sent, false),
+                    None => {
+                        let (received, sent) =
+                            counter(mib::IF_IN_OCTETS, interface).zip(counter(mib::IF_OUT_OCTETS, interface))?;
+                        (received, sent, true)
+                    }
+                };
+                Some((p.port, Octets { received, sent, wraps }))
+            })
+            .collect()
+    }
+
+    /// The interface (`ifIndex`) bridge port `port` is, by `dot1dBasePortIfIndex`; the same number
+    /// where it has no bridge port table.
+    fn interface_of(&self, port: u32) -> u32 {
+        match self.rows(mib::DOT1D_BASE_PORT_IF_INDEX).get(&[port][..]) {
+            Some(Value::Integer(interface)) => u32::try_from(*interface).unwrap_or(port),
+            _ => port,
         }
     }
 

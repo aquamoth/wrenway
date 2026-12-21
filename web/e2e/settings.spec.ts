@@ -2,7 +2,8 @@
 // one page, the everyday rows first and the danger zone last, each row opening its action's sheet.
 // Restart asks once and reboots the box keeping everything; the factory reset in the danger zone says
 // what is lost, takes the admin password again, erases everything and powers the box off. On its next
-// start the appliance is at first boot, with a new certificate.
+// start the appliance is at first boot, with a new certificate. Under it all, a quiet link opens the
+// open-source licences.
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
@@ -28,9 +29,10 @@ test('one page that scrolls as a whole: the everyday rows first, the danger zone
   const page = await settingsTab(testbed)
 
   const rows = page.getByRole('main').getByRole('button')
-  await expect(rows).toHaveText([/Download configuration/, /Restart/, /Restore a configuration/, /Factory reset/])
+  await expect(rows).toHaveText([/Download configuration/, /Restart/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
   const zone = page.getByRole('region', { name: 'Danger zone' })
   await expect(zone.getByRole('button')).toHaveText([/Restore a configuration/, /Factory reset/])
+  await expect(page.getByRole('main').getByRole('link'), 'the licences, under it all').toHaveText(['Open-source licences'])
   // Nothing in the page is pinned or scrolls on its own: it scrolls as a whole, under the tab bar.
   const apart = await page.getByRole('main').evaluate((main) => [...main.querySelectorAll('*')].filter((e) => {
     const style = getComputedStyle(e)
@@ -41,6 +43,30 @@ test('one page that scrolls as a whole: the everyday rows first, the danger zone
   await screenshot(page, 'settings-top')
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await screenshot(page, 'settings-bottom')
+})
+
+test('traffic is in Mbit/s until this device is set to MB/s, which it keeps (#341)', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const page = await settingsTab(testbed)
+
+  const unit = page.getByRole('group', { name: 'Traffic in' })
+  await expect(unit.getByRole('button', { name: 'Mbit/s' })).toHaveAttribute('aria-pressed', 'true')
+  await unit.getByRole('button', { name: 'MB/s' }).click()
+  await expect(unit.getByRole('button', { name: 'MB/s' })).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(page.getByRole('group', { name: 'Traffic in' }).getByRole('button', { name: 'MB/s' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('Open-source licences opens the third-party notices in a tab of their own', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const page = await settingsTab(testbed)
+
+  const [notices] = await Promise.all([page.waitForEvent('popup'), page.getByRole('link', { name: 'Open-source licences' }).click()])
+
+  await expect(notices).toHaveURL(/\/third-party-notices\.txt$/)
+  await expect(notices.locator('body')).toContainText('Third-party software in the Wrenway web UI, and its licences.')
 })
 
 test('closing a sheet changes nothing, and opening it again starts afresh', async ({ testbed }) => {

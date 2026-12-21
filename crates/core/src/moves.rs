@@ -258,6 +258,8 @@ mod tests {
                 uplink: None,
                 guard: Default::default(),
                 poe: Default::default(),
+                octets: Default::default(),
+                octets_at: None,
             };
             (hall(), reading)
         });

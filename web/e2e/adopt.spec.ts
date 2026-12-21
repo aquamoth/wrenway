@@ -347,23 +347,53 @@ test('on an adopted GS1900 the owner turns PoE off and on per port from its port
   const poe = sheet.getByRole('switch', { name: 'PoE on port 3' })
   await expect(poe).toBeChecked()
   await expect(sheet.getByText('Powering, class 4')).toBeVisible()
-  // Its port has a dot: yellow while its PoE is on (#337).
+  // Its port's PoE lamp is lit while its PoE is on (#337, #341), and the switch's track says the switch has it on.
   const dot = ports.getByRole('button', { name: 'Port 3', exact: true }).locator('[data-poe]')
   await expect(dot).toHaveAttribute('data-poe', 'on')
+  const track = sheet.locator('[data-switch-has]')
+  await expect(track).toHaveAttribute('data-switch-has', 'on')
 
   await poe.click()
   await expect(poe).not.toBeChecked()
-  // Dark orange at once, as the owner turned it, and steady once the switch has followed.
+  // Unlit at once, as the owner turned it, and steady once the switch has followed, when the track says so too.
   await expect(dot).toHaveAttribute('data-poe', 'off')
   await expect(sheet.getByText('Off', { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(dot).not.toHaveAttribute('data-changing')
+  await expect(track).toHaveAttribute('data-switch-has', 'off')
 
   await poe.click()
   await expect(poe).toBeChecked()
   await expect(sheet.getByText('Powering, class 4')).toBeVisible({ timeout: 30_000 })
 
-  // A port without PoE has no PoE line, and no dot.
+  // A port without PoE has no PoE line, and no PoE lamp, but its link and traffic lamps.
   await ports.getByRole('button', { name: 'Port 9' }).click()
   await expect(sheet.getByRole('switch', { name: /^PoE/ })).toHaveCount(0)
   await expect(ports.getByRole('button', { name: 'Port 9' }).locator('[data-poe]')).toHaveCount(0)
+  await expect(ports.getByRole('button', { name: 'Port 9' }).locator('[data-link]')).toHaveCount(1)
+  await expect(ports.getByRole('button', { name: 'Port 9' }).locator('[data-traffic]')).toHaveCount(1)
+})
+
+test('a switch’s port panel shows each port’s traffic while it is open: its lamp blinks, and its line says how much it carries, in this device’s unit (#340, #341)', async ({ testbed }) => {
+  await testbed.start()
+  const page = await sheetOf(testbed)
+  await testbed.sim('traffic', GS1900, '3', '37000000', '2000000')
+  const open = async () => {
+    const sheet = page.getByRole('dialog')
+    const port = sheet.getByRole('group', { name: "GS1900's ports" }).getByRole('button', { name: 'Port 3', exact: true })
+    await port.click()
+    return { sheet, port }
+  }
+  let { sheet, port } = await open()
+  // Read every 3 seconds while the panel is open: two readings tell a rate.
+  await expect(port.locator('[data-traffic]')).toHaveAttribute('data-traffic', 'busy', { timeout: 20_000 })
+  await expect(sheet.getByText(/^Port 3 · .* · 37( \/ \d+)? Mbit\/s$/)).toBeVisible()
+  // A port that carries nothing has its traffic lamp dark.
+  await expect(sheet.getByRole('button', { name: 'Port 9' }).locator('[data-traffic]')).toHaveAttribute('data-traffic', 'idle')
+
+  // This device set to MB/s.
+  await page.evaluate(() => localStorage.setItem('wrenway.trafficUnit', 'MB/s'))
+  await page.reload()
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /GS1900/ }).click()
+  ;({ sheet, port } = await open())
+  await expect(sheet.getByText(/^Port 3 · .* · 4\.6( \/ [\d.]+)? MB\/s$/)).toBeVisible({ timeout: 20_000 })
 })

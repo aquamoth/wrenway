@@ -138,7 +138,15 @@ async fn stage_plan(ubus: &mut Ubus, at: Ipv4Addr, plan: &PortsPlan) -> Result<(
         .filter_map(|port| read::port_number(port.split(':').next().unwrap_or_default()))
         .collect();
     numbers.extend(plan.port_roles.keys().copied());
-    let ports: Vec<String> = numbers.into_iter().map(port_name).collect();
+    let ports: Vec<String> = if bridge == "br-lan" {
+        let (_, ports) = crate::ap_ports(ubus, at).await?.ok_or_else(|| Failure::new("its LAN bridge is missing"))?;
+        if numbers.iter().any(|n| !ports.iter().any(|p| crate::number(&ports, p) == Some(*n))) {
+            return Err(Failure::new("its LAN bridge is missing a planned port"));
+        }
+        ports
+    } else {
+        numbers.into_iter().map(port_name).collect()
+    };
     for vlan in std::iter::once(LAN).chain(plan.vlans.iter().map(|(v, _)| *v).filter(|v| *v != LAN)) {
         let name = if vlan == LAN { lan_section.clone() } else { format!("wrenway_vlan{vlan}") };
         let now = vlans.get(&name);

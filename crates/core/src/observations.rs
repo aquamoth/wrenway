@@ -247,6 +247,9 @@ pub struct Readings {
     pub items: BTreeMap<InfrastructureId, crate::readings::ItemReading>,
     /// The link that last reached each one in the Black hole, and each adopted one, by its id.
     pub held: BTreeMap<InfrastructureId, crate::wiring::Link>,
+    /// Each one's byte counters as last read, and each port's traffic rate since the reading
+    /// before (#340), by its id.
+    pub traffic: BTreeMap<InfrastructureId, crate::traffic::Traffic>,
 }
 
 impl Readings {
@@ -258,10 +261,35 @@ impl Readings {
     pub fn get(&self, id: &InfrastructureId) -> Option<&crate::readings::ItemReading> {
         self.items.get(id)
     }
+
+    /// Port `port` of `id`'s traffic rate, where it can be told (#340).
+    pub fn rate(&self, id: &InfrastructureId, port: u32) -> Option<crate::traffic::Rate> {
+        self.traffic.get(id)?.rate(port)
+    }
+
+    /// Notes the counters `id` told, read when it says, with its ports, for their rates (#340);
+    /// `None` when it told nothing this time, which tells no rate until two readings again.
+    pub fn note_traffic(
+        &mut self,
+        id: &InfrastructureId,
+        counted: Option<(tokio::time::Instant, &BTreeMap<u32, wrenway_adoption::Octets>, &[crate::readings::ReadPort])>,
+    ) {
+        use crate::traffic::Traffic;
+        let Some((at, octets, ports)) = counted else {
+            self.traffic.remove(id);
+            return;
+        };
+        let speed = |port: u32| ports.iter().find(|p| p.port == port).and_then(|p| p.speed_mbps);
+        let next = match self.traffic.get(id) {
+            Some(before) => before.then(at, octets.clone(), speed),
+            None => Traffic::first(at, octets.clone()),
+        };
+        self.traffic.insert(id.clone(), next);
+    }
 }
 
 impl FromIterator<(InfrastructureId, crate::readings::ItemReading)> for Readings {
     fn from_iter<T: IntoIterator<Item = (InfrastructureId, crate::readings::ItemReading)>>(iter: T) -> Readings {
-        Readings { items: iter.into_iter().collect(), held: BTreeMap::new() }
+        Readings { items: iter.into_iter().collect(), ..Readings::default() }
     }
 }

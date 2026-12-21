@@ -30,7 +30,7 @@ fn options() -> Value {
     json!({"type":"script","fw4_compatible":"1","path":PATH,"enabled":"1"})
 }
 
-async fn live(ubus: &mut Ubus, at: Ipv4Addr) -> Option<u32> {
+async fn live(ubus: &mut Ubus, at: Ipv4Addr, device: &str) -> Option<bool> {
     let reply = ubus
         .call(at, "file", "exec", json!({"command":"/usr/sbin/nft","params":["--terse","--json","list","ruleset"]}))
         .await
@@ -53,11 +53,18 @@ async fn live(ubus: &mut Ubus, at: Ipv4Addr) -> Option<u32> {
             expressions.push(&r["expr"]);
         }
     }
-    let port = crate::read::port_number(expressions.first()?[0]["match"]["right"].as_str()?)?;
     // Captured on the switch image. Handles and the interface name vary.
-    let expected: Value =
-        serde_json::from_str(&include_str!("guard.json").replace("lan4", &crate::port_name(port))).ok()?;
-    (hooked && expected == json!(expressions)).then_some(port)
+    let expected: Value = serde_json::from_str(&include_str!("guard.json").replace("lan4", device)).ok()?;
+    Some(hooked && expected == json!(expressions))
+}
+
+async fn socket(ubus: &mut Ubus, at: Ipv4Addr, port: u32) -> Result<String, Failure> {
+    let Some((_, ports)) = crate::ap_ports(ubus, at).await? else { return Ok(crate::port_name(port)) };
+    ports
+        .iter()
+        .find(|p| crate::number(&ports, p) == Some(port))
+        .cloned()
+        .ok_or_else(|| Failure::new("its uplink is missing"))
 }
 
 /// Whether its guard would run, a software bridge's (`x86/64`), but lacks [`MODULE`].
@@ -92,8 +99,10 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Guard {
         && let Some(include) = include
         && options().as_object().unwrap().iter().all(|(k, v)| include[k] == *v)
         && let Some(settings) = settings
-        && let Some(port) = live(ubus, at).await
-        && settings["uplink"].as_str().and_then(|v| v.parse::<u32>().ok()) == Some(port)
+        && let Some(port) = settings["uplink"].as_str().and_then(|v| v.parse::<u32>().ok())
+        && let Ok(device) = socket(ubus, at, port).await
+        && settings["device"] == device
+        && live(ubus, at, &device).await == Some(true)
     {
         return Guard::Trusted(port);
     }
@@ -105,9 +114,10 @@ pub async fn prepare(ubus: &mut Ubus, at: Ipv4Addr, port: u32) -> Result<bool, F
     if guard == Guard::Unavailable || guard == Guard::Trusted(port) {
         return Ok(false);
     }
+    let device = socket(ubus, at, port).await?;
     // Recreate our sections so fw4 reloads even after a live-only edit.
     for (name, kind, values) in
-        [(NAME, "include", options()), (SETTINGS, "wrenway", json!({"uplink":port.to_string()}))]
+        [(NAME, "include", options()), (SETTINGS, "wrenway", json!({"uplink":port.to_string(),"device":device}))]
     {
         if section(ubus, at, "firewall", name).await?.is_some() {
             ubus.call(at, "uci", "delete", json!({"config":"firewall","section":name}))

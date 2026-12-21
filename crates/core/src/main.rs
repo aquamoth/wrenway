@@ -26,7 +26,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use wrenway_core::{
     api,
-    engine::{Engine, READ_EVERY, WIFI_EVERY},
+    engine::{Engine, READ_EVERY, WATCH_EVERY, WATCH_LASTS, WIFI_EVERY},
     factory_reset::{self, Files},
     hal_link,
     kept_password::{self, KeptPassword},
@@ -299,6 +299,13 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     tokio::spawn({
         let engine = engine.clone();
         restarting("reading the switches and access points", move || engine.clone().keep_reading(READ_EVERY))
+    });
+    // And every few seconds those a page watches, their ports alone (#340).
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("reading the switches and access points pages watch", move || {
+            engine.clone().keep_watching(WATCH_EVERY, WATCH_LASTS)
+        })
     });
 
     tokio::select! {

@@ -136,11 +136,11 @@ pub(crate) fn build(root: &Path, arm64: bool) -> Result<PathBuf, String> {
     for mut command in image::web_ui_build(root) {
         within("the build of the web UI", &mut command, BUILD_WEB_UI)?;
     }
-    pack(root, &programs)
+    pack(root, &programs, arm64)
 }
 
 /// The programs and the web UI, as one gzipped tar: `libexec/<program>` and `web/`. Gives its file.
-fn pack(root: &Path, programs: &Path) -> Result<PathBuf, String> {
+fn pack(root: &Path, programs: &Path, arm64: bool) -> Result<PathBuf, String> {
     let staging = root.join("target/lab-deploy");
     image::remove(&staging)?;
     let libexec = staging.join("libexec");
@@ -150,6 +150,7 @@ fn pack(root: &Path, programs: &Path) -> Result<PathBuf, String> {
         fs::copy(&from, libexec.join(program)).map_err(|e| format!("{}: {e}", from.display()))?;
     }
     image::copy_dir(&root.join("web/dist"), &staging.join("web"))?;
+    crate::notices::add_to(root, &staging.join("web"), arm64)?;
     let tar = root.join("target/lab-deploy.tar.gz");
     within(
         "packing the deploy",

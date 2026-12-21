@@ -19,8 +19,8 @@ use std::{
 
 use serde_json::{Value, json};
 use wrenway_adoption::{
-    BURST as BASE_BURST, Counters, Failure, ItemReading, Learned, PortVlans, ReadPort, STANDS_OUT as BASE_STANDS_OUT,
-    Station, StoodOut, rises, stands_out,
+    BURST as BASE_BURST, Counters, Failure, ItemReading, Learned, Octets, PortVlans, PortsReading, ReadPort,
+    STANDS_OUT as BASE_STANDS_OUT, Station, StoodOut, rises, stands_out,
 };
 
 use crate::{INTERFACE, list, sections, text, ubus::Ubus};
@@ -37,8 +37,12 @@ const TRIES: usize = 2;
 /// Reads the switch or access point at `at` in `ubus`'s signed-in session, with its forwarding
 /// table where it was read (`table`, #214).
 pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) -> Result<ItemReading, Failure> {
-    let mut status = devices(ubus, at).await?;
+    let names = front_ports(ubus, at).await?;
+    let octets_at = tokio::time::Instant::now();
+    let mut status = devices(ubus, at, &names).await?;
     let ports = ports(&status);
+    // Before the burst, at the start of every reading, as the SNMP reader reads them (#340).
+    let octets = octets(&status);
     let mut uplink = None;
     for _ in 0..TRIES {
         let before = received(&status);
@@ -48,11 +52,11 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) ->
             let _ = ubus.call(at, "session", "access", json!({})).await;
         }
         let took = started.elapsed();
-        status = devices(ubus, at).await?;
+        status = devices(ubus, at, &names).await?;
         let after = received(&status);
         // As long again without the burst: what each port's own traffic brings in meanwhile.
         tokio::time::sleep(took).await;
-        status = devices(ubus, at).await?;
+        status = devices(ubus, at, &names).await?;
         uplink = self::uplink(&rises(&before, &after), &rises(&after, &received(&status)));
         if uplink.is_some() {
             break;
@@ -61,12 +65,44 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) ->
     if uplink.is_none() {
         tracing::info!("the OpenWrt at {at}: no port stood out under a burst of calls, so its uplink isn't known");
     }
-    let vlans = vlans(ubus, at, &ports).await?;
+    let vlans = vlans(ubus, at, &ports, &names).await?;
     let stations =
         if status.contains_key("br-lan") { stations(ubus, at).await.unwrap_or_default() } else { Vec::new() };
     let forwarding_table = table.is_some();
     let learned = table.unwrap_or_default();
-    Ok(ItemReading { ports, learned, forwarding_table, stations, vlans: Some(vlans), uplink, ..ItemReading::default() })
+    let octets_at = Some(octets_at);
+    Ok(ItemReading {
+        ports,
+        learned,
+        forwarding_table,
+        stations,
+        vlans: Some(vlans),
+        uplink,
+        octets,
+        octets_at,
+        ..ItemReading::default()
+    })
+}
+
+/// Reads only its ports' links and byte counters (#340), in `ubus`'s signed-in session at `at`.
+pub async fn read_ports(ubus: &mut Ubus, at: Ipv4Addr) -> Result<PortsReading, Failure> {
+    let names = front_ports(ubus, at).await?;
+    let octets_at = Some(tokio::time::Instant::now());
+    let status = devices(ubus, at, &names).await?;
+    Ok(PortsReading { ports: ports(&status), octets: octets(&status), octets_at, ..PortsReading::default() })
+}
+
+/// Each front port's byte counters (#340), as `network.device status` tells them (`rx_bytes` and
+/// `tx_bytes`: 64-bit, from the kernel).
+pub fn octets(status: &BTreeMap<String, Value>) -> BTreeMap<u32, Octets> {
+    status
+        .iter()
+        .filter_map(|(name, device)| {
+            let port = port_number(name)?;
+            let count = |name: &str| device.pointer(&format!("/statistics/{name}")).and_then(Value::as_u64);
+            Some((port, Octets { received: count("rx_bytes")?, sent: count("tx_bytes")?, wraps: false }))
+        })
+        .collect()
 }
 
 /// Linux moves an authorized station to the per-VLAN interface when hostapd
@@ -113,19 +149,32 @@ async fn stations(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Vec<Station>, Failure
     Ok(found.into_iter().map(|(hardware_address, signal_dbm)| Station { hardware_address, signal_dbm }).collect())
 }
 
+async fn front_ports(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Vec<String>, Failure> {
+    let Some((_, mut names)) = crate::ap_ports(ubus, at).await? else { return Ok(Vec::new()) };
+    if let Some(socket) = crate::factory_socket(ubus, at, &names).await? {
+        names.push(socket);
+    }
+    Ok(names)
+}
+
 /// `network.device status`: every device by name.
-async fn devices(ubus: &mut Ubus, at: Ipv4Addr) -> Result<BTreeMap<String, Value>, Failure> {
+async fn devices(ubus: &mut Ubus, at: Ipv4Addr, names: &[String]) -> Result<BTreeMap<String, Value>, Failure> {
     let all = ubus
         .call(at, "network.device", "status", json!({}))
         .await
         .map_err(|e| e.failure("its devices couldn't be read"))?;
     let mut status: BTreeMap<String, Value> =
         all.as_object().map(|all| all.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
-    if status.contains_key("br-lan")
-        && !status.keys().any(|name| port_number(name).is_some())
-        && let Some(lan) = status.remove("eth0")
-    {
-        status.insert("lan1".into(), lan);
+    if !names.is_empty() {
+        let mut raw = std::mem::take(&mut status);
+        if let Some(bridge) = raw.remove("br-lan") {
+            status.insert("br-lan".into(), bridge);
+        }
+        for name in names {
+            if let Some(n) = crate::number(names, name) {
+                status.insert(crate::port_name(n), raw.remove(name).unwrap_or_default());
+            }
+        }
     }
     Ok(status)
 }
@@ -195,12 +244,18 @@ pub fn counters(status: &BTreeMap<String, Value>) -> Counters {
 
 /// Its front ports' counters, read now in `ubus`'s signed-in session at `at`.
 pub async fn read_counters(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Counters, Failure> {
-    Ok(counters(&devices(ubus, at).await?))
+    let names = front_ports(ubus, at).await?;
+    Ok(counters(&devices(ubus, at, &names).await?))
 }
 
 /// Each of `ports`' VLAN settings, from the `bridge-vlan` sections on the bridge its interface `lan`
 /// is on, as staged in the session (what runs, in a session that staged nothing).
-async fn vlans(ubus: &mut Ubus, at: Ipv4Addr, ports: &[ReadPort]) -> Result<BTreeMap<u32, PortVlans>, Failure> {
+async fn vlans(
+    ubus: &mut Ubus,
+    at: Ipv4Addr,
+    ports: &[ReadPort],
+    names: &[String],
+) -> Result<BTreeMap<u32, PortVlans>, Failure> {
     let lan = crate::section(ubus, at, "network", INTERFACE).await?.unwrap_or(Value::Null);
     let bridge = text(&lan, "device").and_then(|d| d.rsplit_once('.')).map(|(bridge, _)| bridge.to_string());
     let sections = sections(ubus, at, "network", "bridge-vlan").await?;
@@ -212,7 +267,10 @@ async fn vlans(ubus: &mut Ubus, at: Ipv4Addr, ports: &[ReadPort]) -> Result<BTre
     if bridge.as_deref() == Some("br-lan") {
         for (_, members) in &mut on_bridge {
             for name in members {
-                *name = name.replacen("eth0:", "lan1:", 1);
+                let device = name.split(':').next().unwrap_or_default();
+                if let Some(n) = crate::number(names, device) {
+                    name.replace_range(..device.len(), &crate::port_name(n));
+                }
             }
         }
     }

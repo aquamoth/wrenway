@@ -30,6 +30,7 @@ mod schedules;
 mod sessions;
 mod setup;
 mod system;
+mod traffic;
 mod uploaded_icons;
 mod wans;
 mod wifi;
