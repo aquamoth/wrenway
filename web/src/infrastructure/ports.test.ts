@@ -137,4 +137,9 @@ describe('how much of its link a port uses, in the line under the panel', () => 
     expect(usageText(undefined, { in_bps: 12_400_000, out_bps: 0 })).toBe('12 Mbit/s')
     expect(usageText()).toBeUndefined()
   })
+  it('is in MB/s where the device is set so, the link’s speed too', () => {
+    expect(usageText(1000, { in_bps: 37_200_000, out_bps: 0 }, 'MB/s')).toBe('4.7 / 125 MB/s')
+    expect(usageText(100, { in_bps: 96_000_000, out_bps: 0 }, 'MB/s')).toBe('12 / 12.5 MB/s')
+    expect(usageText(1000, undefined, 'MB/s')).toBe('1 Gbit/s')
+  })
 })

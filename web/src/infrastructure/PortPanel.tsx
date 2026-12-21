@@ -7,7 +7,8 @@
 // Under the panel, one line says what is on the selected port: "Port 9 · Storage · 100 Mbit/s",
 // "Port 3 · Free", "Port 2 · Internet", "Port 8 · Router, port 4 · 2.5 Gbit/s", and an anomaly's reason
 // under it in orange. While its switch tells the port's traffic (#340), its speed says how much of it
-// the busier direction uses: "Port 9 · Storage · 37 / 1000 Mbit/s". The panel opens on a port (`firstPort`, or the one a followed cable arrives on),
+// the busier direction uses: "Port 9 · Storage · 37 / 1000 Mbit/s", or in MB/s where this device is
+// set so (ui/trafficUnit.ts). The panel opens on a port (`firstPort`, or the one a followed cable arrives on),
 // so the line is always there and nothing moves when another port is tapped. The name of what is at
 // the other end follows the cable there (FollowLink.tsx). A port with PoE has a second line, its PoE,
 // with a switch that turns it on or off where the router sets it (PoeLine.tsx, #237).
@@ -17,6 +18,7 @@ import { useLive } from '../api/live'
 import { faceOf } from '../pages/network/models'
 import { ATTENTION } from '../pages/network/shapes'
 import { cx } from '../ui/cx'
+import { useTrafficUnit } from '../ui/trafficUnit'
 import { plural } from '../ui/plural'
 import type { Follow } from './follow'
 import { FollowLink } from './FollowLink'
@@ -74,6 +76,7 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
 
 /** What is on the selected port, in one line, and an anomaly's reason under it. */
 function PortLine({ port, numbered, follow }: { port: PortView; numbered: boolean; follow?: Follow }) {
+  const unit = useTrafficUnit()
   const far = port.far
   let what: ReactNode = 'Free'
   if (far?.kind === 'internet') what = 'Internet'
@@ -88,7 +91,7 @@ function PortLine({ port, numbered, follow }: { port: PortView; numbered: boolea
         {far.port !== undefined && `, port ${far.port}`}
       </>
     )
-  const parts = [numbered && `Port ${port.port}`, what, usageText(port.speed, port.traffic)].filter(Boolean)
+  const parts = [numbered && `Port ${port.port}`, what, usageText(port.speed, port.traffic, unit)].filter(Boolean)
   return (
     <div className="mt-3 text-sm">
       <p className={cx('font-medium', port.anomaly ? 'text-orange-700' : !far && 'text-slate-500')}>

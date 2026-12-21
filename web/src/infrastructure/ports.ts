@@ -16,6 +16,7 @@
 import type { Anomaly, Device, Infrastructure, Schemas } from '../api/client'
 import { isShown } from '../devices/shown'
 import { speedSaid } from '../pages/network/speed'
+import type { TrafficUnit } from '../ui/trafficUnit'
 import { plural } from '../ui/plural'
 
 /** What the sheet reads live, to say what is on each port. */
@@ -51,14 +52,15 @@ export type Traffic = { in_bps: number; out_bps: number }
 
 /**
  * What a port carries against what its link can, for the line under the panel: its busier direction
- * in Mbit/s over its speed in Mbit/s ("37 / 1000 Mbit/s"); its speed alone ("1 Gbit/s") while its
- * traffic isn't known, and its traffic alone while its speed isn't.
+ * over its speed, in `unit` ("37 / 1000 Mbit/s", "4.6 / 125 MB/s"); its speed alone ("1 Gbit/s") while
+ * its traffic isn't known, and its traffic alone while its speed isn't.
  */
-export function usageText(speed?: number, traffic?: Traffic): string | undefined {
+export function usageText(speed?: number, traffic?: Traffic, unit: TrafficUnit = 'Mbit/s'): string | undefined {
   if (!traffic) return speed ? speedSaid(speed) : undefined
-  const used = Math.max(traffic.in_bps, traffic.out_bps) / 1e6
-  const shown = used < 10 ? String(Math.round(used * 10) / 10) : String(Math.round(used))
-  return speed ? `${shown} / ${speed} Mbit/s` : `${shown} Mbit/s`
+  const per = unit === 'MB/s' ? 8e6 : 1e6
+  const number = (value: number) => (value < 10 ? String(Math.round(value * 10) / 10) : String(Math.round(value)))
+  const used = number(Math.max(traffic.in_bps, traffic.out_bps) / per)
+  return speed ? `${used} / ${Math.round((speed * 1e7) / per) / 10} ${unit}` : `${used} ${unit}`
 }
 
 /** Whether an item's sheet has a port panel: the router's, and a switch's or an access point's with more than one port for a cable. */
