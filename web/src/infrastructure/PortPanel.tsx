@@ -26,6 +26,7 @@ import { poeState } from './poe'
 import { PoeLine } from './PoeLine'
 import { PortLamps } from './PortLamps'
 import { firstPort, portsOf, usageText, type PortView } from './ports'
+import { useWatch } from './watch'
 
 export function PortPanel({ item, initial, follow }: { item: Infrastructure; initial?: number; follow?: Follow }) {
   const infrastructure = useLive('infrastructure') ?? []
@@ -33,6 +34,8 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
   const devices = useLive('devices') ?? []
   const anomalies = useLive('anomalies') ?? []
   const ports = portsOf(item, { infrastructure, links, devices, anomalies })
+  // Its ports' traffic as it is, while the panel is on the screen (#340).
+  useWatch(item)
   // Until a port is tapped, the one it opens on, as the appliance has it now.
   const [chosen, setChosen] = useState(initial)
   const selected = ports.find((p) => p.port === chosen) ?? ports.find((p) => p.port === firstPort(ports))

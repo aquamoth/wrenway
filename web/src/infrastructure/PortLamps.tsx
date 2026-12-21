@@ -21,7 +21,7 @@ export function blinkMs(bps: number): number {
 }
 
 export function PortLamps({ linked, bps, poe }: { linked: boolean; bps?: number; poe?: PoeState }) {
-  const busy = linked && bps !== undefined && bps >= IDLE_BPS
+  const busy = bps !== undefined && bps >= IDLE_BPS
   return (
     <>
       <Lamp at="top-[3px] left-[3px]" colours={LINK} lit={linked} data={{ 'data-link': linked ? 'up' : 'down' }} />

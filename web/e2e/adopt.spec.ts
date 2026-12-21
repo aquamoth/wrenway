@@ -372,3 +372,28 @@ test('on an adopted GS1900 the owner turns PoE off and on per port from its port
   await expect(ports.getByRole('button', { name: 'Port 9' }).locator('[data-link]')).toHaveCount(1)
   await expect(ports.getByRole('button', { name: 'Port 9' }).locator('[data-traffic]')).toHaveCount(1)
 })
+
+test('a switch’s port panel shows each port’s traffic while it is open: its lamp blinks, and its line says how much it carries, in this device’s unit (#340, #341)', async ({ testbed }) => {
+  await testbed.start()
+  const page = await sheetOf(testbed)
+  await testbed.sim('traffic', GS1900, '3', '37000000', '2000000')
+  const open = async () => {
+    const sheet = page.getByRole('dialog')
+    const port = sheet.getByRole('group', { name: "GS1900's ports" }).getByRole('button', { name: 'Port 3', exact: true })
+    await port.click()
+    return { sheet, port }
+  }
+  let { sheet, port } = await open()
+  // Read every 3 seconds while the panel is open: two readings tell a rate.
+  await expect(port.locator('[data-traffic]')).toHaveAttribute('data-traffic', 'busy', { timeout: 20_000 })
+  await expect(sheet.getByText(/^Port 3 · .* · 37( \/ \d+)? Mbit\/s$/)).toBeVisible()
+  // A port that carries nothing has its traffic lamp dark.
+  await expect(sheet.getByRole('button', { name: 'Port 9' }).locator('[data-traffic]')).toHaveAttribute('data-traffic', 'idle')
+
+  // This device set to MB/s.
+  await page.evaluate(() => localStorage.setItem('wrenway.trafficUnit', 'MB/s'))
+  await page.reload()
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /GS1900/ }).click()
+  ;({ sheet, port } = await open())
+  await expect(sheet.getByText(/^Port 3 · .* · 4\.6( \/ [\d.]+)? MB\/s$/)).toBeVisible({ timeout: 20_000 })
+})

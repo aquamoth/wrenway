@@ -48,7 +48,7 @@ export type PortView = {
   traffic?: Traffic
 }
 
-export type Traffic = { in_bps: number; out_bps: number }
+export type Traffic = Schemas['PortTraffic']
 
 /**
  * What a port carries against what its link can, for the line under the panel: its busier direction
@@ -82,9 +82,10 @@ export function portsOf(item: Infrastructure, live: Live): PortView[] {
   }
   return item.status.ports
     .filter((p) => !p.wifi)
-    .map(({ port, wan, speed_mbps, poe }) => {
+    .map(({ port, wan, speed_mbps, poe, traffic }) => {
       const view: PortView = { port, wan, up: false }
       if (poe) view.poe = poe
+      if (traffic) view.traffic = traffic
       const link = live.links.find(({ status: { ends } }) => ends.some((e) => e.item === item.id && e.port === port))
       const here = on(item.id).filter((d) => placeAt(d, item.id, port))
       if (wan) view.far = { kind: 'internet' }
