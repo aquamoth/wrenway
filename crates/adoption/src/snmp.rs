@@ -14,7 +14,7 @@ use wrenway_snmp::{Answer, Client, Error, Oid, PUBLIC, Value, mib};
 
 use crate::{
     Credentials, DriverCheckFailure, DriverCheckReason, Factory, FactorySigns, ReadAuth, Survey,
-    reading::{ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station},
+    reading::{ItemReading, Learned, Neighbour, Poe, PoePower, PortVlans, ReadPort, Station},
 };
 
 /// The most rows of one SNMP table read from one device.
@@ -61,6 +61,13 @@ pub async fn read_wiring(client: &Client) -> Option<ItemReading> {
         mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS,
     ] {
         table.add(column, walk(column).await.unwrap_or_default());
+    }
+    let admin = walk(mib::PETH_PSE_PORT_ADMIN_ENABLE).await.unwrap_or_default();
+    if !admin.is_empty() {
+        table.add(mib::PETH_PSE_PORT_ADMIN_ENABLE, admin);
+        for column in [mib::PETH_PSE_PORT_DETECTION_STATUS, mib::PETH_PSE_PORT_POWER_CLASSIFICATIONS] {
+            table.add(column, walk(column).await.unwrap_or_default());
+        }
     }
     table.add(mib::IF_TYPE, kinds);
     if table.rows(mib::DOT1Q_TP_FDB_PORT).is_empty() {
@@ -323,7 +330,41 @@ impl Table {
             stations: Vec::new(),
             uplink: None,
             guard: Default::default(),
+            poe: self.poe(),
         }
+    }
+
+    /// Each port's PoE (#237), from POWER-ETHERNET-MIB's `pethPsePortTable`, indexed by the PSE group
+    /// and the port in it. Which port of the switch that is the MIB doesn't say: with one group, as a
+    /// small switch has, its index is the port's number (on every GS1900, as the bench walk showed).
+    /// With several, none is told.
+    fn poe(&self) -> BTreeMap<u32, Poe> {
+        let admin = self.rows(mib::PETH_PSE_PORT_ADMIN_ENABLE);
+        let groups: std::collections::BTreeSet<u32> = admin.keys().filter_map(|i| i.first().copied()).collect();
+        if groups.len() != 1 {
+            return BTreeMap::new();
+        }
+        admin
+            .iter()
+            .filter_map(|(index, value)| {
+                let [_, port] = index.as_slice() else { return None };
+                let on = number(value)? == mib::TRUE;
+                let power = match self.integer(mib::PETH_PSE_PORT_DETECTION_STATUS, index) {
+                    Some(mib::PETH_DELIVERING_POWER) => PoePower::Delivering,
+                    Some(mib::PETH_SEARCHING) => PoePower::Searching,
+                    Some(mib::PETH_DISABLED) => PoePower::Off,
+                    Some(_) => PoePower::Fault,
+                    None if on => PoePower::Searching,
+                    None => PoePower::Off,
+                };
+                // class0 (1) to class4 (5), told only while it powers a device.
+                let class = self
+                    .integer(mib::PETH_PSE_PORT_POWER_CLASSIFICATIONS, index)
+                    .and_then(|c| u8::try_from(c - 1).ok())
+                    .filter(|c| *c <= 4 && power == PoePower::Delivering);
+                Some((*port, Poe { on, power, class }))
+            })
+            .collect()
     }
 
     fn vlans(&self, ports: &[ReadPort]) -> Option<BTreeMap<u32, PortVlans>> {

@@ -10,7 +10,7 @@ import { firstPort, hasPanel, portsOf, type Live } from './ports'
 type Port = Schemas['Port']
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, ports: Partial<Port>[] = []): Infrastructure => ({
   id,
-  spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null },
+  spec: { poe_off: [], kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null },
   status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((p) => ({ port: 1, wan: false, wifi: false, ...p })) },
 })
 const numbered = (n: number, extra: Record<number, Partial<Port>> = {}) => Array.from({ length: n }, (_, i) => ({ port: i + 1, ...extra[i + 1] }))

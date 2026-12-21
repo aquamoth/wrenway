@@ -29,7 +29,7 @@ pub use manifest::{
     DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, ModelSupport,
     PortsSupport, StepPhase, StepSpec, WifiCapabilities, firmware_token,
 };
-pub use reading::{ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station};
+pub use reading::{ItemReading, Learned, Neighbour, Poe, PoePower, PortVlans, ReadPort, Station};
 pub use registry::{Catalog, DEFAULT_REACHED_WITHIN, Registry};
 
 /// The default SNMP community switches ship with at their factory settings.
@@ -456,6 +456,10 @@ pub struct PortsPlan {
     pub port_roles: BTreeMap<u32, PortRole>,
     /// The port the router reaches it by: a trunk, never taken off the Infrastructure VLAN.
     pub uplink: u32,
+    /// The ports whose PoE the owner turned off (#237); every other port with PoE has it on. Only for a
+    /// model whose driver sets PoE ([`ModelSpec::poe`]); any other leaves it.
+    #[serde(default)]
+    pub poe_off: BTreeSet<u32>,
 }
 
 impl PortsPlan {

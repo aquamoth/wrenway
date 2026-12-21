@@ -11,6 +11,7 @@
 // on the LAN untagged (#291), as its hand-setup steps leave it (#292). A GS108T whose adoption failed halfway (#258) offers Try again, which
 // goes on from where it failed and adopts it. An access point plugged in behind an adopted GS1900
 // (#259) gets a trunk there from the router itself, with nothing to do by hand, and is offered Adopt.
+// On an adopted GS1900 the owner turns PoE off and on per port from its port panel (#237).
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -330,4 +331,32 @@ test('an access point plugged in behind an adopted GS1900 gets a trunk there fro
   expect(switchItem.status.adoption?.ports).toEqual({ updating: false, ports: [] })
   const { body: anomalies } = await testbed.get('/api/v1/anomalies')
   expect((anomalies as { items: { status: { kind: string } }[] }).items.map((a) => a.status.kind)).not.toContain('vlan_settings')
+})
+
+test('on an adopted GS1900 the owner turns PoE off and on per port from its port panel, and sees what each port powers', async ({ testbed }) => {
+  await testbed.start()
+  const page = await sheetOf(testbed)
+  // A device that takes power, of class 4, on its port 3.
+  await testbed.sim('poe', GS1900, '3', '4')
+  const sheet = page.getByRole('dialog')
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+
+  const ports = sheet.getByRole('group', { name: "GS1900's ports" })
+  await ports.getByRole('button', { name: 'Port 3' }).click()
+  const poe = sheet.getByRole('switch', { name: 'PoE on port 3' })
+  await expect(poe).toBeChecked()
+  await expect(sheet.getByText('Powering, class 4')).toBeVisible()
+
+  await poe.click()
+  await expect(poe).not.toBeChecked()
+  await expect(sheet.getByText('Off', { exact: true })).toBeVisible({ timeout: 30_000 })
+
+  await poe.click()
+  await expect(poe).toBeChecked()
+  await expect(sheet.getByText('Powering, class 4')).toBeVisible({ timeout: 30_000 })
+
+  // A port without PoE has no PoE line.
+  await ports.getByRole('button', { name: 'Port 9' }).click()
+  await expect(sheet.getByRole('switch', { name: /^PoE/ })).toHaveCount(0)
 })

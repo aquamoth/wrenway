@@ -470,6 +470,7 @@ mod tests {
                 black_hole,
                 trusted: true,
                 untrusted: false,
+                poe_off: Default::default(),
             };
             state.infrastructure.insert(crate::state::InfrastructureId(id.into()), intent);
         }

@@ -772,3 +772,73 @@ async fn an_access_point_plugged_in_behind_an_adopted_gs108t_gets_a_trunk_there_
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, checked["status"]["check"].as_str()), (200, Some("passed")), "{checked}");
 }
+
+// ---- PoE per port on an adopted switch (#237) ----
+
+/// Port `port` of the item `item` as the API shows it.
+fn port_of(item: &Value, port: u32) -> Value {
+    item["status"]["ports"].as_array().unwrap().iter().find(|p| p["port"] == port).cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_owner_turns_poe_off_and_on_per_port_of_an_adopted_gs1900_and_the_router_keeps_it_so() {
+    let (core, switch, path) = an_adopted_gs1900().await;
+    switch.plug_powered(2, Some(3));
+    core.post(&format!("{path}/check"), json!({})).await;
+    let item = until(&core, &path, |i| port_of(i, 2)["poe"]["power"] == "delivering").await;
+    assert_eq!(item["status"]["adoption"]["sets_poe"], true, "{item}");
+    assert_eq!(item["spec"]["poe_off"], json!([]));
+    assert_eq!(port_of(&item, 2)["poe"], json!({ "on": true, "power": "delivering", "class": 3 }));
+    assert_eq!(port_of(&item, 3)["poe"], json!({ "on": true, "power": "searching", "class": null }));
+    assert_eq!(port_of(&item, 9)["poe"], Value::Null, "ports 9 and 10 have no PoE");
+
+    // Off on port 2: the switch follows, and says so when read back.
+    let (status, changed) = core.patch(&path, json!({ "spec": { "poe": { "2": false } } })).await;
+    assert_eq!((status, &changed["spec"]["poe_off"]), (200, &json!([2])), "{changed}");
+    let item = until(&core, &path, |i| port_of(i, 2)["poe"]["on"] == false).await;
+    assert_eq!(port_of(&item, 2)["poe"], json!({ "on": false, "power": "off", "class": null }));
+    assert!(saved(&switch, |off| off.contains(&2)).await, "saved on it: {:?}", switch.log());
+    until(&core, &path, |i| i["status"]["adoption"]["ports"]["updating"] == false).await;
+
+    // Turned on again by hand on the switch: its check puts it back off.
+    switch.turn_poe_by_hand(2, true);
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, checked["status"]["check"].as_str()), (200, Some("passed")), "{checked}");
+    assert_eq!(switch.running().poe_off, [2].into(), "put back as the owner has it");
+
+    // Back on.
+    let (status, changed) = core.patch(&path, json!({ "spec": { "poe": { "2": true } } })).await;
+    assert_eq!((status, &changed["spec"]["poe_off"]), (200, &json!([])), "{changed}");
+    until(&core, &path, |i| port_of(i, 2)["poe"]["power"] == "delivering").await;
+    assert!(saved(&switch, |off| off.is_empty()).await, "{:?}", switch.log());
+}
+
+/// Whether the ports whose PoE the switch saved off pass `check` within 10 seconds.
+async fn saved(
+    switch: &wrenway_fakes::gs1900::Gs1900,
+    check: impl Fn(&std::collections::BTreeSet<u32>) -> bool,
+) -> bool {
+    for _ in 0..200 {
+        if check(&switch.saved().poe_off) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn poe_is_refused_on_a_port_without_it_and_on_a_switch_the_router_did_not_adopt() {
+    let (core, _switch, path) = an_adopted_gs1900().await;
+    let (status, refused) = core.patch(&path, json!({ "spec": { "poe": { "9": false } } })).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("no_poe")), "{refused}");
+    assert_eq!(refused["message"], "Port 9 of \"GS1900\" has no PoE.");
+
+    let (core, _switch, id) = a_gs1900(false).await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    until(&core, &path, |i| port_of(i, 3)["poe"]["on"] == true).await;
+    let (status, refused) = core.patch(&path, json!({ "spec": { "poe": { "3": false } } })).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("poe_not_set")), "{refused}");
+    let (_, item) = core.get(&path).await;
+    assert_eq!(item["status"]["adoption"].get("sets_poe"), None, "not offered: {item}");
+}

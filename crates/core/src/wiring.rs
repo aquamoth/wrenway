@@ -339,6 +339,8 @@ pub struct WiredPort {
     pub link: Option<InfrastructureId>,
     /// The one device alone on it.
     pub device: Option<DeviceId>,
+    /// Its PoE, where it has PoE and its switch tells it (#237).
+    pub poe: Option<wrenway_adoption::Poe>,
 }
 
 /// A link: two ends, the one nearer the box first, and where it was worked out from.
@@ -457,6 +459,7 @@ pub fn wire(facts: Facts) -> Wiring {
             both_can_mbps,
             link: None,
             device: None,
+            poe: None,
         };
         let here = ItemPort { item: appliance(), port: Some(port) };
         let everyone = match box_port.wan {
@@ -546,7 +549,10 @@ pub fn wire(facts: Facts) -> Wiring {
     for (id, _) in facts.known.iter().chain(facts.untrusted).chain(facts.black_holed) {
         if let Some(reading) = facts.readings.get(id) {
             wiring.guards.insert(id.clone(), reading.guard);
-            wiring.items.entry(id.clone()).or_insert_with(|| reading.ports.iter().map(unlinked).collect());
+            wiring
+                .items
+                .entry(id.clone())
+                .or_insert_with(|| reading.ports.iter().map(|p| unlinked(reading, p)).collect());
             if let Some(vlans) = reading.vlans.as_ref().filter(|_| facts.known.iter().any(|(k, _)| k == id)) {
                 wiring.vlans.insert(id.clone(), vlans.clone());
             }
@@ -689,8 +695,9 @@ fn learned_at(facts: &Facts, wiring: &Wiring) -> BTreeMap<InfrastructureId, Item
 }
 
 /// A reported item's port as its reading has it, with nothing on it yet.
-fn unlinked(p: &crate::readings::ReadPort) -> WiredPort {
+fn unlinked(reading: &crate::readings::ItemReading, p: &crate::readings::ReadPort) -> WiredPort {
     WiredPort {
+        poe: reading.poe.get(&p.port).copied(),
         port: p.port,
         wan: false,
         wifi: p.wifi,
@@ -1100,6 +1107,7 @@ impl Tree {
             let parent =
                 self.links.iter().find(|l| l.ends[1].0 == *id).map(|l| l.ends[0].0.clone()).unwrap_or_else(appliance);
             let ports = reading.ports.iter().map(|p| WiredPort {
+                poe: reading.poe.get(&p.port).copied(),
                 port: p.port,
                 wan: false,
                 wifi: p.wifi,
@@ -1395,6 +1403,7 @@ mod tests {
                 both_can_mbps: Some(1000),
                 link: None,
                 device: Some(DeviceId("1".into())),
+                poe: None,
             }
         );
         assert!(wiring.links.is_empty(), "a device is no item of infrastructure: it has an attachment point, no link");
@@ -1624,6 +1633,7 @@ mod tests {
             vlans: None,
             uplink: None,
             guard: Default::default(),
+            poe: Default::default(),
         }
     }
 
@@ -2227,7 +2237,8 @@ mod tests {
                 speed_mbps: Some(1000),
                 both_can_mbps: None,
                 link: None,
-                device: None
+                device: None,
+                poe: None,
             }
         );
         assert_eq!(wiring.links.len(), 1, "a device is no item of infrastructure: no link");

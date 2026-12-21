@@ -666,6 +666,7 @@ mod tests {
                 both_can_mbps: None,
                 link: links.iter().find(|(p, _)| *p == port).map(|(_, item)| (*item).clone()),
                 device: None,
+                poe: None,
             })
             .collect()
     }
@@ -1012,6 +1013,7 @@ mod tests {
             both_can_mbps: both_can,
             link: None,
             device: Some(television.clone()),
+            poe: None,
         });
         wiring.attachments.insert(television, attached(at(&appliance(), Some(2)), Separation::Strong));
         wiring

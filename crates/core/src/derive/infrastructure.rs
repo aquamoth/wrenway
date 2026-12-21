@@ -107,6 +107,7 @@ fn port(p: &WiredPort) -> Port {
         link: p.link.clone(),
         device: p.device.clone(),
         role: None,
+        poe: p.poe.map(Into::into),
     }
 }
 
@@ -216,6 +217,12 @@ pub fn follows(state: &State, seen: &SeenInfrastructure, catalog: &Catalog) -> b
         && catalog.ports_support(seen.model.as_deref()) == crate::adoption::PortsSupport::Follows
 }
 
+/// Whether the router sets switch `seen`'s PoE per port (#237): it follows the plan, and its driver
+/// sets PoE.
+pub fn sets_poe(state: &State, seen: &SeenInfrastructure, catalog: &Catalog) -> bool {
+    follows(state, seen, catalog) && catalog.sets_poe(seen.model.as_deref())
+}
+
 /// Every anomaly, as clients see it, accepted or not.
 pub fn anomalies(plan: &Plan) -> Vec<Anomaly> {
     plan.anomalies
@@ -240,7 +247,13 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
     let ports = wiring.ports.iter().map(port).collect();
     Infrastructure {
         id: wiring::appliance(),
-        spec: ItemSpec { kind: InfrastructureKind::Appliance, name: "Router".into(), black_hole: None, trusted: None },
+        spec: ItemSpec {
+            kind: InfrastructureKind::Appliance,
+            name: "Router".into(),
+            black_hole: None,
+            trusted: None,
+            poe_off: Vec::new(),
+        },
         status: InfrastructureStatus {
             shown: true,
             waits_for: None,
@@ -285,7 +298,13 @@ fn inferred(
     };
     Infrastructure {
         id: inferred.id.clone(),
-        spec: ItemSpec { kind: InfrastructureKind::InferredSwitch, name, black_hole: None, trusted: None },
+        spec: ItemSpec {
+            kind: InfrastructureKind::InferredSwitch,
+            name,
+            black_hole: None,
+            trusted: None,
+            poe_off: Vec::new(),
+        },
         status: InfrastructureStatus {
             shown: true,
             waits_for: None,
@@ -495,7 +514,7 @@ fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
         let address = &seen.hardware_address;
         format!("{kind} {}", address.get(address.len().saturating_sub(5)..).unwrap_or(address))
     });
-    InfrastructureIntent { name, black_hole: false, trusted: false, untrusted: false }
+    InfrastructureIntent { name, black_hole: false, trusted: false, untrusted: false, poe_off: Default::default() }
 }
 
 #[cfg(test)]
@@ -547,6 +566,7 @@ mod tests {
                 name: "hall-switch".into(),
                 black_hole: Some(false),
                 trusted: Some(true),
+                poe_off: Vec::new(),
             }
         );
         assert!(!item.status.over_wifi, "nothing tells it is reached over Wi-Fi");
@@ -567,8 +587,13 @@ mod tests {
     #[test]
     fn one_someone_set_something_for_has_that_with_the_kind_it_tells() {
         let mut state = State::default();
-        let intent =
-            InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true, untrusted: false };
+        let intent = InfrastructureIntent {
+            name: "Hall switch".into(),
+            black_hole: true,
+            trusted: true,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), intent.clone());
 
         let spec = spec(&state, &seen(InfrastructureKind::AccessPoint, Some("hall-switch")));
@@ -591,16 +616,26 @@ mod tests {
             "its way up carries the Infrastructure VLAN only once trusted"
         );
 
-        let intent =
-            InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
+        let intent = InfrastructureIntent {
+            name: "hall-switch".into(),
+            black_hole: false,
+            trusted: true,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         let steps = item(&state).status.hand_setup.expect("the steps to take once it is trusted");
         assert_eq!((steps.trunks, steps.mab, steps.untagged), (vec![], vec![], vec![]), "its ports aren't known");
         assert_eq!(steps.radius_secret.as_deref(), Some("an-example-secret"));
         assert_eq!((steps.radius_port, steps.disconnect_port), (1812, 3799));
 
-        let intent =
-            InfrastructureIntent { name: "hall-switch".into(), black_hole: true, trusted: true, untrusted: false };
+        let intent = InfrastructureIntent {
+            name: "hall-switch".into(),
+            black_hole: true,
+            trusted: true,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         assert_eq!(item(&state).status.hand_setup, None);
     }
@@ -624,8 +659,13 @@ mod tests {
         };
         let steps = |state: &State, seen: &SeenInfrastructure| hand_setup(state, seen).unwrap().mac_authentication;
         let mut trusted = State::default();
-        let intent =
-            InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
+        let intent = InfrastructureIntent {
+            name: "hall-switch".into(),
+            black_hole: false,
+            trusted: true,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         trusted.infrastructure.insert(InfrastructureId("1".into()), intent);
 
         assert_eq!(hand_setup(&State::default(), &known_no_mab), None, "no steps before it is trusted (#191)");
@@ -653,14 +693,24 @@ mod tests {
         );
 
         // Renamed before #203, it has `trusted: false` stored, which the owner never chose.
-        let renamed =
-            InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false };
+        let renamed = InfrastructureIntent {
+            name: "Hall switch".into(),
+            black_hole: false,
+            trusted: false,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), renamed);
         assert_eq!(item(&state).spec.trusted, Some(true), "a stored false counts for nothing by cable");
         assert_eq!(item(&state).spec.name, "Hall switch");
 
-        let holed =
-            InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: false, untrusted: false };
+        let holed = InfrastructureIntent {
+            name: "Hall switch".into(),
+            black_hole: true,
+            trusted: false,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), holed);
         assert_eq!(item(&state).status.hand_setup, None, "the Black hole wins");
         state.activated = true;
@@ -671,14 +721,24 @@ mod tests {
     fn one_reached_by_cable_the_owner_untrusted_stays_untrusted_until_trusted_again() {
         let mut state = State { activated: true, ..State::default() };
         let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
-        let untrusted =
-            InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: false, untrusted: true };
+        let untrusted = InfrastructureIntent {
+            name: "hall-switch".into(),
+            black_hole: false,
+            trusted: false,
+            untrusted: true,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), untrusted);
         assert!(!spec(&state, &switch).trusted, "the owner's Untrust wins over the cable (#208)");
         assert_eq!(placed_in(&state, &switch), GroupId::untrusted());
 
-        let trusted =
-            InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true, untrusted: false };
+        let trusted = InfrastructureIntent {
+            name: "hall-switch".into(),
+            black_hole: false,
+            trusted: true,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), trusted);
         assert!(spec(&state, &switch).trusted);
         assert_eq!(placed_in(&state, &switch), GroupId::infrastructure());
@@ -692,8 +752,13 @@ mod tests {
         assert!(!spec(&state, &extender).trusted, "nobody trusted it");
         assert_eq!(placed_in(&state, &extender), GroupId::setup(), "in the setup group before Activate");
 
-        let trusted =
-            InfrastructureIntent { name: "landing-ap".into(), black_hole: false, trusted: true, untrusted: false };
+        let trusted = InfrastructureIntent {
+            name: "landing-ap".into(),
+            black_hole: false,
+            trusted: true,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), trusted);
         assert!(spec(&state, &extender).trusted, "once the owner trusts it");
         assert_eq!(placed_in(&state, &extender), GroupId::infrastructure());
@@ -774,8 +839,13 @@ mod tests {
     }
 
     fn trusted(state: &mut State) {
-        let intent =
-            InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: true, untrusted: false };
+        let intent = InfrastructureIntent {
+            name: "Hall switch".into(),
+            black_hole: false,
+            trusted: true,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
     }
 
@@ -799,7 +869,13 @@ mod tests {
         let appliance = items.iter().find(|i| i.id.0 == "appliance").unwrap();
         assert_eq!(
             appliance.spec,
-            ItemSpec { kind: InfrastructureKind::Appliance, name: "Router".into(), black_hole: None, trusted: None }
+            ItemSpec {
+                kind: InfrastructureKind::Appliance,
+                name: "Router".into(),
+                black_hole: None,
+                trusted: None,
+                poe_off: Vec::new()
+            }
         );
         assert!(appliance.status.online, "it reaches its hardware");
         assert_eq!(
@@ -813,7 +889,8 @@ mod tests {
                     both_can_mbps: None,
                     link: None,
                     device: None,
-                    role: None
+                    role: None,
+                    poe: None,
                 },
                 Port {
                     port: 2,
@@ -824,6 +901,7 @@ mod tests {
                     link: None,
                     device: Some(DeviceId("1".into())),
                     role: None,
+                    poe: None,
                 },
                 Port {
                     port: 3,
@@ -834,6 +912,7 @@ mod tests {
                     link: Some(InfrastructureId("1".into())),
                     device: None,
                     role: None,
+                    poe: None,
                 },
             ]
         );
@@ -879,8 +958,13 @@ mod tests {
     #[test]
     fn a_switch_in_the_black_hole_stays_where_it_is_heard_and_cuts_off_its_box_port() {
         let mut state = State::default();
-        let intent =
-            InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true, untrusted: false };
+        let intent = InfrastructureIntent {
+            name: "Hall switch".into(),
+            black_hole: true,
+            trusted: true,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
 

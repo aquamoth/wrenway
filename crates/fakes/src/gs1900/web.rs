@@ -4,9 +4,10 @@
 //!
 //! **Its pages are the real ones** of firmware V2.90(AAZI.3), as captured from a GS1900-10HP
 //! (`crates/drivers/gs1900/pages/`), each with its own token and what it holds now in
-//! place: the forced password change, its answer, the communities, their add page, the IP page and
-//! the restart's answer. The restart form (`cmd=5888`) isn't captured yet: that one is the fake's
-//! own. Each form's answer takes the fields its form has, as the driver fills them (#210).
+//! place: the forced password change, its answer, the communities, their add page, the IP page, the
+//! PoE port page, its edit page and their answer, and the restart's answer. The restart form
+//! (`cmd=5888`) isn't captured yet: that one is the fake's own. Each form's answer takes the
+//! fields its form has, as the driver fills them (#210).
 //!
 //! - **Login**, two POSTs: `username`, the password obfuscated ([`super::deobfuscate`]) and
 //!   `login=true;`, answered with an `authId`; then `authId` with `login_chk=true`, answered `OK` once
@@ -23,6 +24,9 @@
 //! - IP and management VLAN (`cmd=516`), set by `cmd=517` with every field of its form (`mode` 1
 //!   DHCP, `management_vlan`, `sysSubmit`): a change of VLAN moves it at once, so the request gets no
 //!   answer.
+//! - Each port's PoE (`cmd=773`, a row and a checkbox `port` each), its form posting `cmd=774` with
+//!   the ports ticked, the edit page, whose form posts `cmd=775` (`portlist`, `state` 1 on, 0 off,
+//!   and the rest of its fields), answered with a script back to `cmd=773`.
 //! - A GET of `cmd=6` saves; `cmd=5889`, posted by `cmd=5888`'s form with `sysSubmit=Reboot` or a
 //!   GET alone, restarts it; `cmd=4` signs out.
 //!
@@ -238,6 +242,43 @@ impl Gs1900 {
                 }
                 None
             }
+            ("GET", 773) => {
+                let ports: Vec<(u32, bool)> = self.poe_ports().into_iter().map(|p| (p, self.poe_on(p))).collect();
+                Some(real::poe_ports(&ports, &self.token(session)))
+            }
+            // Its Edit's script submits the list's form, the ports ticked: one may be edited here.
+            ("POST", 774) if token_ok() => match request.all("port").as_slice() {
+                [port] => {
+                    let port: u32 = port.parse().ok()?;
+                    Some(real::poe_port(port, self.poe_on(port), &self.token(session)))
+                }
+                _ => Some(page("Error", "", "Select one port.")),
+            },
+            // Every field its form sends, as a browser sends them.
+            ("POST", 775)
+                if token_ok()
+                    && [
+                        "portlist",
+                        "state",
+                        "portPriority",
+                        "portPowerMode",
+                        "portRangeDetection",
+                        "portLimitMode",
+                    ]
+                    .iter()
+                    .all(|name| form(name).is_some())
+                    && form("sysSubmit").as_deref() == Some("Apply") =>
+            {
+                let on = match form("state").as_deref() {
+                    Some("1") => true,
+                    Some("0") => false,
+                    _ => return Some(page("Error", "", "Invalid state.")),
+                };
+                if let Some(port) = form("portlist").and_then(|p| p.parse().ok()) {
+                    self.turn_poe(port, on);
+                }
+                Some(real::POE_APPLIED.into())
+            }
             ("GET", 6) => {
                 if self.fails(Fault::Save) {
                     self.note("web: save refused");
@@ -294,6 +335,9 @@ mod real {
     pub const ADD_COMMUNITY: &str = captured!("2573-community-add.html");
     const IP: &str = captured!("516-ip.html");
     pub const RESTARTING: &str = captured!("5889-rebooting.html");
+    const POE_PORTS: &str = captured!("773-poe-ports.html");
+    const POE_PORT: &str = captured!("774-poe-port-edit.html");
+    pub const POE_APPLIED: &str = captured!("775-poe-port-applied.html");
 
     /// The fake's own restart form (`cmd=5888`), not captured yet.
     pub const RESTART: &str = "<html><body>\n<form method=\"post\" action=\"/cgi-bin/dispatcher.cgi\" >\n\
@@ -336,6 +380,34 @@ mod real {
         };
         let held = "name=\"management_vlan\" id=\"management_vlan\" value=\"1\"";
         page(&mode.replace(held, &format!("name=\"management_vlan\" id=\"management_vlan\" value=\"{vlan}\"")), token)
+    }
+
+    /// The PoE port page, each of `ports` turned on or off, as the real one lists them; what each
+    /// powers and draws as the captured page has it.
+    pub fn poe_ports(ports: &[(u32, bool)], token: &str) -> String {
+        let mut page_now = POE_PORTS.to_string();
+        for (port, on) in ports {
+            let row = format!("<input type=\"checkbox\" name=\"port\" value=\"{port}\">");
+            let Some(at) = page_now.find(&row) else { continue };
+            let Some(state) = page_now[at..].find("\nEnable\n").map(|n| at + n) else { continue };
+            let now = if *on { "\nEnable\n" } else { "\nDisable\n" };
+            page_now.replace_range(state..state + "\nEnable\n".len(), now);
+        }
+        page(&page_now, token)
+    }
+
+    /// The PoE edit page of `port`, turned on or off.
+    pub fn poe_port(port: u32, on: bool, token: &str) -> String {
+        let (enable, disable) =
+            ("name=\"state\" id=\"state_1\" value=\"1\" checked>", "name=\"state\" id=\"state_0\" value=\"0\" >");
+        assert!(POE_PORT.contains(enable) && POE_PORT.contains(disable), "the captured page is turned on");
+        let edit = match on {
+            true => POE_PORT.to_string(),
+            false => POE_PORT
+                .replace(enable, "name=\"state\" id=\"state_1\" value=\"1\" >")
+                .replace(disable, "name=\"state\" id=\"state_0\" value=\"0\" checked>"),
+        };
+        page(&edit.replace("name=\"portlist\" value=\"3\"", &format!("name=\"portlist\" value=\"{port}\"")), token)
     }
 }
 

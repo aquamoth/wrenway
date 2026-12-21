@@ -623,6 +623,7 @@ fn ports_plan(roles: BTreeMap<u32, PortRole>) -> PortsPlan {
         infrastructure_vlan: INFRASTRUCTURE,
         port_roles: roles,
         uplink: 4,
+        poe_off: Default::default(),
     }
 }
 

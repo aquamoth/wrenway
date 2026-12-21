@@ -121,6 +121,15 @@ pub struct PowerCycled {
     pub on: String,
 }
 
+/// What `powered` did: on which switch's port a device that takes power is plugged in, and its class;
+/// none once unplugged.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Powered {
+    pub on: String,
+    pub port: u32,
+    pub class: Option<u8>,
+}
+
 /// How many ports a switch has unless told: eight, as many small switches.
 const SWITCH_PORTS: u32 = 8;
 
@@ -400,6 +409,18 @@ impl SnmpInterface {
         Ok(PowerCycled { on: item })
     }
 
+    /// A device that takes power, of `class` (0 to 4), is plugged into port `port` of the GS1900 `on`
+    /// (#237): the port powers it while its PoE is on. No class unplugs it.
+    async fn powered(&self, on: String, port: u32, class: Option<u8>) -> Result<Powered, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        if class.is_some_and(|c| c > 4) {
+            return Err(SnmpError::InvalidPort { port });
+        }
+        self.0.plug_powered(&item, port, class)?;
+        println!("powered on {item}, port {port}: {class:?}");
+        Ok(Powered { on: item, port, class })
+    }
+
     /// Port `port` of the switch with the hardware address `on` (one `answer` runs) is set to carry
     /// the LAN untagged as `pvid` says (1 when left out), the VLANs in `tagged` tagged (none when left
     /// out), and those in `untagged` untagged (`pvid` when left out), replacing what it was set to.
@@ -532,6 +553,7 @@ pub trait SnmpProxy {
         on_port: Option<u32>,
     ) -> zlink::Result<Result<PluggedZyxelNwa, SnmpError>>;
     async fn power_cycle(&mut self, on: &str) -> zlink::Result<Result<PowerCycled, SnmpError>>;
+    async fn powered(&mut self, on: &str, port: u32, class: Option<u8>) -> zlink::Result<Result<Powered, SnmpError>>;
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]
@@ -548,10 +570,10 @@ pub enum SnmpError {
     /// The simulated box has no such port, or the switch has no such port.
     InvalidPort { port: u32 },
     /// The simulator runs no switch or access point with the hardware address `on` names (for
-    /// `power_cycle`, no GS1900, GS108T or OpenWrt switch).
+    /// `power_cycle`, no GS1900, GS108T or OpenWrt switch; for `powered`, no GS1900).
     NoSuchSwitch,
     /// The switch `on` names has no such port, or none was given; an access point takes things on its
-    /// Wi-Fi, with no port.
+    /// Wi-Fi, with no port. For `powered`, the port has no PoE.
     NoSuchSwitchPort,
     /// It would be plugged in behind itself.
     BehindItself,

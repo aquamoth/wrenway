@@ -1383,6 +1383,11 @@ export interface components {
              *     failed, signed in with the admin password it set, skipping each step it finds done.
              */
             retry?: boolean;
+            /**
+             * @description On an adopted switch whose driver sets PoE (#237): the owner may turn each port's PoE off or on
+             *     (`poe` in `PATCH /infrastructure/{id}`), and the router keeps it so with its ports.
+             */
+            sets_poe?: boolean;
             state: components["schemas"]["AdoptionState"];
             untested?: components["schemas"]["UntestedAdoption"] | null;
             /**
@@ -2563,6 +2568,12 @@ export interface components {
              */
             name: string;
             /**
+             * @description The ports of a switch whose PoE the owner turned off (#237), in order: the router keeps them
+             *     off on an adopted switch whose driver sets PoE (`status.adoption.sets_poe`), and every other
+             *     port with PoE on. Empty for anything else.
+             */
+            poe_off: number[];
+            /**
              * @description Whether a switch or an access point is trusted, and so Reported: the household's, so the
              *     appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
              *     Infrastructure network, with an address in its subnet. One reached by cable is trusted from the
@@ -2589,6 +2600,18 @@ export interface components {
             black_hole?: boolean | null;
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
+            /**
+             * @description PoE turned on (`true`) or off (`false`) per port, by the port's number (#237), on an adopted
+             *     switch whose driver sets PoE (`status.adoption.sets_poe`); a port left out stays as it is.
+             *     Off only on a port with PoE (`poe` of the port). Turning it off is a risky change from Activate
+             *     on: what the port powers turns off, perhaps the device the caller is using too.
+             * @example {
+             *       "3": false
+             *     }
+             */
+            poe?: {
+                [key: string]: boolean;
+            } | null;
             /**
              * @description `true` trusts it, which makes it Reported: it is the household's, so the appliance reads it
              *     over SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no
@@ -3123,6 +3146,11 @@ export interface components {
          * @enum {string}
          */
         OverrideKind: "skip" | "delay" | "end";
+        /**
+         * @description What a port's PoE is doing.
+         * @enum {string}
+         */
+        PoePower: "off" | "searching" | "delivering" | "fault";
         /** @description One port of an item of infrastructure: what it runs at, and what is on it. */
         Port: {
             /**
@@ -3138,6 +3166,7 @@ export interface components {
              *     uplink, the item nearer the appliance (`appliance` for the appliance itself; see `links`).
              */
             link?: string | null;
+            poe?: components["schemas"]["PortPoe"] | null;
             /**
              * Format: int32
              * @description Its number, as printed on the item.
@@ -3154,6 +3183,19 @@ export interface components {
             wan: boolean;
             /** @description Whether it is an access point's Wi-Fi rather than a cable's port. */
             wifi: boolean;
+        };
+        /** @description A port's PoE, as its switch tells it (#237). How much power it draws isn't told per port. */
+        PortPoe: {
+            /**
+             * Format: int32
+             * @description The class of the device it powers, 0 to 4, while it powers one; null otherwise.
+             * @example 4
+             */
+            class?: number | null;
+            /** @description Whether PoE is turned on for it. */
+            on: boolean;
+            /** @description What it is doing. */
+            power: components["schemas"]["PoePower"];
         };
         /**
          * @description What the appliance's plan has a port of a reported switch or access point set to.

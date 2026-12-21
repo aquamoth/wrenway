@@ -428,6 +428,18 @@ impl Operation {
                 let seen = known_infrastructure(state, context, id)?;
                 let current = derive::infrastructure_spec(state, seen);
                 let spec = patch.apply_to(&current)?;
+                if spec.poe_off != current.poe_off {
+                    let empty = crate::adoption::Catalog::empty();
+                    let catalog = context.catalog.unwrap_or(&empty);
+                    if !derive::sets_poe(state, seen, catalog) {
+                        return Err(poe_not_set(&current));
+                    }
+                    let reading = context.readings.and_then(|r| r.get(id));
+                    let has_poe = |port: &u32| reading.is_some_and(|r| r.poe.contains_key(port));
+                    if let Some(port) = spec.poe_off.difference(&current.poe_off).find(|port| !has_poe(port)) {
+                        return Err(no_poe(&current, *port));
+                    }
+                }
                 // A name given to one still on its default spec is saved, as a device's is, so that it
                 // stays when it names itself otherwise.
                 let named = patch.name.is_some() && !state.infrastructure.contains_key(id);
@@ -832,6 +844,17 @@ pub(crate) fn behind_untrusted(
             spec.name, blocker.name, blocker.name
         ),
     )
+}
+
+/// Refused, with 422 `poe_not_set`, for a switch whose PoE the router doesn't set (#237): one not
+/// adopted, or whose driver doesn't set PoE.
+fn poe_not_set(spec: &crate::state::InfrastructureSpec) -> Refusal {
+    Refusal::invalid("poe_not_set", format!("The router doesn't set PoE on \"{}\".", spec.name))
+}
+
+/// Refused, with 422 `no_poe`, for PoE turned off on a port its switch tells no PoE of (#237).
+fn no_poe(spec: &crate::state::InfrastructureSpec, port: u32) -> Refusal {
+    Refusal::invalid("no_poe", format!("Port {port} of \"{}\" has no PoE.", spec.name))
 }
 
 pub(crate) fn no_link(id: &str) -> Refusal {

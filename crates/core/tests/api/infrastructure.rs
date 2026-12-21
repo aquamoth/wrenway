@@ -53,7 +53,7 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_as_they_an
         switch,
         &json!({
             "id": switch["id"],
-            "spec": { "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true },
+            "spec": { "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true, "poe_off": [] },
             "status": {
                 "model": "Example GS-8",
                 "hardware_address": "02:00:00:00:00:21",
@@ -209,7 +209,7 @@ async fn a_switch_found_by_cable_is_trusted_and_checked_with_no_trust_first() {
     let (switch, path) = found_switch(&mut core).await;
     assert_eq!(
         switch["spec"],
-        json!({ "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true }),
+        json!({ "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true, "poe_off": [] }),
         "trusted from the moment it is found (#203)"
     );
     assert_eq!(switch["status"]["check"], "unchecked");
@@ -459,7 +459,7 @@ async fn names_trust_and_the_black_hole_survive_a_restart_of_the_core() {
     assert_eq!(core.get(&path(&switch)).await.1["spec"], switch["spec"]);
     assert_eq!(
         core.get(&path(&access_point)).await.1["spec"],
-        json!({ "kind": "access_point", "name": "Attic", "black_hole": false, "trusted": true })
+        json!({ "kind": "access_point", "name": "Attic", "black_hole": false, "trusted": true, "poe_off": [] })
     );
     assert_eq!(
         core.get(&path(&access_point)).await.1["status"]["check"],
