@@ -38,47 +38,119 @@ pub const STATION_TABLES: &[StationTable] = &[
     StationTable { signal: mib::MTXR_WIFI_REGISTRATION_SIGNAL, address_at: 0 },
 ];
 
+/// Walks several columns together by bundling one `GETNEXT` per active column into each PDU,
+/// falling back to walking each column on its own if the agent refuses a multi-OID `GETNEXT`.
+/// Returns `None` when `require_first` is true and the agent doesn't answer the first column.
+async fn walk_columns(
+    client: &Client,
+    columns: &[&'static [u32]],
+    require_first: bool,
+) -> Option<Vec<(&'static [u32], Vec<(Oid, Value)>)>> {
+    let mut active: Vec<(usize, Oid, Oid)> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, col)| {
+            let root = Oid::new(col);
+            (i, root.clone(), root)
+        })
+        .collect();
+    let mut rows: Vec<Vec<(Oid, Value)>> = vec![Vec::new(); columns.len()];
+    let mut first = true;
+    while !active.is_empty() {
+        let asked: Vec<Oid> = active.iter().map(|(_, _, at)| at.clone()).collect();
+        let answers = match client.get_next(&asked).await {
+            Ok(answers) => answers,
+            Err(Error::Status(_)) if active.len() > 1 => {
+                for (i, root, _) in active {
+                    match client.walk(&root, MOST_ROWS).await {
+                        Ok(found) => rows[i] = found,
+                        Err(_) if require_first && first && i == 0 => return None,
+                        Err(_) => {}
+                    }
+                }
+                break;
+            }
+            Err(_) if require_first && first => return None,
+            Err(_) => break,
+        };
+        first = false;
+        let mut next_active = Vec::with_capacity(active.len());
+        for ((i, root, at), answer) in active.into_iter().zip(answers) {
+            if let Answer::Value(name, value) = answer
+                && root.contains(&name)
+                && name > at
+            {
+                rows[i].push((name.clone(), value));
+                if rows[i].len() < MOST_ROWS {
+                    next_active.push((i, root, name));
+                }
+            }
+        }
+        active = next_active;
+    }
+    Some(columns.iter().copied().zip(rows).collect())
+}
+
 /// Reads wiring, ports, VLANs, neighbours, forwarding table and Wi-Fi stations over `client`.
 pub async fn read_wiring(client: &Client) -> Option<ItemReading> {
-    let walk = |column: &'static [u32]| async move { client.walk(&Oid::new(column), MOST_ROWS).await };
-    let kinds = walk(mib::IF_TYPE).await.ok()?;
     let mut table = Table::default();
-    for column in [
-        mib::IF_OPER_STATUS,
-        mib::IF_HIGH_SPEED,
-        mib::DOT1D_BASE_PORT_IF_INDEX,
-        mib::DOT1Q_TP_FDB_PORT,
-        mib::DOT1Q_TP_FDB_STATUS,
-        mib::LLDP_REM_CHASSIS_ID_SUBTYPE,
-        mib::LLDP_REM_CHASSIS_ID,
-        mib::LLDP_REM_PORT_ID_SUBTYPE,
-        mib::LLDP_REM_PORT_ID,
-        mib::LLDP_REM_SYS_NAME,
-        mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS,
-        mib::IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS,
-        mib::DOT1Q_PVID,
-        mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS,
-        mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS,
-    ] {
-        table.add(column, walk(column).await.unwrap_or_default());
+    let base = walk_columns(
+        client,
+        &[mib::IF_TYPE, mib::IF_OPER_STATUS, mib::IF_HIGH_SPEED, mib::DOT1D_BASE_PORT_IF_INDEX, mib::DOT1Q_PVID],
+        true,
+    )
+    .await?;
+    for (column, rows) in base {
+        table.add(column, rows);
     }
-    let admin = walk(mib::PETH_PSE_PORT_ADMIN_ENABLE).await.unwrap_or_default();
-    if !admin.is_empty() {
-        table.add(mib::PETH_PSE_PORT_ADMIN_ENABLE, admin);
-        for column in [mib::PETH_PSE_PORT_DETECTION_STATUS, mib::PETH_PSE_PORT_POWER_CLASSIFICATIONS] {
-            table.add(column, walk(column).await.unwrap_or_default());
+    for group in [
+        &[
+            mib::DOT1Q_TP_FDB_PORT,
+            mib::DOT1Q_TP_FDB_STATUS,
+            mib::LLDP_REM_CHASSIS_ID_SUBTYPE,
+            mib::LLDP_REM_CHASSIS_ID,
+            mib::LLDP_REM_PORT_ID_SUBTYPE,
+            mib::LLDP_REM_PORT_ID,
+            mib::LLDP_REM_SYS_NAME,
+            mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS,
+            mib::IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS,
+        ][..],
+        &[mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS, mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS][..],
+    ] {
+        if let Some(found) = walk_columns(client, group, false).await {
+            for (column, rows) in found {
+                table.add(column, rows);
+            }
         }
     }
-    table.add(mib::IF_TYPE, kinds);
-    if table.rows(mib::DOT1Q_TP_FDB_PORT).is_empty() {
-        for column in [mib::DOT1D_TP_FDB_PORT, mib::DOT1D_TP_FDB_STATUS] {
-            table.add(column, walk(column).await.unwrap_or_default());
+    if let Some(poe) = walk_columns(
+        client,
+        &[
+            mib::PETH_PSE_PORT_ADMIN_ENABLE,
+            mib::PETH_PSE_PORT_DETECTION_STATUS,
+            mib::PETH_PSE_PORT_POWER_CLASSIFICATIONS,
+        ],
+        false,
+    )
+    .await
+        && poe.first().is_some_and(|(_, rows)| !rows.is_empty())
+    {
+        for (column, rows) in poe {
+            table.add(column, rows);
+        }
+    }
+    if table.rows(mib::DOT1Q_TP_FDB_PORT).is_empty()
+        && let Some(fdb) = walk_columns(client, &[mib::DOT1D_TP_FDB_PORT, mib::DOT1D_TP_FDB_STATUS], false).await
+    {
+        for (column, rows) in fdb {
+            table.add(column, rows);
         }
     }
     let mut reading = table.reading();
     if reading.ports.iter().any(|p| p.wifi) {
         for stations in STATION_TABLES {
-            reading.stations = stations.read(&walk(stations.signal).await.unwrap_or_default());
+            reading.stations =
+                stations.read(&client.walk(&Oid::new(stations.signal), MOST_ROWS).await.unwrap_or_default());
             if !reading.stations.is_empty() {
                 break;
             }

@@ -447,7 +447,8 @@ async fn an_adopted_switch_s_poe_is_turned_off_and_on_per_port_as_the_plan_says_
     assert_eq!(bench.switch.saved().poe_off, [3].into(), "port 9 has no PoE, so it is left alone");
     assert_eq!(
         bench.switch.log()[before..],
-        ["web: login", "web: add community", "web: PoE off on port 3", "web: delete a community", "web: save"],
+        ["web: login", "web: PoE off on port 3", "web: save"],
+        "a PoE-only change adds no write community"
     );
     let read = wrenway_adoption::snmp::read_own(AT, bench.driver.snmp_port, Duration::from_secs(1), OWN).await.unwrap();
     assert_eq!(read.poe.len(), 8);
@@ -460,7 +461,13 @@ async fn an_adopted_switch_s_poe_is_turned_off_and_on_per_port_as_the_plan_says_
 
     // Back on, and a device that takes power is powered.
     bench.switch.plug_powered(3, Some(4));
+    let before = bench.switch.log().len();
     bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &ports_plan(&roles)).await.unwrap();
+    assert_eq!(
+        bench.switch.log()[before..],
+        ["web: login", "web: PoE on on port 3", "web: save"],
+        "turning PoE back on adds no write community either"
+    );
     assert!(bench.switch.saved().poe_off.is_empty());
     let read = wrenway_adoption::snmp::read_own(AT, bench.driver.snmp_port, Duration::from_secs(1), OWN).await.unwrap();
     assert_eq!(
@@ -468,6 +475,74 @@ async fn an_adopted_switch_s_poe_is_turned_off_and_on_per_port_as_the_plan_says_
         wrenway_adoption::Poe { on: true, power: wrenway_adoption::PoePower::Delivering, class: Some(4) }
     );
     assert_eq!(read.poe[&4].power, wrenway_adoption::PoePower::Searching);
+}
+
+#[tokio::test]
+async fn a_poe_only_change_cleans_up_a_leftover_write_community_without_adding_a_new_one() {
+    let bench = adopted().await;
+    let roles = [(1, PortRole::Untagged), (2, PortRole::Untagged), (3, PortRole::Untagged), (10, PortRole::Trunk)];
+    bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &ports_plan(&roles)).await.unwrap();
+    // Simulate a previous follow run cut short before it deleted its temporary write community.
+    bench.switch.agent().communities([(OWN, Access::ReadOnly), ("wrenwayw0123456789ab", Access::ReadWrite)]);
+
+    let before = bench.switch.log().len();
+    let off = PortsPlan { poe_off: [3].into(), ..ports_plan(&roles) };
+    let applied = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &off).await.unwrap();
+    assert_eq!(applied, Some(PortsApplied { changed: true }));
+    assert_eq!(
+        bench.switch.log()[before..],
+        ["web: login", "web: delete a community", "web: PoE off on port 3", "web: save"],
+    );
+    assert_eq!(bench.switch.saved().communities, vec![(OWN.to_string(), Access::ReadOnly)]);
+    assert_eq!(bench.switch.saved().poe_off, [3].into());
+}
+
+#[tokio::test]
+async fn a_port_and_poe_change_together_adds_and_removes_its_write_community_and_sets_both() {
+    let bench = adopted().await;
+    let initial = [(1, PortRole::Untagged), (2, PortRole::Untagged), (3, PortRole::Untagged), (10, PortRole::Trunk)];
+    bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &ports_plan(&initial)).await.unwrap();
+
+    let before = bench.switch.log().len();
+    let combined = PortsPlan {
+        poe_off: [3].into(),
+        ..ports_plan(&[(1, PortRole::Untagged), (2, PortRole::Trunk), (3, PortRole::Untagged), (10, PortRole::Trunk)])
+    };
+    let applied = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &combined).await.unwrap();
+    assert_eq!(applied, Some(PortsApplied { changed: true }));
+    assert_eq!(
+        bench.switch.log()[before..],
+        ["web: login", "web: add community", "web: PoE off on port 3", "web: delete a community", "web: save"],
+    );
+    let saved = bench.switch.saved();
+    assert_eq!(saved.communities, vec![(OWN.to_string(), Access::ReadOnly)]);
+    assert_eq!(saved.poe_off, [3].into());
+    for v in [10, 20, 99] {
+        let vlan = &saved.vlans.vlans[&v];
+        assert!(in_list(&vlan.egress, 2) && !in_list(&vlan.untagged, 2), "port 2 a trunk on VLAN {v}");
+    }
+}
+
+#[tokio::test]
+async fn a_port_change_does_not_stall_for_the_full_answer_timeout_after_deleting_the_write_community() {
+    let mut bench = adopted().await;
+    let initial = [(1, PortRole::Untagged), (2, PortRole::Untagged), (3, PortRole::Untagged), (10, PortRole::Trunk)];
+    bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &ports_plan(&initial)).await.unwrap();
+    // Use the real 5-second answer timeout: confirming the deleted write community no longer
+    // answers must use a short probe timeout rather than waiting out the full 5 seconds.
+    bench.driver.timing = Timing::REAL;
+
+    let started = std::time::Instant::now();
+    let changed =
+        ports_plan(&[(1, PortRole::Untagged), (2, PortRole::Trunk), (3, PortRole::Untagged), (10, PortRole::Trunk)]);
+    let applied = bench.driver.configure_ports(&Reach::direct(AT), &kept_creds(), &changed).await.unwrap();
+    assert_eq!(applied, Some(PortsApplied { changed: true }));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "took {:?}, should not stall on the 5 s answer timeout",
+        started.elapsed()
+    );
+    assert_eq!(bench.switch.saved().communities, vec![(OWN.to_string(), Access::ReadOnly)]);
 }
 
 #[tokio::test]
