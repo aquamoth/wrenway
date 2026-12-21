@@ -4,6 +4,7 @@ description = "The core: decides everything, keeps the store, serves the REST AP
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 # Compiled-in adoption drivers, registered only in `src/main.rs` (and full-stack API tests).

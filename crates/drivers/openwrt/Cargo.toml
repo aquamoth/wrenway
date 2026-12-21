@@ -4,6 +4,7 @@ description = "Adoption driver for OpenWrt switches and access points (UCI over 
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 wrenway-adoption.workspace = true

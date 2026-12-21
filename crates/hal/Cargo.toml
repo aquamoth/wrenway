@@ -4,6 +4,7 @@ description = "The HAL contract: the types and the trait the core and every HAL 
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 # The mock HAL, for the core's unit tests. Never in a release build of the core.

@@ -1,0 +1,78 @@
+name: Release
+
+# The maintainer tags a commit on main with its minor, vX.Y for a release or vX.Y-rcN for a
+# release candidate, and pushes the tag (docs/development/release.md). This counts the commit's
+# version (0.1.7, or 0.1.7-rc), builds its official images and, once CI has passed on the
+# commit, publishes them on the tag v0.1.7 (or v0.1.7-rc) made on the same commit. A commit has
+# one build of each ring, so a second rc tag on it fails: tag a later commit.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+-rc[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      ring: ${{ steps.version.outputs.ring }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha=$(git rev-parse "$GITHUB_SHA^{commit}")
+          if ! git merge-base --is-ancestor "$sha" origin/main; then
+            echo "::error::$TAG isn't on a commit on main"
+            exit 1
+          fi
+          case $TAG in *-rc*) ring=rc ;; *) ring=stable ;; esac
+          version=$(cargo xtask version --ring "$ring")
+          minor=${TAG#v}; minor=${minor%%-*}
+          case ${version%%+*} in
+          "$minor".*) ;;
+          *) echo "::error::$TAG names $minor, and $sha is $version"; exit 1 ;;
+          esac
+          echo "$version ($ring) of $sha"
+          { echo "version=$version"; echo "ring=$ring"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      official: true
+    secrets:
+      WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
+      WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
+
+  ci:
+    name: CI
+    needs: version
+    uses: ./.github/workflows/ci-passed.yml
+    permissions:
+      actions: read
+    with:
+      sha: ${{ needs.version.outputs.sha }}
+
+  publish:
+    name: Publish
+    needs: [version, build, ci]
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: write
+    with:
+      version: ${{ needs.version.outputs.version }}
+      ring: ${{ needs.version.outputs.ring }}
+      sha: ${{ needs.version.outputs.sha }}

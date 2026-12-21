@@ -4,6 +4,7 @@ description = "The HAL behaviour suite: a HAL in containers of its platform's OS
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 wrenway-fakes.workspace = true

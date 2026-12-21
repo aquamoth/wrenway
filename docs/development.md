@@ -143,7 +143,7 @@ Every test command exits with 0 only when everything passed, and leaves its resu
 | Command | What it runs | Results |
 | --- | --- | --- |
 | `cargo xtask test` | The quick suites: `lint` then `rust`, with `web` at the same time, well under a minute. Run it while working | `test-results/summary.json` (which suites passed), and each suite's log |
-| `cargo xtask test --full` | Every suite below but `pi`: the quick ones first, and once they all passed the heavy ones, `behaviour` and `e2e`, at the same time (reusing `web/dist` that `web` just built), each line on the terminal under its suite's name, under five minutes. A quick suite that fails ends the run before the heavy ones start (`summary.json` marks them `skipped`). A branch passes it before it is merged into `development` (`AGENTS.md`, Branches) | The same, for every suite |
+| `cargo xtask test --full` | Every suite below but `pi`: the quick ones first, and once they all passed the heavy ones, `behaviour` and `e2e`, at the same time (reusing `web/dist` that `web` just built), each line on the terminal under its suite's name, under five minutes. A quick suite that fails ends the run before the heavy ones start (`summary.json` marks them `skipped`). CI runs it on every pull request (`AGENTS.md`, Branches) | The same, for every suite |
 | `cargo xtask test lint` | `cargo fmt --check`, and clippy with warnings as errors | `test-results/lint.log` |
 | `cargo xtask test rust` | `cargo test --workspace --exclude wrenway-behaviour`: unit tests with the mock HAL, store tests on in-memory SQLite, socket tests, API tests, web server tests over HTTPS, and process tests of the `wrenway-core` and `wrenway-debian-hal` programs (their sockets and ports, from systemd or their own, and their exit codes) | `test-results/rust.log` |
 | `cargo xtask test behaviour` | Linux only: the behaviour suite, `cargo test -p wrenway-behaviour`. It checks podman and the rest first, builds the Debian HAL and the container image when they changed, then runs every test in a container of its own, in parallel (see "The behaviour suite" in `design/testing.md`) | `test-results/behaviour.log` (with the image's package versions and the host's kernel), and `test-results/behaviour/<module>/<test>/` for each failing test: `hal-calls.jsonl`, `observations.jsonl`, `journal.txt`, the `nft`, `tc` and `ip` listings of every namespace (`box.*` for the box), networkd's view of its links (`box.networkd.json`) and its files (`networkd/`), what Unbound reports (`unbound-forward.txt`, `unbound-local-data.txt`, `unbound-captive.txt`), `units.txt`, the lease file and `box.pcap` |
@@ -193,7 +193,7 @@ How to build and try the appliance itself:
 
 - [The hardware simulator's command line](development/simulator.md): every `wrenway-sim` command, to play the box's hardware while the core runs.
 - [The image](development/image.md): building the appliance's image with mkosi, its two profiles and its layout, and running it on the box from a USB stick.
-- [Release keys](development/release.md): the root, the release keys and the signers file, made once by the maintainer, and the development key everyone else signs with.
+- [Releases and keys](development/release.md): the rings CI publishes (canary, nightly, rc, stable), versions from tags, the release keys and the development key.
 - [The hands-on lab](development/lab.md): the image booted in virtual machines, with a desktop client, to try it end to end on one computer.
 
 ## Conventions this build set

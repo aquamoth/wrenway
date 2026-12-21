@@ -1,6 +1,12 @@
-//! `cargo xtask image [--pi] [--debug]`: builds an image, the shipped profile or the debug one,
-//! without root: the first platform's into `target/image/wrenway-<profile>.raw`, or, with `--pi`,
-//! the Raspberry Pi's into `target/image/wrenway-pi-<profile>.raw`.
+//! `cargo xtask image [--pi] [--debug | --official]`: builds an image, the shipped profile or the
+//! debug one, without root: the first platform's into `target/image/wrenway-<profile>.raw`, or, with
+//! `--pi`, the Raspberry Pi's into `target/image/wrenway-pi-<profile>.raw`.
+//!
+//! Its version is a dev build's, from the repository's tags (`version.rs`), unless
+//! `WRENWAY_VERSION` names one, as the release pipeline does. `--official` builds the shipped
+//! profile as an official build: signed with the release key (`WRENWAY_RELEASE_KEY`, the
+//! encrypted PEM, and `WRENWAY_RELEASE_PASSWORD`), trusting the signers file alone
+//! (`docs/development/release.md`).
 //!
 //! 1. The Rust programs, built in a Debian 13 container (rootless podman), so they link against
 //!    the image's glibc (for arm64 on the Pi, with Debian's cross compiler); and the web UI.
@@ -12,8 +18,8 @@
 //!    to boot A, which mkosi has made.
 //! 5. The partition table is checked: the install stick's layout, on a 1 GB stick; and on the Pi,
 //!    the card's layout as flashed, and the files of its selector and boot partitions.
-//! 6. The upgrade file is written beside the image, signed with the developer's key, whose public
-//!    half the image carries (`upgrade_file.rs`).
+//! 6. The upgrade file is written beside the image, signed with the development key, whose public
+//!    half the image carries, or for an official build the release key (`upgrade_file.rs`).
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -118,21 +124,23 @@ pub(crate) const PROGRAMS: [&str; 5] =
 
 pub fn run(args: &[String]) -> ExitCode {
     let flags: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (platform, debug) = match flags.as_slice() {
-        [] => (Platform::X86_64, false),
-        ["--debug"] => (Platform::X86_64, true),
-        ["--pi"] => (Platform::Pi, false),
-        ["--pi", "--debug"] | ["--debug", "--pi"] => (Platform::Pi, true),
-        _ => {
-            eprintln!("usage: cargo xtask image [--pi] [--debug]");
-            return ExitCode::from(2);
-        }
-    };
+    let known = flags.iter().all(|f| ["--pi", "--debug", "--official"].contains(f));
+    let has = |flag: &str| flags.contains(&flag);
+    if !known || flags.len() > 2 || (has("--debug") && has("--official")) {
+        eprintln!("usage: cargo xtask image [--pi] [--debug | --official]");
+        return ExitCode::from(2);
+    }
+    let platform = if has("--pi") { Platform::Pi } else { Platform::X86_64 };
     if !cfg!(target_os = "linux") {
         eprintln!("xtask: image: the image is built on Linux only");
         return ExitCode::from(2);
     }
-    match build(platform, debug) {
+    let built = if has("--official") {
+        crate::release::release_key().and_then(|key| build_with(platform, false, None, Some(&key)))
+    } else {
+        build(platform, has("--debug"))
+    };
+    match built {
         Ok(raw) => {
             println!("xtask: image: {}", raw.display());
             ExitCode::SUCCESS
@@ -157,7 +165,21 @@ pub(crate) struct Variant<'a> {
 }
 
 pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Variant>) -> Result<PathBuf, String> {
+    build_with(platform, debug, variant, None)
+}
+
+/// Builds an image; with `release`, the release key as PKCS#8, an official build of the shipped
+/// profile, signed with it.
+fn build_with(
+    platform: Platform,
+    debug: bool,
+    variant: Option<Variant>,
+    release: Option<&[u8]>,
+) -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
+    let version = crate::version::image_version(&root)?;
+    let version = version.as_str();
+    step(&format!("version {version}"));
     let cache = cache_dir()?;
     let profile = match (&variant, debug) {
         (Some(v), true) => format!("debug-{}", v.name),
@@ -178,13 +200,24 @@ pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Var
     if debug {
         authorized_keys(&tree)?;
     }
-    let key = upgrade_file::development_key(&root)?;
+    let development = upgrade_file::development_key(&root)?;
     let signers = upgrade_file::signers(&root)?;
-    upgrade_file::install_trust(&tree, upgrade_file::Build::Development, signers.as_deref(), &key)?;
-    step(match signers {
-        Some(_) => "the image takes upgrade files signed with the development key or a release key",
-        None => "the image takes upgrade files signed with the development key (no release keys yet)",
-    });
+    let key = match release {
+        Some(release) => {
+            upgrade_file::release_key_is_a_signer(release, signers.as_deref())?;
+            upgrade_file::install_trust(&tree, upgrade_file::Build::Official, signers.as_deref(), &development)?;
+            step("an official build: it takes upgrade files signed with a release key alone");
+            release.to_vec()
+        }
+        None => {
+            upgrade_file::install_trust(&tree, upgrade_file::Build::Development, signers.as_deref(), &development)?;
+            step(match signers {
+                Some(_) => "the image takes upgrade files signed with the development key or a release key",
+                None => "the image takes upgrade files signed with the development key (no release keys yet)",
+            });
+            development
+        }
+    };
     programs(&root, &cache, &tree, platform)?;
     web_ui(&root, &tree)?;
 
@@ -199,7 +232,7 @@ pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Var
             .arg(format!("--tools-tree={}", tools.display()))
             .arg(format!("--output-directory={}", out.display()))
             .arg(format!("--output={name}"))
-            .arg(format!("--image-version={VERSION}"))
+            .arg(format!("--image-version={version}"))
             .arg(format!("--package-cache-dir={}", cache.join("mkosi-packages").display()))
             .arg(format!("--extra-tree={}", tree.display()));
         if let Some(variant) = &variant {
@@ -232,15 +265,14 @@ pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Var
     let roothash_file = out.join(format!("{name}.roothash"));
     let roothash = std::fs::read_to_string(&roothash_file).map_err(|e| format!("{}: {e}", roothash_file.display()))?;
     let upgrade_profile = if debug { wrenway_upgrade_file::DEBUG } else { wrenway_upgrade_file::SHIPPED };
-    let mut file_name = wrenway_upgrade_file::file_name(VERSION, platform.upgrade_platform(), upgrade_profile);
+    let mut file_name = wrenway_upgrade_file::file_name(version, platform.upgrade_platform(), upgrade_profile);
     if let Some(variant) = &variant {
         // Beside the image it was built from, by another name.
         let stem = file_name.trim_end_matches(&format!(".{}", wrenway_upgrade_file::EXTENSION)).to_string();
         file_name = format!("{stem}-{}.{}", variant.name, wrenway_upgrade_file::EXTENSION);
     }
     step(&format!("writing the upgrade file, {file_name}"));
-    let about =
-        upgrade_file::About { platform: platform.upgrade_platform(), profile: upgrade_profile, version: VERSION };
+    let about = upgrade_file::About { platform: platform.upgrade_platform(), profile: upgrade_profile, version };
     upgrade_file::write(
         &raw,
         &partitions,
@@ -252,10 +284,6 @@ pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Var
     )?;
     Ok(raw)
 }
-
-/// The system version the image is built as (`IMAGE_VERSION`, and slot A's label, `wrenway_<it>`):
-/// the workspace's.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The kernel's command line, as the Raspberry Pi's mkosi configuration has it with its profile
 /// (`KernelCommandLine=`), from mkosi's summary of it in JSON: the last image's, the one built.

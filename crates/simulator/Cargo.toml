@@ -4,6 +4,7 @@ description = "The hardware simulator: a stand-in for the HAL, in a program of i
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "wrenway-sim"

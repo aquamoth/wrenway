@@ -50,6 +50,8 @@ async function backOnSettings(page: Page) {
 }
 
 test('an upgrade on a stick is offered, writes with its percent, and the box restarts into it on trial; going back then falls back', async ({ testbed }) => {
+  // Two restarts of the router, each waited for up to 20 seconds.
+  test.setTimeout(60_000)
   await testbed.startSimulator(['--firmware', '1.1.0'])
   await testbed.startCore()
   await testbed.activate()

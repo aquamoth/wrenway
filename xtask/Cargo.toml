@@ -4,6 +4,7 @@ description = "The project's task runner: `cargo xtask test`. See docs/developme
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 serde_json.workspace = true

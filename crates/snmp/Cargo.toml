@@ -4,6 +4,7 @@ description = "SNMP over UDP, as much as Wrenway needs: a client that reads what
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 # The agent, which answers SNMP from a table of values: for the hardware simulator and the core's

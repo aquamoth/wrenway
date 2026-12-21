@@ -4,6 +4,7 @@ description = "Adoption driver for Zyxel NWA access points on their standalone f
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 wrenway-adoption.workspace = true

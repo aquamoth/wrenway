@@ -4,6 +4,7 @@ description = "The Debian HAL: the HAL of the first platform, a Debian 13 image 
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "wrenway-debian-hal"

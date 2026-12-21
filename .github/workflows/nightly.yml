@@ -1,0 +1,78 @@
+name: Nightly
+
+# Each night main has moved, its newest commit is published as the nightly build
+# vX.Y.Z-nightly.<date>, once CI has passed on it; the last 7 are kept
+# (docs/development/release.md). 03:17 rather than on the hour, when GitHub delays or drops
+# scheduled runs. Started by hand (gh workflow run nightly.yml), it does the same at once.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+
+jobs:
+  plan:
+    name: Plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      moved: ${{ steps.plan.outputs.moved }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' |
+            grep -E -- '-nightly\.[0-9]{8}$' | head -n1 || true)
+          if [ -n "$last" ] && [ "$(git rev-parse "refs/tags/$last^{commit}")" = "$GITHUB_SHA" ]; then
+            echo "main is still at $GITHUB_SHA, as in $last: no nightly build"
+            echo "moved=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version=$(cargo xtask version --ring nightly --date "$(date -u +%Y%m%d)")
+          echo "$version of $GITHUB_SHA"
+          { echo "moved=true"; echo "version=$version"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: plan
+    if: needs.plan.outputs.moved == 'true'
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      official: true
+    secrets:
+      WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
+      WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
+
+  ci:
+    name: CI
+    needs: plan
+    if: needs.plan.outputs.moved == 'true'
+    uses: ./.github/workflows/ci-passed.yml
+    permissions:
+      actions: read
+    with:
+      sha: ${{ github.sha }}
+
+  publish:
+    name: Publish
+    needs: [plan, build, ci]
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: write
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      ring: nightly
+      sha: ${{ github.sha }}
