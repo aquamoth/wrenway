@@ -1759,6 +1759,10 @@ impl World {
                 answer.agent.replace(&agent_of(inner, &answer.answering));
             }
         }
+        // An adopted OpenWrt reads who is behind which port from its forwarding table (#214).
+        for openwrt in &inner.openwrt {
+            openwrt.switch.forwards(forwarding_of(inner, &openwrt.hardware_address));
+        }
     }
 
     /// Sends what a port sees upstream to every observing core. Called under the lock, so that a
@@ -1911,6 +1915,20 @@ fn rehear(inner: &mut Inner) -> bool {
 }
 
 /// Everything behind `item`, however far.
+/// What `item`'s forwarding table holds: everything online behind each of its ports.
+fn forwarding_of(inner: &Inner, item: &str) -> BTreeMap<String, u32> {
+    let mut table = BTreeMap::new();
+    for (address, (on, port)) in &inner.behind {
+        let Some(port) = port.filter(|_| on == item) else { continue };
+        for behind in std::iter::once(address.clone()).chain(under(inner, address)) {
+            if inner.online.contains_key(&behind) {
+                table.insert(behind, port);
+            }
+        }
+    }
+    table
+}
+
 fn under(inner: &Inner, item: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let mut next = vec![item.to_string()];

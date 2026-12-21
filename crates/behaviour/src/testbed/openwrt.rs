@@ -202,8 +202,8 @@ impl Testbed {
         .await
     }
 
-    /// Plugs an OpenWrt switch into `port` as [`Testbed::plug_openwrt`] does, with the two packages
-    /// its forwarding table is read with installed (#214), as the router installs them from OpenWrt's
+    /// Plugs an OpenWrt switch into `port` as [`Testbed::plug_openwrt`] does, with the packages
+    /// an adopted one gets installed (#214), as the router installs them from OpenWrt's
     /// feed once it is adopted, which the testbed has no internet to reach.
     pub async fn plug_openwrt_with_reader(&self, port: u32) -> OpenWrtSwitch {
         let tag = format!("ow{port}");

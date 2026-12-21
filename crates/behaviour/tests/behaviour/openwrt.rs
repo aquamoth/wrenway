@@ -331,7 +331,7 @@ async fn an_adopted_openwrt_switch_is_reached_on_the_infrastructure_vlan_alone()
 #[tokio::test]
 async fn an_adopted_openwrt_switch_follows_the_plan_when_an_access_point_is_plugged_in_behind_it() {
     let (bed, _core) = the_box().await;
-    let switch = bed.plug_openwrt(2).await;
+    let switch = bed.plug_openwrt_with_reader(2).await;
     let driver = driver(&switch, Duration::from_secs(120));
     let plan = plan_for(roles());
     let mut session = driver.session(&Reach::direct(AT)).await;
@@ -431,7 +431,7 @@ async fn factory_ap_that_never_reaches_management_recovers_its_original_settings
 async fn guard_on_openwrt(vlan: Option<u16>) {
     use crate::dhcp::{the_old_routers, what_reaches_asking};
     let (bed, _core) = the_box().await;
-    let switch = bed.plug_openwrt(2).await;
+    let switch = bed.plug_openwrt_with_reader(2).await;
     let driver = driver(&switch, Duration::from_secs(120));
     let mut roles = roles();
     if vlan.is_some() {

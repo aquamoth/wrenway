@@ -315,6 +315,12 @@ impl OpenWrt {
         }
     }
 
+    /// Its forwarding table is `table`, each hardware address by the port it learned it on, as the
+    /// simulator's cabling has it (#214).
+    pub fn forwards(&self, table: BTreeMap<String, u32>) {
+        self.inner().learned = table.into_iter().map(|(address, port)| (address.to_ascii_lowercase(), port)).collect();
+    }
+
     /// The packages installed beyond its first boot's.
     pub fn packages(&self) -> BTreeSet<String> {
         self.inner().packages.clone()
@@ -673,7 +679,12 @@ impl OpenWrt {
                     .and_then(|(_, section)| section.options.get("uplink"))
                     .and_then(Value::as_str)
                     .unwrap_or("0");
-                let listing = include_str!("openwrt-nft.json").replace("lan4", &format!("lan{port}"));
+                // Its guard's rules load only with the kernel's bridge filtering (#214).
+                let listing = if inner.packages.contains("kmod-nft-bridge") {
+                    include_str!("openwrt-nft.json").replace("lan4", &format!("lan{port}"))
+                } else {
+                    r#"{"nftables":[]}"#.to_string()
+                };
                 Called::Result(0, Some(json!({"code":0,"stdout":listing})))
             }
             ("file", "stat") => {
@@ -968,6 +979,8 @@ impl Inner {
                     }
                     return Called::Result(0, Some(json!({ "rollback_in": timeout, "apply": self.applies })));
                 }
+                // Without a rollback, saved at once.
+                self.saved = Some(self.running.clone());
                 Called::Result(0, None)
             }
             "confirm" => {

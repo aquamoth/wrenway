@@ -1,23 +1,24 @@
 //! An adopted OpenWrt's forwarding table (#214). Root's ubus session can't read it, and can't add
-//! an ACL that would let it, so the router installs two of OpenWrt's own packages from its feed,
-//! through LuCI's package manager (`package-manager-call`, as LuCI's Software page does):
-//! `ip-bridge`, whose `bridge -j fdb show` lists the table, and `luci-app-commands`, LuCI's Custom
-//! Commands, which runs a command kept in UCI's `luci` for a signed-in LuCI session. With them
-//! comes `kmod-nft-bridge`, the kernel's bridge filtering that its DHCP and IPv6 guard needs (#313)
-//! and OpenWrt's images leave out. A package of the router's own is no option: apk refuses an
-//! uploaded one (`UNTRUSTED signature`).
+//! an ACL that would let it, so the router installs OpenWrt's own packages from its feed, through
+//! LuCI's package manager (`package-manager-call`, run over ubus's `file exec`): `ip-bridge`, whose
+//! `bridge -j fdb show` lists the table, and `luci-app-commands`, LuCI's Custom Commands, which runs
+//! a command kept in UCI's `luci` for a signed-in LuCI session. With them, where its guard needs it,
+//! comes `kmod-nft-bridge` ([`crate::guard`]). A package of the router's own is no option: apk
+//! refuses an uploaded one (`UNTRUSTED signature`).
 //!
 //! - **Read**: the command [`COMMAND`] is kept in `luci` (written again where it differs), LuCI is
 //!   signed in to with its own form, and the command run at `admin/system/commands/run`. What a
 //!   bridge port learned is the table ([`learned`]); the switch's own and multicast addresses aren't.
 //! - **Installed on sight** ([`install`]): a read that finds a package missing, after the adoption
-//!   or after a firmware upgrade wiped them, installs them all in the background, one install
-//!   at a time per switch, never waited on. Until then, bursts locate who is behind it (#221).
+//!   or after a firmware upgrade wiped them, installs what is missing in the background, never
+//!   waited on, and not while the switch's settings change ([`changing`]); after a failed install,
+//!   none for [`RETRY_AFTER`]. Until then, bursts locate who is behind it (#221).
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::Ipv4Addr,
-    sync::{LazyLock, Mutex},
+    collections::BTreeMap,
+    net::{Ipv4Addr, SocketAddrV4},
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -29,11 +30,9 @@ use crate::{
     ubus::{Error, Ubus},
 };
 
-/// OpenWrt's packages it needs: the command, what runs it, and the guard's bridge filtering.
-pub const PACKAGES: [&str; 3] = ["ip-bridge", "luci-app-commands", "kmod-nft-bridge"];
-/// Each package's file that tells it is installed: the module's, whatever its kernel.
-const INSTALLED: [&str; 3] =
-    ["/usr/sbin/bridge", "/usr/share/ucode/luci/controller/commands.uc", "/etc/modules.d/nft-bridge"];
+/// The packages the table is read with, each with its file that tells it is installed.
+pub const READER: [(&str, &str); 2] =
+    [("ip-bridge", "/usr/sbin/bridge"), ("luci-app-commands", "/usr/share/ucode/luci/controller/commands.uc")];
 /// The name of the command's section in `luci`.
 pub const COMMAND: &str = "wrenway_fdb";
 /// The command: the forwarding table, as JSON.
@@ -42,28 +41,51 @@ pub const LINE: &str = "/usr/sbin/bridge -j fdb show";
 pub const MANAGER: &str = "/usr/libexec/package-manager-call";
 /// Where LuCI signs in.
 const LUCI: &str = "/cgi-bin/luci/";
-/// How long, in seconds, the command's apply waits for its confirm, which follows at once.
-const SAVE_WITHIN: u64 = 30;
+/// How long an install that outlived its call is waited for: rpcd answers no `file exec` after 30
+/// seconds, and luci-app-commands reloads rpcd as it installs.
+const INSTALL_WAIT: Duration = Duration::from_secs(180);
+/// How long after a failed install the next is tried.
+pub const RETRY_AFTER: Duration = Duration::from_secs(600);
 
-/// Whether every package is installed, as `at`'s files tell it.
-pub async fn installed(ubus: &mut Ubus, at: Ipv4Addr) -> Result<bool, Failure> {
-    for path in INSTALLED {
+/// Which of `packages` aren't installed at `at`, as their files tell it.
+pub async fn missing(
+    ubus: &mut Ubus,
+    at: Ipv4Addr,
+    packages: &[(&'static str, &str)],
+) -> Result<Vec<&'static str>, Failure> {
+    let mut missing = Vec::new();
+    for (package, path) in packages {
         match ubus.call(at, "file", "stat", json!({ "path": path })).await {
             Ok(_) => {}
-            Err(Error::Status(4)) => return Ok(false),
-            Err(e) => return Err(e.failure("couldn't tell whether its forwarding-table reader is installed")),
+            Err(Error::Status(4)) => missing.push(*package),
+            Err(e) => return Err(e.failure("couldn't tell whether its packages are installed")),
         }
     }
-    Ok(true)
+    Ok(missing)
 }
 
-/// Its forwarding table, read in `ubus`'s session at `at`, LuCI signed in to as root with
-/// `password`: `None` while a package is missing.
-pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, password: &str) -> Result<Option<Vec<Learned>>, Failure> {
-    if !installed(ubus, at).await? {
+/// Held while an OpenWrt's settings are applied or its packages installed, one at a time (`key`: its
+/// address and HTTPS port). rpcd refuses an apply while another's rollback is pending, or lets one
+/// without a rollback do nothing; and an install that reloads rpcd drops a pending rollback.
+pub fn changing(key: SocketAddrV4) -> Arc<tokio::sync::Mutex<()>> {
+    static CHANGING: LazyLock<Mutex<BTreeMap<SocketAddrV4, Arc<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Mutex::default);
+    CHANGING.lock().unwrap_or_else(|p| p.into_inner()).entry(key).or_default().clone()
+}
+
+/// Its forwarding table, read in `ubus`'s session at `at` (`key`: [`changing`]), LuCI signed in to
+/// as root with `password`: `None` while a package is missing. An empty one is none: the router's
+/// own address is learned on its uplink.
+pub async fn read(
+    ubus: &mut Ubus,
+    at: Ipv4Addr,
+    key: SocketAddrV4,
+    password: &str,
+) -> Result<Option<Vec<Learned>>, Failure> {
+    if !missing(ubus, at, &READER).await?.is_empty() {
         return Ok(None);
     }
-    keep_command(ubus, at).await?;
+    keep_command(ubus, at, key).await?;
     let mut luci = ubus.web.alongside();
     let fields = form(&[("luci_username", crate::ROOT), ("luci_password", password)]);
     luci.request(at, "POST", LUCI, Some(&fields)).await?;
@@ -78,15 +100,28 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, password: &str) -> Result<Optio
     }
     let table: Value = serde_json::from_str(ran["stdout"].as_str().unwrap_or_default())
         .map_err(|_| Failure::new(format!("its forwarding table: {LINE} told no JSON")))?;
-    Ok(Some(learned(&table)))
+    let learned = learned(&table);
+    if learned.is_empty() {
+        return Err(Failure::new(format!("its forwarding table: {LINE} told no address learned")));
+    }
+    Ok(Some(learned))
 }
 
-/// Keeps [`COMMAND`] in `luci` as [`LINE`], saved: written again where it differs.
-async fn keep_command(ubus: &mut Ubus, at: Ipv4Addr) -> Result<(), Failure> {
+/// Keeps [`COMMAND`] in `luci` as [`LINE`], private and taking no arguments, saved: written again
+/// where it differs, unless the switch's settings are changing meanwhile.
+async fn keep_command(ubus: &mut Ubus, at: Ipv4Addr, key: SocketAddrV4) -> Result<(), Failure> {
     let kept = section(ubus, at, "luci", COMMAND).await?;
-    if kept.as_ref().is_some_and(|s| s[".type"] == "command" && s["command"] == LINE) {
+    let unset = |s: &Value, option: &str| s.get(option).is_none_or(|v| v == "0");
+    if kept
+        .as_ref()
+        .is_some_and(|s| s[".type"] == "command" && s["command"] == LINE && unset(s, "public") && unset(s, "param"))
+    {
         return Ok(());
     }
+    let changing = changing(key);
+    let Ok(_changing) = changing.try_lock() else {
+        return Err(Failure::new("its forwarding table's command waits while its settings change"));
+    };
     let failed = |e: Error| e.failure("couldn't keep its forwarding table's command");
     if kept.is_some() {
         ubus.call(at, "uci", "delete", json!({ "config": "luci", "section": COMMAND })).await.map_err(failed)?;
@@ -95,9 +130,8 @@ async fn keep_command(ubus: &mut Ubus, at: Ipv4Addr) -> Result<(), Failure> {
     ubus.call(at, "uci", "add", json!({ "config": "luci", "type": "command", "name": COMMAND, "values": values }))
         .await
         .map_err(failed)?;
-    // Saved as LuCI saves: root may apply and confirm, not commit.
-    ubus.call(at, "uci", "apply", json!({ "rollback": true, "timeout": SAVE_WITHIN })).await.map_err(failed)?;
-    ubus.call(at, "uci", "confirm", json!({})).await.map_err(failed)?;
+    // Saved at once, as the Wi-Fi is: root may apply, not commit, and nothing waits on a rollback.
+    ubus.call(at, "uci", "apply", json!({ "rollback": false })).await.map_err(failed)?;
     Ok(())
 }
 
@@ -119,62 +153,110 @@ pub fn learned(table: &Value) -> Vec<Learned> {
             _ => continue,
         };
         let fixed = matches!(entry["state"].as_str(), Some("permanent" | "static"));
-        let multicast = u8::from_str_radix(mac.get(..2).unwrap_or("01"), 16).map_or(true, |b| b & 1 == 1);
-        if !fixed && !multicast {
+        // A whole hardware address, not a multicast one.
+        let octets: Vec<Option<u8>> =
+            mac.split(':').map(|o| (o.len() == 2).then(|| u8::from_str_radix(o, 16).ok()).flatten()).collect();
+        let unicast = octets.len() == 6 && octets.iter().all(Option::is_some) && octets[0].is_some_and(|b| b & 1 == 0);
+        if !fixed && unicast {
             found.entry(mac).or_insert(port);
         }
     }
     found.into_iter().map(|(hardware_address, port)| Learned { hardware_address, port }).collect()
 }
 
-/// The switches an install runs on now, by address.
-static INSTALLING: LazyLock<Mutex<BTreeSet<Ipv4Addr>>> = LazyLock::new(Mutex::default);
+/// When an install last failed, by switch ([`changing`]'s key).
+static FAILED: LazyLock<Mutex<BTreeMap<SocketAddrV4, Instant>>> = LazyLock::new(Mutex::default);
 
-/// Installs both packages at `at` in `ubus`'s session, in the background, unless an install runs
-/// there already: what OpenWrt's feed has for its release, through LuCI's package manager.
-pub fn install(mut ubus: Ubus, at: Ipv4Addr, password: String) {
-    if !INSTALLING.lock().unwrap_or_else(|p| p.into_inner()).insert(at) {
+/// Installs `packages` at `at` (`key`: [`changing`]) in the background, signed in as root with
+/// `password` in `ubus`, a client that waits for the package manager: what OpenWrt's feed has for
+/// its release, through LuCI's package manager. Not while its settings change or another install
+/// runs there, nor within [`RETRY_AFTER`] of a failed one.
+pub fn install(
+    mut ubus: Ubus,
+    at: Ipv4Addr,
+    key: SocketAddrV4,
+    password: String,
+    packages: Vec<(&'static str, &'static str)>,
+) {
+    if FAILED.lock().unwrap_or_else(|p| p.into_inner()).get(&key).is_some_and(|when| when.elapsed() < RETRY_AFTER) {
         return;
     }
+    let Ok(changing) = changing(key).try_lock_owned() else { return };
     tokio::spawn(async move {
-        match installing(&mut ubus, at, &password).await {
-            Ok(()) => tracing::info!("the OpenWrt at {at}: its forwarding-table reader is installed"),
+        let _changing = changing;
+        let names: Vec<&str> = packages.iter().map(|(package, _)| *package).collect();
+        let names = names.join(", ");
+        match installing(&mut ubus, at, &password, &packages).await {
+            Ok(()) => {
+                FAILED.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+                tracing::info!("the OpenWrt at {at}: {names} installed");
+            }
             Err(failure) => {
-                tracing::warn!("the OpenWrt at {at}: its forwarding-table reader couldn't be installed: {failure}")
+                FAILED.lock().unwrap_or_else(|p| p.into_inner()).insert(key, Instant::now());
+                tracing::warn!("the OpenWrt at {at}: {names} couldn't be installed: {failure}");
             }
         }
-        INSTALLING.lock().unwrap_or_else(|p| p.into_inner()).remove(&at);
     });
 }
 
-async fn installing(ubus: &mut Ubus, at: Ipv4Addr, password: &str) -> Result<(), Failure> {
-    manage(ubus, at, &["update"]).await?;
-    let mut params = vec!["install"];
-    params.extend(PACKAGES);
-    // luci-app-commands reloads rpcd as it installs, which can cut its own call off unanswered: what
-    // is installed tells.
-    let installed_now = manage(ubus, at, &params).await;
-    if let Err(failure) = installed_now
-        && !installed(ubus, at).await.unwrap_or(false)
-    {
-        return Err(failure);
+async fn installing(
+    ubus: &mut Ubus,
+    at: Ipv4Addr,
+    password: &str,
+    packages: &[(&'static str, &'static str)],
+) -> Result<(), Failure> {
+    sign_in(ubus, at, password).await?;
+    match manage(ubus, at, &["update"]).await {
+        Ok(()) | Err(Unmanaged::Unanswered(_)) => {}
+        Err(Unmanaged::Told(failure)) => return Err(failure),
     }
-    // A session gets what the new packages grant only when it signs in.
+    let mut params = vec!["install"];
+    params.extend(packages.iter().map(|(package, _)| *package));
+    let unanswered = match manage(ubus, at, &params).await {
+        Ok(()) => return Ok(()),
+        Err(Unmanaged::Told(failure)) => return Err(failure),
+        Err(Unmanaged::Unanswered(failure)) => failure,
+    };
+    // Its call went unanswered, as when luci-app-commands reloads rpcd or rpcd stops waiting: the
+    // install may still run, and what is installed tells, signed in again.
+    let deadline = Instant::now() + INSTALL_WAIT;
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        match ubus.login(at, crate::ROOT, password).await {
+            Ok(Some(_)) if missing(ubus, at, packages).await.is_ok_and(|m| m.is_empty()) => return Ok(()),
+            // Not the switch it was: nothing to wait for.
+            Ok(None) | Err(Error::OtherPin) => break,
+            _ => {}
+        }
+    }
+    Err(unanswered)
+}
+
+async fn sign_in(ubus: &mut Ubus, at: Ipv4Addr, password: &str) -> Result<(), Failure> {
     match ubus.login(at, crate::ROOT, password).await {
-        Ok(Some(_)) => keep_command(ubus, at).await,
-        Ok(None) => Err(Failure::new("it refused the password once installed")),
-        Err(e) => Err(e.failure("couldn't sign in again once installed")),
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(Failure::new("it refused the password")),
+        Err(e) => Err(e.failure("couldn't sign in")),
     }
 }
 
-/// LuCI's package manager with `params`: done, or what it said.
-async fn manage(ubus: &mut Ubus, at: Ipv4Addr, params: &[&str]) -> Result<(), Failure> {
+/// Why LuCI's package manager isn't done.
+enum Unmanaged {
+    /// It told why.
+    Told(Failure),
+    /// Its call went unanswered: it may still run.
+    Unanswered(Failure),
+}
+
+/// LuCI's package manager with `params`: done, or why not.
+async fn manage(ubus: &mut Ubus, at: Ipv4Addr, params: &[&str]) -> Result<(), Unmanaged> {
     let what = params.join(" ");
-    let ran = ubus
-        .call(at, "file", "exec", json!({ "command": MANAGER, "params": params }))
-        .await
-        .map_err(|e| e.failure(&format!("its package manager's {what}")))?;
-    managed(&ran).map_err(|why| Failure::new(format!("its package manager's {what}: {why}")))
+    let ran = ubus.call(at, "file", "exec", json!({ "command": MANAGER, "params": params })).await.map_err(|e| {
+        let other = matches!(e, Error::OtherPin);
+        let failure = e.failure(&format!("its package manager's {what}"));
+        if other { Unmanaged::Told(failure) } else { Unmanaged::Unanswered(failure) }
+    })?;
+    managed(&ran).map_err(|why| Unmanaged::Told(Failure::new(format!("its package manager's {what}: {why}"))))
 }
 
 /// What LuCI's package manager told, run as `ran` (`file exec`'s answer): its JSON, `code` 0 when
@@ -208,7 +290,8 @@ mod tests {
             {"mac":"02:00:00:00:00:08","ifname":"lan3","flags":["self"],"state":"static"},
             {"mac":"02:00:00:00:00:31","ifname":"switch","vlan":1,"flags":[],"master":"switch","state":""},
             {"mac":"01:00:5e:00:00:01","ifname":"lan2","flags":[],"master":"switch","state":""},
-            {"mac":"02:00:00:00:00:09","ifname":"tap0","flags":["self"]}
+            {"mac":"02:00:00:00:00:09","ifname":"tap0","flags":["self"]},
+            {"mac":"02:00:00:00:0a","ifname":"lan2","flags":[],"master":"switch","state":""}
         ]);
         let learned: Vec<(String, u32)> =
             super::learned(&table).into_iter().map(|l| (l.hardware_address, l.port)).collect();

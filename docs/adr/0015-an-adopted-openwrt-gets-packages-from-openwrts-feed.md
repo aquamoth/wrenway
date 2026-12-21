@@ -7,7 +7,7 @@ Root's ubus session on an OpenWrt can't read the bridge's forwarding table, so t
 **The router installs OpenWrt's own packages on an adopted OpenWrt, switch or access point, when it needs them. Here that is `ip-bridge` and `luci-app-commands`, and the router reads the forwarding table with `bridge -j fdb show`, run as a LuCI custom command; and `kmod-nft-bridge`, the bridge filtering that the DHCP and IPv6 guard ([#313](https://github.com/aquamoth/wrenway/issues/313)) loads its rules with, which OpenWrt's images leave out.**
 
 - **Only from OpenWrt's feed.** The switch downloads the packages itself, so OpenWrt's signature on the feed's index vouches for them. apk refuses a package uploaded on its own (`UNTRUSTED signature`), so the router can't supply one, and it never installs a package of its own.
-- **Installed on sight.** A read that finds a package missing installs them all in the background. That happens on the first read after adoption, and again after a firmware upgrade has wiped them. The read never waits for the install, and a failed install fails nothing. Until the packages are in, bursts place what is behind the switch.
+- **Installed on sight.** A read that finds a package missing installs what is missing in the background, never while the router changes the switch's settings, and after a failed install not again for 10 minutes. That happens on the first read after adoption, and again after a firmware upgrade has wiped them. The read never waits for the install, and a failed install fails nothing. Until the packages are in, bursts place what is behind the switch.
 - **The Infrastructure network reaches the internet before Activate too.** Otherwise a switch adopted during setup couldn't reach the feed.
 
 ## Considered options
@@ -20,6 +20,6 @@ Root's ubus session on an OpenWrt can't read the bridge's forwarding table, so t
 
 ## Consequences
 
-- An adopted OpenWrt carries about 100 KiB more, and LuCI's Custom Commands page lists the router's command, `Forwarding table (Wrenway)`.
+- An adopted OpenWrt carries about 100 KiB more, and a software-bridged one (x86/64) its bridge filtering module too, and LuCI's Custom Commands page lists the router's command, `Forwarding table (Wrenway)`.
 - Reading the table costs one LuCI sign-in and one command per reading. In return, the uplink burst and the bursts toward devices behind that switch stop.
 - With no internet, the switch is placed by bursts until a later read installs the packages.

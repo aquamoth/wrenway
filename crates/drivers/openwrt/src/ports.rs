@@ -38,6 +38,9 @@ pub(crate) async fn configure(
         }
     };
     let at = reach.at;
+    // Not while it installs packages or another change applies (#214): left under way until then.
+    let changing = crate::table::changing(driver.key(at));
+    let Ok(_changing) = changing.try_lock() else { return Ok(None) };
     stage_plan(&mut ubus, at, plan).await?;
     let guarding = crate::guard::prepare(&mut ubus, at, plan.uplink).await?;
     let changes = ubus

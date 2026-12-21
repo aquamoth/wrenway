@@ -31,8 +31,9 @@ use crate::{
 /// with it), one in the Black hole is black-holed, and one trusted is in the **Infrastructure
 /// network** ([`GroupId::infrastructure`]), before Activate too, where it reaches the appliance
 /// (DHCP, DNS, RADIUS, and the appliance reads it over SNMP) and the internet, before Activate too
-/// (#214: an adopted OpenWrt installs its forwarding-table reader from OpenWrt's feed), but no device, nor the management. Every access group with management access reaches it, so the
-/// owner can open its own settings page; the setup and recovery groups, which reach nothing, don't.
+/// (#214: an adopted OpenWrt gets its packages from OpenWrt's feed), but no device, nor the
+/// management. Every access group with management access reaches it, so the owner can open its own
+/// settings page; the setup and recovery groups, which reach nothing, don't.
 /// It is listed even with nobody in it, and is never paused.
 ///
 /// **What a switch or an access point in the Black hole cuts off** (`wiring`'s [`crate::wiring::CutOff`],

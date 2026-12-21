@@ -41,7 +41,8 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) ->
     let mut status = devices(ubus, at).await?;
     let ports = ports(&status);
     let mut uplink = None;
-    for _ in 0..if table.is_some() { 0 } else { TRIES } {
+    let tries = if table.is_some() { 0 } else { TRIES };
+    for _ in 0..tries {
         let before = received(&status);
         let started = tokio::time::Instant::now();
         for _ in 0..BURST {

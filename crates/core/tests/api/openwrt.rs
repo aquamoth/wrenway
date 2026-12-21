@@ -372,11 +372,14 @@ async fn an_access_point_plugged_in_behind_an_adopted_openwrt_gets_a_trunk_there
 
 const TABLET: &str = "02:00:00:00:00:01";
 
-/// Until the switch has OpenWrt's packages for its forwarding table installed, checking it meanwhile
-/// so that it is read again: within 20 seconds.
+/// Until the switch has OpenWrt's packages for its forwarding table and its guard installed,
+/// checking it meanwhile so that it is read again: within 20 seconds.
 async fn until_installed(core: &TestCore, switch: &wrenway_fakes::openwrt::OpenWrt, path: &str) {
-    let wanted: std::collections::BTreeSet<String> =
-        wrenway_driver_openwrt::table::PACKAGES.iter().map(|p| p.to_string()).collect();
+    let wanted: std::collections::BTreeSet<String> = wrenway_driver_openwrt::table::READER
+        .iter()
+        .map(|(p, _)| p.to_string())
+        .chain(["kmod-nft-bridge".into()])
+        .collect();
     for _ in 0..40 {
         if switch.packages() == wanted {
             return;
@@ -434,12 +437,14 @@ async fn an_adopted_openwrt_gets_its_forwarding_table_read_and_a_tablet_behind_i
 }
 
 #[tokio::test]
-async fn a_firmware_upgrade_wipes_its_packages_and_the_next_reading_installs_them_again() {
+async fn a_firmware_upgrade_wipes_its_packages_and_the_next_reading_installs_them_again_and_sets_its_guard() {
     let (core, switch, path) = an_adopted_openwrt().await;
     until_installed(&core, &switch, &path).await;
+    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
     switch.upgrade_firmware();
     assert!(switch.packages().is_empty());
     until_installed(&core, &switch, &path).await;
+    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
 }
 
 #[tokio::test]

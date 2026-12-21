@@ -702,6 +702,7 @@ async fn a_port_set_by_hand_is_put_back_and_a_change_that_cuts_its_uplink_is_ref
 #[tokio::test]
 async fn one_that_answers_nothing_once_applied_is_left_to_put_its_change_back() {
     let bench = bench().await;
+    bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, ALL).await.unwrap();
     let mut plan = ports_plan(roles());
@@ -734,6 +735,7 @@ async fn one_that_doesnt_answer_is_left_for_later() {
 #[tokio::test]
 async fn only_the_uplink_is_trusted_even_when_both_ports_are_trunks() {
     let bench = bench().await;
+    bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, ALL).await.unwrap();
     let device = &bench.device;
