@@ -529,7 +529,7 @@ enum UpgradeStickAction {
     In {
         /// The version the file holds, such as 1.2.0.
         version: String,
-        /// Its name on the stick: wrenway-VERSION-sim.wwupdate unless given.
+        /// Its name on the stick: wrenway-VERSION-sim.img.zst unless given.
         #[arg(long)]
         name: Option<String>,
         /// Why the box doesn't take it, whatever its version. A file of the version running is

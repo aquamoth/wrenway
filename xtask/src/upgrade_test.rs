@@ -293,24 +293,24 @@ fn images(root: &Path, board: Board, reuse: bool) -> Result<[Image; 4], String> 
     let out = root.join("target/image");
     let version = crate::version::image_version(root)?;
     let stem = wrenway_upgrade_file::file_name(&version, board.upgrade_platform(), wrenway_upgrade_file::DEBUG);
-    let stem = stem.strip_suffix(".wwupdate").unwrap_or(&stem).to_owned();
+    let stem = stem.strip_suffix(&format!(".{}", wrenway_upgrade_file::EXTENSION)).unwrap_or(&stem).to_owned();
     let image = board.platform().image_name("debug");
     let base_path = out.join(format!("{image}.raw"));
-    let base_file = out.join(format!("{stem}.wwupdate"));
+    let base_file = out.join(format!("{stem}.{}", wrenway_upgrade_file::EXTENSION));
     if !(reuse && base_path.exists() && base_file.exists()) {
         image::build(board.platform(), true)?;
     }
-    let mut built = vec![image_of(board, "base", base_path, base_file)?];
+    let mut built = vec![image_of(root, board, "base", base_path, base_file)?];
     for name in VARIANTS {
         let path = out.join(format!("{image}-{name}.raw"));
-        let file = out.join(format!("{stem}-{name}.wwupdate"));
+        let file = out.join(format!("{stem}-{name}.{}", wrenway_upgrade_file::EXTENSION));
         if !(reuse && path.exists() && file.exists()) {
             let tree = root.join("target/image-build/variants").join(name);
             image::remove(&tree)?;
             variant_tree(&tree, name)?;
             image::build_variant(board.platform(), true, Some(Variant { name, tree: &tree }))?;
         }
-        built.push(image_of(board, name, path, file)?);
+        built.push(image_of(root, board, name, path, file)?);
     }
     for (i, a) in built.iter().enumerate() {
         say(&format!("{}: {} (usrhash {})", a.name, a.path.display(), a.hash));
@@ -338,7 +338,7 @@ fn variant_tree(tree: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn image_of(board: Board, name: &'static str, path: PathBuf, update: PathBuf) -> Result<Image, String> {
+fn image_of(root: &Path, board: Board, name: &'static str, path: PathBuf, update: PathBuf) -> Result<Image, String> {
     let partitions = partitions(&path, board.arch())?;
     let usr = partitions.iter().position(|p| p.kind == Kind::Usr);
     let verity = partitions.iter().position(|p| p.kind == Kind::UsrVerity);
@@ -347,19 +347,12 @@ fn image_of(board: Board, name: &'static str, path: PathBuf, update: PathBuf) ->
         .and_then(|(usr, verity)| usrhash(&partitions, usr, verity))
         .ok_or_else(|| format!("{}: no /usr and verity pair", path.display()))?;
     // The file's manifest names the same build.
-    let mut head = Vec::new();
-    fs::File::open(&update)
-        .and_then(|f| f.take(1 << 20).read_to_end(&mut head))
-        .map_err(|e| format!("{}: {e}", update.display()))?;
-    let mut reader = wrenway_upgrade_file::Reader::new(&head[..]);
-    let member = reader.next_member().map_err(|e| format!("{}: {e}", update.display()))?;
-    let mut manifest = Vec::new();
-    if member.is_some_and(|m| m.name == wrenway_upgrade_file::MANIFEST) {
-        reader.read_to_end(&mut manifest).map_err(|e| format!("{}: {e}", update.display()))?;
-    }
-    let manifest: wrenway_upgrade_file::Manifest =
-        serde_json::from_slice(&manifest).map_err(|e| format!("{}: its manifest: {e}", update.display()))?;
-    if manifest.usrhash != hash {
+    let key = crate::upgrade_file::development_key(root)?;
+    let trust = wrenway_upgrade_file::Trust { signers: None, keys: vec![wrenway_upgrade_file::public_key(&key)?] };
+    let file = fs::File::open(&update).map_err(|e| format!("{}: {e}", update.display()))?;
+    let opened = wrenway_upgrade_file::open(file, &trust)
+        .map_err(|refusal| format!("{} {}", update.display(), refusal.text()))?;
+    if opened.manifest.usrhash != hash {
         return Err(format!("{} isn't {}'s build: build them again without --reuse", update.display(), name));
     }
     Ok(Image { name, path, update, hash })
@@ -500,7 +493,12 @@ impl Work {
         let tools = image::tools_tree(&cache, &mkosi)?;
         let notes = self.dir.join("notes.txt");
         fs::write(&notes, "not an upgrade\n").map_err(|e| format!("{}: {e}", notes.display()))?;
-        let target = format!("::/wrenway-{}-{}-debug.wwupdate", image.name, self.board.upgrade_platform());
+        let target = format!(
+            "::/wrenway-{}-{}-debug.{}",
+            image.name,
+            self.board.upgrade_platform(),
+            wrenway_upgrade_file::EXTENSION
+        );
         image::execute(image::sandbox(&mkosi, &tools).args(["mkfs.vfat", "-n", "UPGRADE"]).arg(&stick))?;
         image::execute(
             image::sandbox(&mkosi, &tools).args(["mcopy", "-i"]).arg(&stick).arg(&image.update).arg(&target),

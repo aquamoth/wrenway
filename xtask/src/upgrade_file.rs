@@ -1,6 +1,7 @@
 //! The upgrade file `cargo xtask image` writes beside the image it built,
-//! `wrenway-<version>-<platform>[-debug].wwupdate` (`docs/design/upgrades.md`, "The upgrade file";
-//! the format is `crates/upgrade-file`), signed with the development key.
+//! `wrenway-<version>-<platform>[-debug].img.zst`: the image itself, its signed manifest in it,
+//! compressed (`docs/design/upgrades.md`, "The upgrade file"; the format is `crates/upgrade-file`).
+//! The same file installs a box and upgrades one.
 //!
 //! - **The development key** is committed in the repository, [`DEVELOPMENT_KEY`], public on
 //!   purpose: nobody makes or keeps a key to build. A development image carries its public half,
@@ -8,24 +9,25 @@
 //!   programs go in. An official image never does ([`Build::Official`]).
 //! - **The signers file**, [`SIGNERS`], once the maintainer has made the release keys (`cargo xtask
 //!   release keys`): every image carries it in `/usr/lib/wrenway/signers.md`, and every upgrade
-//!   file carries it as its third member, so a development box takes official files too.
-//! - **The payloads** are read out of the raw image where its GPT says its partitions are:
-//!   `usr.erofs`, slot A's `/usr` partition whole, and `usr.verity`, its verity hashes' partition
-//!   without the zeros after the hash tree (the partition is reserved at the slot's full size); then
-//!   last, on the Raspberry Pi, `boot.vfat`, boot A whole but for the zeros at its end (the box
-//!   zeroes the whole of the other boot partition before writing it), and on the first platform
-//!   `wrenway.efi`, the one unified kernel image in the EFI system partition's `EFI/Linux/`.
+//!   file beside its manifest, so a development box takes official files too.
+//! - **The payloads** are ranges of the image's bytes, where its GPT says its partitions are:
+//!   slot A's `/usr` partition whole, its verity hashes' partition without the zeros after the hash
+//!   tree (the partition is reserved at the slot's full size); and on the Raspberry Pi boot A whole
+//!   but for the zeros at its end (the box zeroes the whole of the other boot partition before
+//!   writing it), on the first platform the one unified kernel image in the EFI system partition's
+//!   `EFI/Linux/`, whose clusters must lie in one run.
 //! - **The manifest** names the slot's verity root hash, `usrhash`, which is the two partitions'
 //!   UUIDs (the data's, then the hashes'), and is checked against the root hash mkosi wrote beside
-//!   the image (`.roothash`); and each payload's size and SHA-256, and for `/usr` and its hashes the
-//!   partition UUID and label the box gives the other slot's partitions.
+//!   the image (`.roothash`); and each payload's place, size and SHA-256, and for `/usr` and its
+//!   hashes the partition UUID and label the box gives the other slot's partitions. Signed, it goes
+//!   into the image's first mebibyte, which nothing else uses.
 //!
-//! The payloads are streamed from the image, hashed once and copied once, and the file is opened
-//! again once written, with the public key, and each payload checked against the manifest.
+//! The image is then compressed, and the file opened again as a box opens it, with the public key,
+//! and each payload checked against the manifest.
 
 use std::{
-    fs::{self, File},
-    io::{self, BufWriter, Read, Seek, SeekFrom},
+    fs::{self, File, OpenOptions},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -156,19 +158,18 @@ pub struct About<'a> {
     pub version: &'a str,
 }
 
-/// One payload as read from the image: `len` bytes `at` bytes into it.
+/// One payload as it lies in the image: `len` bytes `at` bytes into it.
 struct Piece {
-    name: &'static str,
     target: Target,
     at: u64,
     len: u64,
     partition: Option<Partition>,
 }
 
-/// Writes the upgrade file `to` of the image `raw`, whose partitions are `partitions` and whose
-/// root hash mkosi wrote in `roothash`, signed with `key`, carrying the signers file `signers`
-/// (empty for none), and checks it. On the first platform the kernel image is read out of the EFI
-/// system partition into a file beside it while it is written.
+/// Makes the image `raw` the upgrade file too: puts its signed manifest in it, at
+/// [`upgrade::MANIFEST_AT`], then writes it compressed `to` (`.img.zst`) and checks that as a box
+/// reads it. `partitions` are the image's, and mkosi wrote its root hash in `roothash`; the
+/// manifest is signed with `key`, and carries the signers file `signers` (empty for none).
 pub fn write(
     raw: &Path,
     partitions: &[Partition],
@@ -179,7 +180,6 @@ pub fn write(
     to: &Path,
 ) -> Result<(), String> {
     let failed = |e: io::Error| format!("{}: {e}", raw.display());
-    let mut image = File::open(raw).map_err(failed)?;
     let find = |kind: Kind| {
         partitions
             .iter()
@@ -200,58 +200,50 @@ pub fn write(
     if usr.label != label || verity.label != label {
         return Err(format!("slot A is labelled {:?} and {:?}, not {label:?}", usr.label, verity.label));
     }
+    if partitions.iter().any(|p| p.start < upgrade::MANIFEST_END) {
+        return Err(format!("{} has a partition in its first mebibyte, where its manifest goes", raw.display()));
+    }
 
+    let mut image = OpenOptions::new().read(true).write(true).open(raw).map_err(failed)?;
     let mut pieces = vec![
-        Piece { name: "usr.erofs", target: Target::Usr, at: usr.start, len: usr.size, partition: Some(usr.clone()) },
+        Piece { target: Target::Usr, at: usr.start, len: usr.size, partition: Some(usr.clone()) },
         Piece {
-            name: "usr.verity",
             target: Target::UsrVerity,
             at: verity.start,
             len: used(&mut image, verity.start, verity.size).map_err(failed)?,
             partition: Some(verity.clone()),
         },
     ];
-    let esp = partitions.iter().filter(|p| p.kind == Kind::Esp);
-    let uki_file = to.with_extension("efi.partial");
+    let mut esp = partitions.iter().filter(|p| p.kind == Kind::Esp);
     match about.platform {
         upgrade::RPI5 => {
             let boot = esp
-                .clone()
                 .find(|p| p.label == crate::layout::CARD_LABELS[1])
                 .ok_or(format!("{} has no boot A", raw.display()))?;
             let len = used(&mut image, boot.start, boot.size).map_err(failed)?;
-            pieces.push(Piece { name: "boot.vfat", target: Target::Boot, at: boot.start, len, partition: None });
+            pieces.push(Piece { target: Target::Boot, at: boot.start, len, partition: None });
         }
         _ => {
-            let esp = esp.clone().next().ok_or(format!("{} has no EFI system partition", raw.display()))?;
-            let (name, bytes) = uki(raw, esp.start)?;
-            fs::write(&uki_file, &bytes).map_err(|e| format!("{}: {e}", uki_file.display()))?;
-            println!("xtask: image:   the kernel image: EFI/Linux/{name}, {} MiB", bytes.len() >> 20);
-            pieces.push(Piece {
-                name: "wrenway.efi",
-                target: Target::Uki,
-                at: 0,
-                len: bytes.len() as u64,
-                partition: None,
-            });
+            let esp = esp.next().ok_or(format!("{} has no EFI system partition", raw.display()))?;
+            let (name, at, len) = uki(raw, esp.start)?;
+            println!("xtask: image:   the kernel image: EFI/Linux/{name}, {} MiB", len >> 20);
+            pieces.push(Piece { target: Target::Uki, at, len, partition: None });
         }
     }
+    // In the image's order, which a box reads it in.
+    pieces.sort_by_key(|p| p.at);
 
-    let source = |piece: &Piece| -> io::Result<File> {
-        let mut file = if piece.target == Target::Uki { File::open(&uki_file)? } else { image.try_clone()? };
-        file.seek(SeekFrom::Start(piece.at))?;
-        Ok(file)
-    };
     let mut payloads = Vec::new();
     for piece in &pieces {
         let mut hash = Sha256::default();
-        let copied = copy_hashing(&mut source(piece).map_err(failed)?.take(piece.len), &mut hash).map_err(failed)?;
+        image.seek(SeekFrom::Start(piece.at)).map_err(failed)?;
+        let copied = copy_hashing(&mut (&mut image).take(piece.len), &mut hash).map_err(failed)?;
         if copied != piece.len {
-            return Err(format!("{} ends inside {}", raw.display(), piece.name));
+            return Err(format!("{} ends inside its {} payload", raw.display(), piece.target.name()));
         }
         payloads.push(Payload {
-            name: piece.name.into(),
             target: piece.target,
+            offset: piece.at,
             size: piece.len,
             sha256: hash.finish(),
             uuid: piece.partition.as_ref().map(|p| p.uuid.clone()),
@@ -269,53 +261,72 @@ pub fn write(
     };
     let bytes = manifest.to_bytes();
     let signature = upgrade::sign(&bytes, key)?;
+    let block = upgrade::manifest_block(&bytes, &signature, signers).map_err(failed)?;
+
+    // Its place is zeros as mkosi leaves it: nothing else uses the space before the first partition.
+    let mut place = vec![0u8; (upgrade::MANIFEST_END - upgrade::MANIFEST_AT) as usize];
+    image.seek(SeekFrom::Start(upgrade::MANIFEST_AT)).and_then(|_| image.read_exact(&mut place)).map_err(failed)?;
+    if place.iter().any(|b| *b != 0) {
+        return Err(format!("{} holds something where its manifest goes", raw.display()));
+    }
+    place[..block.len()].copy_from_slice(&block);
+    image.seek(SeekFrom::Start(upgrade::MANIFEST_AT)).and_then(|_| image.write_all(&place)).map_err(failed)?;
+    image.sync_all().map_err(failed)?;
+    drop(image);
 
     let partial = to.with_extension("partial");
-    let written = (|| -> io::Result<()> {
-        let mut writer = upgrade::Writer::new(BufWriter::new(File::create(&partial)?));
-        writer.member(upgrade::MANIFEST, bytes.len() as u64, &mut bytes.as_slice())?;
-        writer.member(upgrade::SIGNATURE, signature.len() as u64, &mut signature.as_slice())?;
-        writer.member(upgrade::SIGNERS, signers.len() as u64, &mut &signers[..])?;
-        for piece in &pieces {
-            writer.member(piece.name, piece.len, &mut source(piece)?)?;
-        }
-        writer.finish()?.into_inner().map_err(|e| e.into_error())?.sync_all()
-    })();
-    let _ = fs::remove_file(&uki_file);
-    written.map_err(|e| format!("{}: {e}", partial.display()))?;
+    compress(raw, &partial).map_err(|e| format!("{}: {e}", partial.display()))?;
     check(&partial, &manifest, key)?;
     fs::rename(&partial, to).map_err(|e| format!("{}: {e}", to.display()))?;
     for payload in &manifest.payloads {
-        println!("xtask: image:   {:<11} {:>5} MiB  {}", payload.name, payload.size >> 20, payload.sha256);
+        println!("xtask: image:   {:<10} {:>5} MiB  {}", payload.target.name(), payload.size >> 20, payload.sha256);
     }
+    let size = fs::metadata(to).map_err(|e| format!("{}: {e}", to.display()))?.len();
+    println!("xtask: image:   {}, {} MiB", to.display(), size >> 20);
     Ok(())
 }
 
+/// How hard the image is compressed: Zstandard's level 19, as small as xz makes it, and far faster
+/// to unpack, on a box too.
+const LEVEL: i32 = 19;
+
+/// Writes the image `raw` compressed `to`, in one frame that says its size (which flashing tools
+/// show progress by) and carries its checksum, on every processor.
+fn compress(raw: &Path, to: &Path) -> io::Result<()> {
+    let mut from = File::open(raw)?;
+    let size = from.metadata()?.len();
+    let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(File::create(to)?), LEVEL)?;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+    encoder.multithread(threads)?;
+    encoder.include_checksum(true)?;
+    encoder.set_pledged_src_size(Some(size))?;
+    io::copy(&mut from, &mut encoder)?;
+    encoder.finish()?.into_inner().map_err(|e| e.into_error())?.sync_all()
+}
+
 /// Opens the file written as a box does, with the key's public half, and reads every payload,
-/// which must be the manifest's, by name, size and SHA-256, in its order, with nothing after them.
+/// which must be the manifest's, by size and SHA-256, in its order; then the rest of the image,
+/// whose checksum must match.
 fn check(file: &Path, manifest: &Manifest, key: &[u8]) -> Result<(), String> {
     let failed = |e: io::Error| format!("{}: {e}", file.display());
     let trust = upgrade::Trust { signers: None, keys: vec![upgrade::public_key(key)?] };
-    let mut opened = upgrade::open(io::BufReader::new(File::open(file).map_err(failed)?), &trust)
+    let mut opened = upgrade::open(File::open(file).map_err(failed)?, &trust)
         .map_err(|refusal| format!("{} {}", file.display(), refusal.text()))?;
     if opened.manifest != *manifest {
         return Err(format!("{}: its manifest isn't the one written", file.display()));
     }
     for payload in &manifest.payloads {
-        let member = opened.reader.next_member().map_err(failed)?.ok_or(format!("{} ends early", file.display()))?;
         let mut hash = Sha256::default();
-        let size = copy_hashing(&mut opened.reader, &mut hash).map_err(failed)?;
-        if member.name != payload.name
-            || member.size != payload.size
-            || size != payload.size
-            || hash.finish() != payload.sha256
-        {
-            return Err(format!("{}: {} isn't as its manifest says", file.display(), payload.name));
+        let size = copy_hashing(&mut opened.image.payload(payload).map_err(failed)?, &mut hash).map_err(failed)?;
+        if size != payload.size || hash.finish() != payload.sha256 {
+            return Err(format!(
+                "{}: its {} payload isn't as its manifest says",
+                file.display(),
+                payload.target.name()
+            ));
         }
     }
-    if opened.reader.next_member().map_err(failed)?.is_some() {
-        return Err(format!("{}: something follows the payloads", file.display()));
-    }
+    io::copy(&mut opened.image, &mut io::sink()).map_err(failed)?;
     Ok(())
 }
 
@@ -353,9 +364,9 @@ fn used(disk: &mut (impl Read + Seek), at: u64, len: u64) -> io::Result<u64> {
     Ok(0)
 }
 
-/// The one unified kernel image in the EFI system partition, `start` bytes into `raw`: its name
-/// in `EFI/Linux/`, and its bytes.
-fn uki(raw: &Path, start: u64) -> Result<(String, Vec<u8>), String> {
+/// The one unified kernel image in the EFI system partition, `start` bytes into `raw`: its name in
+/// `EFI/Linux/`, and where its bytes lie in the image and how many there are.
+fn uki(raw: &Path, start: u64) -> Result<(String, u64, u64), String> {
     let failed = |e: String| format!("{}'s EFI system partition: {e}", raw.display());
     let mut esp = Fat::open(File::open(raw).map_err(|e| failed(e.to_string()))?, start).map_err(failed)?;
     let images: Vec<String> = esp
@@ -369,9 +380,9 @@ fn uki(raw: &Path, start: u64) -> Result<(String, Vec<u8>), String> {
     let [name] = images.as_slice() else {
         return Err(failed(format!("EFI/Linux holds {} kernel images, not one", images.len())));
     };
-    let bytes =
-        esp.read(&format!("EFI/Linux/{name}")).map_err(failed)?.ok_or_else(|| failed(format!("{name} went")))?;
-    Ok((name.clone(), bytes))
+    let (at, len) =
+        esp.extent(&format!("EFI/Linux/{name}")).map_err(failed)?.ok_or_else(|| failed(format!("{name} went")))?;
+    Ok((name.clone(), at, len))
 }
 
 #[cfg(test)]
@@ -431,66 +442,113 @@ mod tests {
     }
 
     #[test]
-    fn a_raspberry_pi_images_upgrade_file_holds_slot_a_and_boot_a_and_opens_with_the_key() {
-        let dir = std::env::temp_dir().join(format!("xtask-upgrade-file-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+    fn a_raspberry_pi_images_upgrade_file_is_the_image_with_slot_a_and_boot_a_as_payloads() {
+        let dir = tempdir("upgrade-file-pi");
         let usr: Vec<u8> = (0..20_000u32).map(|i| (i % 253) as u8 + 1).collect();
         let (raw, parts) = pi_image(&dir, &[7u8; 5000], &[9u8; 4096 * 3], &usr);
+        let flashed = fs::read(&raw).unwrap();
         let roothash = "1111111122224333844455555555555566666666777748889999aaaaaaaaaaaa\n";
         let key = development_key(&repository()).unwrap();
         let signers = signers_file(&upgrade::new_key(), &upgrade::new_key());
         let about = About { platform: upgrade::RPI5, profile: upgrade::DEBUG, version: "0.2.0" };
         let to = dir.join(upgrade::file_name("0.2.0", upgrade::RPI5, upgrade::DEBUG));
 
+        let wrong_hash = write(&raw, &parts, &"ab".repeat(32), &about, &key, b"", &dir.join("wrong.img.zst"));
         let written = write(&raw, &parts, roothash, &about, &key, &signers, &to);
-        let wrong_hash = write(&raw, &parts, &"ab".repeat(32), &about, &key, b"", &dir.join("wrong.wwupdate"));
+        let again = write(&raw, &parts, roothash, &about, &key, &signers, &dir.join("again.img.zst"));
 
-        let file = fs::read(&to);
+        let (file, raw_now) = (fs::read(&to), fs::read(&raw).unwrap());
         let _ = fs::remove_dir_all(&dir);
-        written.unwrap();
         assert!(wrong_hash.unwrap_err().contains("mkosi's is abab"));
+        written.unwrap();
+        assert!(again.unwrap_err().contains("where its manifest goes"), "the image holds its manifest");
         let file = file.unwrap();
-        let mut members = upgrade::Reader::new(file.as_slice());
-        let names: Vec<String> = (0..3).map(|_| members.next_member().unwrap().unwrap().name).collect();
-        assert_eq!(names, [upgrade::MANIFEST, upgrade::SIGNATURE, upgrade::SIGNERS]);
-        let mut carried = Vec::new();
-        members.read_to_end(&mut carried).unwrap();
-        assert_eq!(carried, signers);
+        let unpacked = zstd::stream::decode_all(file.as_slice()).unwrap();
+        assert_eq!(unpacked, raw_now, "the file is the image, compressed");
+        let at = upgrade::MANIFEST_AT as usize;
+        let changed: Vec<usize> = (0..flashed.len()).filter(|i| flashed[*i] != raw_now[*i]).collect();
+        assert!(changed.iter().all(|i| (at..upgrade::MANIFEST_END as usize).contains(i)), "only the manifest's place");
+
         let official = upgrade::Trust { signers: Some(upgrade::Signers::parse(&signers).unwrap()), keys: vec![] };
         assert_eq!(upgrade::open(file.as_slice(), &official).err(), Some(upgrade::Refusal::NotSigned));
         let development = upgrade::Trust { keys: vec![upgrade::public_key(&key).unwrap()], ..official };
         let mut opened = upgrade::open(file.as_slice(), &development).ok().unwrap();
-        let m = &opened.manifest;
+        let m = opened.manifest.clone();
         assert_eq!(
-            (m.platform.as_str(), m.profile.as_str(), m.version.as_str(), m.layout),
-            ("rpi5", "debug", "0.2.0", 1)
+            (m.format, m.platform.as_str(), m.profile.as_str(), m.version.as_str(), m.layout),
+            (3, "rpi5", "debug", "0.2.0", 1)
         );
         assert_eq!(m.usrhash, roothash.trim());
-        type Summary<'a> = (&'a str, Target, u64, Option<&'a str>, Option<&'a str>);
-        let summary: Vec<Summary> = m
-            .payloads
-            .iter()
-            .map(|p| (p.name.as_str(), p.target, p.size, p.uuid.as_deref(), p.label.as_deref()))
-            .collect();
+        type Summary<'a> = (Target, u64, u64, Option<&'a str>, Option<&'a str>);
+        let summary: Vec<Summary> =
+            m.payloads.iter().map(|p| (p.target, p.offset, p.size, p.uuid.as_deref(), p.label.as_deref())).collect();
+        const MIB: u64 = 1 << 20;
+        let (usr_uuid, verity_uuid) = ("11111111-2222-4333-8444-555555555555", "66666666-7777-4888-9999-aaaaaaaaaaaa");
         assert_eq!(
             summary,
             [
-                ("usr.erofs", Target::Usr, 20_000, Some("11111111-2222-4333-8444-555555555555"), Some("wrenway_0.2.0")),
-                (
-                    "usr.verity",
-                    Target::UsrVerity,
-                    4096 * 3,
-                    Some("66666666-7777-4888-9999-aaaaaaaaaaaa"),
-                    Some("wrenway_0.2.0")
-                ),
-                ("boot.vfat", Target::Boot, 8192, None, None),
-            ]
+                (Target::Boot, 2 * MIB, 8192, None, None),
+                (Target::UsrVerity, 4 * MIB, 4096 * 3, Some(verity_uuid), Some("wrenway_0.2.0")),
+                (Target::Usr, 5 * MIB, 20_000, Some(usr_uuid), Some("wrenway_0.2.0")),
+            ],
+            "in the image's order"
         );
-        let first = opened.reader.next_member().unwrap().unwrap();
-        assert_eq!(first.name, "usr.erofs");
         let mut read = Vec::new();
-        opened.reader.read_to_end(&mut read).unwrap();
+        opened.image.payload(&m.payloads[2]).unwrap().read_to_end(&mut read).unwrap();
         assert_eq!(read, usr);
+    }
+
+    #[test]
+    fn a_first_platform_images_kernel_image_is_read_where_it_lies_in_the_efi_system_partition() {
+        use crate::fat::tests::{Item, image};
+        const MIB: u64 = 1 << 20;
+        let dir = tempdir("upgrade-file-x86");
+        let uki: Vec<u8> = (0..1500u32).map(|i| (i % 249) as u8).collect();
+        let linux = Item::Dir {
+            short: b"LINUX      ",
+            lower: false,
+            cluster: 4,
+            items: vec![Item::File {
+                long: Some("wrenway_0.2.0.efi"),
+                short: b"WRENWA~1EFI",
+                lower: false,
+                data: uki.clone(),
+                clusters: vec![10, 11, 12],
+            }],
+        };
+        let efi = Item::Dir { short: b"EFI        ", lower: false, cluster: 3, items: vec![linux] };
+        let esp = image(true, 2000, vec![efi]);
+        let (usr_uuid, verity_uuid) = ("11111111-2222-4333-8444-555555555555", "66666666-7777-4888-9999-aaaaaaaaaaaa");
+        let parts = vec![
+            partition(1, Kind::Esp, "esp", "00000000-0000-4000-8000-000000000001", MIB, MIB),
+            partition(2, Kind::Usr, "wrenway_0.2.0", usr_uuid, 2 * MIB, MIB),
+            partition(3, Kind::UsrVerity, "wrenway_0.2.0", verity_uuid, 3 * MIB, MIB),
+        ];
+        let mut disk = vec![0u8; 4 * MIB as usize];
+        disk[MIB as usize..MIB as usize + esp.len()].copy_from_slice(&esp);
+        disk[2 * MIB as usize..3 * MIB as usize].fill(5);
+        disk[3 * MIB as usize..3 * MIB as usize + 4096].fill(6);
+        let raw = dir.join("image.raw");
+        fs::write(&raw, disk).unwrap();
+        let key = development_key(&repository()).unwrap();
+        let about = About { platform: upgrade::X86_64, profile: upgrade::SHIPPED, version: "0.2.0" };
+        let to = dir.join(upgrade::file_name("0.2.0", upgrade::X86_64, upgrade::SHIPPED));
+
+        let written =
+            write(&raw, &parts, &format!("{}{}", usr_uuid, verity_uuid).replace('-', ""), &about, &key, b"", &to);
+        let file = fs::read(&to);
+        let _ = fs::remove_dir_all(&dir);
+        written.unwrap();
+
+        let trust = upgrade::Trust { signers: None, keys: vec![upgrade::public_key(&key).unwrap()] };
+        let file = file.unwrap();
+        let mut opened = upgrade::open(file.as_slice(), &trust).ok().unwrap();
+        let m = opened.manifest.clone();
+        let targets: Vec<(Target, u64)> = m.payloads.iter().map(|p| (p.target, p.size)).collect();
+        assert_eq!(targets, [(Target::Uki, 1500), (Target::Usr, MIB), (Target::UsrVerity, 4096)]);
+        let mut read = Vec::new();
+        opened.image.payload(&m.payloads[0]).unwrap().read_to_end(&mut read).unwrap();
+        assert_eq!(read, uki);
     }
 
     fn repository() -> PathBuf {

@@ -304,7 +304,7 @@ A new system version's run after an upgrade, until it is kept: it is kept once i
 _Avoid_: test boot, probation, confirmation (kept for the confirm window)
 
 **Upgrade file**:
-One platform's new system version as one signed file, `wrenway-<version>-<platform>.wwupdate`, which the box writes into its other slot: from a USB stick, and later from a browser upload or the official release location.
+One platform's new system version as one signed file, `wrenway-<version>-<platform>.img.zst`, which the box writes into its other slot: from a USB stick, and later from a browser upload or the official release location. It is the image itself, compressed, its signed manifest in it: the file that installs a box upgrades one.
 _Avoid_: firmware file, update package, bundle, image (kept for what a disk is written with)
 
 **Signers file**:

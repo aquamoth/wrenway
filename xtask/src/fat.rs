@@ -123,6 +123,25 @@ impl<R: Read + Seek> Fat<R> {
         Ok(Some(bytes))
     }
 
+    /// Where the file at `path` lies on the disk: its first byte's offset and its size, which its
+    /// clusters must hold in one run, as a freshly made FAT holds what is copied into it. None when
+    /// there is no such file.
+    pub fn extent(&mut self, path: &str) -> Result<Option<(u64, u64)>, String> {
+        let Some(entry) = self.find(path)? else { return Ok(None) };
+        if entry.dir {
+            return Ok(None);
+        }
+        let chain = self.chain(entry.cluster)?;
+        if chain.windows(2).any(|pair| pair[1] != pair[0] + 1) {
+            return Err(format!("{path}'s clusters aren't in one run"));
+        }
+        if (chain.len() as u64) * self.cluster_bytes < u64::from(entry.size) {
+            return Err(format!("{path} is shorter than its directory entry says"));
+        }
+        let at = self.start + self.data_at + u64::from(entry.cluster.saturating_sub(2)) * self.cluster_bytes;
+        Ok(Some((at, u64::from(entry.size))))
+    }
+
     /// The entries of the directory at `path` (`""` for the root); None when there is none.
     pub fn list(&mut self, path: &str) -> Result<Option<Vec<Entry>>, String> {
         let path = path.trim_matches('/');
@@ -450,7 +469,12 @@ pub(crate) mod tests {
         let disk = image(fat32, sectors, items());
         let mut padded = vec![0xaau8; 4096];
         padded.extend(&disk);
-        let mut fat = Fat::open(Cursor::new(padded), 4096).unwrap();
+        let mut fat = Fat::open(Cursor::new(padded.clone()), 4096).unwrap();
+
+        let (at, len) = fat.extent("initramf").unwrap().unwrap();
+        assert_eq!(&padded[at as usize..(at + len) as usize], b"an initrd", "where it lies on the disk");
+        assert!(fat.extent("kernel8.img").unwrap_err().contains("one run"), "its clusters are out of order");
+        assert_eq!(fat.extent("overlays").unwrap(), None);
 
         assert_eq!(fat.read("config.txt").unwrap().unwrap(), b"kernel=kernel8.img\n");
         assert_eq!(fat.read("CONFIG.TXT").unwrap().unwrap(), b"kernel=kernel8.img\n", "any case");
