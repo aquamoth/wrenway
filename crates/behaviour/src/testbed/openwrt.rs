@@ -118,12 +118,12 @@ impl OpenWrtSwitch {
                 r#"
             set -e
             uci set network.radio=device
-            uci set network.radio.name=br-station
+            uci set network.radio.name=br-ww{vlan}
             uci set network.radio.type=bridge
             uci add_list network.radio.ports=br-lan.{vlan}
             uci add_list network.radio.ports=lan1
             uci set network.station=interface
-            uci set network.station.device=br-station
+            uci set network.station.device=br-ww{vlan}
             uci set network.station.proto=none
             uci commit network
             ubus call network reload

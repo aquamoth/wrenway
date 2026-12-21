@@ -351,7 +351,7 @@ async fn factory_router_bridges_its_former_wan_and_carries_a_station_vlan() {
     let reach = Reach::direct(AT);
     assert_eq!(driver.recognise(&reach).await.unwrap().kind, DeviceKind::AccessPoint);
     let mut session = driver.session(&reach).await;
-    let plan = plan_for(BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk)]));
+    let plan = plan_for(BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk), (2, PortRole::Untagged)]));
     adopt_up_to_management(&mut *session, &plan).await;
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
@@ -375,6 +375,22 @@ async fn factory_router_bridges_its_former_wan_and_carries_a_station_vlan() {
         assert_eq!(ap.setting(setting).await.as_deref(), Some(expected), "{setting}");
     }
     assert!(ap.setting("network.wan").await.is_none());
+    // The guard runs at both the physical bridge and the station's group bridge.
+    // A reply from the uplink must make it through both.
+    let reach = Reach { pin: Some(session.pinned().expect("its certificate, pinned")), ..reach };
+    let creds = Credentials { trusted: true, admin_password: Some(PASSWORD.into()), ..Credentials::default() };
+    let ports = PortsPlan {
+        vlans: plan.vlans,
+        infrastructure_vlan: INFRASTRUCTURE_VLAN,
+        port_roles: plan.port_roles,
+        uplink: OPENWRT_UPLINK,
+        poe_off: Default::default(),
+    };
+    driver.configure_ports(&reach, &creds, &ports).await.unwrap().unwrap();
+    assert_eq!(
+        driver.read(&reach, &creds).await.reading.unwrap().guard,
+        wrenway_adoption::reading::Guard::Trusted(OPENWRT_UPLINK)
+    );
     let wired = bed.plug_dhcp_client_into_openwrt(&ap, 2, "wired", ACCESS_POINT).await;
     assert!(in_subnet_of(&bed.ask_for_address(&wired).await.expect("lease through the former WAN"), HOME));
     ap.attach_station(VISITORS_VLAN).await;
