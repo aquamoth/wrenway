@@ -42,7 +42,7 @@ pub fn wans(state: &State, ports: Option<&Ports>) -> Vec<Wan> {
     }]
 }
 
-/// The address the appliance holds on the old network that a request came to (#320): one of
+/// The old address the appliance holds that a request came to (#320): one of
 /// `arrived_at`, the addresses the request was made to, held in another DHCP server's range
 /// ([`Ports::held`], #318) once that server is silenced, so that nothing hands out addresses on its
 /// port any more ([`other_routers`]). The appliance serves its own range again by then, but keeps
@@ -61,7 +61,7 @@ pub fn old_address<'a>(
     })
 }
 
-/// The old networks (#321): the subnet of each address the appliance holds in another DHCP server's
+/// The subnets of old IPs (#321): the subnet of each address the appliance holds in another DHCP server's
 /// range ([`Ports::held`], #318), while the appliance serves its own range on the LAN untagged:
 /// before Activate once no other DHCP server hands out addresses there ([`servers_on_the_lan`]) nor
 /// on a VLAN the appliance uses ([`servers_on_vlans`]), and from Activate on always. A device online
@@ -70,7 +70,7 @@ pub fn old_address<'a>(
 /// Meanwhile it reaches the appliance only at the held address, until that lease ends. None while
 /// another server still hands out addresses, since asking again could only get one of its own again,
 /// or nothing at all.
-pub fn old_networks(state: &State, ports: Option<&Ports>) -> Vec<LanSubnet> {
+pub fn old_ip_subnets(state: &State, ports: Option<&Ports>) -> Vec<LanSubnet> {
     let Some(ports) = ports else { return Vec::new() };
     let quiet =
         !servers_on_the_lan(state, Some(&ports.leases)).is_empty() || !servers_on_vlans(state, Some(ports)).is_empty();
@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_to_an_address_held_on_the_old_network_is_told_once_that_server_is_silenced() {
+    fn a_request_to_an_old_address_is_told_once_that_server_is_silenced() {
         let held = ["192.168.1.100".parse().unwrap()];
         let ports = holding_on_port_3(true);
 
@@ -215,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn no_request_is_on_the_old_network_while_its_server_still_hands_out_addresses_or_at_another_address() {
+    fn no_request_is_at_an_old_address_while_its_server_still_hands_out_addresses_or_at_another_address() {
         let held = ["192.168.1.100".parse().unwrap()];
         let elsewhere = ["192.168.37.1".parse().unwrap(), "127.0.0.1".parse().unwrap()];
 
@@ -229,25 +229,25 @@ mod tests {
     }
 
     #[test]
-    fn the_old_network_is_the_held_addresss_subnet_once_the_appliance_serves_its_own_range_again() {
+    fn an_old_ip_is_in_the_held_addresss_subnet_once_the_appliance_serves_its_own_range_again() {
         let in_it = |subnets: &[LanSubnet], address: &str| subnets.iter().any(|s| s.contains(address.parse().unwrap()));
 
-        let old = old_networks(&State::default(), Some(&holding_on_port_3(true)));
+        let old = old_ip_subnets(&State::default(), Some(&holding_on_port_3(true)));
 
         assert!(in_it(&old, "192.168.1.50"));
         assert!(!in_it(&old, "192.168.2.50"));
         assert!(!in_it(&old, "127.0.2.100"));
         let activated = State { activated: true, ..State::default() };
         assert!(
-            in_it(&old_networks(&activated, Some(&holding_on_port_3(true))), "192.168.1.50"),
+            in_it(&old_ip_subnets(&activated, Some(&holding_on_port_3(true))), "192.168.1.50"),
             "after Activate too, until the lease there ends"
         );
     }
 
     #[test]
-    fn there_is_no_old_network_while_another_server_hands_out_addresses_or_nothing_is_held() {
+    fn there_is_no_old_ip_while_another_server_hands_out_addresses_or_nothing_is_held() {
         assert_eq!(
-            old_networks(&State::default(), Some(&holding_on_port_3(false))),
+            old_ip_subnets(&State::default(), Some(&holding_on_port_3(false))),
             vec![],
             "the box serves nobody untagged"
         );
@@ -257,8 +257,8 @@ mod tests {
         let state = State { infrastructure_network: Some(infrastructure), ..State::default() };
         let server = wrenway_hal::VlanServer { port: 4, vlan: 99, hardware_address: "02:00:00:00:01:02".into() };
         let on_a_vlan = Ports { vlan_servers: vec![server], ..holding_on_port_3(true) };
-        assert_eq!(old_networks(&state, Some(&on_a_vlan)), vec![], "the box serves nobody at all");
-        assert_eq!(old_networks(&State::default(), Some(&Ports { held: vec![], ..holding_on_port_3(true) })), vec![]);
-        assert_eq!(old_networks(&State::default(), None), vec![]);
+        assert_eq!(old_ip_subnets(&state, Some(&on_a_vlan)), vec![], "the box serves nobody at all");
+        assert_eq!(old_ip_subnets(&State::default(), Some(&Ports { held: vec![], ..holding_on_port_3(true) })), vec![]);
+        assert_eq!(old_ip_subnets(&State::default(), None), vec![]);
     }
 }

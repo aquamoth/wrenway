@@ -254,7 +254,7 @@ async fn old_address(core: &TestCore, host: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn a_browser_at_the_address_held_on_the_old_network_is_told_how_long_it_lasts_once_that_server_is_silenced() {
+async fn a_browser_at_the_old_address_is_told_how_long_it_lasts_once_that_server_is_silenced() {
     let core = TestCore::signed_in().await;
     core.report_quiet_ports();
     core.report_upstream(2, true);
@@ -296,7 +296,7 @@ async fn device(core: &TestCore, mac: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn a_device_still_at_an_address_in_the_old_range_is_on_the_old_network_until_it_renews_into_the_appliances() {
+async fn a_device_still_at_an_address_in_the_old_range_is_on_an_old_ip_until_it_renews_into_the_appliances() {
     const LAPTOP: &str = "02:00:00:00:00:51";
     let core = TestCore::signed_in().await;
     core.report_quiet_ports();
@@ -322,22 +322,22 @@ async fn a_device_still_at_an_address_in_the_old_range_is_on_the_old_network_unt
 
     // While that server still hands out addresses, the box serves nobody untagged: asking again
     // would only get one of its own again.
-    assert_eq!(device(&core, LAPTOP).await["status"]["old_network"], false);
+    assert_eq!(device(&core, LAPTOP).await["status"]["old_ip"], false);
 
-    // Silenced: the box serves its own range again, and the laptop is still on the old network.
+    // Silenced: the box serves its own range again, and the laptop is still on an old IP.
     core.mock.report(Observation::upstream(Upstream { port: 3, lease: None, listened: true }));
     core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["other_routers"] == json!([])).await;
-    assert_eq!(device(&core, LAPTOP).await["status"]["old_network"], true);
+    assert_eq!(device(&core, LAPTOP).await["status"]["old_ip"], true);
 
     // Offline, it is on no network.
     core.mock.report(Observation::presence(Presence::offline(LAPTOP)));
     core.get_until("/api/v1/devices", |d| d["items"][0]["status"]["online"] == false).await;
-    assert_eq!(device(&core, LAPTOP).await["status"]["old_network"], false);
+    assert_eq!(device(&core, LAPTOP).await["status"]["old_ip"], false);
     core.mock.report(Observation::presence(Presence::online(LAPTOP, Some("192.168.1.50".into()))));
-    core.get_until("/api/v1/devices", |d| d["items"][0]["status"]["old_network"] == true).await;
+    core.get_until("/api/v1/devices", |d| d["items"][0]["status"]["old_ip"] == true).await;
 
     // Plugged in again, it asks the box, and gets an address in the box's own range.
     let renewed = core.report_lease_at(LAPTOP, "laptop", "192.0.2.10").await;
     assert_eq!(renewed["status"]["ip_address"], "192.0.2.10");
-    assert_eq!(device(&core, LAPTOP).await["status"]["old_network"], false);
+    assert_eq!(device(&core, LAPTOP).await["status"]["old_ip"], false);
 }

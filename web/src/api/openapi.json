@@ -2364,7 +2364,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Read whether this request came to the router's address on the old network (#320): the address it\nholds in another DHCP server's range, once that server is silenced, and how long that address\nlasts. A browser there is on a device still in the old range, which reconnecting moves into the\nrouter's own; the web UI says so on every page, counting down. It goes by the address the request\nreached, whatever name it came by. It answers before sign-in, since such a browser may have no\nsession yet.",
+        "summary": "Read whether this request came to the router's old address (#320): the address it\nholds in another DHCP server's range, once that server is silenced, and how long that address\nlasts. A browser there is on a device still in the old range, which reconnecting moves into the\nrouter's own; the web UI says so on every page, counting down. It goes by the address the request\nreached, whatever name it came by. It answers before sign-in, since such a browser may have no\nsession yet.",
         "operationId": "get_old_address",
         "responses": {
           "200": {
@@ -4803,7 +4803,7 @@
           "shown",
           "online",
           "dhcp_server",
-          "old_network",
+          "old_ip",
           "hardware_addresses",
           "first_seen",
           "last_seen",
@@ -4910,9 +4910,9 @@
               }
             ]
           },
-          "old_network": {
+          "old_ip": {
             "type": "boolean",
-            "description": "Whether it is still on the old network (#321): online at an address in another DHCP server's\nrange, the subnet of an address the appliance holds there (the WAN's `held_addresses`, #318),\nwhile the appliance serves its own range on the LAN untagged: before Activate once that server\nis silenced, and from Activate on until the appliance's lease there ends. It got its address\nfrom that server, and gets one of the appliance's once it asks again, as it does when it is\nunplugged and plugged in again. False once it has, while it is offline, and while another DHCP\nserver still hands out addresses on the LAN."
+            "description": "Whether it is still on an old IP (#321): online at an address in another DHCP server's\nrange, the subnet of an address the appliance holds there (the WAN's `held_addresses`, #318),\nwhile the appliance serves its own range on the LAN untagged: before Activate once that server\nis silenced, and from Activate on until the appliance's lease there ends. It got its address\nfrom that server, and gets one of the appliance's once it asks again, as it does when it is\nunplugged and plugged in again. False once it has, while it is offline, and while another DHCP\nserver still hands out addresses on the LAN."
           },
           "online": {
             "type": "boolean",
@@ -6501,7 +6501,7 @@
       },
       "OldAddress": {
         "type": "object",
-        "description": "The old network, as the request asking sees it (#320): whether it came to the address the\nappliance holds in another DHCP server's range once that server is silenced, and how long that\naddress lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has\nonly its `status`, at its own path.",
+        "description": "The router's old address, as the request asking sees it (#320): whether it came to the address the\nappliance holds in another DHCP server's range once that server is silenced, and how long that\naddress lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has\nonly its `status`, at its own path.",
         "required": [
           "status"
         ],
@@ -6513,7 +6513,7 @@
       },
       "OldAddressStatus": {
         "type": "object",
-        "description": "Whether the request came by the old network. Only the appliance writes it.",
+        "description": "Whether the request came to the router's old address. Only the appliance writes it.",
         "properties": {
           "stops_in_seconds": {
             "type": [

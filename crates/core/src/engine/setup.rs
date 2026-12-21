@@ -239,7 +239,7 @@ impl Engine {
         held.iter().filter_map(|h| h.address.parse().ok()).collect()
     }
 
-    /// How long until the appliance drops the address on the old network a request came to (#320),
+    /// How long until the appliance drops the old address a request came to (#320),
     /// by a fresh reading of the HAL's clock: one of `arrived_at`, held in another DHCP server's range
     /// once that server is silenced ([`derive::old_address`]). `None` for any other request, and while
     /// nobody can tell the time.

@@ -3,7 +3,7 @@
 //! first boot (a factory reset), downloading its configuration file and restoring one
 //! ([`crate::configuration`]), and the recovery, which a device alone with the box soon after it
 //! booted may use to regain access ([`crate::recovery`]), with a factory reset or a restore; and whether
-//! a request came by the old network, the address the box holds in another DHCP server's range (#320).
+//! a request came to the router's old address, the address the box holds in another DHCP server's range (#320).
 
 use std::sync::Arc;
 
@@ -130,7 +130,7 @@ async fn get_recovery(
     Ok(Json(Recovery { status: RecoveryStatus { open, on_wifi } }))
 }
 
-/// Read whether this request came to the router's address on the old network (#320): the address it
+/// Read whether this request came to the router's old address (#320): the address it
 /// holds in another DHCP server's range, once that server is silenced, and how long that address
 /// lasts. A browser there is on a device still in the old range, which reconnecting moves into the
 /// router's own; the web UI says so on every page, counting down. It goes by the address the request

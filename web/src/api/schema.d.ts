@@ -960,7 +960,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read whether this request came to the router's address on the old network (#320): the address it
+         * Read whether this request came to the router's old address (#320): the address it
          *     holds in another DHCP server's range, once that server is silenced, and how long that address
          *     lasts. A browser there is on a device still in the old range, which reconnecting moves into the
          *     router's own; the web UI says so on every page, counting down. It goes by the address the request
@@ -2053,7 +2053,7 @@ export interface components {
             lockout?: components["schemas"]["Lockout"] | null;
             moving?: components["schemas"]["Moving"] | null;
             /**
-             * @description Whether it is still on the old network (#321): online at an address in another DHCP server's
+             * @description Whether it is still on an old IP (#321): online at an address in another DHCP server's
              *     range, the subnet of an address the appliance holds there (the WAN's `held_addresses`, #318),
              *     while the appliance serves its own range on the LAN untagged: before Activate once that server
              *     is silenced, and from Activate on until the appliance's lease there ends. It got its address
@@ -2061,7 +2061,7 @@ export interface components {
              *     unplugged and plugged in again. False once it has, while it is offline, and while another DHCP
              *     server still hands out addresses on the LAN.
              */
-            old_network: boolean;
+            old_ip: boolean;
             /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
              *     reach its hardware, since then it sees nothing.
@@ -2872,7 +2872,7 @@ export interface components {
             spec: components["schemas"]["ScheduleSpec"];
         };
         /**
-         * @description The old network, as the request asking sees it (#320): whether it came to the address the
+         * @description The router's old address, as the request asking sees it (#320): whether it came to the address the
          *     appliance holds in another DHCP server's range once that server is silenced, and how long that
          *     address lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has
          *     only its `status`, at its own path.
@@ -2880,7 +2880,7 @@ export interface components {
         OldAddress: {
             status: components["schemas"]["OldAddressStatus"];
         };
-        /** @description Whether the request came by the old network. Only the appliance writes it. */
+        /** @description Whether the request came to the router's old address. Only the appliance writes it. */
         OldAddressStatus: {
             /**
              * Format: int64

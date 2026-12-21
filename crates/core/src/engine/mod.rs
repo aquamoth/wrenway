@@ -750,14 +750,14 @@ impl Shown {
         }
         // A device still at an address another DHCP server gave it, once the box serves its own
         // range again (#321).
-        let old = derive::old_networks(state, ports);
-        let on_the_old_network = |device: &Device| {
+        let old = derive::old_ip_subnets(state, ports);
+        let on_an_old_ip = |device: &Device| {
             let address = device.status.ip_address.as_deref().and_then(|a| a.parse::<std::net::Ipv4Addr>().ok());
             device.status.online && address.is_some_and(|a| old.iter().any(|subnet| subnet.contains(a)))
         };
         for device in &mut devices {
             device.status.dhcp_server = device.status.hardware_addresses.iter().any(serves);
-            device.status.old_network = on_the_old_network(device);
+            device.status.old_ip = on_an_old_ip(device);
         }
         Shown { devices, infrastructure: items, links: derive::links(&wiring), anomalies: derive::anomalies(&plan) }
     }

@@ -99,7 +99,7 @@ pub struct RecoveryStatus {
     pub on_wifi: bool,
 }
 
-/// The old network, as the request asking sees it (#320): whether it came to the address the
+/// The router's old address, as the request asking sees it (#320): whether it came to the address the
 /// appliance holds in another DHCP server's range once that server is silenced, and how long that
 /// address lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has
 /// only its `status`, at its own path.
@@ -108,7 +108,7 @@ pub struct OldAddress {
     pub status: OldAddressStatus,
 }
 
-/// Whether the request came by the old network. Only the appliance writes it.
+/// Whether the request came to the router's old address. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct OldAddressStatus {
     /// Seconds until the appliance drops the address the request came to, when that is one it holds

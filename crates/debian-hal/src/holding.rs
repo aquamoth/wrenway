@@ -13,7 +13,7 @@
 //! ends. It asks again at half the lease, as a client renews, and every [`ASK_AGAIN`] after until
 //! the server answers, for as long as the port is listed. Once it isn't, the server was silenced
 //! (no offer for a while: adopted, its DHCP turned off, unplugged), and the HAL asks no more: the
-//! address stays until the lease ends, so a device still on the old network reaches the box there
+//! address stays until the lease ends, so a device still on an old IP reaches the box there
 //! meanwhile. A refusal (a DHCPNAK) drops it at once, and so does its port leaving the LAN, which a
 //! port that becomes the WAN does: the box must never have the WAN's network on its LAN too.
 //!
