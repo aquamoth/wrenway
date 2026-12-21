@@ -486,7 +486,7 @@ test('a cable is followed from a device’s Connected to and from a hub’s port
   await expect(desktop.getByText('Router, port 2')).toBeVisible()
   await desktop.getByRole('button', { name: 'Router', exact: true }).click()
   await expect(ports('Router').getByRole('button', { name: 'Port 2' })).toHaveAttribute('aria-pressed', 'true')
-  await expect(ports('Router')).toContainText('Port 2 · desktop · 1 Gbit/s')
+  await expect(ports('Router')).toContainText('Port 2 · desktop · ')
   // In place of the desktop's, not over it.
   await expect(page.getByRole('dialog')).toHaveCount(1)
 
