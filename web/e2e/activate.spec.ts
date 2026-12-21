@@ -19,6 +19,8 @@ async function toReady(page: Page, password?: string) {
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
 }
 
+/** The warning card at the top of Ready that says what to do before Activate (#318, #319). */
+const heldBack = (page: Page) => page.getByRole('alert').filter({ hasText: 'DHCP' }).getByRole('paragraph')
 /** The daily view, which the web UI opens on once the appliance is activated: its four tabs. */
 const daily = (page: Page) => page.getByRole('navigation', { name: 'Tabs' })
 
@@ -94,12 +96,15 @@ test('while another router hands out addresses on the LAN, Activate is disabled 
 
   const activate = page.getByRole('button', { name: 'Activate', exact: true })
   await expect(activate).toBeDisabled()
-  await expect(page.getByText('Turn off DHCP on the router on port 3, or adopt it.')).toBeVisible()
+  await expect(heldBack(page)).toHaveText('Turn off DHCP on the router on port 3, or adopt it.')
+  // It heads the page, above what was set.
+  const [card, line] = await Promise.all([heldBack(page).boundingBox(), page.getByText('Admin password', { exact: true }).boundingBox()])
+  expect(card!.y).toBeLessThan(line!.y)
 
   // Its DHCP is turned off: once it is silent the appliance serves the LAN untagged again, and Activate is offered.
   await testbed.sim('unplug', '3')
   await expect(activate).toBeEnabled()
-  await expect(page.getByText('Turn off DHCP on the router on port 3, or adopt it.')).toHaveCount(0)
+  await expect(heldBack(page)).toHaveCount(0)
   expect((await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4]))
   await activate.click()
   await expect(daily(page)).toBeVisible()
@@ -117,11 +122,11 @@ test('while a DHCP server answers on one of the router\'s VLANs, it serves nobod
 
   const activate = page.getByRole('button', { name: 'Activate', exact: true })
   await expect(activate).toBeDisabled()
-  await expect(page.getByText('Unplug port 3, or turn off DHCP on VLAN 20 behind it.')).toBeVisible()
+  await expect(heldBack(page)).toHaveText('Unplug port 3, or turn off DHCP on VLAN 20 behind it.')
 
   await testbed.sim('unplug', '3')
   await expect(activate).toBeEnabled()
-  await expect(page.getByText('Unplug port 3, or turn off DHCP on VLAN 20 behind it.')).toHaveCount(0)
+  await expect(heldBack(page)).toHaveCount(0)
   expect((await areas(testbed)).dhcp).toEqual(dhcpArea([2, 3, 4]))
 })
 
