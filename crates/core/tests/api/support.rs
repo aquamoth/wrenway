@@ -83,6 +83,9 @@ pub struct TestCore {
     nwa_ssh: u16,
     /// Where each burst's datagrams go (#221): the fake OpenWrt each device is behind, and its port.
     bursts: Arc<Bursts>,
+    /// Where the HAL reports a GS108T once it has its lease: on the LAN untagged (`None`), or on
+    /// the VLAN [`TestCore::gs108t_reported_on`] names (#358).
+    gs108t_reported_on: Arc<std::sync::Mutex<Option<u16>>>,
     engine: Arc<Engine>,
 }
 
@@ -217,6 +220,7 @@ impl TestCore {
             snmp_port,
             openwrt_https: 0,
             nwa_ssh: 0,
+            gs108t_reported_on: Default::default(),
             bursts: Arc::new(Bursts::default()),
             engine,
         };
@@ -391,6 +395,13 @@ impl TestCore {
         switch
     }
 
+    /// The HAL reports a GS108T on `vlan` once it has its lease, not on the LAN untagged: as the
+    /// Debian HAL does when the lease is in the Infrastructure subnet, since a GS108T answers there on
+    /// VLAN 99 too, and the HAL prefers the VLAN whose subnet holds the address (#358).
+    pub fn gs108t_reported_on(&self, vlan: u16) {
+        *self.gs108t_reported_on.lock().unwrap() = Some(vlan);
+    }
+
     /// `switch` plugged in as [`TestCore::gs108t`] plugs a new one in, as it is: the same one again,
     /// after the core restarted.
     pub async fn plug_gs108t(&mut self, switch: &wrenway_fakes::gs108t::Gs108t, mac: &str, fallback: bool) {
@@ -422,6 +433,7 @@ impl TestCore {
             );
         }
         let (mock, hardware_address) = (self.mock.clone(), mac.to_string());
+        let reported_on = self.gs108t_reported_on.clone();
         switch.on_lease(move || {
             // Nothing answers at its fallback address once it has a lease, even before a probe sees it go.
             let gone = Relay { socket: None, address: Some(format!("{at}:1")) };
@@ -436,8 +448,11 @@ impl TestCore {
                 asked_again: false,
                 client: None,
             }));
-            // Heard on the LAN untagged, as a real one is whatever its management VLAN (#257).
-            mock.report(Observation::presence(Presence::online(hardware_address.as_str(), Some(ip_address))));
+            // Heard on the LAN untagged, as a real one is whatever its management VLAN (#257), unless
+            // the HAL picks another VLAN it answers on (#358).
+            let vlan = *reported_on.lock().unwrap();
+            let at = Presence::online(hardware_address.as_str(), Some(ip_address)).on_vlan(vlan);
+            mock.report(Observation::presence(at));
         });
         let socket = tokio::net::UdpSocket::bind(("127.0.5.49", snmp_port)).await.unwrap();
         self.agents.push(tokio::spawn(switch.agent().serve(socket)));
