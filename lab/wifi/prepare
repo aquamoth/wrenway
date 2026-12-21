@@ -23,7 +23,7 @@ echo 'mac80211_hwsim radios=0' >files/etc/modules.d/mac80211-hwsim
 podman run --rm --userns=keep-id:uid=1000,gid=1000 -v "$work/files:/files:ro" -v "$work/out:/out" \
     docker.io/openwrt/imagebuilder:x86-64-25.12.6@sha256:b7cc4a580367f48436f4b2c00ef4aa8f8a0024d63ffc8248900ffa4b960761b4 \
     make image PROFILE=generic FILES=/files BIN_DIR=/out \
-    'PACKAGES=luci luci-ssl kmod-mac80211-hwsim wpad-openssl iw-full hostapd-utils -wpad-basic-mbedtls -iw'
+    'PACKAGES=luci luci-ssl kmod-nft-bridge kmod-mac80211-hwsim wpad-openssl iw-full hostapd-utils -wpad-basic-mbedtls -iw'
 mkdir -p "$assets/out"
 cp out/*kernel.bin out/*ext4-rootfs.img.gz "$assets/out/"
 cp station.kernel station.img vwifi-client "$assets/"

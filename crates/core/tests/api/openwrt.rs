@@ -367,3 +367,32 @@ async fn an_access_point_plugged_in_behind_an_adopted_openwrt_gets_a_trunk_there
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, checked["status"]["check"].as_str()), (200, Some("passed")), "{checked}");
 }
+
+#[tokio::test]
+async fn a_wifi_router_is_named_and_its_five_ports_follow_the_plan_after_adoption() {
+    let core = an_openwrt_made(|device| device.lay_out_as_wifi_router()).await;
+    let list = until(&core, "/api/v1/infrastructure", |l| {
+        l["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["status"]["hardware_address"] == OPENWRT && i["status"]["adoption"]["state"] == "offered")
+    })
+    .await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == OPENWRT).unwrap();
+    assert_eq!(item["spec"]["name"], "Router 00:42");
+    assert_eq!(item["status"]["model"], "OpenWrt router");
+    let roles: Vec<_> = item["status"]["ports"].as_array().unwrap().iter().map(|p| p["role"].clone()).collect();
+    assert_eq!(roles, ["untagged", "untagged", "untagged", "trunk", "untagged"]);
+    let id = item["id"].as_str().unwrap();
+    let mut live = core.live().await;
+    live.subscribe("anomalies").await;
+    let factory = live.next().await;
+    let warning = format!("vlan_settings:{id}:5");
+    assert!(factory["items"].as_array().unwrap().iter().any(|a| a["id"] == warning), "{factory}");
+    let job = adopt(&core, id).await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    until(&core, &format!("/api/v1/infrastructure/{id}"), |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
+    // The sheet stays open through adoption. Its live warnings must clear without reloading.
+    while live.next().await["items"] != json!([]) {}
+}

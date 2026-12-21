@@ -561,7 +561,7 @@ fn adoption_of(
         }
         status
     });
-    let ports = ports.filter(|_| adopted.is_some() && item.spec.kind == InfrastructureKind::Switch);
+    let ports = ports.filter(|_| adopted.is_some());
     // Kept across a restart, with why it failed, which only the job tells until then (#258).
     let kept_retry = state.retries.get(&hardware_address);
     let failed = match ended {
