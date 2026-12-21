@@ -34,7 +34,7 @@ use crate::{
     PNPM,
     fat::Fat,
     layout::{self, Arch},
-    upgrade_file,
+    notices, upgrade_file,
 };
 
 /// mkosi's release, and the commit its tag names, checked after cloning.
@@ -119,7 +119,7 @@ impl Platform {
 }
 
 /// The packages whose programs the image ships.
-const PACKAGES: [&str; 2] = ["wrenway-core", "wrenway-debian-hal"];
+pub(crate) const PACKAGES: [&str; 2] = ["wrenway-core", "wrenway-debian-hal"];
 
 /// The programs the image ships, installed in /usr/libexec/wrenway/: the core, the HAL, and the
 /// HAL's install and upgrade programs and its mDNS responder.
@@ -223,7 +223,7 @@ fn build_with(
         }
     };
     programs(&root, &cache, &tree, platform)?;
-    web_ui(&root, &tree)?;
+    web_ui(&root, &tree, platform == Platform::Pi)?;
 
     let mkosi = mkosi(&cache)?;
     let tools = tools_tree(&cache, &mkosi)?;
@@ -559,13 +559,17 @@ pub(crate) fn programs_dir_arm64(root: &Path) -> PathBuf {
     root.join("target/trixie-arm64/aarch64-unknown-linux-gnu/release")
 }
 
-/// The web UI, built into static files, into the tree at /usr/share/wrenway/web.
-fn web_ui(root: &Path, tree: &Path) -> Result<(), String> {
+/// The web UI, built into static files, into the tree at /usr/share/wrenway/web, with the Rust
+/// programs' notices added to its own (`notices.rs`).
+fn web_ui(root: &Path, tree: &Path, arm64: bool) -> Result<(), String> {
     step("building the web UI");
     for mut command in web_ui_build(root) {
         execute(&mut command)?;
     }
-    copy_dir(&root.join("web/dist"), &tree.join("usr/share/wrenway/web"))
+    let web = tree.join("usr/share/wrenway/web");
+    copy_dir(&root.join("web/dist"), &web)?;
+    step("adding the Rust programs' third-party notices");
+    notices::add_to(root, &web, arm64)
 }
 
 /// The commands that build the web UI into static files, in `web/dist`, one after the other.
