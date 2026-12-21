@@ -27,7 +27,7 @@ use wrenway_snmp::{
 };
 
 use crate::{
-    readings::{self, ItemReading},
+    readings::{self, ItemReading, PortsReading, ReadPort},
     resources::{CheckFailure, CheckReason},
     state::InfrastructureKind,
 };
@@ -127,6 +127,15 @@ pub trait Reader: Send + Sync {
         None
     }
 
+    /// Only each port's link, PoE and byte counters at `address`, with `community` (#340): a light
+    /// read, for every few seconds while a page watches it. By default, what [`Reader::read_wiring`]
+    /// tells of them.
+    async fn read_ports(&self, address: Ipv4Addr, community: &str) -> Option<PortsReading> {
+        let reading = self.read_wiring(address, community).await?;
+        let ports = reading.ports.into_iter().map(|p| ReadPort { both_can_mbps: None, ..p }).collect();
+        Some(PortsReading { ports, poe: reading.poe, octets: reading.octets, octets_at: reading.octets_at })
+    }
+
     /// Whether `community` may write at `address`: a `SET` of `sysLocation` to the value it has, so
     /// nothing changes either way, which a read-only community must be refused. `None` when it can't
     /// tell: nothing answers, or it has no `sysLocation` to write back.
@@ -175,6 +184,11 @@ impl Reader for Snmp {
     async fn read_wiring(&self, address: Ipv4Addr, community: &str) -> Option<ItemReading> {
         let client = self.client(address, community).await?;
         readings::read(&client).await
+    }
+
+    async fn read_ports(&self, address: Ipv4Addr, community: &str) -> Option<PortsReading> {
+        let client = self.client(address, community).await?;
+        readings::read_ports(&client).await
     }
 
     async fn writes(&self, address: Ipv4Addr, community: &str) -> Option<bool> {
@@ -344,6 +358,17 @@ impl SnmpReader {
         for (which, community) in communities.in_order() {
             if let Some(reading) = self.reader.read_wiring(address, community).await {
                 return Some((reading, which));
+            }
+        }
+        None
+    }
+
+    /// Each port's link, PoE and byte counters at `address` (#340), read with the first of
+    /// `communities` it answers; `None` when it answers none.
+    pub async fn read_ports(&self, address: Ipv4Addr, communities: &Communities) -> Option<PortsReading> {
+        for (_, community) in communities.in_order() {
+            if let Some(reading) = self.reader.read_ports(address, community).await {
+                return Some(reading);
             }
         }
         None

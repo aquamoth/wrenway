@@ -330,6 +330,19 @@ enum Command {
         /// The device's class, 0 to 4. Left out, the device is unplugged.
         class: Option<u8>,
     },
+    /// A port of a GS1900 (`gs1900`) or a GS108T (`gs108t`) carries traffic (#340): its byte counters
+    /// rise by as much from now on, and the core tells the rate at its next readings. It prints the
+    /// port as JSON.
+    Traffic {
+        /// The switch, by its hardware address.
+        hardware_address: String,
+        /// Its port, by its number.
+        port: u32,
+        /// Bits per second it receives: what comes in from the far end. 0 stops it.
+        in_bps: u64,
+        /// Bits per second it sends.
+        out_bps: u64,
+    },
     /// A port runs at a speed, as its NIC tells: the core hears it at once. It prints what the port
     /// reports as JSON.
     Speed {
@@ -345,6 +358,16 @@ enum Command {
         /// its agent tells the speed from then on, and --can over MAU-MIB.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
+    },
+    /// A port of the box carries traffic (#344): its byte counters rise by as much from now on, and
+    /// the core tells the rate at its next readings. It prints the port as JSON.
+    PortTraffic {
+        /// The port, by its number on the box.
+        port: u32,
+        /// Bits per second it receives: what comes in from the far end. 0 stops it.
+        in_bps: u64,
+        /// Bits per second it sends.
+        out_bps: u64,
     },
     /// A switch the box can't reach is plugged into a port, as one still set up for someone else's
     /// network: it has no address on the LAN, and the box hears it only by its LLDP and its frames
@@ -764,6 +787,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&powered).expect("JSON"));
             Ok(())
         }
+        Command::Traffic { hardware_address, port, in_bps, out_bps } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let carried = conn
+                .traffic(&hardware_address, port, in_bps, out_bps)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&carried).expect("JSON"));
+            Ok(())
+        }
         Command::Lease { hardware_address, hostname, port, on, signal, in_subnet, vendor_class, asks_for } => {
             let mut conn = control::connect(&cli.control).await?;
             let leased = conn
@@ -846,6 +879,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&running.port_speed).expect("JSON"));
+            Ok(())
+        }
+        Command::PortTraffic { port, in_bps, out_bps } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let carrying = conn
+                .port_traffic(port, in_bps, out_bps)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&carrying).expect("JSON"));
             Ok(())
         }
         Command::Unreachable { hardware_address, port, vlan, name, no_lldp } => {

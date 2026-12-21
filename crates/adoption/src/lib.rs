@@ -29,7 +29,7 @@ pub use manifest::{
     DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, ModelSupport,
     PortsSupport, StepPhase, StepSpec, WifiCapabilities, firmware_token,
 };
-pub use reading::{ItemReading, Learned, Neighbour, Poe, PoePower, PortVlans, ReadPort, Station};
+pub use reading::{ItemReading, Learned, Neighbour, Octets, Poe, PoePower, PortVlans, PortsReading, ReadPort, Station};
 pub use registry::{Catalog, DEFAULT_REACHED_WITHIN, Registry};
 
 /// The default SNMP community switches ship with at their factory settings.
@@ -529,6 +529,19 @@ pub trait Driver: Send + Sync {
     /// Reads wiring, ports, VLANs, stations and (when trusted and at factory settings) adoption
     /// survey over whichever channel and credentials this driver owns.
     async fn read(&self, reach: &Reach, creds: &Credentials) -> DriverRead;
+
+    /// Whether it reads a device's ports alone ([`Driver::read_ports`]), lightly enough for every few
+    /// seconds while a page watches it (#340).
+    fn reads_ports(&self) -> bool {
+        false
+    }
+
+    /// Reads only each port's link, PoE and byte counters (#340), over the channel [`Driver::read`]
+    /// reads it over, never signing in with a factory password: `None` when it doesn't answer, or
+    /// this driver has no such read ([`Driver::reads_ports`]).
+    async fn read_ports(&self, _reach: &Reach, _creds: &Credentials) -> Option<PortsReading> {
+        None
+    }
 
     /// Verifies that the router can manage or monitor the device reached by `reach` with the
     /// router's credentials `creds`.

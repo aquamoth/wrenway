@@ -14,8 +14,8 @@ use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, FileRefusal,
     Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour, LldpNeighbours,
-    Networks, Observation, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, Time,
-    Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
+    Networks, Observation, PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay,
+    Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -237,6 +237,9 @@ struct Inner {
     /// What each port runs at, as `speed` set it: a port it never set has no link the NIC tells of.
     /// A core that connects hears every port's first.
     speeds: BTreeMap<u32, PortSpeed>,
+    /// What each port carries, as `port-traffic` set it (#344): its byte counters when it was set, and
+    /// the bits per second each rises by since; a port it never set counts nothing.
+    carried: BTreeMap<u32, Carried>,
     /// Whether the box runs live, from the install stick.
     live: bool,
     /// How many Ethernet ports the box has, numbered from 1 (`run --ports`).
@@ -292,6 +295,7 @@ impl Default for Inner {
             lldp: Vec::new(),
             dropped: Vec::new(),
             speeds: BTreeMap::new(),
+            carried: BTreeMap::new(),
             live: false,
             ports: DEFAULT_PORTS,
             radio: Radio::None,
@@ -721,6 +725,23 @@ impl World {
             return Err(PlugError::NoSuchPort);
         }
         switch.plug_powered(port, class);
+        Ok(())
+    }
+
+    /// Port `port` of the simulated GS1900 or GS108T `item` receives `in_bps` and sends `out_bps`
+    /// bits per second from now on (#340): its byte counters rise by as much. `Err` when the simulator
+    /// runs no such switch, or it has no such port.
+    pub fn traffic(&self, item: &str, port: u32, in_bps: u64, out_bps: u64) -> Result<(), PlugError> {
+        let inner = self.lock();
+        let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == item).ok_or(PlugError::NoSuchItem)?;
+        if !(1..=answer.answering.ports.unwrap_or(0)).contains(&port) {
+            return Err(PlugError::NoSuchPort);
+        }
+        match &answer.switch {
+            Some(SimulatedSwitch::Zyxel(switch, _)) => switch.traffic(port, in_bps, out_bps),
+            Some(SimulatedSwitch::Netgear(switch, _)) => switch.traffic(port, in_bps, out_bps),
+            None => return Err(PlugError::NoSuchItem),
+        }
         Ok(())
     }
 
@@ -1193,6 +1214,25 @@ impl World {
         inner.speeds.insert(port, speed.clone());
         let _ = self.live.send(Observation::port_speed(speed.clone()));
         speed
+    }
+
+    /// Port `port` receives `in_bps` and sends `out_bps` bits per second from now on (#344): its byte
+    /// counters rise by as much, from where they are, as the core reads them ([`World::port_counters`]).
+    pub fn set_port_traffic(&self, port: u32, in_bps: u64, out_bps: u64) {
+        let mut inner = self.lock();
+        let at = inner.carried.get(&port).map_or([0, 0], Carried::now);
+        inner.carried.insert(port, Carried { since: Instant::now(), at, bps: [in_bps, out_bps] });
+    }
+
+    /// Every port's byte counters now, lowest port first: from 0, rising as `port-traffic` set.
+    pub fn port_counters(&self) -> Vec<PortCounters> {
+        let inner = self.lock();
+        (1..=inner.ports)
+            .map(|port| {
+                let [received_bytes, sent_bytes] = inner.carried.get(&port).map_or([0, 0], Carried::now);
+                PortCounters { port, received_bytes, sent_bytes }
+            })
+            .collect()
     }
 
     // ---- the clock ----
@@ -1852,6 +1892,23 @@ fn advertising(port: u32, speed_mbps: Option<u32>, can_mbps: Option<u32>) -> Por
 }
 
 /// What `port` runs at, as `speed` last set it: with no link until it has.
+/// What one of the box's ports carries: its byte counters at `since`, and the bits per second each
+/// rises by from then; received first, then sent.
+#[derive(Debug, Clone, Copy)]
+struct Carried {
+    since: Instant,
+    at: [u64; 2],
+    bps: [u64; 2],
+}
+
+impl Carried {
+    fn now(&self) -> [u64; 2] {
+        let nanos = self.since.elapsed().as_nanos();
+        let grown = |at: u64, bps: u64| at + u64::try_from(u128::from(bps) * nanos / 8_000_000_000).unwrap_or(0);
+        [grown(self.at[0], self.bps[0]), grown(self.at[1], self.bps[1])]
+    }
+}
+
 fn speed_of(inner: &Inner, port: u32) -> PortSpeed {
     inner.speeds.get(&port).cloned().unwrap_or(PortSpeed { port, ..PortSpeed::default() })
 }
@@ -2133,6 +2190,29 @@ mod tests {
         world.lease(TABLET.into(), None, Some(2), None);
         assert_eq!(place(TABLET), Some(Some(2)), "plugged in again");
         assert!(world.drop_from_wifi(TABLET.into()).is_err());
+    }
+
+    #[test]
+    fn each_ports_byte_counters_rise_by_the_traffic_set_from_where_they_were() {
+        let world = world();
+        let counted = |port: u32| {
+            let c = world.port_counters()[port as usize - 1];
+            (c.received_bytes, c.sent_bytes)
+        };
+        assert_eq!(world.port_counters().len(), 4, "every port");
+        assert_eq!(counted(2), (0, 0), "nothing set: nothing counted");
+
+        // 8 Mbit/s in and 0.8 out: a megabyte and 100 kB a second.
+        world.set_port_traffic(2, 8_000_000, 800_000);
+        std::thread::sleep(Duration::from_millis(100));
+        let (received, sent) = counted(2);
+        assert!((100_000..200_000).contains(&received) && (10_000..20_000).contains(&sent), "{received} {sent}");
+
+        world.set_port_traffic(2, 0, 0);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(counted(2).0 >= received, "stopped, it keeps what it counted");
+        assert_eq!(counted(2), counted(2), "and counts no more");
+        assert_eq!(counted(3), (0, 0));
     }
 
     #[tokio::test]

@@ -827,6 +827,27 @@ async fn saved(
     false
 }
 
+// ---- Each port's traffic, read every few seconds while a page watches (#340) ----
+
+#[tokio::test]
+async fn an_adopted_gs1900_watched_by_a_page_tells_each_ports_traffic_through_its_driver_and_changes_nothing_on_it() {
+    let (core, switch, path) = an_adopted_gs1900().await;
+    switch.traffic(2, 40_000_000, 4_000_000);
+    let before = switch.log().len();
+
+    let (status, _) = core.post(&format!("{path}/watch"), json!({})).await;
+    assert_eq!(status, 204);
+    // From the reading after the one before the traffic started.
+    let near = |told: &Value, rate: u64| told.as_u64().is_some_and(|told| told.abs_diff(rate) <= rate / 20);
+    let item = until(&core, &path, |i| {
+        let traffic = &port_of(i, 2)["traffic"];
+        near(&traffic["in_bps"], 40_000_000) && near(&traffic["out_bps"], 4_000_000)
+    })
+    .await;
+    assert_eq!(port_of(&item, 3)["traffic"], json!({ "in_bps": 0, "out_bps": 0 }));
+    assert_eq!(switch.log()[before..], [] as [String; 0], "read, never written");
+}
+
 #[tokio::test]
 async fn poe_is_refused_on_a_port_without_it_and_on_a_switch_the_router_did_not_adopt() {
     let (core, _switch, path) = an_adopted_gs1900().await;

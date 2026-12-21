@@ -667,6 +667,7 @@ mod tests {
                 link: links.iter().find(|(p, _)| *p == port).map(|(_, item)| (*item).clone()),
                 device: None,
                 poe: None,
+                traffic: None,
             })
             .collect()
     }
@@ -1014,6 +1015,7 @@ mod tests {
             link: None,
             device: Some(television.clone()),
             poe: None,
+            traffic: None,
         });
         wiring.attachments.insert(television, attached(at(&appliance(), Some(2)), Separation::Strong));
         wiring

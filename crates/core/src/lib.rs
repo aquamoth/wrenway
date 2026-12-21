@@ -84,6 +84,7 @@ pub mod snapshot;
 pub mod snmp;
 pub mod state;
 pub mod store;
+pub mod traffic;
 pub mod uploads;
 pub mod wan_pick;
 pub mod web;

@@ -372,6 +372,20 @@ pub struct PortSpeed {
     pub partner_mbps: Vec<u32>,
 }
 
+/// One port of the box's byte counters, as its NIC counts them since it came up (#344): the core
+/// asks them every few seconds while a page shows the box's ports ([`crate::Hal::port_counters`]),
+/// and works out each port's traffic from two of them. They only rise, but from 0 again when the NIC
+/// does (a restart of the box, a USB NIC plugged in again).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct PortCounters {
+    // The port, by the number printed on the box, from 1.
+    pub port: u32,
+    // The bytes it received: what came in from the far end of its cable.
+    pub received_bytes: u64,
+    // The bytes it sent.
+    pub sent_bytes: u64,
+}
+
 /// A request the RADIUS server accepted: a switch or an access point asked for a hardware address it
 /// heard on one of its ports, as MAC authentication (MAB) does, and was answered with the VLAN the
 /// RADIUS area gives it ([`crate::Radius`]). The HAL reports each one as it answers it.

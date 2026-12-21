@@ -108,6 +108,7 @@ fn port(p: &WiredPort) -> Port {
         device: p.device.clone(),
         role: None,
         poe: p.poe.map(Into::into),
+        traffic: p.traffic.map(Into::into),
     }
 }
 
@@ -891,6 +892,7 @@ mod tests {
                     device: None,
                     role: None,
                     poe: None,
+                    traffic: None,
                 },
                 Port {
                     port: 2,
@@ -902,6 +904,7 @@ mod tests {
                     device: Some(DeviceId("1".into())),
                     role: None,
                     poe: None,
+                    traffic: None,
                 },
                 Port {
                     port: 3,
@@ -913,6 +916,7 @@ mod tests {
                     device: None,
                     role: None,
                     poe: None,
+                    traffic: None,
                 },
             ]
         );

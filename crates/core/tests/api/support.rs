@@ -50,6 +50,12 @@ pub const INFRASTRUCTURE_VLAN: u16 = 99;
 /// on its next try (#297).
 pub const WIFI_AGAIN: Duration = Duration::from_secs(1);
 
+/// How often an item a page watches is read here, in place of every 3 s (`WATCH_EVERY`, #340).
+pub const WATCH_AGAIN: Duration = Duration::from_millis(1500);
+
+/// How long a page's word that it watches an item lasts here, in place of 15 s (`WATCH_LASTS`).
+pub const WATCH_FOR: Duration = Duration::from_secs(4);
+
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
 
@@ -186,6 +192,8 @@ impl TestCore {
         });
         // It reads its switches and access points as the program does.
         let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
+        // And reads those a page watches as the program does, more often, its watches lasting less (#340).
+        let watching = tokio::spawn(engine.clone().keep_watching(WATCH_AGAIN, WATCH_FOR));
         // And sets the shared Wi-Fi on its access points as the program does, more often (#297).
         let wifi = tokio::spawn(engine.clone().keep_wifi(WIFI_AGAIN));
         // And sets its adopted switches to the plan as the program does.
@@ -202,7 +210,7 @@ impl TestCore {
         let core = TestCore {
             mock,
             client,
-            tasks: vec![link, reading, wifi, switches, server],
+            tasks: vec![link, reading, watching, wifi, switches, server],
             agents: vec![],
             served: vec![],
             answering: vec![],
