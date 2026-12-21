@@ -255,6 +255,7 @@ mod tests {
                 stations: vec![],
                 vlans: None,
                 uplink: None,
+                guard: Default::default(),
             };
             (hall(), reading)
         });

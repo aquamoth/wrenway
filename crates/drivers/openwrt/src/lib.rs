@@ -9,6 +9,7 @@
 //! from what it runs: what wasn't saved is staged again; one set up as the router set it is taken
 //! as done, and one changed since is left as it is.
 
+mod guard;
 mod ports;
 pub mod read;
 pub mod ubus;
@@ -156,7 +157,12 @@ impl Driver for OpenWrt {
             Err(Unread::NoAnswer(why)) => return DriverRead::no_answer(why),
         };
         let reading = match read::read(&mut ubus, reach.at).await {
-            Ok(reading) => Some(reading),
+            Ok(mut reading) => {
+                if own && reading.ports.len() > 1 {
+                    reading.guard = guard::read(&mut ubus, reach.at).await;
+                }
+                Some(reading)
+            }
             Err(failure) => {
                 tracing::debug!("OpenWrt at {} signed in, but wiring read failed: {failure}", reach.at);
                 None

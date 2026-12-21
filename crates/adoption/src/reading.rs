@@ -22,6 +22,18 @@ pub struct ItemReading {
     /// Its uplink, the port towards the box, where it tells it outright (e.g. a switch with no
     /// forwarding table to read). The wiring goes by it over what it learned.
     pub uplink: Option<u32>,
+    /// The bridge guard as read back, independent of the observed wiring.
+    #[serde(default)]
+    pub guard: Guard,
+}
+
+/// Which port may receive DHCP replies and IPv6 router advertisements.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Guard {
+    #[default]
+    Unavailable,
+    Drift,
+    Trusted(u32),
 }
 
 /// What one port of a switch is set to carry.

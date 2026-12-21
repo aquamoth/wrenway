@@ -151,6 +151,8 @@ pub struct Wiring {
     /// What each reported switch or access point that answered tells of its ports' VLAN settings, by
     /// port, where it tells them (Q-BRIDGE-MIB), for the plan to check against its hand-setup steps.
     pub vlans: BTreeMap<InfrastructureId, BTreeMap<u32, PortVlans>>,
+    /// The bridge guard last read back on each unit.
+    pub guards: BTreeMap<InfrastructureId, wrenway_adoption::reading::Guard>,
     /// Every link, in the order of the box's ports, each port's from the box outwards.
     pub links: Vec<Link>,
     /// Every inferred switch, in the order of the links to them.
@@ -543,6 +545,7 @@ pub fn wire(facts: Facts) -> Wiring {
     // check.
     for (id, _) in facts.known.iter().chain(facts.untrusted).chain(facts.black_holed) {
         if let Some(reading) = facts.readings.get(id) {
+            wiring.guards.insert(id.clone(), reading.guard);
             wiring.items.entry(id.clone()).or_insert_with(|| reading.ports.iter().map(unlinked).collect());
             if let Some(vlans) = reading.vlans.as_ref().filter(|_| facts.known.iter().any(|(k, _)| k == id)) {
                 wiring.vlans.insert(id.clone(), vlans.clone());
@@ -1620,6 +1623,7 @@ mod tests {
             stations: vec![],
             vlans: None,
             uplink: None,
+            guard: Default::default(),
         }
     }
 

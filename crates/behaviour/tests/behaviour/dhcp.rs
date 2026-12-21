@@ -421,7 +421,7 @@ const FOREIGN_ROUTER_LINK_LOCAL: &str = "fe80::ff:fe00:101";
 
 /// The DHCP answers and router advertisements that reached `client` while it asked for an address,
 /// the old router saying it is an IPv6 router every second meanwhile; and the address it took.
-async fn what_reaches_asking(bed: &Testbed, client: &Client) -> (String, Option<String>) {
+pub(crate) async fn what_reaches_asking(bed: &Testbed, client: &Client) -> (String, Option<String>) {
     bed.record_what_reaches(client).await;
     let address = bed.ask_for_address(client).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -430,7 +430,7 @@ async fn what_reaches_asking(bed: &Testbed, client: &Client) -> (String, Option<
 
 /// The old router's offers and router advertisements among what reached a device
 /// ([`Testbed::what_reached`]), each as a kind.
-fn the_old_routers(reached: &str) -> BTreeSet<&'static str> {
+pub(crate) fn the_old_routers(reached: &str) -> BTreeSet<&'static str> {
     let offer = format!("{FOREIGN_ROUTER}.67 >");
     let advertisement = format!("{FOREIGN_ROUTER_LINK_LOCAL} > ff02::1: ICMP6, router advertisement");
     let mut kinds = BTreeSet::new();

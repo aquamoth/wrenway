@@ -322,6 +322,10 @@ async fn an_adopted_openwrt_switch_follows_the_plan_when_an_access_point_is_plug
         driver.configure_ports(&reach, &creds, &ports).await.expect("set"),
         Some(PortsApplied { changed: true })
     );
+    assert_eq!(
+        driver.read(&reach, &creds).await.reading.unwrap().guard,
+        wrenway_adoption::reading::Guard::Trusted(OPENWRT_UPLINK)
+    );
     let ports_99 =
         switch.setting(&format!("network.wrenway_vlan{INFRASTRUCTURE_VLAN}.ports")).await.unwrap_or_default();
     assert!(ports_99.contains("lan2:t"), "port 2 carries the Infrastructure VLAN tagged: {ports_99}");
@@ -389,4 +393,55 @@ async fn factory_ap_that_never_reaches_management_recovers_its_original_settings
     assert_eq!(ap.setting("network.lan.device").await.as_deref(), Some("br-lan"));
     assert_eq!(ap.setting("dhcp.@dnsmasq[0].port").await.as_deref(), Some("53"));
     assert_eq!(driver.read(&reach, &factory_creds()).await.survey.unwrap().fresh, Ok(()));
+}
+
+async fn guard_on_openwrt(vlan: Option<u16>) {
+    use crate::dhcp::{the_old_routers, what_reaches_asking};
+    let (bed, _core) = the_box().await;
+    let switch = bed.plug_openwrt(2).await;
+    let driver = driver(&switch, Duration::from_secs(120));
+    let mut roles = roles();
+    if vlan.is_some() {
+        roles.insert(1, PortRole::Trunk);
+        roles.insert(2, PortRole::Trunk);
+    }
+    let plan = plan_for(roles);
+    let mut session = driver.session(&Reach::direct(AT)).await;
+    adopt_up_to_management(&mut *session, &plan).await;
+    infrastructure_address(&switch, Duration::from_secs(60)).await.expect("its lease on the Infrastructure VLAN");
+    assert!(session.answers(AT, &plan).await);
+    session.run_step("save", &plan, AT).await.expect("saved");
+    let reach = Reach { pin: Some(session.pinned().expect("its certificate, pinned")), ..Reach::direct(AT) };
+    let creds = Credentials { trusted: true, admin_password: Some(PASSWORD.into()), ..Credentials::default() };
+
+    let tablet = match vlan {
+        Some(v) => bed.plug_dhcp_client_into_openwrt_on_vlan(&switch, 1, "tablet", TABLET, v).await,
+        None => bed.plug_dhcp_client_into_openwrt(&switch, 1, "tablet", TABLET).await,
+    };
+    bed.old_router_on_openwrt(&switch, 2, vlan).await;
+    let (before, _) = what_reaches_asking(&bed, &tablet).await;
+    assert_eq!(the_old_routers(&before).len(), 2, "both announcements before the guard: {before}");
+    let ports = PortsPlan {
+        vlans: plan.vlans,
+        infrastructure_vlan: INFRASTRUCTURE_VLAN,
+        port_roles: plan.port_roles,
+        uplink: OPENWRT_UPLINK,
+    };
+    driver.configure_ports(&reach, &creds, &ports).await.unwrap().unwrap();
+    switch.remove_guard().await;
+    assert_eq!(driver.read(&reach, &creds).await.reading.unwrap().guard, wrenway_adoption::reading::Guard::Drift);
+    assert!(driver.configure_ports(&reach, &creds, &ports).await.unwrap().unwrap().changed);
+    let (after, address) = what_reaches_asking(&bed, &tablet).await;
+    assert!(the_old_routers(&after).is_empty(), "the old router reached the tablet: {after}");
+    assert!(in_subnet_of(&address.expect("lease through the uplink"), HOME));
+}
+
+#[tokio::test]
+async fn openwrt_blocks_other_servers_between_client_ports() {
+    guard_on_openwrt(None).await;
+}
+
+#[tokio::test]
+async fn openwrt_blocks_other_servers_between_trunks() {
+    guard_on_openwrt(Some(HOME_VLAN)).await;
 }

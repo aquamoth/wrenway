@@ -61,7 +61,7 @@ impl Engine {
     /// `only` that one, as its check does.
     pub(super) async fn follow_plan(&self, only: Option<&InfrastructureId>) -> Result<(), Error> {
         let _one_round = self.following.lock().await;
-        let mut work = self.to_follow()?;
+        let mut work = self.to_follow(only)?;
         work.retain(|f| f.due && only.is_none_or(|id| f.id == *id));
         work.sort_by_key(|f| f.depth);
         for f in work {
@@ -139,7 +139,7 @@ impl Engine {
 
     /// Every adopted switch whose model's driver sets its ports, online, whose plan is known, but the
     /// one being adopted.
-    fn to_follow(&self) -> Result<Vec<Follow>, Error> {
+    fn to_follow(&self, check: Option<&InfrastructureId>) -> Result<Vec<Follow>, Error> {
         let Some(registry) = self.drivers.get() else { return Ok(Vec::new()) };
         let (state, devices, infrastructure) = {
             let store = self.store();
@@ -166,11 +166,18 @@ impl Engine {
                 }
                 let target = crate::adoption::ports_plan(&state, &plan, &wiring, &seen.id)?;
                 let out_of_step = plan.items.get(&seen.id).is_some_and(|p| !p.out_of_step.is_empty());
-                let due = live.follow_again.contains(&seen.id)
+                use wrenway_adoption::reading::Guard;
+                let drift = match wiring.guards.get(&seen.id) {
+                    Some(Guard::Trusted(port)) => *port != target.uplink,
+                    Some(Guard::Drift) => true,
+                    _ => false,
+                };
+                let due = (drift && check == Some(&seen.id))
+                    || live.follow_again.contains(&seen.id)
                     || live
                         .switches
                         .get(&seen.id)
-                        .is_none_or(|(set, outcome)| *set != target || (outcome.is_ok() && out_of_step));
+                        .is_none_or(|(set, outcome)| *set != target || (outcome.is_ok() && (out_of_step || drift)));
                 Some(Follow {
                     id: seen.id.clone(),
                     depth: depth(&wiring, &seen.id),

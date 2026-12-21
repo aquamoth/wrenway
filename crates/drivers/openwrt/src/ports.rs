@@ -39,12 +39,13 @@ pub(crate) async fn configure(
     };
     let at = reach.at;
     stage_plan(&mut ubus, at, plan).await?;
+    let guarding = crate::guard::prepare(&mut ubus, at, plan.uplink).await?;
     let changes = ubus
         .call(at, "uci", "changes", json!({}))
         .await
         .map_err(|e| e.failure("its staged changes couldn't be read"))?;
     let staged = changes.pointer("/changes/network").and_then(Value::as_array).is_some_and(|c| !c.is_empty());
-    if !staged {
+    if !staged && !guarding {
         return Ok(Some(PortsApplied { changed: false }));
     }
     let seconds = driver.rollback.as_secs().max(1);
@@ -57,10 +58,19 @@ pub(crate) async fn configure(
     let deadline = tokio::time::Instant::now() + driver.timing.read_back.min(driver.rollback / 2);
     loop {
         let mut check = Ubus::new(ubus.web.alongside());
-        if matches!(check.login(at, ROOT, password).await, Ok(Some(_))) {
+        let answered = matches!(check.login(at, ROOT, password).await, Ok(Some(_)));
+        if answered
+            && (!guarding
+                || crate::guard::read(&mut check, at).await == wrenway_adoption::reading::Guard::Trusted(plan.uplink))
+        {
             break;
         }
         if tokio::time::Instant::now() >= deadline {
+            if answered {
+                return Err(Failure::new(format!(
+                    "it answered but the DHCP and IPv6 guard didn't read back, so it puts its settings back within {seconds} seconds"
+                )));
+            }
             return Err(Failure::new(format!(
                 "it didn't answer once its ports were set, so it puts them back within {seconds} seconds"
             )));
