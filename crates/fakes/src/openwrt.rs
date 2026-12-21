@@ -4,7 +4,8 @@
 //! - **Sign-in** (`session login`): root with no password, which then takes any; once a password is
 //!   set (`luci setPassword`), that one alone. An unknown user is refused with status 6.
 //! - **UCI**: `get` (a section, or a config's sections of a type), `set` (no empty list, as
-//!   OpenWrt), `add`, `delete`, `changes`, `apply` and `confirm`, each change staged in the session
+//!   OpenWrt), `add`, `delete`, `changes`, `apply` and `confirm`, but no `commit`, which LuCI's ACLs
+//!   don't grant root, each change staged in the session
 //!   that made it. `apply` with rollback
 //!   applies them, and puts them all back unless `confirm` comes within its timeout, as OpenWrt does.
 //! - **The board** (`system board`): OpenWrt 25.12.6.
@@ -679,6 +680,7 @@ impl OpenWrt {
                 let installed = match arg("path").as_str() {
                     "/usr/sbin/bridge" => inner.packages.contains("ip-bridge"),
                     "/usr/share/ucode/luci/controller/commands.uc" => inner.packages.contains("luci-app-commands"),
+                    "/etc/modules.d/nft-bridge" => inner.packages.contains("kmod-nft-bridge"),
                     _ => false,
                 };
                 if installed { Called::Result(0, Some(json!({ "type": "file" }))) } else { Called::Result(4, None) }
@@ -966,17 +968,6 @@ impl Inner {
                     }
                     return Called::Result(0, Some(json!({ "rollback_in": timeout, "apply": self.applies })));
                 }
-                Called::Result(0, None)
-            }
-            // Saves the config as staged, without a rollback: as for `luci`, which nothing reloads.
-            "commit" => {
-                let now = staged.get(&config).cloned().unwrap_or_default();
-                changes.retain(|c| c.get(1).and_then(Value::as_str) != Some(config.as_str()));
-                self.running.insert(config.clone(), now.clone());
-                if let Some(saved) = self.saved.as_mut() {
-                    saved.insert(config.clone(), now);
-                }
-                self.log.push(format!("uci commit {config}"));
                 Called::Result(0, None)
             }
             "confirm" => {

@@ -113,7 +113,7 @@ impl OpenWrt {
                     .pinned_to(reach.pin.clone());
                 let mut installer = Ubus::new(web);
                 if let Ok(Some(_)) = installer.login(reach.at, ROOT, password).await {
-                    table::install(installer, reach.at);
+                    table::install(installer, reach.at, password.to_string());
                 }
                 None
             }

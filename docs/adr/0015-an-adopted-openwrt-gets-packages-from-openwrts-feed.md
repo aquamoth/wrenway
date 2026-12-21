@@ -4,10 +4,10 @@
 
 Root's ubus session on an OpenWrt can't read the bridge's forwarding table, so the router can't see who is behind which port. Bursts (ADR 0009) place only devices that are online and have an IPv4 address, one burst at a time. Over ubus, root can call only what LuCI's ACLs allow. It can't add an ACL file. It can install packages through LuCI's package manager, as LuCI's Software page does.
 
-**The router installs OpenWrt's own packages on an adopted OpenWrt, switch or access point, when it needs them. Here that is `ip-bridge` and `luci-app-commands`, and the router reads the forwarding table with `bridge -j fdb show`, run as a LuCI custom command.**
+**The router installs OpenWrt's own packages on an adopted OpenWrt, switch or access point, when it needs them. Here that is `ip-bridge` and `luci-app-commands`, and the router reads the forwarding table with `bridge -j fdb show`, run as a LuCI custom command; and `kmod-nft-bridge`, the bridge filtering that the DHCP and IPv6 guard ([#313](https://github.com/aquamoth/wrenway/issues/313)) loads its rules with, which OpenWrt's images leave out.**
 
 - **Only from OpenWrt's feed.** The switch downloads the packages itself, so OpenWrt's signature on the feed's index vouches for them. apk refuses a package uploaded on its own (`UNTRUSTED signature`), so the router can't supply one, and it never installs a package of its own.
-- **Installed on sight.** A read that finds a package missing installs both in the background. That happens on the first read after adoption, and again after a firmware upgrade has wiped them. The read never waits for the install, and a failed install fails nothing. Until the packages are in, bursts place what is behind the switch.
+- **Installed on sight.** A read that finds a package missing installs them all in the background. That happens on the first read after adoption, and again after a firmware upgrade has wiped them. The read never waits for the install, and a failed install fails nothing. Until the packages are in, bursts place what is behind the switch.
 - **The Infrastructure network reaches the internet before Activate too.** Otherwise a switch adopted during setup couldn't reach the feed.
 
 ## Considered options

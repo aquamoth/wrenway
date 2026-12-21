@@ -2,14 +2,16 @@
 //! an ACL that would let it, so the router installs two of OpenWrt's own packages from its feed,
 //! through LuCI's package manager (`package-manager-call`, as LuCI's Software page does):
 //! `ip-bridge`, whose `bridge -j fdb show` lists the table, and `luci-app-commands`, LuCI's Custom
-//! Commands, which runs a command kept in UCI's `luci` for a signed-in LuCI session. A package of
-//! the router's own is no option: apk refuses an uploaded one (`UNTRUSTED signature`).
+//! Commands, which runs a command kept in UCI's `luci` for a signed-in LuCI session. With them
+//! comes `kmod-nft-bridge`, the kernel's bridge filtering that its DHCP and IPv6 guard needs (#313)
+//! and OpenWrt's images leave out. A package of the router's own is no option: apk refuses an
+//! uploaded one (`UNTRUSTED signature`).
 //!
 //! - **Read**: the command [`COMMAND`] is kept in `luci` (written again where it differs), LuCI is
 //!   signed in to with its own form, and the command run at `admin/system/commands/run`. What a
 //!   bridge port learned is the table ([`learned`]); the switch's own and multicast addresses aren't.
-//! - **Installed on sight** ([`install`]): a read that finds either package missing, after the
-//!   adoption or after a firmware upgrade wiped them, installs both in the background, one install
+//! - **Installed on sight** ([`install`]): a read that finds a package missing, after the adoption
+//!   or after a firmware upgrade wiped them, installs them all in the background, one install
 //!   at a time per switch, never waited on. Until then, bursts locate who is behind it (#221).
 
 use std::{
@@ -27,10 +29,11 @@ use crate::{
     ubus::{Error, Ubus},
 };
 
-/// OpenWrt's packages it needs: the command, and what runs it.
-pub const PACKAGES: [&str; 2] = ["ip-bridge", "luci-app-commands"];
-/// Each package's file that tells it is installed.
-const INSTALLED: [&str; 2] = ["/usr/sbin/bridge", "/usr/share/ucode/luci/controller/commands.uc"];
+/// OpenWrt's packages it needs: the command, what runs it, and the guard's bridge filtering.
+pub const PACKAGES: [&str; 3] = ["ip-bridge", "luci-app-commands", "kmod-nft-bridge"];
+/// Each package's file that tells it is installed: the module's, whatever its kernel.
+const INSTALLED: [&str; 3] =
+    ["/usr/sbin/bridge", "/usr/share/ucode/luci/controller/commands.uc", "/etc/modules.d/nft-bridge"];
 /// The name of the command's section in `luci`.
 pub const COMMAND: &str = "wrenway_fdb";
 /// The command: the forwarding table, as JSON.
@@ -39,8 +42,10 @@ pub const LINE: &str = "/usr/sbin/bridge -j fdb show";
 pub const MANAGER: &str = "/usr/libexec/package-manager-call";
 /// Where LuCI signs in.
 const LUCI: &str = "/cgi-bin/luci/";
+/// How long, in seconds, the command's apply waits for its confirm, which follows at once.
+const SAVE_WITHIN: u64 = 30;
 
-/// Whether both packages are installed, as `at`'s files tell it.
+/// Whether every package is installed, as `at`'s files tell it.
 pub async fn installed(ubus: &mut Ubus, at: Ipv4Addr) -> Result<bool, Failure> {
     for path in INSTALLED {
         match ubus.call(at, "file", "stat", json!({ "path": path })).await {
@@ -76,7 +81,7 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, password: &str) -> Result<Optio
     Ok(Some(learned(&table)))
 }
 
-/// Keeps [`COMMAND`] in `luci` as [`LINE`], committed: written again where it differs.
+/// Keeps [`COMMAND`] in `luci` as [`LINE`], saved: written again where it differs.
 async fn keep_command(ubus: &mut Ubus, at: Ipv4Addr) -> Result<(), Failure> {
     let kept = section(ubus, at, "luci", COMMAND).await?;
     if kept.as_ref().is_some_and(|s| s[".type"] == "command" && s["command"] == LINE) {
@@ -90,7 +95,9 @@ async fn keep_command(ubus: &mut Ubus, at: Ipv4Addr) -> Result<(), Failure> {
     ubus.call(at, "uci", "add", json!({ "config": "luci", "type": "command", "name": COMMAND, "values": values }))
         .await
         .map_err(failed)?;
-    ubus.call(at, "uci", "commit", json!({ "config": "luci" })).await.map_err(failed)?;
+    // Saved as LuCI saves: root may apply and confirm, not commit.
+    ubus.call(at, "uci", "apply", json!({ "rollback": true, "timeout": SAVE_WITHIN })).await.map_err(failed)?;
+    ubus.call(at, "uci", "confirm", json!({})).await.map_err(failed)?;
     Ok(())
 }
 
@@ -125,12 +132,12 @@ static INSTALLING: LazyLock<Mutex<BTreeSet<Ipv4Addr>>> = LazyLock::new(Mutex::de
 
 /// Installs both packages at `at` in `ubus`'s session, in the background, unless an install runs
 /// there already: what OpenWrt's feed has for its release, through LuCI's package manager.
-pub fn install(mut ubus: Ubus, at: Ipv4Addr) {
+pub fn install(mut ubus: Ubus, at: Ipv4Addr, password: String) {
     if !INSTALLING.lock().unwrap_or_else(|p| p.into_inner()).insert(at) {
         return;
     }
     tokio::spawn(async move {
-        match installing(&mut ubus, at).await {
+        match installing(&mut ubus, at, &password).await {
             Ok(()) => tracing::info!("the OpenWrt at {at}: its forwarding-table reader is installed"),
             Err(failure) => {
                 tracing::warn!("the OpenWrt at {at}: its forwarding-table reader couldn't be installed: {failure}")
@@ -140,11 +147,24 @@ pub fn install(mut ubus: Ubus, at: Ipv4Addr) {
     });
 }
 
-async fn installing(ubus: &mut Ubus, at: Ipv4Addr) -> Result<(), Failure> {
+async fn installing(ubus: &mut Ubus, at: Ipv4Addr, password: &str) -> Result<(), Failure> {
     manage(ubus, at, &["update"]).await?;
     let mut params = vec!["install"];
     params.extend(PACKAGES);
-    manage(ubus, at, &params).await
+    // luci-app-commands reloads rpcd as it installs, which can cut its own call off unanswered: what
+    // is installed tells.
+    let installed_now = manage(ubus, at, &params).await;
+    if let Err(failure) = installed_now
+        && !installed(ubus, at).await.unwrap_or(false)
+    {
+        return Err(failure);
+    }
+    // A session gets what the new packages grant only when it signs in.
+    match ubus.login(at, crate::ROOT, password).await {
+        Ok(Some(_)) => keep_command(ubus, at).await,
+        Ok(None) => Err(Failure::new("it refused the password once installed")),
+        Err(e) => Err(e.failure("couldn't sign in again once installed")),
+    }
 }
 
 /// LuCI's package manager with `params`: done, or what it said.
