@@ -38,7 +38,7 @@ runs:
     - uses: Swatinem/rust-cache@v2
     - uses: pnpm/action-setup@v4
       with:
-        package_json_file: web/package.json
+        version: 12.18.0
     - uses: actions/setup-node@v4
       with:
         node-version: 22
