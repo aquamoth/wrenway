@@ -14,11 +14,11 @@ The Raspberry Pi 5's image, the second platform's, is under "The Raspberry Pi im
 - **What it does:**
   1. It builds `wrenway-core` and `wrenway-debian-hal` in a Debian 13 container (`rust:1.98.1-slim-trixie`, pinned by digest), so they link against the image's glibc, into `target/trixie/`; and the web UI, into `web/dist`.
   2. It fetches mkosi v26 (checked against its commit) into `~/.cache/wrenway/`, and the first time builds mkosi's tools tree there: Debian 13 with every program mkosi runs, so the build doesn't depend on your computer's packages. On a computer that isn't Debian, mkosi needs Debian's archive keyring for that; it is fetched and checked against its SHA-256.
-  3. mkosi builds the image from `image/`, with the programs and the web UI passed in as an extra tree (`target/image-build/`). The packages come from Debian 13 as it is that day.
+  3. mkosi builds the image from `image/`, with the programs and the web UI passed in as an extra tree (`target/image-build/`). The packages come from Debian 13 as it is that day. mkosi keeps the packages it installed, for each platform and profile, in `~/.cache/wrenway/mkosi-incremental/` (its `Incremental=`), and the next build of that image lays its files on a copy of them instead of installing them again. It installs them afresh when their lists change, on a new day, and when any file under `image/` or mkosi's release changes (`PackageCache` in `xtask/src/image.rs`). Two builds of one image at once take turns. An official build (`--official`) always installs them afresh and keeps nothing.
   4. It reads the image's partition table, prints it, and fails unless it is the install stick's layout, on a 1 GB stick (see "The layout" below).
   5. It writes the upgrade file beside the image, signed with your development key, and opens it again as a box would (see "The upgrade file" below).
 
-  A build takes a minute or two once the caches are warm. To build the tools tree again with Debian's newest packages, delete `~/.cache/wrenway/tools/`.
+  A build takes a minute or two once the caches are warm, the Raspberry Pi's too. To build the tools tree again with Debian's newest packages, delete `~/.cache/wrenway/tools/`.
 - **What it leaves** in `target/image/`: `wrenway-<profile>.raw`, the disk image, and next to it the kernel image (`.efi`), its kernel and initrd, slot A's verity root hash (`.roothash`), the manifest of every package in it (`.manifest`, JSON), and the upgrade file, `wrenway-<version>-x86-64[-debug].img.zst`, which is the image itself, compressed, its signed manifest in it. Each build replaces its own profile's files. The hands-on lab boots the newest build from there.
 - **The profiles:**
   - **shipped:** trixie's 6.12 kernel, `firmware-realtek`, the HAL, the core and the web UI, the packages in `packages.conf`, Wrenway's own mDNS responder (`wrenway-mdns`), which only the HAL starts, limited to the LAN side (the bridge and each group VLAN's device, from the HAL's file), FreeRADIUS, which only the HAL starts, on its own configuration, and `radclient`, which the HAL sends RADIUS Disconnects with (see "RADIUS" and "Moves" in [`design/hal.md`](../design/hal.md)), and the host name `router`. There is no login of any kind: no getty, no `/bin/login`, no sshd, and root is locked. There is no polkitd.
@@ -98,7 +98,13 @@ A kernel panic restarts the box, which falls back. If the machine freezes before
 cargo xtask upgrade-test            # builds the four images and their upgrade files first
 cargo xtask upgrade-test --reuse    # keeps those already built
 cargo xtask upgrade-test --pi       # the same on an emulated Raspberry Pi 5
+cargo xtask upgrade-test --format [--pi]   # one upgrade, of two images
 ```
+
+Which to run:
+
+- **The full run**, on both platforms, for a change to the trial, the fallback, going back, the boot entries or the Pi's selector, the upgrade record, or the stores' copies: what happens after the new slot is written.
+- **`--format`**, on both platforms, for a change to the upgrade file, or to how the box finds, checks, reads or writes it: it builds the debug image and `second` alone, installs (or flashes) the first, upgrades once to `second` from its stick, into slot B, and checks that it is kept after its trial, then both slots and both stores. That shows the box takes the file, writes the slot in the right order and boots it.
 
 It builds the debug image and three variants of it, each a build with a verity hash of its own: `second`, `third`, and `broken`, whose core starts only when the box runs live, so it runs from its stick but never once installed. In QEMU/KVM, on an empty disk, it installs the debug image from its stick, saves the admin password, then plugs in sticks holding the variants' upgrade files, through QMP, and upgrades through the API, as the Settings tab does: `broken` into slot B, which fails its trial, and the box starts the first image again by itself; `second`, kept; going back to the first image, kept, with its own configuration as before; `third`, kept; and `second` into slot A, restarted during its trial, which falls back to `third`. Each boot checks the running image, the boot entries, the slot's store and what `GET /system/firmware` says; at the end SQLite checks both stores, read from the disk's `/var`. The box isn't activated, so its trials pass on health alone; the hands-on lab shows a trial waiting for a routed connection.
 

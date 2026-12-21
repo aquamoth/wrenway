@@ -13,7 +13,9 @@
 //! 2. mkosi, at a pinned release, with its tools tree, Debian 13 too, built once and kept in the
 //!    cache (`~/.cache/wrenway/`), so the build doesn't depend on the computer's packages.
 //! 3. mkosi builds the image from `image/` (or `image/raspberry-pi/`), with the programs passed in
-//!    as an extra tree.
+//!    as an extra tree. It reuses the packages an earlier build of the same platform and profile
+//!    installed that day, from the same `image/` ([`PackageCache`]); an official build installs
+//!    them afresh.
 //! 4. On the Pi, the initrd and the command line, with the verity root hash of `/usr`, are written
 //!    to boot A, which mkosi has made.
 //! 5. The partition table is checked: the install stick's layout, on a 1 GB stick; and on the Pi,
@@ -21,9 +23,11 @@
 //! 6. The upgrade file is written beside the image, signed with the development key, whose public
 //!    half the image carries, or for an official build the release key (`upgrade_file.rs`).
 use std::{
+    fs::File,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
@@ -223,6 +227,10 @@ fn build_with(
 
     let mkosi = mkosi(&cache)?;
     let tools = tools_tree(&cache, &mkosi)?;
+    let packages = match release {
+        Some(_) => None,
+        None => Some(PackageCache::open(&root, &cache, &platform.image_name(if debug { "debug" } else { "shipped" }))?),
+    };
     step("building the image with mkosi");
     let out = root.join("target/image");
     let mkosi_args = |command: &mut Command| {
@@ -241,10 +249,20 @@ fn build_with(
         if debug {
             command.arg("--profile=debug");
         }
+        if let Some(packages) = &packages {
+            command.arg("--incremental=yes").arg(format!("--cache-directory={}", packages.dir.display()));
+        }
     };
     let mut command = Command::new(&mkosi);
     mkosi_args(&mut command);
+    // A second --force has mkosi remove its cache of the installed packages first.
+    if packages.as_ref().is_some_and(|packages| !packages.current) {
+        command.arg("--force");
+    }
     execute(command.args(["--force", "build"]))?;
+    if let Some(packages) = &packages {
+        packages.keep()?;
+    }
 
     let raw = out.join(format!("{name}.raw"));
     if platform == Platform::Pi {
@@ -283,6 +301,75 @@ fn build_with(
         &out.join(&file_name),
     )?;
     Ok(raw)
+}
+
+/// mkosi's cache of the packages it installed (`Incremental=`), for one platform and profile, in
+/// `~/.cache/wrenway/mkosi-incremental/<image>/`: a build lays its own files, the variant's too, on a
+/// copy of it, and skips installing the packages. mkosi starts it afresh when the package lists
+/// change; it is started afresh too when its key changes: mkosi's release, the day (so the packages
+/// are Debian's of that day, as without it) and every file under `image/`. Held locked while the
+/// build uses it, so two builds of one image take turns.
+struct PackageCache {
+    dir: PathBuf,
+    /// The key the cache was made with is this build's.
+    current: bool,
+    key: String,
+    _lock: File,
+}
+
+impl PackageCache {
+    fn open(root: &Path, cache: &Path, image: &str) -> Result<PackageCache, String> {
+        let dir = cache.join("mkosi-incremental").join(image);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let lock = File::create(dir.with_extension("lock")).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if lock.try_lock().is_err() {
+            step("waiting for another build of this image to finish with its package cache");
+            lock.lock().map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let day = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs() / 86_400;
+        let key = package_cache_key(&root.join("image"), day)?;
+        let current = std::fs::read_to_string(dir.join("key")).is_ok_and(|kept| kept == key);
+        step(if current {
+            "mkosi reuses the packages it installed before, unless their lists changed"
+        } else {
+            "mkosi installs the packages afresh, and keeps them for the next build"
+        });
+        Ok(PackageCache { dir, current, key, _lock: lock })
+    }
+
+    /// Notes the key the cache now has, once mkosi has built with it.
+    fn keep(&self) -> Result<(), String> {
+        let file = self.dir.join("key");
+        std::fs::write(&file, &self.key).map_err(|e| format!("{}: {e}", file.display()))
+    }
+}
+
+/// The package cache's key: mkosi's release, the day (counted from 1970), and every file under
+/// `config`, by its path and its contents (a link by its target).
+fn package_cache_key(config: &Path, day: u64) -> Result<String, String> {
+    fn files(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+        for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if meta.is_dir() { files(&path, found)? } else { found.push(path) }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    files(config, &mut found)?;
+    found.sort();
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    hash.update(format!("mkosi {MKOSI_TAG}, day {day}\n").as_bytes());
+    for path in found {
+        let bytes = match std::fs::read_link(&path) {
+            Ok(target) => target.into_os_string().into_encoded_bytes(),
+            Err(_) => std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+        };
+        let name = path.strip_prefix(config).unwrap_or(&path).to_string_lossy().into_owned();
+        hash.update(format!("{name} {}\n", bytes.len()).as_bytes());
+        hash.update(&bytes);
+    }
+    Ok(hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The kernel's command line, as the Raspberry Pi's mkosi configuration has it with its profile
@@ -789,6 +876,23 @@ mod tests {
         assert_eq!(settings(pi, "11-usr.conf", &[]), settings(x86, "10-usr.conf", &[]));
         let size = ["Minimize=", "SizeMinBytes=", "SizeMaxBytes="];
         assert_eq!(settings(pi, "10-usr-verity.conf", &size), settings(x86, "11-usr-verity.conf", &size));
+    }
+
+    /// The package cache is started afresh the next day, or when a file under `image/` changes.
+    #[test]
+    fn the_package_cache_key_changes_with_the_day_and_the_configuration() {
+        let dir = std::env::temp_dir().join(format!("wrenway-package-cache-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("mkosi.conf.d")).unwrap();
+        std::fs::write(dir.join("mkosi.conf"), "[Content]\n").unwrap();
+        std::fs::write(dir.join("mkosi.conf.d/packages.conf"), "Packages=systemd\n").unwrap();
+        let key = package_cache_key(&dir, 1).unwrap();
+
+        assert_eq!(package_cache_key(&dir, 1).unwrap(), key);
+        assert_ne!(package_cache_key(&dir, 2).unwrap(), key);
+        std::fs::write(dir.join("mkosi.conf.d/packages.conf"), "Packages=systemd udev\n").unwrap();
+        assert_ne!(package_cache_key(&dir, 1).unwrap(), key);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
