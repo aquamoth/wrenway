@@ -1,11 +1,14 @@
 //! The upgrade file `cargo xtask image` writes beside the image it built,
 //! `wrenway-<version>-<platform>[-debug].wwupdate` (`docs/design/upgrades.md`, "The upgrade file";
-//! the format is `crates/upgrade-file`), signed with the developer's signing key.
+//! the format is `crates/upgrade-file`), signed with the development key.
 //!
-//! - **The key** is made once per developer, outside the repository: an Ed25519 key, as PKCS#8, in
-//!   `$XDG_CONFIG_HOME/wrenway/upgrade-signing.pk8` (`~/.config/wrenway/`), which only its owner
-//!   reads. Every image, of either profile and platform, carries its public half, as hex, in
-//!   `/usr/lib/wrenway/upgrade-keys/development.pub`, through the extra tree the programs go in.
+//! - **The development key** is committed in the repository, [`DEVELOPMENT_KEY`], public on
+//!   purpose: nobody makes or keeps a key to build. A development image carries its public half,
+//!   as hex, in `/usr/lib/wrenway/upgrade-keys/development.pub`, through the extra tree the
+//!   programs go in. An official image never does ([`Build::Official`]).
+//! - **The signers file**, [`SIGNERS`], once the maintainer has made the release keys (`cargo xtask
+//!   release keys`): every image carries it in `/usr/lib/wrenway/signers.md`, and every upgrade
+//!   file carries it as its third member, so a development box takes official files too.
 //! - **The payloads** are read out of the raw image where its GPT says its partitions are:
 //!   `usr.erofs`, slot A's `/usr` partition whole, and `usr.verity`, its verity hashes' partition
 //!   without the zeros after the hash tree (the partition is reserved at the slot's full size); then
@@ -23,7 +26,7 @@
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use wrenway_upgrade_file::{self as upgrade, Manifest, Payload, Sha256, Target};
@@ -37,47 +40,112 @@ use crate::{
 /// Raspberry Pi's card with a boot partition per slot.
 const LAYOUT: u32 = 1;
 
-/// Where the public half goes in the image, from its root.
+/// Where the development key's public half goes in a development image, from its root.
 pub const PUBLIC_KEY: &str = "usr/lib/wrenway/upgrade-keys/development.pub";
+
+/// Where the signers file goes in an image, from its root.
+pub const IMAGE_SIGNERS: &str = "usr/lib/wrenway/signers.md";
+
+/// The development key, in the repository: PKCS#8 as PEM, after a few lines saying what it is.
+pub const DEVELOPMENT_KEY: &str = "release/development-key.pem";
+
+/// The signers file, in the repository, once the release keys are made.
+pub const SIGNERS: &str = "release/signers.md";
 
 /// The hash tree's block size, the verity hashes' (`VerityHashBlockSizeBytes=`), and the FAT's
 /// zeros are stripped in blocks of it too.
 const BLOCK: u64 = 4096;
 
-/// The developer's signing key, as PKCS#8: made the first time, readable by its owner only.
-pub fn signing_key() -> Result<(PathBuf, Vec<u8>), String> {
-    let config = match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(std::env::var_os("HOME").ok_or("HOME isn't set")?).join(".config"),
-    };
-    let path = config.join("wrenway/upgrade-signing.pk8");
-    match fs::read(&path) {
-        Ok(key) => {
-            upgrade::public_key(&key).map_err(|e| format!("{}: {e}", path.display()))?;
-            return Ok((path, key));
-        }
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(format!("{}: {e}", path.display())),
-        Err(_) => {}
-    }
-    let dir = path.parent().expect("a directory");
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let key = upgrade::new_key();
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    io::Write::write_all(&mut file, &key).map_err(|e| format!("{}: {e}", path.display()))?;
-    println!("xtask: image: made the development signing key for upgrade files, {}", path.display());
-    Ok((path, key))
+/// The development key, as PKCS#8, from the repository `root`.
+pub fn development_key(root: &Path) -> Result<Vec<u8>, String> {
+    let file = root.join(DEVELOPMENT_KEY);
+    let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let key = pem(&text, "PRIVATE KEY").ok_or(format!("{} holds no private key", file.display()))?;
+    upgrade::public_key(&key).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(key)
 }
 
-/// The key's public half, in the extra tree `tree`, for the image to carry.
-pub fn install_public_key(tree: &Path, key: &[u8]) -> Result<(), String> {
-    let file = tree.join(PUBLIC_KEY);
-    let public = upgrade::public_key(key)?;
-    fs::create_dir_all(file.parent().expect("a directory")).map_err(|e| format!("{}: {e}", file.display()))?;
-    fs::write(&file, format!("{public}\n")).map_err(|e| format!("{}: {e}", file.display()))
+/// The DER inside the PEM block `label` in `text`, ignoring the lines around it.
+pub fn pem(text: &str, label: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let body: String = text.lines().skip_while(|l| l.trim() != begin).skip(1).take_while(|l| l.trim() != end).collect();
+    base64::engine::general_purpose::STANDARD.decode(body.trim()).ok().filter(|der| !der.is_empty())
+}
+
+/// The repository `root`'s signers file, checked, if the release keys are made.
+pub fn signers(root: &Path) -> Result<Option<Vec<u8>>, String> {
+    let file = root.join(SIGNERS);
+    match fs::read(&file) {
+        Ok(bytes) => {
+            upgrade::Signers::parse(&bytes).map_err(|e| format!("{} {e}", file.display()))?;
+            Ok(Some(bytes))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", file.display())),
+    }
+}
+
+/// Fails unless the release key `pkcs8` is one the signers file `signers` names.
+pub fn release_key_is_a_signer(pkcs8: &[u8], signers: Option<&[u8]>) -> Result<(), String> {
+    let signers = signers.ok_or(format!("an official build needs {SIGNERS}"))?;
+    let signers = upgrade::Signers::parse(signers).map_err(|e| format!("{SIGNERS} {e}"))?;
+    let public = upgrade::public_key(pkcs8)?;
+    if !signers.keys().contains(&public) {
+        return Err(format!("the release key ed25519:{public} isn't a signer {SIGNERS} names"));
+    }
+    Ok(())
+}
+
+/// Which keys an image takes upgrade files from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Build {
+    /// The development key, and the signers file if there is one.
+    Development,
+    /// The signers file alone: an official build, which comes from CI on `main`.
+    Official,
+}
+
+/// Lays what the image takes upgrade files from into its extra tree `tree`: the signers file, and
+/// for a development build the development key's public half. An official build must have a
+/// signers file, and is checked never to trust the development key ([`check_official`]).
+pub fn install_trust(tree: &Path, build: Build, signers: Option<&[u8]>, development_key: &[u8]) -> Result<(), String> {
+    let put = |path: &str, bytes: &[u8]| {
+        let file = tree.join(path);
+        fs::create_dir_all(file.parent().expect("a directory")).map_err(|e| format!("{}: {e}", file.display()))?;
+        fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))
+    };
+    if let Some(signers) = signers {
+        put(IMAGE_SIGNERS, signers)?;
+    }
+    match build {
+        Build::Development => put(PUBLIC_KEY, format!("{}\n", upgrade::public_key(development_key)?).as_bytes()),
+        Build::Official => {
+            if signers.is_none() {
+                return Err(format!("an official build needs {SIGNERS}"));
+            }
+            check_official(tree, development_key)
+        }
+    }
+}
+
+/// Fails unless the image tree `tree` trusts nothing but its signers file's release keys: no
+/// development key's folder, and no signers file naming the development key.
+pub fn check_official(tree: &Path, development_key: &[u8]) -> Result<(), String> {
+    let development = upgrade::public_key(development_key)?;
+    let keys = tree.join(PUBLIC_KEY);
+    let keys = keys.parent().expect("a folder");
+    if keys.exists() {
+        return Err(format!("an official image carries {}", keys.display()));
+    }
+    let file = tree.join(IMAGE_SIGNERS);
+    let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let signers = upgrade::Signers::parse(&bytes).map_err(|e| format!("{} {e}", file.display()))?;
+    if signers.root() == development || signers.keys().contains(&development) {
+        return Err(format!("{} names the development key", file.display()));
+    }
+    Ok(())
 }
 
 /// What the file is for: its platform ([`upgrade::X86_64`], [`upgrade::RPI5`]), its profile
@@ -98,14 +166,16 @@ struct Piece {
 }
 
 /// Writes the upgrade file `to` of the image `raw`, whose partitions are `partitions` and whose
-/// root hash mkosi wrote in `roothash`, signed with `key`, and checks it. On the first platform the
-/// kernel image is read out of the EFI system partition into a file beside it while it is written.
+/// root hash mkosi wrote in `roothash`, signed with `key`, carrying the signers file `signers`
+/// (empty for none), and checks it. On the first platform the kernel image is read out of the EFI
+/// system partition into a file beside it while it is written.
 pub fn write(
     raw: &Path,
     partitions: &[Partition],
     roothash: &str,
     about: &About,
     key: &[u8],
+    signers: &[u8],
     to: &Path,
 ) -> Result<(), String> {
     let failed = |e: io::Error| format!("{}: {e}", raw.display());
@@ -205,6 +275,7 @@ pub fn write(
         let mut writer = upgrade::Writer::new(BufWriter::new(File::create(&partial)?));
         writer.member(upgrade::MANIFEST, bytes.len() as u64, &mut bytes.as_slice())?;
         writer.member(upgrade::SIGNATURE, signature.len() as u64, &mut signature.as_slice())?;
+        writer.member(upgrade::SIGNERS, signers.len() as u64, &mut &signers[..])?;
         for piece in &pieces {
             writer.member(piece.name, piece.len, &mut source(piece)?)?;
         }
@@ -224,8 +295,8 @@ pub fn write(
 /// which must be the manifest's, by name, size and SHA-256, in its order, with nothing after them.
 fn check(file: &Path, manifest: &Manifest, key: &[u8]) -> Result<(), String> {
     let failed = |e: io::Error| format!("{}: {e}", file.display());
-    let public = upgrade::public_key(key)?;
-    let mut opened = upgrade::open(io::BufReader::new(File::open(file).map_err(failed)?), &[public])
+    let trust = upgrade::Trust { signers: None, keys: vec![upgrade::public_key(key)?] };
+    let mut opened = upgrade::open(io::BufReader::new(File::open(file).map_err(failed)?), &trust)
         .map_err(|refusal| format!("{} {}", file.display(), refusal.text()))?;
     if opened.manifest != *manifest {
         return Err(format!("{}: its manifest isn't the one written", file.display()));
@@ -305,7 +376,7 @@ fn uki(raw: &Path, start: u64) -> Result<(String, Vec<u8>), String> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::{io::Cursor, path::PathBuf};
 
     use super::*;
 
@@ -366,19 +437,29 @@ mod tests {
         let usr: Vec<u8> = (0..20_000u32).map(|i| (i % 253) as u8 + 1).collect();
         let (raw, parts) = pi_image(&dir, &[7u8; 5000], &[9u8; 4096 * 3], &usr);
         let roothash = "1111111122224333844455555555555566666666777748889999aaaaaaaaaaaa\n";
-        let key = upgrade::new_key();
+        let key = development_key(&repository()).unwrap();
+        let signers = signers_file(&upgrade::new_key(), &upgrade::new_key());
         let about = About { platform: upgrade::RPI5, profile: upgrade::DEBUG, version: "0.2.0" };
         let to = dir.join(upgrade::file_name("0.2.0", upgrade::RPI5, upgrade::DEBUG));
 
-        let written = write(&raw, &parts, roothash, &about, &key, &to);
-        let wrong_hash = write(&raw, &parts, &"ab".repeat(32), &about, &key, &dir.join("wrong.wwupdate"));
+        let written = write(&raw, &parts, roothash, &about, &key, &signers, &to);
+        let wrong_hash = write(&raw, &parts, &"ab".repeat(32), &about, &key, b"", &dir.join("wrong.wwupdate"));
 
         let file = fs::read(&to);
         let _ = fs::remove_dir_all(&dir);
         written.unwrap();
         assert!(wrong_hash.unwrap_err().contains("mkosi's is abab"));
         let file = file.unwrap();
-        let mut opened = upgrade::open(file.as_slice(), &[upgrade::public_key(&key).unwrap()]).ok().unwrap();
+        let mut members = upgrade::Reader::new(file.as_slice());
+        let names: Vec<String> = (0..3).map(|_| members.next_member().unwrap().unwrap().name).collect();
+        assert_eq!(names, [upgrade::MANIFEST, upgrade::SIGNATURE, upgrade::SIGNERS]);
+        let mut carried = Vec::new();
+        members.read_to_end(&mut carried).unwrap();
+        assert_eq!(carried, signers);
+        let official = upgrade::Trust { signers: Some(upgrade::Signers::parse(&signers).unwrap()), keys: vec![] };
+        assert_eq!(upgrade::open(file.as_slice(), &official).err(), Some(upgrade::Refusal::NotSigned));
+        let development = upgrade::Trust { keys: vec![upgrade::public_key(&key).unwrap()], ..official };
+        let mut opened = upgrade::open(file.as_slice(), &development).ok().unwrap();
         let m = &opened.manifest;
         assert_eq!(
             (m.platform.as_str(), m.profile.as_str(), m.version.as_str(), m.layout),
@@ -410,5 +491,58 @@ mod tests {
         let mut read = Vec::new();
         opened.reader.read_to_end(&mut read).unwrap();
         assert_eq!(read, usr);
+    }
+
+    fn repository() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+    }
+
+    /// A signers file of `root`, naming `signer`.
+    fn signers_file(root: &[u8], signer: &[u8]) -> Vec<u8> {
+        let body = upgrade::signers::first(
+            "2027-01-10",
+            &upgrade::public_key(root).unwrap(),
+            &upgrade::public_key(signer).unwrap(),
+        );
+        upgrade::signers::sign(&body, root).unwrap().into_bytes()
+    }
+
+    #[test]
+    fn the_development_key_is_in_the_repository_and_no_release_key_is_it() {
+        let key = development_key(&repository()).unwrap();
+        assert_eq!(upgrade::public_key(&key).unwrap().len(), 64);
+        if let Some(signers) = signers(&repository()).unwrap() {
+            let signers = upgrade::Signers::parse(&signers).unwrap();
+            let development = upgrade::public_key(&key).unwrap();
+            assert!(signers.root() != development && !signers.keys().contains(&development));
+        }
+    }
+
+    #[test]
+    fn an_official_image_never_trusts_the_development_key() {
+        let dir = tempdir("official");
+        let key = development_key(&repository()).unwrap();
+        let signers = signers_file(&upgrade::new_key(), &upgrade::new_key());
+
+        install_trust(&dir.join("development"), Build::Development, Some(&signers), &key).unwrap();
+        assert!(dir.join("development").join(PUBLIC_KEY).exists());
+        assert!(check_official(&dir.join("development"), &key).unwrap_err().contains("upgrade-keys"));
+
+        install_trust(&dir.join("official"), Build::Official, Some(&signers), &key).unwrap();
+        assert!(!dir.join("official/usr/lib/wrenway/upgrade-keys").exists());
+        assert_eq!(fs::read(dir.join("official").join(IMAGE_SIGNERS)).unwrap(), signers);
+
+        assert!(install_trust(&dir.join("none"), Build::Official, None, &key).is_err(), "no signers file");
+        let naming_it = signers_file(&upgrade::new_key(), &key);
+        let refused = install_trust(&dir.join("naming"), Build::Official, Some(&naming_it), &key);
+        assert!(refused.unwrap_err().contains("names the development key"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn tempdir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xtask-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }

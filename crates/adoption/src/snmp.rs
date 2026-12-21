@@ -14,7 +14,7 @@ use wrenway_snmp::{Answer, Client, Error, Oid, PUBLIC, Value, mib};
 
 use crate::{
     Credentials, DriverCheckFailure, DriverCheckReason, Factory, FactorySigns, ReadAuth, Survey,
-    reading::{ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station},
+    reading::{ItemReading, Learned, Neighbour, Poe, PoePower, PortVlans, ReadPort, Station},
 };
 
 /// The most rows of one SNMP table read from one device.
@@ -38,40 +38,119 @@ pub const STATION_TABLES: &[StationTable] = &[
     StationTable { signal: mib::MTXR_WIFI_REGISTRATION_SIGNAL, address_at: 0 },
 ];
 
+/// Walks several columns together by bundling one `GETNEXT` per active column into each PDU,
+/// falling back to walking each column on its own if the agent refuses a multi-OID `GETNEXT`.
+/// Returns `None` when `require_first` is true and the agent doesn't answer the first column.
+async fn walk_columns(
+    client: &Client,
+    columns: &[&'static [u32]],
+    require_first: bool,
+) -> Option<Vec<(&'static [u32], Vec<(Oid, Value)>)>> {
+    let mut active: Vec<(usize, Oid, Oid)> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, col)| {
+            let root = Oid::new(col);
+            (i, root.clone(), root)
+        })
+        .collect();
+    let mut rows: Vec<Vec<(Oid, Value)>> = vec![Vec::new(); columns.len()];
+    let mut first = true;
+    while !active.is_empty() {
+        let asked: Vec<Oid> = active.iter().map(|(_, _, at)| at.clone()).collect();
+        let answers = match client.get_next(&asked).await {
+            Ok(answers) => answers,
+            Err(Error::Status(_)) if active.len() > 1 => {
+                for (i, root, _) in active {
+                    match client.walk(&root, MOST_ROWS).await {
+                        Ok(found) => rows[i] = found,
+                        Err(_) if require_first && first && i == 0 => return None,
+                        Err(_) => {}
+                    }
+                }
+                break;
+            }
+            Err(_) if require_first && first => return None,
+            Err(_) => break,
+        };
+        first = false;
+        let mut next_active = Vec::with_capacity(active.len());
+        for ((i, root, at), answer) in active.into_iter().zip(answers) {
+            if let Answer::Value(name, value) = answer
+                && root.contains(&name)
+                && name > at
+            {
+                rows[i].push((name.clone(), value));
+                if rows[i].len() < MOST_ROWS {
+                    next_active.push((i, root, name));
+                }
+            }
+        }
+        active = next_active;
+    }
+    Some(columns.iter().copied().zip(rows).collect())
+}
+
 /// Reads wiring, ports, VLANs, neighbours, forwarding table and Wi-Fi stations over `client`.
 pub async fn read_wiring(client: &Client) -> Option<ItemReading> {
-    let walk = |column: &'static [u32]| async move { client.walk(&Oid::new(column), MOST_ROWS).await };
-    let kinds = walk(mib::IF_TYPE).await.ok()?;
     let mut table = Table::default();
-    for column in [
-        mib::IF_OPER_STATUS,
-        mib::IF_HIGH_SPEED,
-        mib::DOT1D_BASE_PORT_IF_INDEX,
-        mib::DOT1Q_TP_FDB_PORT,
-        mib::DOT1Q_TP_FDB_STATUS,
-        mib::LLDP_REM_CHASSIS_ID_SUBTYPE,
-        mib::LLDP_REM_CHASSIS_ID,
-        mib::LLDP_REM_PORT_ID_SUBTYPE,
-        mib::LLDP_REM_PORT_ID,
-        mib::LLDP_REM_SYS_NAME,
-        mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS,
-        mib::IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS,
-        mib::DOT1Q_PVID,
-        mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS,
-        mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS,
-    ] {
-        table.add(column, walk(column).await.unwrap_or_default());
+    let base = walk_columns(
+        client,
+        &[mib::IF_TYPE, mib::IF_OPER_STATUS, mib::IF_HIGH_SPEED, mib::DOT1D_BASE_PORT_IF_INDEX, mib::DOT1Q_PVID],
+        true,
+    )
+    .await?;
+    for (column, rows) in base {
+        table.add(column, rows);
     }
-    table.add(mib::IF_TYPE, kinds);
-    if table.rows(mib::DOT1Q_TP_FDB_PORT).is_empty() {
-        for column in [mib::DOT1D_TP_FDB_PORT, mib::DOT1D_TP_FDB_STATUS] {
-            table.add(column, walk(column).await.unwrap_or_default());
+    for group in [
+        &[
+            mib::DOT1Q_TP_FDB_PORT,
+            mib::DOT1Q_TP_FDB_STATUS,
+            mib::LLDP_REM_CHASSIS_ID_SUBTYPE,
+            mib::LLDP_REM_CHASSIS_ID,
+            mib::LLDP_REM_PORT_ID_SUBTYPE,
+            mib::LLDP_REM_PORT_ID,
+            mib::LLDP_REM_SYS_NAME,
+            mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS,
+            mib::IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS,
+        ][..],
+        &[mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS, mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS][..],
+    ] {
+        if let Some(found) = walk_columns(client, group, false).await {
+            for (column, rows) in found {
+                table.add(column, rows);
+            }
+        }
+    }
+    if let Some(poe) = walk_columns(
+        client,
+        &[
+            mib::PETH_PSE_PORT_ADMIN_ENABLE,
+            mib::PETH_PSE_PORT_DETECTION_STATUS,
+            mib::PETH_PSE_PORT_POWER_CLASSIFICATIONS,
+        ],
+        false,
+    )
+    .await
+        && poe.first().is_some_and(|(_, rows)| !rows.is_empty())
+    {
+        for (column, rows) in poe {
+            table.add(column, rows);
+        }
+    }
+    if table.rows(mib::DOT1Q_TP_FDB_PORT).is_empty()
+        && let Some(fdb) = walk_columns(client, &[mib::DOT1D_TP_FDB_PORT, mib::DOT1D_TP_FDB_STATUS], false).await
+    {
+        for (column, rows) in fdb {
+            table.add(column, rows);
         }
     }
     let mut reading = table.reading();
     if reading.ports.iter().any(|p| p.wifi) {
         for stations in STATION_TABLES {
-            reading.stations = stations.read(&walk(stations.signal).await.unwrap_or_default());
+            reading.stations =
+                stations.read(&client.walk(&Oid::new(stations.signal), MOST_ROWS).await.unwrap_or_default());
             if !reading.stations.is_empty() {
                 break;
             }
@@ -323,7 +402,41 @@ impl Table {
             stations: Vec::new(),
             uplink: None,
             guard: Default::default(),
+            poe: self.poe(),
         }
+    }
+
+    /// Each port's PoE (#237), from POWER-ETHERNET-MIB's `pethPsePortTable`, indexed by the PSE group
+    /// and the port in it. Which port of the switch that is the MIB doesn't say: with one group, as a
+    /// small switch has, its index is the port's number (on every GS1900, as the bench walk showed).
+    /// With several, none is told.
+    fn poe(&self) -> BTreeMap<u32, Poe> {
+        let admin = self.rows(mib::PETH_PSE_PORT_ADMIN_ENABLE);
+        let groups: std::collections::BTreeSet<u32> = admin.keys().filter_map(|i| i.first().copied()).collect();
+        if groups.len() != 1 {
+            return BTreeMap::new();
+        }
+        admin
+            .iter()
+            .filter_map(|(index, value)| {
+                let [_, port] = index.as_slice() else { return None };
+                let on = number(value)? == mib::TRUE;
+                let power = match self.integer(mib::PETH_PSE_PORT_DETECTION_STATUS, index) {
+                    Some(mib::PETH_DELIVERING_POWER) => PoePower::Delivering,
+                    Some(mib::PETH_SEARCHING) => PoePower::Searching,
+                    Some(mib::PETH_DISABLED) => PoePower::Off,
+                    Some(_) => PoePower::Fault,
+                    None if on => PoePower::Searching,
+                    None => PoePower::Off,
+                };
+                // class0 (1) to class4 (5), told only while it powers a device.
+                let class = self
+                    .integer(mib::PETH_PSE_PORT_POWER_CLASSIFICATIONS, index)
+                    .and_then(|c| u8::try_from(c - 1).ok())
+                    .filter(|c| *c <= 4 && power == PoePower::Delivering);
+                Some((*port, Poe { on, power, class }))
+            })
+            .collect()
     }
 
     fn vlans(&self, ports: &[ReadPort]) -> Option<BTreeMap<u32, PortVlans>> {

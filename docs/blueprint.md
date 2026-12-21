@@ -176,7 +176,7 @@ The decisions the first build doesn't need. Too much for one map, so it is split
 - **Filtering per access group:** which categories, where the lists come from while offline, who may change it, and whether it shows in the daily view.
 - **Watching devices:** what any device talks to, honeypots and tripwires; which parts are HAL features and which are plugins, and where the data goes. The pro hooks under Room to grow in [`design/hal.md`](design/hal.md) come with it.
 - **Security model:** the threat model, the supply chain of Rust and npm dependencies, and root access only behind an explicit developer mode.
-- **The open-source project:** the license (probably Apache-2.0), the final name, how others contribute HALs and plugins, and when to go public.
+- **The source-available project:** the license (PolyForm Noncommercial 1.0.0 for now, `LICENSE.md`), the final name, how others contribute HALs and plugins, and when to go public.
 - **Alerts:** which events reach the owner, and over which channel. Low priority.
 
 Too small for a map, each decided when it is needed:

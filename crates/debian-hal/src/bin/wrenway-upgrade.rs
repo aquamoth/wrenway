@@ -245,14 +245,25 @@ mod linux {
         leave_slots(Some(&disk), &reconciled)
     }
 
-    /// The public keys the box takes files from.
-    fn keys() -> Vec<String> {
-        let Ok(dir) = std::fs::read_dir(firmware::KEYS) else { return vec![] };
-        dir.filter_map(Result::ok)
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-            .map(|k| k.trim().to_owned())
-            .filter(|k| !k.is_empty())
-            .collect()
+    /// The keys the box takes files from: its image's signers file, and a development image's
+    /// development key.
+    fn trust() -> file::Trust {
+        let signers = match std::fs::read(firmware::SIGNERS) {
+            Ok(bytes) => {
+                file::Signers::parse(&bytes).inspect_err(|e| tracing::error!("{}: {e}", firmware::SIGNERS)).ok()
+            }
+            Err(_) => None,
+        };
+        let keys = match std::fs::read_dir(firmware::KEYS) {
+            Ok(dir) => dir
+                .filter_map(Result::ok)
+                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                .map(|k| k.trim().to_owned())
+                .filter(|k| !k.is_empty())
+                .collect(),
+            Err(_) => vec![],
+        };
+        file::Trust { signers, keys }
     }
 
     /// What the box is, for what files it takes. A box whose disk isn't of a layout this version
@@ -370,13 +381,13 @@ mod linux {
 
     fn found(disk: Option<&Disk>) -> Result<Vec<Found>, String> {
         let running = running(disk)?;
-        let keys = keys();
+        let trust = trust();
         let mut found = Vec::new();
         for device in sticks(disk.map(|d| d.name.as_str()))? {
             for name in files_on(&device) {
                 let opened = Stream::open(&device, &name)
                     .map_err(|_| file::Refusal::Unreadable)
-                    .and_then(|s| file::open(s, &keys).map(|opened| opened.manifest));
+                    .and_then(|s| file::open(s, &trust).map(|opened| opened.manifest));
                 // A signed file the box can't take still says which version it holds.
                 let (version, refused) = match opened {
                     Ok(manifest) => match file::check(&manifest, &running) {
@@ -423,7 +434,7 @@ mod linux {
         if !sticks(Some(&disk.name))?.iter().any(|d| d == device) || !files_on(device).iter().any(|n| n == name) {
             return Err("the upgrade file isn't there any more".into());
         }
-        let opened = file::open(Stream::open(device, name)?, &keys()).map_err(|r| r.text().to_owned())?;
+        let opened = file::open(Stream::open(device, name)?, &trust()).map_err(|r| r.text().to_owned())?;
         let manifest = opened.manifest;
         file::check(&manifest, &running(Some(disk))?).map_err(|r| r.text().to_owned())?;
         let target = disk.booted.slot.other();

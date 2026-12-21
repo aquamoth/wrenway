@@ -3,6 +3,10 @@
   "info": {
     "title": "Wrenway",
     "description": "The REST API of a Wrenway appliance. Every resource has a `spec` that clients write and a `status` that only the appliance writes. Live updates arrive over the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s. As it opens, and every two seconds from then on, the socket also sends a heartbeat, `{\"topic\": \"heartbeat\", \"now\": …}`, whatever it is subscribed to: a client that hears nothing for about five seconds has lost the appliance, even when the socket seems open, and should open a new one.\n\nA write may carry a deadline, the `Wrenway-Deadline` header, in milliseconds on the core's clock, which each heartbeat's `now` reads: a stopwatch since the core started, not a time of day. A write that arrives after its deadline is refused with 412 `too_late`, and nothing is done, so a client that gave a request up can be sure it never acts later. The client keeps the difference between `now` and its own clock, so the two clocks never have to agree. A write without the header is taken whenever it arrives.\n\nEvery write (`POST`, `PATCH`, `DELETE`) carries the `anti_forgery` header, or it is refused with 403. Until the admin password is saved, nothing else is needed. Once it is, every request and every live subscription needs the `session` cookie, or it is refused with 401 `not_signed_in`; only signing in needs none. Saving the password and signing in set the cookie, and every answer to a signed-in request sets it again.",
+    "license": {
+      "name": "PolyForm-Noncommercial-1.0.0",
+      "identifier": "PolyForm-Noncommercial-1.0.0"
+    },
     "version": "1"
   },
   "paths": {
@@ -3236,6 +3240,10 @@
             "type": "boolean",
             "description": "Try again (#258): the last adoption failed part-way, and another `adopt` picks it up where it\nfailed, signed in with the admin password it set, skipping each step it finds done."
           },
+          "sets_poe": {
+            "type": "boolean",
+            "description": "On an adopted switch whose driver sets PoE (#237): the owner may turn each port's PoE off or on\n(`poe` in `PATCH /infrastructure/{id}`), and the router keeps it so with its ports."
+          },
           "state": {
             "$ref": "#/components/schemas/AdoptionState"
           },
@@ -5976,7 +5984,8 @@
         "description": "What is set for an item of infrastructure: what it is, its name, and for a switch or an access\npoint found, what people set for it (see [`state::InfrastructureSpec`]).",
         "required": [
           "kind",
-          "name"
+          "name",
+          "poe_off"
         ],
         "properties": {
           "black_hole": {
@@ -5994,6 +6003,15 @@
             "type": "string",
             "description": "The name people know it by. A switch or an access point found gives its own until people\nname it; the appliance is the Router, and an inferred switch is named after the port it is\nbehind.",
             "example": "Hall switch"
+          },
+          "poe_off": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The ports of a switch whose PoE the owner turned off (#237), in order: the router keeps them\noff on an adopted switch whose driver sets PoE (`status.adoption.sets_poe`), and every other\nport with PoE on. Empty for anything else."
           },
           "trusted": {
             "type": [
@@ -6021,6 +6039,22 @@
               "null"
             ],
             "description": "A new name: 1 to 64 characters, without leading or trailing spaces."
+          },
+          "poe": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "PoE turned on (`true`) or off (`false`) per port, by the port's number (#237), on an adopted\nswitch whose driver sets PoE (`status.adoption.sets_poe`); a port left out stays as it is.\nOff only on a port with PoE (`poe` of the port). Turning it off is a risky change from Activate\non: what the port powers turns off, perhaps the device the caller is using too.",
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "3": false
+            }
           },
           "trusted": {
             "type": [
@@ -7170,6 +7204,16 @@
           "end"
         ]
       },
+      "PoePower": {
+        "type": "string",
+        "description": "What a port's PoE is doing.",
+        "enum": [
+          "off",
+          "searching",
+          "delivering",
+          "fault"
+        ]
+      },
       "Port": {
         "type": "object",
         "description": "One port of an item of infrastructure: what it runs at, and what is on it.",
@@ -7201,6 +7245,17 @@
               "null"
             ],
             "description": "The item its link is to, by id: a switch, an access point or an inferred switch; on a switch's\nuplink, the item nearer the appliance (`appliance` for the appliance itself; see `links`)."
+          },
+          "poe": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PortPoe",
+                "description": "Its PoE, as its switch last told it over SNMP (POWER-ETHERNET-MIB, #237). Null on a port\nwithout PoE, and where the switch doesn't tell."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "port": {
             "type": "integer",
@@ -7235,6 +7290,34 @@
           "wifi": {
             "type": "boolean",
             "description": "Whether it is an access point's Wi-Fi rather than a cable's port."
+          }
+        }
+      },
+      "PortPoe": {
+        "type": "object",
+        "description": "A port's PoE, as its switch tells it (#237). How much power it draws isn't told per port.",
+        "required": [
+          "on",
+          "power"
+        ],
+        "properties": {
+          "class": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The class of the device it powers, 0 to 4, while it powers one; null otherwise.",
+            "example": 4,
+            "minimum": 0
+          },
+          "on": {
+            "type": "boolean",
+            "description": "Whether PoE is turned on for it."
+          },
+          "power": {
+            "$ref": "#/components/schemas/PoePower",
+            "description": "What it is doing."
           }
         }
       },

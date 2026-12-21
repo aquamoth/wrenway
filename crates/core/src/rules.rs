@@ -177,7 +177,8 @@ fn pausing_group(device: &DeviceSpec, group: &GroupSpec) -> Option<String> {
 /// into the Black hole, which cuts off everything behind it, perhaps the caller too (#181): the
 /// appliance can't tell who is behind it for sure, so it is always risky. Taking one out is not. So
 /// is one untrusted (#208): the port it is on loses its trunk, so what is behind it may be cut off
-/// too; trusting it again is not. A change to a group's subnet is not risky by itself: its devices
+/// too; trusting it again is not. Neither is PoE turned off on a port of a switch (#237): what it
+/// powers turns off, perhaps an access point the caller uses; turning it on is not. A change to a group's subnet is not risky by itself: its devices
 /// follow by themselves, but one behind a switch only at its next renewal, within 5 minutes, so a
 /// confirm window would revert it before they could confirm it. A preview shows them. None before
 /// Activate: nothing is routed then, so nothing can cut anyone off.
@@ -303,6 +304,18 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
                 &format!(
                     "Untrusts \"{}\": the port it is on loses its trunk, so what is behind it may be cut off, perhaps \
                      the device you are using too.",
+                    intent.name
+                ),
+            ));
+        }
+        // PoE turned off on a port (#237): what it powers turns off, an access point the caller uses perhaps.
+        let off = intent.poe_off.iter().filter(|port| !was.is_some_and(|was| was.poe_off.contains(port)));
+        for port in off {
+            warnings.push(warning(
+                "poe_off",
+                &format!(
+                    "Turns PoE off on port {port} of \"{}\": what it powers turns off, perhaps the device you are \
+                     using too.",
                     intent.name
                 ),
             ));
@@ -870,9 +883,35 @@ mod tests {
     /// The activated state, with the switch `1` named `hall-switch`, in the Black hole or not.
     fn with_a_switch(black_hole: bool) -> State {
         let mut state = activated();
-        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole, trusted: true, untrusted: false };
+        let intent = InfrastructureIntent {
+            name: "hall-switch".into(),
+            black_hole,
+            trusted: true,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         state
+    }
+
+    #[test]
+    fn after_activate_turning_poe_off_on_a_port_is_risky_and_turning_it_on_is_not() {
+        let on = with_a_switch(false);
+        let mut off = on.clone();
+        off.infrastructure.get_mut(&InfrastructureId("1".into())).unwrap().poe_off = [3].into();
+
+        assert_eq!(check(&change(&on, &off)), Ok(Verdict::Risky));
+        assert_eq!(
+            warnings(&change(&on, &off)),
+            [warning(
+                "poe_off",
+                "Turns PoE off on port 3 of \"hall-switch\": what it powers turns off, perhaps the device you are \
+                 using too."
+            )]
+        );
+        assert_eq!(check(&change(&off, &on)), Ok(Verdict::Safe));
+        let before_activate = |state: &State| State { activated: false, ..state.clone() };
+        assert_eq!(check(&change(&before_activate(&on), &before_activate(&off))), Ok(Verdict::Safe));
     }
 
     #[test]

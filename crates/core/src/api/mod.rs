@@ -129,10 +129,7 @@ fn routes() -> OpenApiRouter<Arc<Engine>> {
 
 /// The OpenAPI document, generated from the code.
 pub fn openapi() -> utoipa::openapi::OpenApi {
-    let mut document = routes().split_for_parts().1;
-    // utoipa copies the license from Cargo.toml, and the project's license isn't decided yet.
-    document.info.license = None;
-    document
+    routes().split_for_parts().1
 }
 
 /// The OpenAPI document as the text that is served and committed for the web UI.

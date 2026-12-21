@@ -168,6 +168,10 @@ pub struct ModelSpec {
     /// Where its management is once adopted (#291).
     #[serde(default)]
     pub managed_on: ManagedOn,
+    /// Whether, once adopted, its driver sets each port's PoE on or off as the owner has it (#237),
+    /// with its ports ([`crate::PortsPlan::poe_off`]). Only for a model whose ports follow the plan.
+    #[serde(default)]
+    pub poe: bool,
 }
 
 /// Where an adopted model's management is (#291).
@@ -211,6 +215,7 @@ impl ModelSpec {
             lldp_numeric_ports: None,
             ports: PortsSupport::ByHand,
             managed_on: ManagedOn::InfrastructureVlan,
+            poe: false,
         }
     }
 
@@ -226,6 +231,7 @@ impl ModelSpec {
             lldp_numeric_ports: None,
             ports: PortsSupport::ByHand,
             managed_on: ManagedOn::InfrastructureVlan,
+            poe: false,
         }
     }
 

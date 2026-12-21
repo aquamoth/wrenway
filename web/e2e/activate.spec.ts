@@ -133,8 +133,17 @@ test('while a DHCP server answers on one of the router\'s VLANs, it serves nobod
 test('a browser still on the wizard when another activates leaves it at its next move', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
+  // The page would hear the activation live and leave by itself; this test is about the page that
+  // missed it, so its live socket drops what it is told of setup once the other activates.
+  const link = { deaf: false }
+  await page.routeWebSocket(/\/api\/v1\/events$/, (socket) => {
+    socket.connectToServer().onMessage((message) => {
+      if (!(link.deaf && typeof message === 'string' && message.startsWith('{"topic":"setup"'))) socket.send(message)
+    })
+  })
   await toReady(page, PASSWORD)
 
+  link.deaf = true
   await testbed.signIn()
   await testbed.activate()
   await page.getByRole('button', { name: 'Back' }).click()

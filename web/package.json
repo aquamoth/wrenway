@@ -2,6 +2,7 @@
   "name": "wrenway-web",
   "private": true,
   "version": "0.1.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "The web UI of a Wrenway appliance: React, Vite and Tailwind, built into static files that the core serves.",
   "scripts": {

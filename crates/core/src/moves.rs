@@ -256,6 +256,7 @@ mod tests {
                 vlans: None,
                 uplink: None,
                 guard: Default::default(),
+                poe: Default::default(),
             };
             (hall(), reading)
         });

@@ -25,6 +25,35 @@ pub struct ItemReading {
     /// The bridge guard as read back, independent of the observed wiring.
     #[serde(default)]
     pub guard: Guard,
+    /// Each port's PoE, by its number, where the switch tells it (#237): none on a port without PoE,
+    /// or on a switch that doesn't tell.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub poe: BTreeMap<u32, Poe>,
+}
+
+/// One port's PoE, as the switch tells it (POWER-ETHERNET-MIB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Poe {
+    /// Whether PoE is turned on for it.
+    pub on: bool,
+    /// What it is doing.
+    pub power: PoePower,
+    /// The class of the device it powers, 0 to 4, while it powers one.
+    pub class: Option<u8>,
+}
+
+/// What a port's PoE is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoePower {
+    /// It is turned off.
+    Off,
+    /// It looks for a device to power: nothing that takes power is plugged in.
+    Searching,
+    /// It powers a device.
+    Delivering,
+    /// It found a fault, or is under test.
+    Fault,
 }
 
 /// Which port may receive DHCP replies and IPv6 router advertisements.

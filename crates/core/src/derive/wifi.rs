@@ -51,7 +51,13 @@ mod tests {
     }
 
     fn set(state: &mut State, id: &str, black_hole: bool, trusted: bool) {
-        let intent = InfrastructureIntent { name: format!("ap-{id}"), black_hole, trusted, untrusted: false };
+        let intent = InfrastructureIntent {
+            name: format!("ap-{id}"),
+            black_hole,
+            trusted,
+            untrusted: false,
+            poe_off: Default::default(),
+        };
         state.infrastructure.insert(InfrastructureId(id.into()), intent);
     }
 

@@ -1,0 +1,62 @@
+name: Build
+
+# The images and upgrade files of one version, for both platforms (docs/development/release.md):
+# `cargo xtask image --official`, signed with the release key, for a published build; otherwise a
+# dev build, signed with the development key, to try the build on a pull request. Each platform's
+# files are left as the artifact `package-<platform>`: the image compressed with xz, and its
+# upgrade file. Called by canary.yml, nightly.yml and release.yml.
+on:
+  workflow_call:
+    inputs:
+      version: { type: string, required: true }
+      official: { type: boolean, required: true }
+    secrets:
+      WRENWAY_RELEASE_KEY: { required: false }
+      WRENWAY_RELEASE_PASSWORD: { required: false }
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Image (${{ matrix.platform }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: x86-64, flag: "", raw: wrenway-shipped.raw }
+          - { platform: rpi5, flag: "--pi", raw: wrenway-pi-shipped.raw }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          images: "true"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/wrenway
+          key: image-cache-${{ matrix.platform }}-${{ hashFiles('xtask/src/image.rs') }}
+      - name: Build
+        env:
+          WRENWAY_VERSION: ${{ inputs.version }}
+          WRENWAY_RELEASE_KEY: ${{ inputs.official && secrets.WRENWAY_RELEASE_KEY || '' }}
+          WRENWAY_RELEASE_PASSWORD: ${{ inputs.official && secrets.WRENWAY_RELEASE_PASSWORD || '' }}
+        run: cargo xtask image ${{ matrix.flag }} ${{ inputs.official && '--official' || '' }}
+      - name: Package
+        env:
+          VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          RAW: ${{ matrix.raw }}
+        run: |
+          version=${VERSION%%+*}
+          mkdir dist
+          xz -T0 -6 -c "target/image/$RAW" > "dist/wrenway-$version-$PLATFORM.img.xz"
+          mv "target/image/wrenway-$version-$PLATFORM.wwupdate" dist/
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/
+          retention-days: 7

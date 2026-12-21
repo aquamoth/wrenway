@@ -14,6 +14,11 @@ impl Request {
         self.fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
     }
 
+    /// Every value of field `name`, as a form sends one for each box ticked.
+    pub fn all(&self, name: &str) -> Vec<String> {
+        self.fields.iter().filter(|(n, _)| n == name).map(|(_, v)| v.clone()).collect()
+    }
+
     pub fn cookie(&self, name: &str) -> Option<String> {
         self.cookies.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
     }

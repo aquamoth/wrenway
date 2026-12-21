@@ -68,13 +68,14 @@ impl Ui {
         let check = form(&[("authId", &id), ("login_chk", "true")]);
         // It answers OK once it has checked the password, which may take a moment.
         let deadline = tokio::time::Instant::now() + within;
+        let poll = (within / 20).min(std::time::Duration::from_millis(100));
         loop {
             let answer = self.web.request(at, "POST", DISPATCHER, Some(&check)).await?.unwrap_or_default();
             match answer.trim() {
                 "OK" => return Ok(true),
                 "FAIL" => return Ok(false),
                 _ if tokio::time::Instant::now() >= deadline => return Ok(false),
-                _ => tokio::time::sleep(within / 20).await,
+                _ => tokio::time::sleep(poll).await,
             }
         }
     }
