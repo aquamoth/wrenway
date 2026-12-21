@@ -1,0 +1,8 @@
+# Wrenway signers
+
+| When | Event | Key |
+| --- | --- | --- |
+| 2026-12-21 | signer | `ed25519:dab6a8b410642433a8cc35c99d0c2a653c12993e860bf6cec5e7130ea2843da8` |
+| 2026-12-21 | root | `ed25519:09eeb1d022c78243644c5936ab8931f32d73e60bfcab1b5334bc6b36de0b2b5c` |
+
+<!-- wrenway-root-signature: ed25519:09eeb1d022c78243644c5936ab8931f32d73e60bfcab1b5334bc6b36de0b2b5c c2cab845887f58cff7d109565d93802b9154bbaed9fedb4bf85e18b2b95c99f25fd7fa7e7e6ab7e37cf694390ab12220dcccf5146688f300498a891ca509d80a -->
