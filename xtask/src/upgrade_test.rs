@@ -291,11 +291,8 @@ fn expect_other(firmware: &Value, state: &str) -> Result<(), String> {
 /// it), or with `reuse`, keeps those already built.
 fn images(root: &Path, board: Board, reuse: bool) -> Result<[Image; 4], String> {
     let out = root.join("target/image");
-    let stem = wrenway_upgrade_file::file_name(
-        env!("CARGO_PKG_VERSION"),
-        board.upgrade_platform(),
-        wrenway_upgrade_file::DEBUG,
-    );
+    let version = crate::version::image_version(root)?;
+    let stem = wrenway_upgrade_file::file_name(&version, board.upgrade_platform(), wrenway_upgrade_file::DEBUG);
     let stem = stem.strip_suffix(".wwupdate").unwrap_or(&stem).to_owned();
     let image = board.platform().image_name("debug");
     let base_path = out.join(format!("{image}.raw"));

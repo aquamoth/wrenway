@@ -87,13 +87,23 @@ pub fn signers(root: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Fails unless the release key `pkcs8` is one the signers file `signers` names.
+pub fn release_key_is_a_signer(pkcs8: &[u8], signers: Option<&[u8]>) -> Result<(), String> {
+    let signers = signers.ok_or(format!("an official build needs {SIGNERS}"))?;
+    let signers = upgrade::Signers::parse(signers).map_err(|e| format!("{SIGNERS} {e}"))?;
+    let public = upgrade::public_key(pkcs8)?;
+    if !signers.keys().contains(&public) {
+        return Err(format!("the release key ed25519:{public} isn't a signer {SIGNERS} names"));
+    }
+    Ok(())
+}
+
 /// Which keys an image takes upgrade files from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Build {
     /// The development key, and the signers file if there is one.
     Development,
-    /// The signers file alone. Official builds come from CI on `main` (#330).
-    #[allow(dead_code)]
+    /// The signers file alone: an official build, which comes from CI on `main`.
     Official,
 }
 

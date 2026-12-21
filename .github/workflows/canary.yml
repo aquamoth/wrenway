@@ -1,0 +1,77 @@
+name: Canary
+
+# After every merge to main: the official images of that commit, published once CI has passed on
+# it as the canary build vX.Y.Z-canary, of which only the newest is kept
+# (docs/development/release.md). A newer merge cancels the run of an older one.
+#
+# On a pull request it builds the dev images of the branch, signed with the development key, and
+# publishes nothing: how a change to the image or the pipeline is tried before merging.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canary-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      official: ${{ steps.version.outputs.official }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - id: version
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            version=$(cargo xtask version --ring canary)
+            official=true
+          else
+            version=$(cargo xtask version)
+            official=false
+          fi
+          echo "$version (official: $official)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "official=$official" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      official: ${{ needs.version.outputs.official == 'true' }}
+    secrets:
+      WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
+      WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
+
+  ci:
+    name: CI
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci-passed.yml
+    permissions:
+      actions: read
+    with:
+      sha: ${{ github.sha }}
+
+  publish:
+    name: Publish
+    needs: [version, build, ci]
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: write
+    with:
+      version: ${{ needs.version.outputs.version }}
+      ring: canary
+      sha: ${{ github.sha }}

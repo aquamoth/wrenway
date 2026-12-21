@@ -35,4 +35,4 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Frontier query**: list the map's open sub-issues (`gh api repos/aquamoth/wrenway/issues/<map>/sub_issues`), drop any with an open blocker (`issue_dependencies_summary.blocked_by > 0`) or an assignee; lowest number wins.
 - **Claim**: `gh issue edit <n> --add-assignee @me` — the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
-- **Research findings**: on a throwaway `research/<slug>` branch cut from `development`, as `docs/research/<slug>.md`, linked from the ticket's resolution comment.
+- **Research findings**: on a throwaway `research/<slug>` branch cut from `main`, as `docs/research/<slug>.md`, linked from the ticket's resolution comment.

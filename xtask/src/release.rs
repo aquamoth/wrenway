@@ -12,6 +12,10 @@
 //!
 //! The passwords are asked for twice each, or read from `WRENWAY_ROOT_PASSWORD` and
 //! `WRENWAY_RELEASE_PASSWORD`. Nothing is overwritten: an existing key or signers file stops it.
+//!
+//! `cargo xtask release check` opens the release key CI holds (`WRENWAY_RELEASE_KEY`, the
+//! encrypted PEM, and `WRENWAY_RELEASE_PASSWORD`) and checks the signers file names it, signing
+//! nothing: what a pull request's CI may run.
 
 use std::{
     fs,
@@ -28,23 +32,28 @@ use crate::upgrade_file;
 /// The shortest password a key takes.
 const SHORTEST: usize = 12;
 
-const USAGE: &str = "usage: cargo xtask release keys <folder outside the repository>";
+const USAGE: &str = "usage: cargo xtask release keys <folder outside the repository>\n       cargo xtask release check";
 
 pub fn run(args: &[String]) -> ExitCode {
-    let [command, folder] = args else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    };
-    if command != "keys" {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    }
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository");
-    let made = today().and_then(|date| keys(Path::new(folder), repository, &date, &password));
-    match made {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match args.as_slice() {
+        ["keys", folder] => today().and_then(|date| keys(Path::new(folder), repository, &date, &password)),
+        ["check"] => release_key().and_then(|key| {
+            let signers = upgrade_file::signers(repository)?;
+            upgrade_file::release_key_is_a_signer(&key, signers.as_deref())?;
+            println!("xtask: release check: the release key ed25519:{} signs", upgrade::public_key(&key)?);
+            Ok(())
+        }),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("xtask: release keys: {e}");
+            eprintln!("xtask: release {}: {e}", args[0]);
             ExitCode::FAILURE
         }
     }
@@ -124,12 +133,24 @@ fn write_key(file: &PathBuf, pkcs8: &[u8], password: &str) -> Result<(), String>
 
 /// The key in `file`, as PKCS#8, decrypted with `password`.
 pub fn read_key(file: &Path, password: &str) -> Result<Vec<u8>, String> {
-    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-    let text = fs::read_to_string(file).map_err(|e| failed(&e))?;
-    let der = upgrade_file::pem(&text, "ENCRYPTED PRIVATE KEY").ok_or(failed(&"holds no encrypted key"))?;
-    let encrypted = EncryptedPrivateKeyInfoRef::try_from(der.as_slice()).map_err(|e| failed(&e))?;
-    let key = encrypted.decrypt(password.as_bytes()).map_err(|_| failed(&"the password doesn't open it"))?;
+    let text = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    decrypt(&text, password).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The key in the encrypted PEM `text`, as PKCS#8, decrypted with `password`.
+pub fn decrypt(text: &str, password: &str) -> Result<Vec<u8>, String> {
+    let der = upgrade_file::pem(text, "ENCRYPTED PRIVATE KEY").ok_or("holds no encrypted key")?;
+    let encrypted = EncryptedPrivateKeyInfoRef::try_from(der.as_slice()).map_err(|e| e.to_string())?;
+    let key = encrypted.decrypt(password.as_bytes()).map_err(|_| "the password doesn't open it")?;
     Ok(key.as_bytes().to_vec())
+}
+
+/// The release key CI holds: `WRENWAY_RELEASE_KEY`, the encrypted PEM, opened with
+/// `WRENWAY_RELEASE_PASSWORD`.
+pub fn release_key() -> Result<Vec<u8>, String> {
+    let text = std::env::var("WRENWAY_RELEASE_KEY").map_err(|_| "WRENWAY_RELEASE_KEY isn't set")?;
+    let password = std::env::var("WRENWAY_RELEASE_PASSWORD").map_err(|_| "WRENWAY_RELEASE_PASSWORD isn't set")?;
+    decrypt(&text, &password).map_err(|e| format!("WRENWAY_RELEASE_KEY {e}"))
 }
 
 /// The password for the `which` key: from the environment, or asked for twice.

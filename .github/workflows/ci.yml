@@ -1,0 +1,67 @@
+name: CI
+
+# Every pull request, and every push to main: the quick suites and the heavy ones
+# (`cargo xtask test --full` but the image, docs/development.md), and whether the release key CI
+# holds opens and is a signer (docs/development/release.md). A published build waits for this run
+# of its commit on main (ci-passed.yml).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quick:
+    name: Quick suites
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - run: cargo xtask test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: quick-results
+          path: test-results/
+
+  heavy:
+    name: Heavy suites
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          playwright: "true"
+      - run: cargo xtask test behaviour e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: heavy-results
+          path: test-results/
+
+  release-key:
+    name: Release key
+    runs-on: ubuntu-24.04
+    # A pull request from a fork gets no secrets: nothing to check there.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask release check
+        env:
+          WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
+          WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
