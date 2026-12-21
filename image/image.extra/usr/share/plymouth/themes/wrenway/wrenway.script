@@ -4,29 +4,31 @@
 #
 # - While the box starts (and while it shuts down or reboots): the logo on a purple gradient, and
 #   three dots under it that pulse.
-# - Once it is up: the logo, "Your router is running", how to reach it (router.home.arpa, in a
-#   white pill, and "or router.local or http://" and the LAN address under it), and at the bottom
-#   where the system log is (Alt+F2). While it runs live, from the install stick, a line under the
-#   address says so: "Running from the USB stick: nothing is kept after power off". On a box that
-#   runs from its card (a Raspberry Pi), when the card couldn't take its /var and its second slot,
-#   a line there says why instead: "This card is too small: nothing is kept after power off", or
-#   "This card couldn't be set up: nothing is kept after power off". To the right of the message,
-#   while the owner lets it, the Wi-Fi the box serves as a QR code that joins it, with "Scan to join"
-#   and its name under it: the setup Wi-Fi's before Activate, the household's after.
+# - Once it is up: the logo with the running version under "Wrenway", "Your router is running", how
+#   to reach it (router.home.arpa, in a white pill, and "or router.local or http://" and the LAN
+#   address under it), and at the bottom where the system log is (Alt+F2). While it runs live, from
+#   the install stick, a line under the address says so: "Running from the USB stick: nothing is
+#   kept after power off". On a box that runs from its card (a Raspberry Pi), when the card couldn't
+#   take its /var and its second slot, a line there says why instead: "This card is too small:
+#   nothing is kept after power off", or "This card couldn't be set up: nothing is kept after power
+#   off". To the right of the message, while the owner lets it, the Wi-Fi the box serves as a QR
+#   code that joins it, with "Scan to join" and its name under it: the setup Wi-Fi's before
+#   Activate, the household's after.
 # - While the box installs itself onto its disk, from the stick: "Installing…" in place of the
 #   message, then "Remove the USB stick to finish", until the box restarts. Nothing else on the
 #   screen changes it then.
 #
 # wrenway-screen.service says when the box is up and what the LAN address is, with a message:
 # `plymouth display-message --text=wrenway:192.0.2.1` (or `wrenway:` alone, with no address yet),
-# with `live:` after `wrenway:` while the box runs live (`wrenway:live:192.0.2.1`), or
-# `card-too-small:` or `card-failed:` when its card couldn't take its layout, and `plymouth
-# hide-message` with the same text when it stops, as at shutdown. Right after `wrenway:`,
-# `wifi-<checksum>:` says that the Wi-Fi's picture is there (`wrenway:wifi-1234:192.0.2.1`), and a
-# new checksum that it changed: the HAL draws it, with the name, which is the owner's text, into
-# /run/wrenway-hal/screen-wifi.png, which this theme's wifi.png links to. The install program
-# (wrenway-install) says `wrenway-install:installing`, then `wrenway-install:remove-stick`. Messages
-# that start with neither "wrenway:" nor "wrenway-install:" aren't for this screen.
+# with `version-<version>:` right after `wrenway:` (`wrenway:version-0.1.9:192.0.2.1`), then `live:`
+# while the box runs live (`wrenway:live:192.0.2.1`), or `card-too-small:` or `card-failed:` when
+# its card couldn't take its layout, and `plymouth hide-message` with the same text when it stops,
+# as at shutdown. Right after the version, `wifi-<checksum>:` says that the Wi-Fi's picture is there
+# (`wrenway:wifi-1234:192.0.2.1`), and a new checksum that it changed: the HAL draws it, with the
+# name, which is the owner's text, into /run/wrenway-hal/screen-wifi.png, which this theme's
+# wifi.png links to. The install program (wrenway-install) says `wrenway-install:installing`, then
+# `wrenway-install:remove-stick`. Messages that start with neither "wrenway:" nor "wrenway-install:"
+# aren't for this screen.
 #
 # Esc does nothing: Plymouth would show the boot text instead of the picture, and the screen would
 # stay there. The system log is on the second virtual console (Alt+F2).
@@ -34,7 +36,8 @@
 # The images are drawn for a 1920 by 1080 screen from the SVGs in the repository's assets/, in
 # Inter, by assets/render-boot-screen, which says how. The theme scales them with the screen, by
 # the smaller of its width's and height's ratio to 1920 by 1080, and centres them on it; the footer
-# keeps to the bottom. The LAN address is put together from one image per character.
+# keeps to the bottom. The LAN address and the version are put together from one image per
+# character.
 
 # The gradient's edge colour (#2e1065), for the moment before the images are drawn.
 Window.SetBackgroundTopColor(0.18, 0.063, 0.396);
@@ -43,6 +46,7 @@ Window.SetBackgroundBottomColor(0.18, 0.063, 0.396);
 # A name a function assigns to is the global one when there is a global by that name, and its own
 # otherwise: so no loop runs at the top level, and functions keep to names no global has.
 global.digits = "0123456789";
+global.version_chars = "0123456789abcdefghijklmnopqrstuvwxyz";
 fun load() {
     global.background_png = Image("background.png");
     global.logo_png = Image("logo.png");
@@ -62,6 +66,15 @@ fun load() {
     }
     global.char_png["."] = Image("address-dot.png");
     global.char_known["."] = 1;
+    for (i = 0; i < global.version_chars.Length(); i++) {
+        c = global.version_chars.CharAt(i);
+        global.version_png[c] = Image("version-" + c + ".png");
+        global.version_known[c] = 1;
+    }
+    global.version_png["."] = Image("version-dot.png");
+    global.version_known["."] = 1;
+    global.version_png["-"] = Image("version-dash.png");
+    global.version_known["-"] = 1;
 }
 load();
 
@@ -74,6 +87,9 @@ global.ADDRESS_Y = 835.58;
 global.LIVE_Y = 916;
 global.FOOTER_FROM_BOTTOM = 80;
 global.DOTS_Y = 559;
+# The version, under "Wrenway": the right edge of the name's ink in the logo, and the version's top.
+global.VERSION_RIGHT = 1057;
+global.VERSION_Y = 456;
 # The Wi-Fi's picture, 480 wide, to the right of the message: its left edge, and its top, level with
 # the headline's.
 global.WIFI_X = 1410;
@@ -83,6 +99,7 @@ global.WIFI_Y = 520;
 # card couldn't take its layout (0 it could, 1 too small, 2 it failed).
 global.running = 0;
 global.address = "";
+global.version = "";
 global.live = 0;
 global.card = 0;
 # Whether the Wi-Fi's picture is to show, and the picture, loaded afresh at each message that has it.
@@ -135,6 +152,12 @@ fun layout() {
         global.char_image[c] = scale_image(global.char_png[c]);
     }
     global.char_image["."] = scale_image(global.char_png["."]);
+    for (i = 0; i < global.version_chars.Length(); i++) {
+        c = global.version_chars.CharAt(i);
+        global.version_image[c] = scale_image(global.version_png[c]);
+    }
+    global.version_image["."] = scale_image(global.version_png["."]);
+    global.version_image["-"] = scale_image(global.version_png["-"]);
 
     dot_image = scale_image(global.dot_png);
     gap = dot_image.GetWidth() * 2;
@@ -177,6 +200,31 @@ fun show_address() {
     }
 }
 
+# The running version, right-aligned under "Wrenway", one sprite per character, while the box is
+# up. Characters it has no image for are left out.
+fun show_version() {
+    global.version_sprite = NULL;
+    if (!global.running || global.version == "") return;
+
+    total = 0;
+    for (i = 0; i < global.version.Length(); i++) {
+        c = global.version.CharAt(i);
+        if (global.version_known[c]) total += global.version_image[c].GetWidth();
+    }
+    x = Math.Int(global.origin_x + global.VERSION_RIGHT * global.scale) - total;
+    y = Math.Int(global.origin_y + global.VERSION_Y * global.scale);
+    n = 0;
+    for (i = 0; i < global.version.Length(); i++) {
+        c = global.version.CharAt(i);
+        if (global.version_known[c]) {
+            global.version_sprite[n] = Sprite(global.version_image[c]);
+            global.version_sprite[n].SetPosition(x, y, 2);
+            x += global.version_image[c].GetWidth();
+            n++;
+        }
+    }
+}
+
 # The Wi-Fi's picture, scaled with the screen, while the message shows and the picture is there.
 fun show_wifi() {
     global.wifi_sprite = NULL;
@@ -208,6 +256,7 @@ fun show() {
         global.dot[i].SetOpacity(0);
     }
     show_address();
+    show_version();
     show_wifi();
 }
 
@@ -225,9 +274,17 @@ fun on_display_message(text) {
     if (text.SubString(0, 8) == "wrenway:") {
         global.running = 1;
         global.address = text.SubString(8, text.Length());
+        global.version = "";
         global.live = 0;
         global.card = 0;
         global.wifi = 0;
+        if (global.address.SubString(0, 8) == "version-") {
+            # Up to the colon after the version.
+            i = 8;
+            while (i < global.address.Length() && global.address.CharAt(i) != ":") i++;
+            global.version = global.address.SubString(8, i);
+            global.address = global.address.SubString(i + 1, global.address.Length());
+        }
         if (global.address.SubString(0, 5) == "wifi-") {
             # Up to and with the colon after the checksum.
             i = 5;

@@ -12,7 +12,9 @@
 # The characters are one PNG each, as wide as the character's advance: the theme puts the address
 # together from them, "or router.local or http://" and then a digit or a dot at a time, centred
 # under the pill.
-# White at 75%, 32.64 pixels, for a 1920 by 1080 screen, as the SVGs are.
+# White at 75%, 32.64 pixels, for a 1920 by 1080 screen, as the SVGs are. The running version is
+# put together the same way, from version-<c>.png: half the size of "Wrenway" in the logo (21.12
+# pixels, SemiBold), right-aligned under it, a digit, a dot, a dash or a lowercase letter at a time.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,6 +38,16 @@ podman run --rm -v "$repo:/repo" -w /repo docker.io/library/debian:trixie sh -eu
         text "address-$c" "$c"
     done
     text address-dot "."
+
+    small() {
+        pango-view -q --font="Inter SemiBold 21.12px" --margin=0 --hinting=none --antialias=gray \
+            --background=transparent --foreground="#ffffffbf" -o "$theme/version-$1.png" -t "$2"
+    }
+    for c in 0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j k l m n o p q r s t u v w x y z; do
+        small "$c" "$c"
+    done
+    small dot "."
+    small dash "-"
 
     # No layout tables: the HAL lays a name out glyph by glyph.
     pyftsubset /usr/share/fonts/opentype/inter/Inter-SemiBold.otf \
