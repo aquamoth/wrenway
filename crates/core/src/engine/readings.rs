@@ -644,9 +644,10 @@ impl Engine {
 }
 
 /// Puts what the bursts located (#221) into the reading of each switch that located anything, as
-/// what it learned: a switch with no forwarding table tells nothing it learned of its own.
+/// what it learned: a switch with no forwarding table tells nothing it learned of its own. One whose
+/// forwarding table was read (#214) keeps what it tells.
 pub(super) fn fill_located(readings: &mut Readings, located: &crate::locating::Located) {
-    for (id, reading) in readings.items.iter_mut() {
+    for (id, reading) in readings.items.iter_mut().filter(|(_, r)| !r.forwarding_table) {
         let learned = located.learned(id);
         if !learned.is_empty() || located.carriers.contains_key(id) {
             reading.learned = learned;

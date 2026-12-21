@@ -3,13 +3,14 @@
 //!
 //! - **Its ports**: each `lanN` device, as OpenWrt's DSA names a switch's front ports, is port N, its
 //!   link and speed as `network.device status` tells them (`carrier`, and `speed` as `1000F`).
-//! - **Its uplink** ([`uplink`]): root's LuCI session can't read the bridge's forwarding table, so the
-//!   port the box is learned on can't be read. Its ports' received-packet counters can: they are read
+//! - **Its uplink** ([`uplink`]): where its forwarding table can't be read ([`crate::table`]), the
+//!   port the box is learned on can't be read either. Its ports' received-packet counters can: they are read
 //!   before and after a burst of [`BURST`] calls from the router, each a connection of its own, and
 //!   again after a quiet window as long as the burst took.
 //! - **Its VLAN settings**: from UCI's `bridge-vlan` sections on its bridge.
-//! - **Who is behind it**: no forwarding table to read, and neither LLDP neighbours nor Wi-Fi
-//!   clients on switches; access points report Wi-Fi clients via `iwinfo`.
+//! - **Who is behind it**: its forwarding table where the router installed its reader
+//!   ([`crate::table`], #214), else none, and bursts locate them (#221); no LLDP neighbours. Access
+//!   points report Wi-Fi clients via `iwinfo`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,8 +19,8 @@ use std::{
 
 use serde_json::{Value, json};
 use wrenway_adoption::{
-    BURST as BASE_BURST, Counters, Failure, ItemReading, PortVlans, ReadPort, STANDS_OUT as BASE_STANDS_OUT, Station,
-    StoodOut, rises, stands_out,
+    BURST as BASE_BURST, Counters, Failure, ItemReading, Learned, PortVlans, ReadPort, STANDS_OUT as BASE_STANDS_OUT,
+    Station, StoodOut, rises, stands_out,
 };
 
 use crate::{INTERFACE, list, sections, text, ubus::Ubus};
@@ -33,12 +34,14 @@ pub const STANDS_OUT: u64 = BASE_STANDS_OUT;
 /// How many times the burst is tried before the uplink is given up on.
 const TRIES: usize = 2;
 
-/// Reads the switch or access point at `at` in `ubus`'s signed-in session.
-pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure> {
+/// Reads the switch or access point at `at` in `ubus`'s signed-in session, with its forwarding
+/// table where it was read (`table`, #214): its uplink is then where it learned the box's addresses,
+/// as a switch read over SNMP tells it, so no burst finds it.
+pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) -> Result<ItemReading, Failure> {
     let mut status = devices(ubus, at).await?;
     let ports = ports(&status);
     let mut uplink = None;
-    for _ in 0..TRIES {
+    for _ in 0..if table.is_some() { 0 } else { TRIES } {
         let before = received(&status);
         let started = tokio::time::Instant::now();
         for _ in 0..BURST {
@@ -56,13 +59,15 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure>
             break;
         }
     }
-    if uplink.is_none() {
+    if uplink.is_none() && table.is_none() {
         tracing::info!("the OpenWrt at {at}: no port stood out under a burst of calls, so its uplink isn't known");
     }
     let vlans = vlans(ubus, at, &ports).await?;
     let stations =
         if status.contains_key("br-lan") { stations(ubus, at).await.unwrap_or_default() } else { Vec::new() };
-    Ok(ItemReading { ports, stations, vlans: Some(vlans), uplink, ..ItemReading::default() })
+    let forwarding_table = table.is_some();
+    let learned = table.unwrap_or_default();
+    Ok(ItemReading { ports, learned, forwarding_table, stations, vlans: Some(vlans), uplink, ..ItemReading::default() })
 }
 
 /// Linux moves an authorized station to the per-VLAN interface when hostapd

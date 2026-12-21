@@ -112,8 +112,6 @@ pub(super) fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Ve
 /// group; nobody routed and nobody black-holed.
 pub(super) fn in_setup(setup: &[&str]) -> Reachability {
     let mut groups = routed(&[], &[], &[]);
-    // The Infrastructure network has no internet before Activate.
-    groups[3].internet = false;
     groups.push(AccessGroup {
         id: "setup".into(),
         devices: setup.iter().map(|d| d.to_string()).collect(),

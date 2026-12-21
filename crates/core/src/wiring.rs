@@ -1629,6 +1629,7 @@ mod tests {
                 .iter()
                 .map(|(address, port)| Learned { hardware_address: address.to_string(), port: *port })
                 .collect(),
+            forwarding_table: true,
             stations: vec![],
             vlans: None,
             uplink: None,
