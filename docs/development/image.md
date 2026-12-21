@@ -108,9 +108,10 @@ It needs KVM, QEMU x86-64, OVMF and e2fsprogs' `debugfs` (with `--pi`, QEMU aarc
 
 ## The upgrade file
 
-`cargo xtask image` writes the upgrade file beside every image it builds, for either platform and profile: `target/image/wrenway-<version>-<platform>[-debug].wwupdate` (`x86-64` or `rpi5`; an `upgrade-test` variant's has its name after the profile's, `…-debug-second.wwupdate`). It is the format of [`design/upgrades.md`](../design/upgrades.md), "The upgrade file" (`crates/upgrade-file`): an uncompressed tar archive, `manifest.json`, `manifest.sig`, then the payloads, which `tar -tvf` lists.
+`cargo xtask image` writes the upgrade file beside every image it builds, for either platform and profile: `target/image/wrenway-<version>-<platform>[-debug].wwupdate` (`x86-64` or `rpi5`; an `upgrade-test` variant's has its name after the profile's, `…-debug-second.wwupdate`). It is the format of [`design/upgrades.md`](../design/upgrades.md), "The upgrade file" (`crates/upgrade-file`): an uncompressed tar archive, `manifest.json`, `manifest.sig`, `signers.md`, then the payloads, which `tar -tvf` lists.
 
-- **The key.** The first build makes your development signing key, an Ed25519 key as PKCS#8, in `~/.config/wrenway/upgrade-signing.pk8` (`$XDG_CONFIG_HOME/wrenway/` when that is set), readable by you only, and every build signs with it from then on. Keep it out of the repository, and keep it: a box takes only files signed by a key its image carries. Every image, of both profiles and both platforms, carries its public half, as hex on one line, in `/usr/lib/wrenway/upgrade-keys/development.pub` (through the extra tree the programs go in), so a box takes the files of builds from the same computer. Until a release key exists, that is the only key.
+- **The key.** Every build signs with the development key, `release/development-key.pem`, committed in the repository and public on purpose: there is nothing to make or keep, and every developer's builds take each other's files. Every image this command builds carries its public half, as hex on one line, in `/usr/lib/wrenway/upgrade-keys/development.pub` (through the extra tree the programs go in). Official images, which come only from CI (#330), never carry it: `xtask/src/upgrade_file.rs` refuses to lay it into one, and its tests prove it.
+- **The signers file.** Once the release keys exist ([`release.md`](release.md)), every image carries `release/signers.md` in `/usr/lib/wrenway/signers.md`, and every upgrade file carries it as its third member (empty until then), so a development box takes official files too. The build refuses a signers file the root didn't sign.
 - **What it holds,** read out of the image where its partition table says each partition is (`xtask/src/upgrade_file.rs`), in the archive's order:
 
   | Payload | Target | What it is |
@@ -120,8 +121,8 @@ It needs KVM, QEMU x86-64, OVMF and e2fsprogs' `debugfs` (with `--pi`, QEMU aarc
   | `boot.vfat` (Pi) | `boot` | boot A, whole but for the zeros at its end; the box zeroes the first mebibyte of the other slot's boot partition (its boot sector, FAT32's backup of it and the start of the FAT), then writes it from its start, the first block last |
   | `wrenway.efi` (x86) | `uki` | the unified kernel image, the one file in the EFI system partition's `EFI/Linux/` |
 
-  The manifest names format 1, the platform, the profile, the version (the workspace's, as the image's `IMAGE_VERSION`), layout 1, and `usrhash`, slot A's verity root hash: the `/usr` partition's UUID and then its hashes', without dashes, which the build checks against the root hash mkosi wrote (`.roothash`). Each payload has its size and SHA-256.
-- **The build checks it** once written: it opens it as a box does, with your key's public half, and reads every payload against the manifest.
+  The manifest names format 2, the platform, the profile, the version (the workspace's, as the image's `IMAGE_VERSION`), layout 1, and `usrhash`, slot A's verity root hash: the `/usr` partition's UUID and then its hashes', without dashes, which the build checks against the root hash mkosi wrote (`.roothash`). Each payload has its size and SHA-256.
+- **The build checks it** once written: it opens it as a box does, with the key's public half, and reads every payload against the manifest.
 
 ## The Raspberry Pi image
 

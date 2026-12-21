@@ -6,10 +6,17 @@
 //!
 //! 1. [`MANIFEST`], first: the [`Manifest`], as JSON.
 //! 2. [`SIGNATURE`]: an Ed25519 signature of the manifest's bytes ([`sign`], [`verify`]).
-//! 3. The payloads, in the manifest's order, each checked by its SHA-256 as it is written.
+//! 3. [`SIGNERS`]: the signers file the build carried (`release/signers.md`), signed by the root
+//!    ([`signers`]), or empty. It isn't part of the manifest: only the root's signature vouches
+//!    for it.
+//! 4. The payloads, in the manifest's order, each checked by its SHA-256 as it is written.
 //!
 //! `cargo xtask image` writes it ([`Writer`]); the box reads it ([`open`], [`Reader`]) and decides
 //! whether to take it ([`check`]). Everything here is pure, over [`std::io`].
+
+pub mod signers;
+
+pub use signers::Signers;
 
 use std::io::{self, Read, Write};
 
@@ -20,13 +27,16 @@ use ring::{
 use serde::{Deserialize, Serialize};
 
 /// The format this crate writes and reads.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// The manifest's name in the archive: its first member.
 pub const MANIFEST: &str = "manifest.json";
 
 /// The signature's name in the archive: its second member.
 pub const SIGNATURE: &str = "manifest.sig";
+
+/// The signers file's name in the archive: its third member, empty when the build had none.
+pub const SIGNERS: &str = "signers.md";
 
 /// An upgrade file's extension.
 pub const EXTENSION: &str = "wwupdate";
@@ -41,6 +51,9 @@ pub const DEBUG: &str = "debug";
 
 /// The largest manifest a box reads: far more than one with a few payloads takes.
 const MOST_MANIFEST: u64 = 64 * 1024;
+
+/// The largest signers file a box reads: a line per signer, and later per genuine release.
+const MOST_SIGNERS: u64 = 1024 * 1024;
 
 /// An upgrade file's name: `wrenway-0.2.0-rpi5.wwupdate`, `wrenway-0.2.0-x86-64-debug.wwupdate`.
 pub fn file_name(version: &str, platform: &str, profile: &str) -> String {
@@ -184,36 +197,63 @@ pub fn check(manifest: &Manifest, running: &Running) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Whether version `a` is older than `b`: by their dot-separated numbers, a number below a word.
+/// Whether version `a` is older than `b`, by semantic versioning's precedence: the numbers first,
+/// then a pre-release (`0.2.0-rc`) before its release, its dot-separated identifiers compared in
+/// turn (numbers by value, below words). Build metadata (`+a1b2c3d`) doesn't count.
 pub fn older(a: &str, b: &str) -> bool {
-    fn parts(v: &str) -> Vec<(u64, String)> {
-        v.split(['.', '-', '+'])
-            .map(|p| match p.parse::<u64>() {
-                Ok(n) => (n, String::new()),
-                Err(_) => (u64::MAX, p.to_string()),
-            })
-            .collect()
+    use std::cmp::Ordering;
+    fn split(v: &str) -> (Vec<u64>, Option<&str>) {
+        let v = v.split('+').next().unwrap_or_default();
+        let (numbers, pre) = match v.split_once('-') {
+            Some((n, p)) => (n, Some(p)),
+            None => (v, None),
+        };
+        (numbers.split('.').map(|n| n.parse().unwrap_or(0)).collect(), pre)
     }
-    parts(a) < parts(b)
+    fn identifier(a: &str, b: &str) -> Ordering {
+        match (a.parse::<u64>(), b.parse::<u64>()) {
+            (Ok(a), Ok(b)) => a.cmp(&b),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => a.cmp(b),
+        }
+    }
+    let ((mut na, pa), (mut nb, pb)) = (split(a), split(b));
+    let width = na.len().max(nb.len()).max(3);
+    na.resize(width, 0);
+    nb.resize(width, 0);
+    let order = na.cmp(&nb).then_with(|| match (pa, pb) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(pa), Some(pb)) => {
+            let (ia, ib): (Vec<&str>, Vec<&str>) = (pa.split('.').collect(), pb.split('.').collect());
+            ia.iter().zip(&ib).map(|(a, b)| identifier(a, b)).find(|o| o.is_ne()).unwrap_or(ia.len().cmp(&ib.len()))
+        }
+    });
+    order == Ordering::Less
 }
 
-/// A new signing key: Ed25519, as PKCS#8, which the developer keeps outside the repository.
+/// A new signing key: Ed25519, as PKCS#8.
 pub fn new_key() -> Vec<u8> {
     let rng = ring::rand::SystemRandom::new();
     Ed25519KeyPair::generate_pkcs8(&rng).expect("the system's randomness").as_ref().to_vec()
 }
 
+/// The key pair in `pkcs8`, of either PKCS#8 version (OpenSSL writes the first, `ring` the second).
+fn key_pair(pkcs8: &[u8]) -> Result<Ed25519KeyPair, String> {
+    Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8).map_err(|e| format!("not an Ed25519 key: {e}"))
+}
+
 /// The public half of `pkcs8`, as lowercase hex: what an image carries in
-/// `/usr/lib/wrenway/upgrade-keys/`.
+/// `/usr/lib/wrenway/upgrade-keys/`, and what a signers file names after `ed25519:`.
 pub fn public_key(pkcs8: &[u8]) -> Result<String, String> {
-    let pair = Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|e| format!("not an Ed25519 key: {e}"))?;
-    Ok(hex(pair.public_key().as_ref()))
+    Ok(hex(key_pair(pkcs8)?.public_key().as_ref()))
 }
 
 /// The manifest's signature, with the key `pkcs8`.
 pub fn sign(manifest: &[u8], pkcs8: &[u8]) -> Result<Vec<u8>, String> {
-    let pair = Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|e| format!("not an Ed25519 key: {e}"))?;
-    Ok(pair.sign(manifest).as_ref().to_vec())
+    Ok(key_pair(pkcs8)?.sign(manifest).as_ref().to_vec())
 }
 
 /// Whether `signature` is one of `manifest` by any of `keys`, each a public key as hex.
@@ -228,7 +268,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
@@ -260,13 +300,36 @@ pub struct Opened<R: Read> {
     pub reader: Reader<R>,
 }
 
-/// Opens an upgrade file read from `from`: reads its manifest and signature and checks the
-/// signature with `keys`. Nothing of the payloads is read yet.
-pub fn open<R: Read>(from: R, keys: &[String]) -> Result<Opened<R>, Refusal> {
+/// The keys a box takes upgrade files from: the signers its image carries, and the development key
+/// a development image carries beside them (`/usr/lib/wrenway/upgrade-keys/`). An official image
+/// carries no development key.
+#[derive(Debug, Clone, Default)]
+pub struct Trust {
+    /// The image's own signers file, if it has one.
+    pub signers: Option<Signers>,
+    /// Further public keys, as hex: the development key, in a development image only.
+    pub keys: Vec<String>,
+}
+
+impl Trust {
+    /// The public keys a file is checked with, given the signers file it carries: the signers of
+    /// the newer of the image's own signers file and the carried one, and [`Trust::keys`].
+    pub fn keys_for(&self, carried: &[u8]) -> Vec<String> {
+        let newer = self.signers.as_ref().and_then(|own| own.newer(carried));
+        let signers = newer.as_ref().or(self.signers.as_ref());
+        self.keys.iter().cloned().chain(signers.into_iter().flat_map(|s| s.keys().iter().cloned())).collect()
+    }
+}
+
+/// Opens an upgrade file read from `from`: reads its manifest, signature and signers file, and
+/// checks the signature with the keys `trust` gives for that signers file. Nothing of the payloads
+/// is read yet.
+pub fn open<R: Read>(from: R, trust: &Trust) -> Result<Opened<R>, Refusal> {
     let mut reader = Reader::new(from);
-    let manifest = reader.small(MANIFEST).map_err(|_| Refusal::Unreadable)?;
-    let signature = reader.small(SIGNATURE).map_err(|_| Refusal::Unreadable)?;
-    if !verify(&manifest, &signature, keys) {
+    let manifest = reader.small(MANIFEST, MOST_MANIFEST).map_err(|_| Refusal::Unreadable)?;
+    let signature = reader.small(SIGNATURE, MOST_MANIFEST).map_err(|_| Refusal::Unreadable)?;
+    let signers = reader.small(SIGNERS, MOST_SIGNERS).map_err(|_| Refusal::Unreadable)?;
+    if !verify(&manifest, &signature, &trust.keys_for(&signers)) {
         return Err(Refusal::NotSigned);
     }
     let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|_| Refusal::Unreadable)?;
@@ -321,10 +384,10 @@ impl<R: Read> Reader<R> {
         Ok(Some(Member { name, size }))
     }
 
-    /// The next member, which must be `name` and small, read whole.
-    fn small(&mut self, name: &str) -> io::Result<Vec<u8>> {
+    /// The next member, which must be `name` and at most `most` bytes, read whole.
+    fn small(&mut self, name: &str, most: u64) -> io::Result<Vec<u8>> {
         let member = self.next_member()?.ok_or_else(|| invalid("the archive ends early"))?;
-        if member.name != name || member.size > MOST_MANIFEST {
+        if member.name != name || member.size > most {
             return Err(invalid("an unexpected member"));
         }
         let mut bytes = Vec::new();
@@ -448,15 +511,37 @@ mod tests {
         }
     }
 
-    /// An archive of `manifest`, signed with `key`, and `payload` as its one payload.
-    fn archive(manifest: &Manifest, key: &[u8], payload: &[u8]) -> Vec<u8> {
+    /// An archive of `manifest`, signed with `key`, carrying the signers file `signers`, and
+    /// `payload` as its one payload.
+    fn carrying(manifest: &Manifest, key: &[u8], signers: &[u8], payload: &[u8]) -> Vec<u8> {
         let bytes = manifest.to_bytes();
         let signature = sign(&bytes, key).unwrap();
         let mut writer = Writer::new(Vec::new());
         writer.member(MANIFEST, bytes.len() as u64, &mut bytes.as_slice()).unwrap();
         writer.member(SIGNATURE, signature.len() as u64, &mut signature.as_slice()).unwrap();
+        writer.member(SIGNERS, signers.len() as u64, &mut &signers[..]).unwrap();
         writer.member("usr.erofs", payload.len() as u64, &mut &payload[..]).unwrap();
         writer.finish().unwrap()
+    }
+
+    /// An archive of `manifest`, signed with `key`, carrying no signers file.
+    fn archive(manifest: &Manifest, key: &[u8], payload: &[u8]) -> Vec<u8> {
+        carrying(manifest, key, b"", payload)
+    }
+
+    /// What a development image trusts: the development key `key`, and no signers file.
+    fn development(key: &[u8]) -> Trust {
+        Trust { signers: None, keys: vec![public_key(key).unwrap()] }
+    }
+
+    /// A signers file of `root` naming `signers`, oldest first.
+    fn signers_file(root: &[u8], signers: &[&[u8]]) -> Vec<u8> {
+        let mut body = signers::first("2027-01-10", &public_key(root).unwrap(), &public_key(signers[0]).unwrap());
+        for key in &signers[1..] {
+            let row = format!("| 2027-03-01 | signer | `ed25519:{}` |\n", public_key(key).unwrap());
+            body = body.replacen(signers::TABLE, &format!("{}{row}", signers::TABLE), 1);
+        }
+        signers::sign(&body, root).unwrap().into_bytes()
     }
 
     #[test]
@@ -466,7 +551,7 @@ mod tests {
         let file = archive(&manifest(), &key, &payload);
         assert_eq!(file.len() % 512, 0);
 
-        let mut opened = open(file.as_slice(), &[public_key(&key).unwrap()]).ok().unwrap();
+        let mut opened = open(file.as_slice(), &development(&key)).ok().unwrap();
         assert_eq!(opened.manifest, manifest());
         let member = opened.reader.next_member().unwrap().unwrap();
         assert_eq!(member, Member { name: "usr.erofs".into(), size: 1000 });
@@ -481,24 +566,77 @@ mod tests {
         let key = new_key();
         let other = new_key();
         let file = archive(&manifest(), &key, b"x");
-        assert_eq!(open(file.as_slice(), &[public_key(&other).unwrap()]).err(), Some(Refusal::NotSigned));
-        assert_eq!(open(file.as_slice(), &[]).err(), Some(Refusal::NotSigned));
+        assert_eq!(open(file.as_slice(), &development(&other)).err(), Some(Refusal::NotSigned));
+        assert_eq!(open(file.as_slice(), &Trust::default()).err(), Some(Refusal::NotSigned));
 
         let mut changed = file.clone();
         let at = changed.windows(5).position(|w| w == b"0.2.0").unwrap();
         changed[at..at + 5].copy_from_slice(b"9.2.0");
         // The header's checksum still matches: only the manifest's bytes changed.
-        assert_eq!(open(changed.as_slice(), &[public_key(&key).unwrap()]).err(), Some(Refusal::NotSigned));
+        assert_eq!(open(changed.as_slice(), &development(&key)).err(), Some(Refusal::NotSigned));
     }
 
     #[test]
     fn anything_but_an_upgrade_file_is_unreadable() {
-        let key = public_key(&new_key()).unwrap();
-        assert_eq!(open(&b"not a tar archive"[..], std::slice::from_ref(&key)).err(), Some(Refusal::Unreadable));
-        assert_eq!(open(&[0u8; 1024][..], std::slice::from_ref(&key)).err(), Some(Refusal::Unreadable));
+        let key = new_key();
+        let trust = development(&key);
+        assert_eq!(open(&b"not a tar archive"[..], &trust).err(), Some(Refusal::Unreadable));
+        assert_eq!(open(&[0u8; 1024][..], &trust).err(), Some(Refusal::Unreadable));
         let mut writer = Writer::new(Vec::new());
         writer.member("something.txt", 3, &mut &b"abc"[..]).unwrap();
-        assert_eq!(open(writer.finish().unwrap().as_slice(), &[key]).err(), Some(Refusal::Unreadable));
+        assert_eq!(open(writer.finish().unwrap().as_slice(), &trust).err(), Some(Refusal::Unreadable));
+
+        // Format 1: the payloads follow the signature at once.
+        let bytes = manifest().to_bytes();
+        let signature = sign(&bytes, &key).unwrap();
+        let mut writer = Writer::new(Vec::new());
+        writer.member(MANIFEST, bytes.len() as u64, &mut bytes.as_slice()).unwrap();
+        writer.member(SIGNATURE, signature.len() as u64, &mut signature.as_slice()).unwrap();
+        writer.member("usr.erofs", 1, &mut &b"x"[..]).unwrap();
+        assert_eq!(open(writer.finish().unwrap().as_slice(), &trust).err(), Some(Refusal::Unreadable));
+    }
+
+    #[test]
+    fn an_official_image_takes_files_its_signers_name_and_refuses_development_ones() {
+        let (root, release, development_key) = (new_key(), new_key(), new_key());
+        let signers = signers_file(&root, &[&release]);
+        let official = Trust { signers: Some(Signers::parse(&signers).unwrap()), keys: vec![] };
+
+        let released = carrying(&manifest(), &release, &signers, b"x");
+        assert!(open(released.as_slice(), &official).is_ok());
+        assert!(open(archive(&manifest(), &release, b"x").as_slice(), &official).is_ok(), "carrying none");
+
+        let developed = carrying(&manifest(), &development_key, &signers, b"x");
+        assert_eq!(open(developed.as_slice(), &official).err(), Some(Refusal::NotSigned));
+        let by_root = carrying(&manifest(), &root, &signers, b"x");
+        assert_eq!(open(by_root.as_slice(), &official).err(), Some(Refusal::NotSigned), "the root signs no file");
+    }
+
+    #[test]
+    fn a_development_image_takes_its_own_files_and_official_ones() {
+        let (root, release, development_key) = (new_key(), new_key(), new_key());
+        let signers = signers_file(&root, &[&release]);
+        let trust = Trust { signers: Some(Signers::parse(&signers).unwrap()), ..development(&development_key) };
+
+        assert!(open(carrying(&manifest(), &release, &signers, b"x").as_slice(), &trust).is_ok());
+        assert!(open(archive(&manifest(), &development_key, b"x").as_slice(), &trust).is_ok());
+        assert_eq!(open(archive(&manifest(), &new_key(), b"x").as_slice(), &trust).err(), Some(Refusal::NotSigned));
+    }
+
+    #[test]
+    fn a_newer_signers_file_a_file_carries_lets_its_new_release_key_sign_it() {
+        let (root, first, second) = (new_key(), new_key(), new_key());
+        let own = signers_file(&root, &[&first]);
+        let trust = Trust { signers: Some(Signers::parse(&own).unwrap()), keys: vec![] };
+
+        let newer = signers_file(&root, &[&first, &second]);
+        assert!(open(carrying(&manifest(), &second, &newer, b"x").as_slice(), &trust).is_ok());
+        assert!(open(carrying(&manifest(), &first, &newer, b"x").as_slice(), &trust).is_ok());
+        assert_eq!(open(carrying(&manifest(), &second, &own, b"x").as_slice(), &trust).err(), Some(Refusal::NotSigned));
+
+        let forged = signers_file(&new_key(), &[&first, &second]);
+        let file = carrying(&manifest(), &second, &forged, b"x");
+        assert_eq!(open(file.as_slice(), &trust).err(), Some(Refusal::NotSigned), "another root's");
     }
 
     #[test]
@@ -517,16 +655,26 @@ mod tests {
         assert_eq!(refused(&|m| m.layout = 0), Some(Refusal::AnotherLayout));
         assert_eq!(refused(&|m| m.version = "0.0.9".into()), Some(Refusal::Older));
         assert_eq!(refused(&|m| m.usrhash = "cd".repeat(32)), Some(Refusal::Running));
-        assert_eq!(refused(&|m| m.format = 2), Some(Refusal::Unreadable));
+        assert_eq!(refused(&|m| m.format = 1), Some(Refusal::Unreadable));
     }
 
     #[test]
-    fn versions_compare_by_their_numbers() {
+    fn versions_compare_by_semantic_versioning() {
         assert!(older("0.1.0", "0.2.0"));
         assert!(older("0.9.0", "0.10.0"));
         assert!(!older("0.2.0", "0.2.0"));
         assert!(!older("1.0.0", "0.99.99"));
         assert!(older("0.2.0-rc1", "0.2.0-rc2"));
+        assert!(older("0.2.0-rc", "0.2.0"), "a pre-release before its release");
+        assert!(!older("0.2.0", "0.2.0-rc"));
+        assert!(older("0.1.9", "0.2.0-rc"));
+        assert!(older("0.2.0-dev+a1b2c3d", "0.2.0"));
+        assert!(!older("0.2.0+a1b2c3d", "0.2.0+b2c3d4e"), "build metadata doesn't count");
+        assert!(!older("0.2.0+b2c3d4e", "0.2.0+a1b2c3d"));
+        assert!(older("1.2.2-nightly.9", "1.2.2-nightly.10"), "numbers by value");
+        assert!(older("1.0.0-alpha", "1.0.0-alpha.1"), "fewer identifiers first");
+        assert!(older("1.0.0-1", "1.0.0-alpha"), "a number below a word");
+        assert!(older("1.0.0-beta", "1.0.0-rc"));
     }
 
     #[test]

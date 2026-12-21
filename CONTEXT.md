@@ -307,6 +307,14 @@ _Avoid_: test boot, probation, confirmation (kept for the confirm window)
 One platform's new system version as one signed file, `wrenway-<version>-<platform>.wwupdate`, which the box writes into its other slot: from a USB stick, and later from a browser upload or the official release location.
 _Avoid_: firmware file, update package, bundle, image (kept for what a disk is written with)
 
+**Signers file**:
+The list of release keys official upgrade files may be signed with, signed by the project's offline root. Every image and every upgrade file carries one; a box takes the newer of its own and the one a file carries, and learns a change by running a release that carries it.
+_Avoid_: keyring, trust list (trusted is kept for switches and access points), release policy
+
+**Development key**:
+The key development builds sign their upgrade files with, public on purpose, in the repository. Development images take files signed with it; official images never do.
+_Avoid_: test key, debug key (debug is a profile)
+
 **Factory reset**:
 Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and so are the leases the DHCP server handed out; the installed system version is kept. Nothing is routed again until the owner activates it. From the web UI it ends by shutting the box down, ready to hand on: from the Settings tab with the admin password, or without it during a recovery. A power cut in the middle never leaves it half done: the box finishes it at its next start.
 _Avoid_: reset (alone), wipe, reinstall, fallback
