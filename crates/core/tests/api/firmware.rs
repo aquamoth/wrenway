@@ -115,6 +115,29 @@ async fn an_upgrade_is_a_job_that_counts_the_percent_written_and_is_done_once_th
 }
 
 #[tokio::test]
+async fn a_cancelled_upgrade_ends_cancelled_and_another_may_start_but_nothing_is_cancelled_while_none_writes() {
+    let core = activated_with(kept()).await;
+    let (status, none) = core.delete("/api/v1/system/firmware/upgrade").await;
+    assert_eq!((status, none["code"].as_str()), (409, Some("not_writing")));
+
+    let (_, job) = core.post("/api/v1/system/firmware/upgrade", json!({ "file": "1" })).await;
+    job_until(&core, &job, |job| job["status"]["progress"]["done"] == 40).await;
+    let (status, _) = core.delete("/api/v1/system/firmware/upgrade").await;
+
+    assert_eq!(status, 202);
+    assert!(core.mock.calls().contains(&Call::CancelUpgrade));
+    let cancelled = job_until(&core, &job, |job| job["status"]["state"] != "running").await;
+    assert_eq!(cancelled["status"]["state"], "cancelled");
+    assert_eq!(cancelled["status"]["error"], Value::Null, "no failure");
+    let (status, again) = core.post("/api/v1/system/firmware/upgrade", json!({ "file": "1" })).await;
+    assert_eq!(status, 202, "the cancelled one runs no more");
+    core.mock.finish_upgrade();
+    job_until(&core, &again, |job| job["status"]["state"] == "done").await;
+    let (status, late) = core.delete("/api/v1/system/firmware/upgrade").await;
+    assert_eq!((status, late["code"].as_str()), (409, Some("not_writing")), "written whole, it is too late");
+}
+
+#[tokio::test]
 async fn an_upgrade_that_fails_fails_its_job_and_another_may_start() {
     let core = activated_with(kept()).await;
     core.mock.set_failing(true);

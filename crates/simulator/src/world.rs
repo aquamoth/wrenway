@@ -1463,6 +1463,16 @@ impl World {
         inner.slots.start_upgrade(file, live)
     }
 
+    /// The upgrade being written is cancelled; refused while none is.
+    pub fn cancel_upgrade(&self) -> Result<(), String> {
+        self.lock().slots.cancel()
+    }
+
+    /// Whether an upgrade is being written: not once cancelled.
+    pub fn writing_upgrade(&self) -> bool {
+        self.lock().slots.writing()
+    }
+
     /// The upgrade running is written whole: the box restarts into it, on trial.
     pub fn upgrade_written(&self) {
         self.lock().slots.written();

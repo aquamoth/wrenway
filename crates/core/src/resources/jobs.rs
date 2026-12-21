@@ -87,6 +87,8 @@ pub enum JobState {
     Running,
     Done,
     Failed,
+    /// Stopped as someone asked: an upgrade's Cancel.
+    Cancelled,
 }
 
 /// How far a job has come: `done` of `total` steps. An install's are its phases; an upgrade's, the

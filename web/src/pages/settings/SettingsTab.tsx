@@ -5,14 +5,13 @@
 // One page that scrolls as a whole, with no action bar of its own (#128):
 //
 // - **The firmware** first (docs/design/upgrades.md, #315): the version running ("Wrenway 1.1.0"),
-//   with one status line while there is something to say: "Writing 1.2.0… 40%", "Restarting…" once
-//   it is written, "1.2.0 couldn't be written", "1.2.0 is on trial", or "1.2.0 didn't pass its trial".
-//   Under it a row for each upgrade file on a USB stick that the router takes, "Upgrade to 1.2.0",
-//   and a line for each it refuses ("wrenway-1.2.0-x86-64.wwupdate is for another router"), and "Go
-//   back to 1.1.0" while the other slot holds the version before. The router doesn't say when a stick
-//   comes or goes, so the tab asks every few seconds (system/firmware.ts); it follows an upgrade's
-//   percent live, on the `jobs` topic. Once the upgrade this page started is written, the page waits
-//   for the router to restart and loads afresh, as after Restart.
+//   with one status line while there is something to say: "1.2.0 is on trial", or "1.2.0 didn't pass
+//   its trial". Under it a row for each upgrade file on a USB stick that the router takes, "Upgrade to
+//   1.2.0", and a line for each it refuses ("wrenway-1.2.0-x86-64.wwupdate is for another router"),
+//   and "Go back to 1.1.0" while the other slot holds the version before. The router doesn't say when
+//   a stick comes or goes, so the tab asks every few seconds (system/firmware.ts). While an upgrade
+//   writes, and the router restarts into it, the upgrade's own page is shown in place of the tabs
+//   (system/UpgradePage.tsx). Home says the same in its firmware cards (pages/home/FirmwareCards.tsx).
 // - **The everyday rows** next: Download configuration, Restart, and Wi-Fi country on a box with a
 //   radio of its own (#274).
 // - **The danger zone** last, a card outlined red that says what installing, restoring and a factory
@@ -28,14 +27,13 @@
 //
 // None is in History but the restore, which is pending until a page confirms it: a restart changes
 // nothing, a download neither, and a factory reset erases History too.
-import { useId, useState, type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { useLive } from '../../api/live'
 import { useOpenSheet } from '../../ui/sheets'
 import { REFUSED, useFirmware } from '../../system/firmware'
 import { useSystem } from '../../system/install'
 import { cx } from '../../ui/cx'
-import { Spinner } from '../../ui/Spinner'
-import { CountrySheet, DownloadSheet, FactoryResetSheet, GoBackSheet, ICON, InstallSheet, RestartSheet, RestoreSheet, UpgradeSheet, useLoadHomeOnceBack } from './SettingsSheets'
+import { CountrySheet, DownloadSheet, FactoryResetSheet, GoBackSheet, ICON, InstallSheet, RestartSheet, RestoreSheet, UpgradeSheet } from './SettingsSheets'
 
 /** A row that opens an action's sheet: its icon, its name, and a chevron; red in the danger zone. */
 function ActionRow({ icon, label, danger = false, onOpen }: { icon: string; label: string; danger?: boolean; onOpen: () => void }) {
@@ -75,23 +73,14 @@ function Line({ children }: { children: ReactNode }) {
 function FirmwareRows({ version: told }: { version?: string }) {
   const openSheet = useOpenSheet()
   const firmware = useFirmware()
-  const jobs = useLive('jobs')
-  // The upgrade this page started, which it follows to its end.
-  const [started, setStarted] = useState<string | null>(null)
-  const mine = started ? jobs?.find((j) => j.id === started) : undefined
-  const written = mine?.status.state === 'done'
-  useLoadHomeOnceBack(written)
-  const running = jobs ? jobs.find((j) => j.status.kind === 'upgrade' && j.status.state === 'running') : firmware?.upgrade
   const other = firmware?.other
 
+  const fellBack = !firmware?.trial && other?.state === 'failed'
   let status: ReactNode = null
-  if (written) status = <>Restarting… <Spinner /></>
-  else if (running) status = `Writing ${running.status.version}… ${running.status.progress.done}%`
-  else if (mine?.status.state === 'failed') status = `${mine.status.version} couldn't be written`
-  else if (firmware?.trial) status = `${firmware.version} is on trial`
-  else if (other?.state === 'failed') status = `${other.version} didn't pass its trial`
+  if (firmware?.trial) status = `${firmware.version} is on trial`
+  else if (fellBack) status = `${other.version} didn't pass its trial`
 
-  const busy = written || !!running
+  const busy = !!firmware?.upgrade
   const files = firmware?.upgradeable ? firmware.files : []
   const offered = busy || firmware?.trial ? [] : files.filter((f) => !f.refused)
   const refused = files.filter((f) => f.refused)
@@ -103,11 +92,11 @@ function FirmwareRows({ version: told }: { version?: string }) {
         <span className="w-8 text-center text-2xl" aria-hidden="true">{ICON.version}</span>
         <span className="min-w-0 flex-1">
           <span className="block font-medium">{version ? `Wrenway ${version}` : 'Wrenway'}</span>
-          {status && <span className="block text-sm text-slate-600">{status}</span>}
+          {status && <span className={cx('block text-sm', fellBack ? 'font-semibold text-red-700' : 'text-slate-600')}>{status}</span>}
         </span>
       </li>
       {offered.map((f) => (
-        <ActionRow key={f.id} icon={ICON.upgrade} label={`Upgrade to ${f.version}`} onOpen={() => openSheet((sheet) => <UpgradeSheet file={f.id} version={f.version} onStarted={setStarted} {...sheet} />)} />
+        <ActionRow key={f.id} icon={ICON.upgrade} label={`Upgrade to ${f.version}`} onOpen={() => openSheet((sheet) => <UpgradeSheet file={f.id} version={f.version} {...sheet} />)} />
       ))}
       {refused.map((f) => (
         <Line key={f.id}>{`${f.name} ${REFUSED[f.refused!]}`}</Line>

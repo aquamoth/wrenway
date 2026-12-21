@@ -30,7 +30,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(get_system))
         .routes(routes!(restart))
         .routes(routes!(get_firmware))
-        .routes(routes!(upgrade))
+        .routes(routes!(upgrade, cancel_upgrade))
         .routes(routes!(go_back))
         .routes(routes!(factory_reset))
         .routes(routes!(get_recovery))
@@ -139,6 +139,26 @@ async fn upgrade(
 ) -> Result<(StatusCode, Json<Job>), Rejection> {
     let job = engine.upgrade(&request.file, by.map(|Extension(author)| author)).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// Cancel the upgrade being written: the router stops writing soon after, and its job ends
+/// `cancelled`; the box runs on as it was, the other slot empty. Once the new version is written
+/// whole the box restarts into it, and it is too late. Only the root account may.
+#[utoipa::path(
+    delete,
+    path = "/system/firmware/upgrade",
+    tag = "system",
+    responses(
+        (status = 202, description = "The upgrade stops: its job ends `cancelled`"),
+        (status = 401, description = "Nobody is signed in (`not_signed_in`)", body = ApiError),
+        (status = 403, description = "Only the root account may cancel an upgrade (`root_only`)", body = ApiError),
+        (status = 409, description = "No upgrade is being written (`not_writing`): none runs, or it is written and the box restarts into it", body = ApiError),
+        (status = 422, description = "The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+    )
+)]
+async fn cancel_upgrade(State(engine): State<Arc<Engine>>, by: Option<Extension<Author>>) -> Result<StatusCode, Rejection> {
+    engine.cancel_upgrade(by.map(|Extension(author)| author)).await?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 /// Go back to the version the box ran before, with its configuration as it was then: changes made

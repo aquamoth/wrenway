@@ -156,3 +156,16 @@ pub(super) fn follow_upgrade(before: String) -> BoxStream<'static, Result<Upgrad
     })
     .boxed()
 }
+
+/// Cancels the upgrade unit's run while it writes: SIGUSR1 to the program, which stops at its next
+/// mebibyte and fails, leaving the slot unbootable. The unit refuses a manual stop: killing it could
+/// cut `sgdisk` short in the disk's partition table.
+pub(super) async fn cancel_upgrade() -> Result<(), HalError> {
+    let (_, active, status) = tools::unit_state(firmware::UNIT).await.map_err(failed)?;
+    if let Some(why) = firmware::refuse_cancel(&active, &status) {
+        return Err(failed(why));
+    }
+    tools::run("systemctl", &["kill", "--kill-whom=main", "--signal=SIGUSR1", firmware::UNIT]).await.map_err(failed)?;
+    tracing::warn!("cancelling the upgrade, as the core asked");
+    Ok(())
+}

@@ -35,6 +35,7 @@ mod linux {
         os::unix::fs::OpenOptionsExt,
         path::Path,
         process::{Command, ExitCode, Stdio},
+        sync::atomic::{AtomicBool, Ordering},
     };
 
     use serde::Deserialize;
@@ -49,6 +50,9 @@ mod linux {
     use wrenway_upgrade_file::{self as file, Manifest, Running, Sha256, Target};
 
     const MIB: usize = 1024 * 1024;
+    /// What is written goes to the disk this often, before it counts as written: so the percent
+    /// follows the disk, not the page cache.
+    const SYNC_EVERY: usize = 8 * MIB;
     /// The boot entries' directory, on the EFI system partition the box mounts at /boot (x86).
     const ENTRIES: &str = "/boot/EFI/Linux";
     /// A new entry while it is written: without `.efi`, systemd-boot doesn't list it.
@@ -67,6 +71,22 @@ mod linux {
     /// (the variable, the device tree) stays that it is a trial until the box restarts.
     const KEPT: &str = "/run/wrenway-upgrade/kept";
 
+    /// Set by SIGUSR1, the HAL's Cancel: the writing stops at its next mebibyte, leaving the slot
+    /// unbootable as any failure does. Once the slot is written, it is too late.
+    static CANCELLED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn cancel(_: libc::c_int) {
+        CANCELLED.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether to go on writing: not once cancelled.
+    fn go_on() -> Result<(), String> {
+        match CANCELLED.load(Ordering::SeqCst) {
+            true => Err(firmware::CANCELLED.into()),
+            false => Ok(()),
+        }
+    }
+
     pub fn main() -> ExitCode {
         tracing_subscriber::fmt().without_time().with_writer(std::io::stderr).with_ansi(false).init();
         let command = std::env::args().nth(1).unwrap_or_default();
@@ -74,6 +94,9 @@ mod linux {
             "boot" => boot(),
             "scan" => scan(),
             "run" => {
+                // Before the first percent, which is when the HAL may ask.
+                // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+                unsafe { libc::signal(libc::SIGUSR1, cancel as *const () as libc::sighandler_t) };
                 let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
                 run().map_err(|why| {
                     let _ = sd_notify::notify(&[sd_notify::NotifyState::Status(&format!("failed: {why}"))]);
@@ -425,11 +448,12 @@ mod linux {
                     remove_entry(previous)?;
                 }
             }
-            (None, Some(boot)) => zero(&disk.partition(boot.number), boot.size)?,
+            (None, Some(boot)) => zero(&disk.partition(boot.number), boot.size.min(MIB as u64))?,
             (None, None) => unreachable!("a card's slot has a boot partition"),
         }
 
-        let total: u64 = manifest.payloads.iter().map(|p| p.size).sum();
+        // Each byte is written, then read back.
+        let total: u64 = 2 * manifest.payloads.iter().map(|p| p.size).sum::<u64>();
         let mut progress = Progress { done: 0, total, said: 0 };
         let mut reader = opened.reader;
         for (i, (payload, destination)) in manifest.payloads.iter().zip(&plan).enumerate() {
@@ -560,7 +584,8 @@ mod linux {
     }
 
     /// Zeroes `size` bytes of a partition from its start: a boot partition the firmware then finds
-    /// nothing in.
+    /// nothing in. Its first mebibyte is enough: the boot sector, its FAT32 backup and the start of
+    /// the FAT.
     fn zero(device: &str, size: u64) -> Result<(), String> {
         let mut to = open_partition(device)?;
         let failed = |e: std::io::Error| format!("{device}: {e}");
@@ -589,6 +614,7 @@ mod linux {
         let mut hash = Sha256::default();
         let mut buffer = vec![0; MIB];
         let mut first = Vec::new();
+        let mut unsynced = 0;
         let mut left = payload.size;
         while left > 0 {
             let n = left.min(MIB as u64) as usize;
@@ -603,7 +629,12 @@ mod linux {
             }
             to.write_all(chunk).map_err(failed)?;
             left -= n as u64;
-            progress.add(n);
+            unsynced += n;
+            if unsynced >= SYNC_EVERY || left == 0 {
+                to.sync_data().map_err(failed)?;
+                progress.add(std::mem::take(&mut unsynced));
+            }
+            go_on()?;
         }
         if hash.finish() != payload.sha256 {
             return Err(format!("{} isn't as the upgrade file's manifest says", payload.name));
@@ -614,11 +645,11 @@ mod linux {
             to.write_all(&first).map_err(failed)?;
             to.sync_all().map_err(failed)?;
         }
-        read_back(&mut to, device, payload)
+        read_back(&mut to, device, payload, progress)
     }
 
     /// Reads back what was written, past the page cache, and compares its hash.
-    fn read_back(from: &mut File, what: &str, payload: &file::Payload) -> Result<(), String> {
+    fn read_back(from: &mut File, what: &str, payload: &file::Payload, progress: &mut Progress) -> Result<(), String> {
         let failed = |e: std::io::Error| format!("reading back {what}: {e}");
         // Written and synced, the pages are clean: dropped, they are read from the disk again.
         let _ = rustix::fs::fadvise(&*from, 0, None, rustix::fs::Advice::DontNeed);
@@ -631,6 +662,8 @@ mod linux {
             from.read_exact(&mut buffer[..n]).map_err(failed)?;
             hash.update(&buffer[..n]);
             left -= n as u64;
+            progress.add(n);
+            go_on()?;
         }
         if hash.finish() != payload.sha256 {
             return Err(format!("{what} didn't read back as written"));
@@ -725,6 +758,7 @@ mod linux {
         let mut hash = Sha256::default();
         let mut image = Vec::with_capacity(payload.size as usize);
         let mut buffer = vec![0; MIB];
+        let mut unsynced = 0;
         let mut left = payload.size;
         while left > 0 {
             let n = left.min(MIB as u64) as usize;
@@ -733,7 +767,12 @@ mod linux {
             image.extend_from_slice(&buffer[..n]);
             to.write_all(&buffer[..n]).map_err(failed)?;
             left -= n as u64;
-            progress.add(n);
+            unsynced += n;
+            if unsynced >= SYNC_EVERY || left == 0 {
+                to.sync_data().map_err(failed)?;
+                progress.add(std::mem::take(&mut unsynced));
+            }
+            go_on()?;
         }
         if hash.finish() != payload.sha256 {
             return Err(format!("{} isn't as the upgrade file's manifest says", payload.name));
@@ -746,7 +785,7 @@ mod linux {
         drop(to);
         sync_dir(Path::new(ENTRIES))?;
         let mut back = File::open(&pending).map_err(failed)?;
-        read_back(&mut back, &pending.display().to_string(), payload)?;
+        read_back(&mut back, &pending.display().to_string(), payload, progress)?;
         let entry = Path::new(ENTRIES).join(firmware::trial_entry(generation, &manifest.usrhash));
         std::fs::rename(&pending, &entry).map_err(failed)?;
         sync_dir(Path::new(ENTRIES))?;

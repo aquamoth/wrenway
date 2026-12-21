@@ -987,7 +987,12 @@ export interface paths {
          *     account may. It is no revision.
          */
         post: operations["upgrade"];
-        delete?: never;
+        /**
+         * Cancel the upgrade being written: the router stops writing soon after, and its job ends
+         *     `cancelled`; the box runs on as it was, the other slot empty. Once the new version is written
+         *     whole the box restarts into it, and it is too late. Only the root account may.
+         */
+        delete: operations["cancel_upgrade"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2694,7 +2699,7 @@ export interface components {
             items: components["schemas"]["Job"][];
         };
         /** @enum {string} */
-        JobState: "running" | "done" | "failed";
+        JobState: "running" | "done" | "failed" | "cancelled";
         JobStatus: {
             /** @description Why it failed, when it did. */
             error?: string | null;
@@ -5799,6 +5804,60 @@ export interface operations {
                 };
             };
             /** @description No stick holds that file (`no_such_file`), the box doesn't take it (`file_refused`), the HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    cancel_upgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The upgrade stops: its job ends `cancelled` */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may cancel an upgrade (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No upgrade is being written (`not_writing`): none runs, or it is written and the box restarts into it */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

@@ -209,27 +209,42 @@ impl Hal for SimHal {
     }
 
     /// Streams how much is written, a fifth at a time a moment apart, then restarts the box into it,
-    /// on trial: the stream ends with the HAL's socket.
+    /// on trial: the stream ends with the HAL's socket. Cancelled meanwhile, it ends with an error at
+    /// its next fifth, and the box runs on.
     async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
+        const STEPS: [u32; 6] = [0, 20, 40, 60, 80, 100];
         let version = self.world.start_upgrade(file).map_err(HalError::Failed)?;
         println!("upgrading to {version}, from the upgrade file {file}");
         let world = self.world.clone();
-        let stream = futures_util::stream::iter([0, 20, 40, 60, 80, 100])
-            .then(move |percent| {
-                let (world, version) = (world.clone(), version.clone());
-                async move {
-                    if percent > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    }
-                    if percent == 100 {
-                        println!("upgraded: restarting into {version}, on trial");
-                        world.upgrade_written();
-                    }
-                    Ok(UpgradeProgress { percent })
+        let stream = futures_util::stream::unfold(Some(0), move |at| {
+            let (world, version) = (world.clone(), version.clone());
+            async move {
+                let step: usize = at?;
+                if step > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
                 }
-            })
-            .chain(futures_util::stream::pending());
+                if !world.writing_upgrade() {
+                    println!("the upgrade to {version} is cancelled");
+                    return Some((Err(HalError::Failed("the upgrade failed: cancelled".into())), None));
+                }
+                let percent = STEPS[step];
+                if percent == 100 {
+                    println!("upgraded: restarting into {version}, on trial");
+                    world.upgrade_written();
+                    return Some((Ok(UpgradeProgress { percent }), None));
+                }
+                Some((Ok(UpgradeProgress { percent }), Some(step + 1)))
+            }
+        })
+        .chain(futures_util::stream::pending());
         Ok(stream.boxed())
+    }
+
+    /// Cancels the upgrade being written: its stream ends with an error at its next fifth.
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        self.world.cancel_upgrade().map_err(HalError::Failed)?;
+        println!("cancelling the upgrade");
+        Ok(())
     }
 
     /// The HAL's socket closes once this has answered, as a restart's does: into the previous version

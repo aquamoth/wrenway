@@ -287,6 +287,8 @@ pub struct Engine {
     installing: std::sync::atomic::AtomicBool,
     /// Whether an upgrade runs, or is starting: one at a time.
     upgrading: std::sync::atomic::AtomicBool,
+    /// Whether the upgrade running was cancelled: its job then ends `cancelled`, not failed.
+    upgrade_cancelled: std::sync::atomic::AtomicBool,
     /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
     /// read from there once the core names its files.
     revert_notice: Mutex<Option<RevertNotice>>,
@@ -413,6 +415,7 @@ impl Engine {
             wifi_refused: Mutex::new(None),
             installing: std::sync::atomic::AtomicBool::new(false),
             upgrading: std::sync::atomic::AtomicBool::new(false),
+            upgrade_cancelled: std::sync::atomic::AtomicBool::new(false),
             revert_notice: Mutex::new(None),
             handoffs: Mutex::new(BTreeMap::new()),
             adoptions: Mutex::new(Adoptions::default()),

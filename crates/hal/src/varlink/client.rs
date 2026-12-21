@@ -301,6 +301,11 @@ impl Hal for VarlinkHal {
         let _: Value = self.call(&format!("{}.GoBack", names::INSTALL), json!({})).await?;
         Ok(())
     }
+
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.CancelUpgrade", names::INSTALL), json!({})).await?;
+        Ok(())
+    }
 }
 
 impl VarlinkHal {

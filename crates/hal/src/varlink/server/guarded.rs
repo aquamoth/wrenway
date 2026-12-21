@@ -167,4 +167,8 @@ impl Hal for Guarded {
     async fn go_back(&self) -> Result<(), HalError> {
         guarded("going back", self.0.go_back()).await
     }
+
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        guarded("cancelling the upgrade", self.0.cancel_upgrade()).await
+    }
 }

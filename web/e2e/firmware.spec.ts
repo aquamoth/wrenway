@@ -1,10 +1,11 @@
 // Upgrades from a USB stick at phone width (docs/design/upgrades.md): the Settings tab names the
 // version running, offers "Upgrade to 1.2.0" for each upgrade file on a stick that the router takes
-// (`wrenway-sim upgrade-stick in`), and says in one line why it refuses any other. An upgrade writes
-// with its percent, then the box restarts into it on trial: "1.2.0 is on trial", with "Go back to
-// 1.1.0", which falls back. A trial that fails falls back too: "1.2.0 didn't pass its trial". Once a
-// version is kept (`wrenway-sim trial passed`), going back to the previous one warns that settings
-// changed since are lost.
+// (`wrenway-sim upgrade-stick in`), and says in one line why it refuses any other; Home offers it on
+// a card. While an upgrade writes, every signed-in page shows only the upgrade, with its percent and
+// Cancel, then "Restarting…", and the box restarts into it on trial: "1.2.0 is on trial", with "Go
+// back to 1.1.0", which falls back. A trial that fails falls back too: "1.2.0 didn't pass its trial",
+// red on Home until OK. Once a version is kept (`wrenway-sim trial passed`), going back to the
+// previous one warns that settings changed since are lost.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -53,11 +54,14 @@ test('an upgrade on a stick is offered, writes with its percent, and the box res
   await testbed.startCore()
   await testbed.activate()
   const page = await settingsTab(testbed)
+  const other = await testbed.phone({ signedIn: true })
+  await other.goto('/#home')
   await expect(page.getByText('Wrenway 1.1.0')).toBeVisible()
   await expect(page.getByRole('button', { name: /^Upgrade to/ })).toHaveCount(0)
 
-  // The stick goes in while the tab is shown: the tab asks again by itself.
+  // The stick goes in while the tab is shown: the tab asks again by itself, and Home offers it too.
   await testbed.sim('upgrade-stick', 'in', '1.2.0')
+  await expect(other.getByRole('button', { name: /Upgrade to 1\.2\.0/ })).toBeVisible()
   await page.getByRole('button', { name: 'Upgrade to 1.2.0' }).click()
   const sheet = page.getByRole('dialog', { name: 'Upgrade to 1.2.0' })
   await expect(sheet).toContainText('The router restarts.')
@@ -65,8 +69,13 @@ test('an upgrade on a stick is offered, writes with its percent, and the box res
   await sheet.getByRole('button', { name: 'Upgrade', exact: true }).click()
 
   await expect(sheet, 'the sheet closes').toHaveCount(0)
-  await expect(page.getByText(/^Writing 1\.2\.0… \d+%$/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Upgrading to 1.2.0', level: 1 }), 'the upgrade takes the screen').toBeVisible()
+  await expect(page.getByRole('progressbar', { name: 'Written' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Tabs' }), 'nothing else is changed meanwhile').toHaveCount(0)
+  await expect(other.getByRole('heading', { name: 'Upgrading to 1.2.0', level: 1 }), 'on every signed-in page').toBeVisible()
   await screenshot(page, 'upgrade-writing')
+  await expect(page.getByRole('heading', { name: 'Restarting…', level: 1 })).toBeVisible()
+  await screenshot(page, 'upgrade-restarting')
   await backOnSettings(page)
   await expect(page.getByText('Wrenway 1.2.0')).toBeVisible()
   await expect(page.getByText('1.2.0 is on trial')).toBeVisible()
@@ -79,11 +88,30 @@ test('an upgrade on a stick is offered, writes with its percent, and the box res
   await back.getByRole('button', { name: 'Go back', exact: true }).click()
   await expect(back.getByRole('button', { name: 'Restarting…' })).toBeDisabled()
 
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('alert').filter({ hasText: "1.2.0 didn't pass its trial" }), 'red on Home').toContainText('The router went back to 1.1.0.')
   await backOnSettings(page)
   await expect(page.getByText('Wrenway 1.1.0')).toBeVisible()
   await expect(page.getByText("1.2.0 didn't pass its trial")).toBeVisible()
   const revisions = ((await testbed.get('/api/v1/revisions')).body as { items: unknown[] }).items
   expect(revisions, 'neither is a revision: History has only Activate').toHaveLength(1)
+})
+
+test('Cancel stops the upgrade being written, and the router runs on as it was', async ({ testbed }) => {
+  await boxWithAStick(testbed)
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/#home')
+  await page.getByRole('button', { name: /Upgrade to 1\.2\.0/ }).click()
+  await page.getByRole('dialog', { name: 'Upgrade to 1.2.0' }).getByRole('button', { name: 'Upgrade', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Upgrading to 1.2.0', level: 1 })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 }), 'back as it was').toBeVisible()
+  await expect(page.getByRole('button', { name: /Upgrade to 1\.2\.0/ }), 'offered again').toBeVisible()
+  const jobs = ((await testbed.get('/api/v1/jobs')).body as { items: { status: { kind: string; state: string } }[] }).items
+  expect(jobs.filter((j) => j.status.kind === 'upgrade').map((j) => j.status.state)).toEqual(['cancelled'])
+  expect((await firmware(testbed))?.version).toBe('1.1.0')
 })
 
 test('a file the router refuses says why in one line, and is never offered', async ({ testbed }) => {
@@ -119,6 +147,16 @@ test('a trial that fails falls back, and says so', async ({ testbed }) => {
   await expect(page.getByRole('button', { name: /^Go back/ }), 'nothing to go back to').toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Upgrade to 1.2.0' }), 'the file may be tried again by hand').toBeVisible()
   await screenshot(page, 'upgrade-fell-back')
+
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Home' }).click()
+  const failed = page.getByRole('alert').filter({ hasText: "1.2.0 didn't pass its trial" })
+  await expect(failed).toBeVisible()
+  await screenshot(page, 'upgrade-fell-back-home')
+  await failed.getByRole('button', { name: 'OK' }).click()
+  await expect(failed).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole('button', { name: /Upgrade to 1\.2\.0/ })).toBeVisible()
+  await expect(failed, 'taken away on this browser').toHaveCount(0)
 })
 
 test('going back from a kept version warns that settings changed since are lost', async ({ testbed }) => {

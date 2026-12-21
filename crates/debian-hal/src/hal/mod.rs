@@ -545,6 +545,11 @@ impl Hal for DebianHal {
         Ok(follow_upgrade(before))
     }
 
+    /// Asks the upgrade program to stop, while it writes.
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        system::cancel_upgrade().await
+    }
+
     /// Starts the image's upgrade unit through PID 1 to go back, and answers once it has asked the
     /// box to restart.
     async fn go_back(&self) -> Result<(), HalError> {

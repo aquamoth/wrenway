@@ -252,11 +252,14 @@ pub fn writing_status(percent: u32) -> String {
     format!("writing {percent}")
 }
 
-/// The share written, from the unit's status text; `Err` with why when it says it failed.
 /// The program's status once it is done and about to restart the box: what the HAL waits for, so
 /// that the core can answer before the box goes down.
 pub const RESTARTING: &str = "restarting";
 
+/// Why the program stopped when the owner cancelled (`failed: cancelled`).
+pub const CANCELLED: &str = "cancelled";
+
+/// The share written, from the unit's status text; `Err` with why when it says it failed.
 pub fn seen_status(status: &str) -> Option<Result<u32, String>> {
     if let Some(why) = status.strip_prefix("failed: ") {
         return Some(Err(why.to_owned()));
@@ -300,6 +303,15 @@ pub fn refuse_going_back(firmware: &wrenway_hal::Firmware) -> Option<String> {
     let previous = matches!(&firmware.other, Some(OtherSlot { state: wrenway_hal::OtherState::Previous, .. }));
     (!firmware.upgradeable || !(firmware.trial || previous))
         .then(|| "no_previous: there is no previous version".to_string())
+}
+
+/// Why the HAL won't cancel the upgrade unit's run, from its `ActiveState` and status text: only
+/// while it is writing, before the slot is whole. The program stops at its next mebibyte.
+pub fn refuse_cancel(active_state: &str, status_text: &str) -> Option<String> {
+    match seen_unit(active_state, status_text) {
+        Seen::Writing(percent) if active_state == "active" && percent < 100 => None,
+        _ => Some("not_writing: no upgrade is being written".into()),
+    }
 }
 
 /// What the upgrade unit's run shows, from its `ActiveState` and status text once it has started.
@@ -808,6 +820,16 @@ pub(crate) mod tests {
         assert_eq!(parse_file_id("sdb1/a/b"), None);
         assert_eq!(parse_file_id("../sdb1/x"), None);
         assert_eq!(parse_file_id("sdb1/.hidden"), None);
+    }
+
+    #[test]
+    fn an_upgrade_is_cancelled_only_while_it_writes() {
+        assert_eq!(refuse_cancel("active", &writing_status(40)), None);
+        assert!(refuse_cancel("active", &writing_status(100)).is_some(), "written: too late");
+        assert!(refuse_cancel("active", RESTARTING).is_some());
+        assert!(refuse_cancel("inactive", &writing_status(40)).is_some(), "it ended");
+        assert!(refuse_cancel("failed", &format!("failed: {CANCELLED}")).is_some());
+        assert_eq!(seen_unit("failed", &format!("failed: {CANCELLED}")), Seen::Failed(CANCELLED.into()));
     }
 
     #[test]

@@ -113,6 +113,16 @@ impl Slots {
         Ok(found.version.clone())
     }
 
+    /// The upgrade being written is cancelled: the box runs on as it was. Refused while none is.
+    pub fn cancel(&mut self) -> Result<(), String> {
+        self.writing.take().map(|_| ()).ok_or_else(|| "not_writing: no upgrade is being written".into())
+    }
+
+    /// Whether an upgrade is being written.
+    pub fn writing(&self) -> bool {
+        self.writing.is_some()
+    }
+
     /// The upgrade running is written whole: the next start boots it, on trial. The box restarts.
     pub fn written(&mut self) {
         if let Some(version) = self.writing.take() {

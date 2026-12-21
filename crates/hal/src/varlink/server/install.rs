@@ -80,6 +80,11 @@ impl InstallInterface {
     async fn go_back(&self) -> Result<(), InstallError> {
         Ok(self.0.go_back().await?)
     }
+
+    /// Cancels the upgrade being written: its stream then ends with an error.
+    async fn cancel_upgrade(&self) -> Result<(), InstallError> {
+        Ok(self.0.cancel_upgrade().await?)
+    }
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

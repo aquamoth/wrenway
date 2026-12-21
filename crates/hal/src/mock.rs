@@ -86,6 +86,7 @@ pub enum Call {
         file: String,
     },
     GoBack,
+    CancelUpgrade,
 }
 
 #[derive(Debug)]
@@ -94,8 +95,9 @@ pub struct MockHal {
     live: broadcast::Sender<Observation>,
     /// Whether the install media were pulled, which ends an install: the box restarts.
     media_out: tokio::sync::watch::Sender<bool>,
-    /// Whether an upgrade's file is written whole, which ends the upgrade: the box restarts.
-    upgrade_written: tokio::sync::watch::Sender<bool>,
+    /// How the last upgrade ended: written whole (`Some(true)`), and the box restarts, or cancelled
+    /// (`Some(false)`); `None` while one writes. None has run yet: as written.
+    upgrade_written: tokio::sync::watch::Sender<Option<bool>>,
     /// Bumped to end every observation stream open then.
     ended: tokio::sync::watch::Sender<u64>,
 }
@@ -168,7 +170,7 @@ impl MockHal {
             }),
             live: broadcast::channel(64).0,
             media_out: tokio::sync::watch::channel(false).0,
-            upgrade_written: tokio::sync::watch::channel(false).0,
+            upgrade_written: tokio::sync::watch::channel(Some(true)).0,
             ended: tokio::sync::watch::channel(0).0,
         })
     }
@@ -237,7 +239,7 @@ impl MockHal {
     /// The upgrade running writes its last part: it streams 100 percent and ends, as the box restarts
     /// into the new version.
     pub fn finish_upgrade(&self) {
-        self.upgrade_written.send_replace(true);
+        self.upgrade_written.send_replace(Some(true));
     }
 
     pub fn set_time(&self, now: jiff::Timestamp) {
@@ -636,12 +638,14 @@ impl Hal for MockHal {
             return Ok(futures_util::stream::iter([percent(10), failed]).boxed());
         }
         // Each upgrade waits for its own end.
-        self.upgrade_written.send_replace(false);
+        self.upgrade_written.send_replace(None);
         let mut written = self.upgrade_written.subscribe();
-        // Once it is written whole, the box restarts into it: the stream ends.
+        // Once it is written whole, the box restarts into it: the stream ends. Cancelled, it fails.
         let restarts = futures_util::stream::once(async move {
-            let _ = written.wait_for(|written| *written).await;
-            percent(100)
+            match written.wait_for(|end| end.is_some()).await.map(|end| *end) {
+                Ok(Some(false)) => Err(HalError::Failed("the upgrade failed: cancelled".into())),
+                _ => percent(100),
+            }
         });
         Ok(futures_util::stream::iter([percent(10), percent(40)]).chain(restarts).boxed())
     }
@@ -658,6 +662,23 @@ impl Hal for MockHal {
             return Err(HalError::Failed("no_previous: there is no previous version".into()));
         }
         Ok(())
+    }
+
+    /// Ends the upgrade being written with an error; refused while none is.
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        self.applied(Call::CancelUpgrade)?;
+        let mut cancelled = false;
+        self.upgrade_written.send_if_modified(|end| {
+            cancelled = end.is_none();
+            if cancelled {
+                *end = Some(false);
+            }
+            cancelled
+        });
+        match cancelled {
+            true => Ok(()),
+            false => Err(HalError::Failed("not_writing: no upgrade is being written".into())),
+        }
     }
 }
 

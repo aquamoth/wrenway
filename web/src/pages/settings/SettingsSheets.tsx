@@ -13,8 +13,8 @@
 //   looks stale; a router never lost within 10 seconds (the simulator, whose core goes on) answered
 //   all along, and the page loads the same way. Off the stick, everything is kept, the session too.
 // - **Upgrade to 1.2.0** (one per upgrade file on a USB stick that the router takes, #315) says only
-//   "The router restarts.": "Upgrade" sends it and closes the sheet; the Settings tab then shows the
-//   upgrade writing, and the router restarting once it is written, as Restart's sheet does.
+//   "The router restarts.": "Upgrade" sends it and closes the sheet; the upgrade's own page then
+//   takes the screen, with Cancel, until the router is back from its restart (system/UpgradePage.tsx).
 // - **Go back to 1.1.0** (while the other slot holds the version the box ran before) says "Settings
 //   changed since the upgrade are lost.", or, while the version running is on trial, "The router
 //   restarts.": "Go back", red when settings are lost; then "Restarting…" as Restart's sheet does.
@@ -189,13 +189,11 @@ export function RestartSheet({ live, open, onClose }: SheetProps & { live: boole
   )
 }
 
-/** Upgrade to `version` from the upgrade file `file`: once the router has started it, `onStarted` hears its job's id and the sheet closes. */
-export function UpgradeSheet({ file, version, onStarted, open, onClose }: SheetProps & { file: string; version: string; onStarted: (job: string) => void }) {
+/** Upgrade to `version` from the upgrade file `file`: once the router has started it, the sheet closes, and the upgrade's page follows it (system/UpgradePage.tsx). */
+export function UpgradeSheet({ file, version, open, onClose }: SheetProps & { file: string; version: string }) {
   const send = async () => {
     const { data } = await write(upgrade(file))
-    if (!data) return
-    onStarted(data.id)
-    onClose()
+    if (data) onClose()
   }
   const go: Action = { label: 'Upgrade', primary: true, onClick: send }
   return <Sheet open={open} onClose={onClose} icon={ICON.upgrade} label={`Upgrade to ${version}`} says="The router restarts." actions={[go, CANCEL]} />

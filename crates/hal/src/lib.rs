@@ -341,6 +341,13 @@ pub trait Hal: Send + Sync {
     async fn go_back(&self) -> Result<(), HalError> {
         Err(HalError::Failed("no_previous: there is no previous version".into()))
     }
+
+    /// Cancels the upgrade being written: it stops soon after, its stream ending with an error, and
+    /// the box runs on as it was, the other slot empty, as after any failure. Refused once the new
+    /// version is written whole, as the box restarts into it, and while no upgrade is written.
+    async fn cancel_upgrade(&self) -> Result<(), HalError> {
+        Err(HalError::Failed("not_writing: no upgrade is being written".into()))
+    }
 }
 
 #[cfg(test)]

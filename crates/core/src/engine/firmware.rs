@@ -11,6 +11,7 @@
 //! | `trial:` or `on_trial:` | 409 `on_trial` |
 //! | `upgrading:` | 409 `upgrading` |
 //! | `no_previous:` | 409 `no_previous` |
+//! | `not_writing:` | 409 `not_writing` |
 //! | `no_such_file:` | 422 `no_such_file` |
 //! | `refused:` | 422 `file_refused` |
 //! | anything else | 422 `hal_failed`, with the HAL's words |
@@ -84,6 +85,7 @@ impl Engine {
             let at = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
             (hal, at.ok_or_else(|| no_hal("it can't upgrade"))?.timestamp())
         };
+        self.upgrade_cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
         let mut written = hal.upgrade(file).await.map_err(|e| refused_by_hal(e, "it can't upgrade"))?;
         // A HAL refuses over its socket in the stream's first reply: before a job, so it is the
         // answer's.
@@ -136,16 +138,42 @@ impl Engine {
                 }
             }
         }
+        // A stop after Cancel is the cancel: the HAL stops writing as it is told to.
+        let cancelled = failed.is_some() && self.upgrade_cancelled.load(std::sync::atomic::Ordering::SeqCst);
         match &failed {
+            Some(_) if cancelled => tracing::warn!("the upgrade is cancelled: the box runs on as it was"),
             Some(why) => tracing::error!("{why}"),
             None => tracing::warn!("the upgrade is written: the box restarts into it, on trial"),
         }
         self.upgrading.store(false, std::sync::atomic::Ordering::SeqCst);
         self.change_job(&id, |status| {
-            status.state = if failed.is_some() { JobState::Failed } else { JobState::Done };
-            status.error = failed;
+            status.state = match (&failed, cancelled) {
+                (None, _) => JobState::Done,
+                (Some(_), true) => JobState::Cancelled,
+                (Some(_), false) => JobState::Failed,
+            };
+            status.error = failed.filter(|_| !cancelled);
             true
         });
+    }
+
+    /// Cancels the upgrade being written: the HAL stops writing soon after, and its job ends
+    /// `cancelled`, the box running on as it was. Only the root account may (401 `not_signed_in`,
+    /// 403 `root_only`). Refused while no upgrade is written (409 `not_writing`), which includes once
+    /// it is written whole, as the box restarts into it.
+    pub async fn cancel_upgrade(&self, by: Option<Author>) -> Result<(), Error> {
+        let by = the_root(by, "cancel an upgrade")?;
+        if !self.upgrading.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(not_writing().into());
+        }
+        let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal("it can't cancel the upgrade"))?;
+        self.upgrade_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Err(e) = hal.cancel_upgrade().await {
+            self.upgrade_cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
+            return Err(refused_by_hal(e, "it can't cancel the upgrade"));
+        }
+        tracing::warn!("cancelling the upgrade, as {} asked", by.account);
+        Ok(())
     }
 
     /// Goes back to the version the box ran before: the HAL restarts the box into the other slot,
@@ -223,6 +251,10 @@ fn upgrading() -> Refusal {
     Refusal::conflict("upgrading", "The router is upgrading already.")
 }
 
+fn not_writing() -> Refusal {
+    Refusal::conflict("not_writing", "No upgrade is being written: it is over, or the router restarts into it.")
+}
+
 fn no_previous() -> Refusal {
     Refusal::conflict("no_previous", "There is no previous version to go back to.")
 }
@@ -243,6 +275,8 @@ fn refused_by_hal(e: HalError, what: &str) -> Error {
         not_upgradeable()
     } else if says("no_previous") {
         no_previous()
+    } else if says("not_writing") {
+        not_writing()
     } else if says("upgrading") {
         upgrading()
     } else if says("no_such_file") {
@@ -282,6 +316,7 @@ mod tests {
         );
         assert_eq!(code("upgrading: one runs"), (RefusalKind::Conflict, "upgrading"));
         assert_eq!(code("no_previous: none"), (RefusalKind::Conflict, "no_previous"));
+        assert_eq!(code("not_writing: none"), (RefusalKind::Conflict, "not_writing"));
         assert_eq!(code("no_such_file: 7"), (RefusalKind::Invalid, "no_such_file"));
         assert_eq!(code("refused: not signed"), (RefusalKind::Invalid, "file_refused"));
         assert_eq!(code("the disk is full"), (RefusalKind::Invalid, "hal_failed"));

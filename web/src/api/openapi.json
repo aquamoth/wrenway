@@ -2451,6 +2451,58 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Cancel the upgrade being written: the router stops writing soon after, and its job ends\n`cancelled`; the box runs on as it was, the other slot empty. Once the new version is written\nwhole the box restarts into it, and it is too late. Only the root account may.",
+        "operationId": "cancel_upgrade",
+        "responses": {
+          "202": {
+            "description": "The upgrade stops: its job ends `cancelled`"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may cancel an upgrade (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No upgrade is being written (`not_writing`): none runs, or it is written and the box restarts into it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/system/install": {
@@ -6207,7 +6259,8 @@
         "enum": [
           "running",
           "done",
-          "failed"
+          "failed",
+          "cancelled"
         ]
       },
       "JobStatus": {
