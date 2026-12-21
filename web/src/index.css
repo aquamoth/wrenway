@@ -19,6 +19,9 @@
 @keyframes page-back { from { transform: translateX(-48px); opacity: 0; } }
 @utility animate-page-next { animation: page-next 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @utility animate-page-back { animation: page-back 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* A state under way: a PoE dot until the switch has followed (#337). */
+@keyframes blink { 50% { opacity: 0.15; } }
+@utility animate-blink { animation: blink 1s steps(1, end) infinite; }
 
 /* When the device asks for reduced motion, every transition is instant. */
 @media (prefers-reduced-motion: reduce) {
