@@ -35,8 +35,25 @@ jobs:
           name: quick-results
           path: test-results/
 
-  heavy:
-    name: Heavy suites
+  # The heavy suites, each on a runner of its own: together on one, they starve each other and
+  # the end-to-end tests' timings fail.
+  behaviour:
+    name: Behaviour suite
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - run: cargo xtask test behaviour
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: behaviour-results
+          path: test-results/
+
+  e2e:
+    name: End-to-end tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -45,11 +62,11 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           playwright: "true"
-      - run: cargo xtask test behaviour e2e
+      - run: cargo xtask test e2e
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: heavy-results
+          name: e2e-results
           path: test-results/
 
   release-key:
