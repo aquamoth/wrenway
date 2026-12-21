@@ -809,6 +809,8 @@ async fn router_socket_joins_the_lan_and_only_the_observed_uplink_is_trusted() {
         let reading = bench.driver.read(&reach, &creds).await.reading.unwrap();
         assert_eq!(reading.uplink, Some(uplink));
         assert_eq!(reading.guard, wrenway_adoption::reading::Guard::Trusted(uplink));
+        let watched = bench.driver.read_ports(&reach, &creds).await.unwrap();
+        assert_eq!(watched.ports, reading.ports, "the open port panel keeps all five sockets");
         assert!(reading.vlans.unwrap()[&5].tagged.contains(&10));
         assert_eq!(device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan4:t", "wan:t"])));
     }
