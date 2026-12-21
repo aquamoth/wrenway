@@ -23,6 +23,8 @@ Use roles (owner, household member, child) and generic examples (`example.com`, 
 
 How to build, run and test, and the conventions every slice follows (where a resource, HAL area, simulator command or page goes): [`docs/development.md`](docs/development.md) and the pages it links in `docs/development/`. While working, run `cargo xtask test`: the quick suites (lint, the Rust tests, the web UI's checks), well under a minute. Before merging into `development`, run `cargo xtask test --full`: every suite, the behaviour suite and the end-to-end tests too, several minutes. Both exit 0 only when everything they ran passed, and leave their results in `test-results/`.
 
+Work that changes how the web UI behaves ends with a short video of it working, shown to the owner with the report: the real flow on the shared lab's router running the branch where it can show it, otherwise on the simulator (a Playwright context with `recordVideo` does it, with `ignoreHTTPSErrors` for the router's own certificate). Show only the steps that show the change, and put back whatever the recording changed in the lab. The video goes to the owner, never into the repo or the tracker: it shows the lab as it is.
+
 In the hands-on lab ([`docs/development/lab.md`](docs/development/lab.md)), `cargo xtask lab up` boots the debug image (`--shipped` boots the one owners run). After a change to the core, the HAL or the web UI, `cargo xtask lab deploy` puts it onto the running router in about a minute, and the router keeps its state and the switches and computers stay as they are; a change to the image itself needs `cargo xtask image --debug` and `cargo xtask lab reset`.
 
 ## Agent skills
