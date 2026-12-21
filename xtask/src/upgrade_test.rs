@@ -1,4 +1,4 @@
-//! `cargo xtask upgrade-test [--pi] [--reuse]`: upgrades from a file on a USB stick, end to end, on
+//! `cargo xtask upgrade-test [--pi] [--format] [--reuse]`: upgrades from a file on a USB stick, end to end, on
 //! x86-64 in QEMU/KVM, or with `--pi` on the hands-on lab's emulated Raspberry Pi 5, with no network:
 //! both of the box's NICs have no backend, so nothing reaches the computer's network
 //! (docs/design/upgrades.md).
@@ -29,6 +29,10 @@
 //! `+0-1.efi`) or the Pi's selector, the store the core uses, and what `GET /system/firmware` says. At the end both stores
 //! are read from the disk's `/var` and checked by SQLite. Everything the box printed is in the work
 //! directory under `target/`, one log per machine.
+//!
+//! With `--format`, for a change to the upgrade file or to how the box reads and writes it, it builds
+//! `base` and `second` alone, and after 1 (without the cancel) upgrades once, as in 3: `second`, from
+//! its stick into slot B, kept after its trial; then both slots and stores are checked.
 //!
 //! What it can't show, the hands-on lab does: the trial waiting for a routed connection after
 //! Activate, and keeping the version once one is.
@@ -91,17 +95,19 @@ const ANSWER: Duration = Duration::from_secs(30);
 pub fn run(args: &[String]) -> ExitCode {
     let mut board = Board::X86;
     let mut reuse = false;
+    let mut format = false;
     for arg in args {
         match arg.as_str() {
             "--pi" => board = Board::Pi,
             "--reuse" => reuse = true,
+            "--format" => format = true,
             _ => {
-                eprintln!("usage: cargo xtask upgrade-test [--pi] [--reuse]");
+                eprintln!("usage: cargo xtask upgrade-test [--pi] [--format] [--reuse]");
                 return ExitCode::from(2);
             }
         }
     }
-    match test(board, reuse) {
+    match test(board, reuse, format) {
         Ok(work) => {
             println!("xtask: upgrade-test: PASS ({})", work.display());
             ExitCode::SUCCESS
@@ -181,16 +187,15 @@ struct Image {
     hash: String,
 }
 
-fn test(board: Board, reuse: bool) -> Result<PathBuf, String> {
+fn test(board: Board, reuse: bool, format: bool) -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
-    let images = images(&root, board, reuse)?;
-    let [base, second, third, broken] = images;
+    let images = images(&root, board, reuse, if format { &VARIANTS[..1] } else { &VARIANTS })?;
+    let base = images[0].clone();
 
     let work = tempdir(&root.join("target"))?;
     say(&format!("work directory: {}", work.display()));
     let mut w = Work { dir: work.clone(), disk: work.join("box.raw"), board };
-    let sticks: Vec<PathBuf> = [&second, &third, &broken].iter().map(|i| w.stick(i)).collect::<Result<_, _>>()?;
-    let [second_stick, third_stick, broken_stick] = <[PathBuf; 3]>::try_from(sticks).expect("three");
+    let sticks: Vec<PathBuf> = images[1..].iter().map(|i| w.stick(i)).collect::<Result<_, _>>()?;
 
     // 1. base, installed for real from its stick (x86), or flashed (the Pi, whose first boot lays
     //    its card out); the admin password saved.
@@ -210,6 +215,22 @@ fn test(board: Board, reuse: bool) -> Result<PathBuf, String> {
     vm.not_on_trial()?;
     vm.core_active()?;
     vm.save_password()?;
+
+    if format {
+        // second into slot B, from its stick: kept.
+        let second = &images[1];
+        vm.upgrade(&sticks[0], second)?;
+        vm.settle_on(second, &[])?;
+        vm.check(second, Slot::B)?;
+        vm.passes_trial(second)?;
+        expect_other(&vm.firmware()?, "previous")?;
+        vm.poweroff()?;
+        w.slots(Some(&base), Some(second))?;
+        w.stores()?;
+        return Ok(work);
+    }
+    let [_, second, third, broken] = <[Image; 4]>::try_from(images).map_err(|_| "expected four images")?;
+    let [second_stick, third_stick, broken_stick] = <[PathBuf; 3]>::try_from(sticks).expect("three");
     let step = vm.step()?;
 
     // 1b. second, cancelled while it writes: base runs on, nothing restarted.
@@ -287,9 +308,9 @@ fn expect_other(firmware: &Value, state: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds the four images and their upgrade files (each beside its image, a variant's named after
-/// it), or with `reuse`, keeps those already built.
-fn images(root: &Path, board: Board, reuse: bool) -> Result<[Image; 4], String> {
+/// Builds `base` and the `variants` and their upgrade files (each beside its image, a variant's named
+/// after it), or with `reuse`, keeps those already built.
+fn images(root: &Path, board: Board, reuse: bool, variants: &[&'static str]) -> Result<Vec<Image>, String> {
     let out = root.join("target/image");
     let version = crate::version::image_version(root)?;
     let stem = wrenway_upgrade_file::file_name(&version, board.upgrade_platform(), wrenway_upgrade_file::DEBUG);
@@ -301,7 +322,7 @@ fn images(root: &Path, board: Board, reuse: bool) -> Result<[Image; 4], String> 
         image::build(board.platform(), true)?;
     }
     let mut built = vec![image_of(root, board, "base", base_path, base_file)?];
-    for name in VARIANTS {
+    for &name in variants {
         let path = out.join(format!("{image}-{name}.raw"));
         let file = out.join(format!("{stem}-{name}.{}", wrenway_upgrade_file::EXTENSION));
         if !(reuse && path.exists() && file.exists()) {
@@ -321,7 +342,7 @@ fn images(root: &Path, board: Board, reuse: bool) -> Result<[Image; 4], String> 
             ));
         }
     }
-    built.try_into().map_err(|_| "expected four images".to_string())
+    Ok(built)
 }
 
 /// The tree a variant lays over the image: its name, and for `broken`, the drop-in that breaks it.
