@@ -702,6 +702,7 @@ async fn a_port_set_by_hand_is_put_back_and_a_change_that_cuts_its_uplink_is_ref
 #[tokio::test]
 async fn one_that_answers_nothing_once_applied_is_left_to_put_its_change_back() {
     let bench = bench().await;
+    bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, ALL).await.unwrap();
     let mut plan = ports_plan(roles());
@@ -734,6 +735,7 @@ async fn one_that_doesnt_answer_is_left_for_later() {
 #[tokio::test]
 async fn only_the_uplink_is_trusted_even_when_both_ports_are_trunks() {
     let bench = bench().await;
+    bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, ALL).await.unwrap();
     let device = &bench.device;
@@ -759,12 +761,18 @@ async fn only_the_uplink_is_trusted_even_when_both_ports_are_trunks() {
 #[tokio::test]
 async fn an_unrelated_firewall_file_is_left_alone_even_if_the_include_remains() {
     let bench = bench().await;
+    bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
     let mut session = bench.driver.session(&Reach::direct(AT)).await;
     adopt(&mut *session, ALL).await.unwrap();
     let reach = pinned(&bench.device);
     let creds = adopted_creds(PASSWORD);
     let plan = ports_plan(roles());
     bench.driver.configure_ports(&reach, &creds, &plan).await.unwrap().unwrap();
+    assert_eq!(
+        bench.device.running("firewall", "wrenway", "path"),
+        Some(json!("/etc/firewall.user")),
+        "its guard's include"
+    );
     let mut owner = bench.driver.signed_in(&reach, PASSWORD).await.unwrap();
     let path = "/etc/firewall.user";
     let other = "# Local firewall settings\n";
@@ -781,6 +789,8 @@ async fn an_unrelated_firewall_file_is_left_alone_even_if_the_include_remains() 
 async fn router_socket_joins_the_lan_and_only_the_observed_uplink_is_trusted() {
     let bench = bench().await;
     let device = &bench.device;
+    // Its guard loads only with the kernel's bridge filtering (#214).
+    device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
     device.lay_out_as_wifi_router();
     let reach = pinned(device);
     let found = bench.driver.recognise(&reach).await.unwrap();

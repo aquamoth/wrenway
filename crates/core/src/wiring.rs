@@ -32,8 +32,7 @@
 //!
 //! - a switch's **uplink**, the port towards the box, is the one where it learned addresses the box
 //!   didn't hear on this port: the box's own, and those on its other ports; or the one it tells as its
-//!   uplink outright, as an OpenWrt switch read over ubus does, which has no forwarding table to read
-//!   (#214);
+//!   uplink outright, as an OpenWrt read over ubus does (#214);
 //! - two items whose LLDP names one the other are linked port to port (source `lldp`); the far end's
 //!   port is the one its own reading names the near one on, or else the one its LLDP port id names;
 //! - else an item is linked to the switch that learned it on a port other than its uplink, the
@@ -1643,6 +1642,7 @@ mod tests {
                 .iter()
                 .map(|(address, port)| Learned { hardware_address: address.to_string(), port: *port })
                 .collect(),
+            forwarding_table: true,
             stations: vec![],
             vlans: None,
             uplink: None,

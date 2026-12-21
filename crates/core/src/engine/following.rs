@@ -97,7 +97,9 @@ impl Engine {
                             live.switches.insert(f.id.clone(), (f.plan, Ok(())));
                         }
                         // Left until it answers: its ports show under way meanwhile.
-                        Ok(None) => tracing::info!("switch {} didn't answer: its ports are set once it does", f.id),
+                        Ok(None) => {
+                            tracing::info!("switch {} didn't answer or is busy: its ports are set once it can be", f.id)
+                        }
                         Err(e) => {
                             tracing::warn!("switch {}'s ports couldn't be set to the plan: {e}", f.id);
                             live.follow_again.remove(&f.id);

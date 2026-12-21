@@ -4,7 +4,8 @@
 //! - **Sign-in** (`session login`): root with no password, which then takes any; once a password is
 //!   set (`luci setPassword`), that one alone. An unknown user is refused with status 6.
 //! - **UCI**: `get` (a section, or a config's sections of a type), `set` (no empty list, as
-//!   OpenWrt), `add`, `delete`, `changes`, `apply` and `confirm`, each change staged in the session
+//!   OpenWrt), `add`, `delete`, `changes`, `apply` and `confirm`, but no `commit`, which LuCI's ACLs
+//!   don't grant root, each change staged in the session
 //!   that made it. `apply` with rollback
 //!   applies them, and puts them all back unless `confirm` comes within its timeout, as OpenWrt does.
 //! - **The board** (`system board`): OpenWrt 25.12.6.
@@ -34,6 +35,8 @@ pub const REVISION: &str = "r33311-981c978eff";
 pub const PORTS: u32 = 4;
 /// The port it is cabled to the box by, until told another ([`OpenWrt::set_uplink`]), as the lab's.
 pub const UPLINK: u32 = 4;
+/// The box's hardware address, which its forwarding table learns on its uplink (#214).
+pub const BOX: &str = "02:00:00:00:ff:fe";
 /// The packets each request the router makes brings in on its uplink: a connection of its own, its
 /// TLS handshake and its request.
 pub const PACKETS_PER_REQUEST: u64 = 8;
@@ -56,6 +59,8 @@ pub enum Fault {
     Unreached,
     /// Its `confirm` finds nothing to confirm (status 5).
     Save,
+    /// Its package manager can't reach OpenWrt's feed: `update` fails (#214).
+    NoFeed,
 }
 
 /// A UCI section: its type, whether it is anonymous, its options.
@@ -114,6 +119,10 @@ struct Inner {
     /// lock is let go.
     keeps_time: bool,
     to_arm: Option<Duration>,
+    /// The packages installed beyond its first boot's, by name (#214).
+    packages: BTreeSet<String>,
+    /// What its forwarding table learned beyond its own addresses: each hardware address's port.
+    learned: BTreeMap<String, u32>,
 }
 
 /// A fake OpenWrt. A clone is the same device.
@@ -190,6 +199,8 @@ impl OpenWrt {
                 moved: None,
                 keeps_time: false,
                 to_arm: None,
+                packages: BTreeSet::new(),
+                learned: BTreeMap::new(),
             })),
         }
     }
@@ -285,8 +296,45 @@ impl OpenWrt {
             let mut inner = self.inner();
             inner.saved = None;
             inner.firewall_file = None;
+            inner.packages.clear();
             inner.certificate = crate::gs1900::web::self_signed_with_der("OpenWrt");
         }
+        self.power_cycle();
+    }
+
+    /// Its forwarding table learns `hardware_address` on its port `port` (#214), and so does each
+    /// switch it is plugged into, on its port toward it.
+    pub fn learn(&self, hardware_address: &str, port: u32) {
+        let behind = {
+            let mut inner = self.inner();
+            inner.learned.insert(hardware_address.to_ascii_lowercase(), port);
+            inner.behind.clone()
+        };
+        if let Some((upstream, port)) = behind {
+            upstream.learn(hardware_address, port);
+        }
+    }
+
+    /// Its forwarding table is `table`, each hardware address by the port it learned it on, as the
+    /// simulator's cabling has it (#214).
+    pub fn forwards(&self, table: BTreeMap<String, u32>) {
+        self.inner().learned = table.into_iter().map(|(address, port)| (address.to_ascii_lowercase(), port)).collect();
+    }
+
+    /// The packages installed beyond its first boot's.
+    pub fn packages(&self) -> BTreeSet<String> {
+        self.inner().packages.clone()
+    }
+
+    /// Its packages installed, as from OpenWrt's feed.
+    pub fn install(&self, packages: &[&str]) {
+        self.inner().packages.extend(packages.iter().map(|p| p.to_string()));
+    }
+
+    /// A firmware upgrade that kept its settings: its packages beyond its first boot's are gone, and
+    /// it starts again.
+    pub fn upgrade_firmware(&self) {
+        self.inner().packages.clear();
         self.power_cycle();
     }
 
@@ -431,7 +479,7 @@ impl OpenWrt {
     }
 
     async fn connection(&self, mut stream: impl AsyncRead + AsyncWrite + Unpin) {
-        let Some(body) = read_body(&mut stream).await else { return };
+        let Some((head, body)) = read_request(&mut stream).await else { return };
         let unreached = {
             let mut inner = self.inner();
             // The request came in on its uplink; a busy port's device sent meanwhile too.
@@ -451,6 +499,12 @@ impl OpenWrt {
             upstream.traffic_toward(port, PACKETS_PER_REQUEST);
         }
         if unreached {
+            return;
+        }
+        if let Some(target) = head.split_whitespace().nth(1).filter(|t| t.starts_with("/cgi-bin/luci/")) {
+            let answer = self.luci(&head, target, &body);
+            let _ = stream.write_all(answer.as_bytes()).await;
+            let _ = stream.shutdown().await;
             return;
         }
         let answer = match serde_json::from_str::<Value>(&body) {
@@ -473,6 +527,86 @@ impl OpenWrt {
         let _ = stream.write_all(head.as_bytes()).await;
         let _ = stream.write_all(body.as_bytes()).await;
         let _ = stream.shutdown().await;
+    }
+
+    /// LuCI at `target` (#214), as its ucode dispatcher answers: its sign-in form at `/cgi-bin/luci/`,
+    /// which sets the session's cookie, and luci-app-commands' `admin/system/commands/run/<id>`,
+    /// which runs the command kept in `luci` for a signed-in session. Only `bridge -j fdb show` runs:
+    /// the bridge's own addresses and what it learned.
+    fn luci(&self, head: &str, target: &str, body: &str) -> String {
+        let reply = |status: &str, headers: &str, body: &str| {
+            format!("HTTP/1.0 {status}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
+        };
+        let mut inner = self.inner();
+        if target == "/cgi-bin/luci/" && head.starts_with("POST") {
+            let fields = crate::request::form_fields(body);
+            let field = |name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap_or_default();
+            let password = field("luci_password");
+            if field("luci_username") != "root" || inner.password.as_ref().is_some_and(|p| *p != password) {
+                return reply(
+                    "403 Forbidden",
+                    "Content-Type: text/html\r\n",
+                    "<form>Invalid username and/or password!</form>",
+                );
+            }
+            inner.tokens += 1;
+            let token = format!("{:032x}", inner.tokens);
+            let running = inner.running.clone();
+            inner.sessions.insert(token.clone(), (running, Vec::new()));
+            inner.log.push("luci login".into());
+            let cookie = format!(
+                "Set-Cookie: sysauth_https={token}; path=/cgi-bin/luci/; SameSite=strict; HttpOnly\r\nLocation: /cgi-bin/luci/\r\n"
+            );
+            return reply("302 Found", &cookie, "");
+        }
+        let signed_in = head.lines().filter_map(|l| l.split_once(':')).any(|(name, value)| {
+            name.eq_ignore_ascii_case("cookie")
+                && value
+                    .split(';')
+                    .filter_map(|c| c.trim().split_once('='))
+                    .any(|(n, token)| n.starts_with("sysauth") && inner.sessions.contains_key(token))
+        });
+        let Some(id) = target.strip_prefix("/cgi-bin/luci/admin/system/commands/run/") else {
+            return reply("404 Not Found", "", "");
+        };
+        if !signed_in {
+            return reply("403 Forbidden", "Content-Type: text/html\r\n", "<form>Authorization Required</form>");
+        }
+        if !inner.packages.contains("luci-app-commands") {
+            return reply("404 Not Found", "", "");
+        }
+        let command = inner
+            .running
+            .get("luci")
+            .into_iter()
+            .flatten()
+            .find(|(n, s)| n == id && s.kind == "command")
+            .and_then(|(_, s)| s.options.get("command").and_then(Value::as_str).map(str::to_string));
+        let Some(command) = command else { return reply("404 No such command", "", "") };
+        inner.log.push(format!("luci command {id}"));
+        let (exitcode, stdout, stderr) = if command != "/usr/sbin/bridge -j fdb show" {
+            (127, String::new(), format!("{command}: not found"))
+        } else if !inner.packages.contains("ip-bridge") {
+            (127, String::new(), "/usr/sbin/bridge: not found".into())
+        } else {
+            let mut table: Vec<Value> = (1..=PORTS)
+                .map(|p| {
+                    json!({ "mac": format!("02:00:00:00:00:{:02x}", 0x30 + p), "ifname": format!("lan{p}"),
+                        "vlan": 1, "flags": [], "master": "switch", "state": "permanent" })
+                })
+                .collect();
+            // The box: every request the router makes comes in on its uplink.
+            if let Some(uplink) = inner.uplink {
+                table.push(json!({ "mac": BOX, "ifname": format!("lan{uplink}"), "vlan": 1, "flags": [],
+                    "master": "switch", "state": "" }));
+            }
+            table.extend(inner.learned.iter().map(|(mac, port)| {
+                json!({ "mac": mac, "ifname": format!("lan{port}"), "vlan": 1, "flags": [], "master": "switch", "state": "" })
+            }));
+            (0, Value::Array(table).to_string(), String::new())
+        };
+        let ran = json!({ "ok": true, "command": command, "stdout": stdout, "stderr": stderr, "exitcode": exitcode, "binary": false });
+        reply("200 OK", "Content-Type: application/json\r\n", &ran.to_string())
     }
 
     fn answer(&self, request: &Value) -> Value {
@@ -556,8 +690,51 @@ impl OpenWrt {
                     .and_then(|(_, section)| section.options.get("device"))
                     .and_then(Value::as_str)
                     .unwrap_or("0");
-                let listing = include_str!("openwrt-nft.json").replace("lan4", device);
+                // Its guard's rules load only with the kernel's bridge filtering (#214).
+                let listing = if inner.packages.contains("kmod-nft-bridge") {
+                    include_str!("openwrt-nft.json").replace("lan4", device)
+                } else {
+                    r#"{"nftables":[]}"#.to_string()
+                };
                 Called::Result(0, Some(json!({"code":0,"stdout":listing})))
+            }
+            ("file", "stat") => {
+                let installed = match arg("path").as_str() {
+                    "/usr/sbin/bridge" => inner.packages.contains("ip-bridge"),
+                    "/usr/share/ucode/luci/controller/commands.uc" => inner.packages.contains("luci-app-commands"),
+                    "/etc/modules.d/nft-bridge" => inner.packages.contains("kmod-nft-bridge"),
+                    _ => false,
+                };
+                if installed { Called::Result(0, Some(json!({ "type": "file" }))) } else { Called::Result(4, None) }
+            }
+            ("file", "exec") if arg("command") == "/usr/libexec/package-manager-call" => {
+                let params: Vec<String> = args
+                    .get("params")
+                    .and_then(Value::as_array)
+                    .map(|p| p.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                inner.log.push(format!("package-manager-call {}", params.join(" ")));
+                let told = match params.first().map(String::as_str) {
+                    Some("update") if inner.faults.contains(&Fault::NoFeed) => {
+                        json!({ "code": 4, "pkmcmd": "apk update ", "stderr": "WARNING: fetching failed" })
+                    }
+                    Some("update") => json!({ "code": 0, "pkmcmd": "apk update ", "stdout": "OK" }),
+                    Some("remove") => {
+                        for package in &params[1..] {
+                            inner.packages.remove(package);
+                        }
+                        json!({ "code": 0, "pkmcmd": "apk del", "stdout": "OK" })
+                    }
+                    Some("install") if inner.faults.contains(&Fault::NoFeed) => {
+                        json!({ "code": 1, "pkmcmd": "apk add", "stderr": "ERROR: unable to select packages" })
+                    }
+                    Some("install") => {
+                        inner.packages.extend(params[1..].iter().cloned());
+                        json!({ "code": 0, "pkmcmd": "apk add", "stdout": "OK" })
+                    }
+                    _ => json!({ "code": 1, "stderr": "Usage" }),
+                };
+                Called::Result(0, Some(json!({ "code": 0, "stdout": format!("{told}\n") })))
             }
             ("network.device", "status") => {
                 let busy = inner.busy.clone();
@@ -828,6 +1005,8 @@ impl Inner {
                     }
                     return Called::Result(0, Some(json!({ "rollback_in": timeout, "apply": self.applies })));
                 }
+                // Without a rollback, saved at once.
+                self.saved = Some(self.running.clone());
                 Called::Result(0, None)
             }
             "confirm" => {
@@ -865,8 +1044,8 @@ impl OpenWrt {
     }
 }
 
-/// The body of the one HTTP request on `stream`.
-async fn read_body(stream: &mut (impl AsyncRead + Unpin)) -> Option<String> {
+/// The head and the body of the one HTTP request on `stream`.
+async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Option<(String, String)> {
     let mut bytes = Vec::new();
     let mut buffer = [0u8; 4096];
     let head_end = loop {
@@ -892,7 +1071,10 @@ async fn read_body(stream: &mut (impl AsyncRead + Unpin)) -> Option<String> {
         }
         bytes.extend_from_slice(&buffer[..n]);
     }
-    Some(String::from_utf8_lossy(&bytes[head_end..]).into_owned())
+    Some((
+        String::from_utf8_lossy(&bytes[..head_end]).into_owned(),
+        String::from_utf8_lossy(&bytes[head_end..]).into_owned(),
+    ))
 }
 
 /// The VLAN its management is on by `configs`, off the LAN: its interface `lan` on its bridge's VLAN

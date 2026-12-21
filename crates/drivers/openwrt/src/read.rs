@@ -3,13 +3,14 @@
 //!
 //! - **Its ports**: each `lanN` device, as OpenWrt's DSA names a switch's front ports, is port N, its
 //!   link and speed as `network.device status` tells them (`carrier`, and `speed` as `1000F`).
-//! - **Its uplink** ([`uplink`]): root's LuCI session can't read the bridge's forwarding table, so the
-//!   port the box is learned on can't be read. Its ports' received-packet counters can: they are read
-//!   before and after a burst of [`BURST`] calls from the router, each a connection of its own, and
-//!   again after a quiet window as long as the burst took.
+//! - **Its uplink** ([`uplink`]): its ports' received-packet counters, read before and after a
+//!   burst of [`BURST`] calls from the router, each a connection of its own, and again after a quiet
+//!   window as long as the burst took. Its forwarding table ([`crate::table`]) can't tell it for sure:
+//!   the router is one address there, and one device talking only to its neighbours is as many.
 //! - **Its VLAN settings**: from UCI's `bridge-vlan` sections on its bridge.
-//! - **Who is behind it**: no forwarding table to read, and neither LLDP neighbours nor Wi-Fi
-//!   clients on switches; access points report Wi-Fi clients via `iwinfo`.
+//! - **Who is behind it**: its forwarding table where the router installed its reader
+//!   ([`crate::table`], #214), else none, and bursts locate them (#221); no LLDP neighbours. Access
+//!   points report Wi-Fi clients via `iwinfo`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +19,7 @@ use std::{
 
 use serde_json::{Value, json};
 use wrenway_adoption::{
-    BURST as BASE_BURST, Counters, Failure, ItemReading, Octets, PortVlans, PortsReading, ReadPort,
+    BURST as BASE_BURST, Counters, Failure, ItemReading, Learned, Octets, PortVlans, PortsReading, ReadPort,
     STANDS_OUT as BASE_STANDS_OUT, Station, StoodOut, rises, stands_out,
 };
 
@@ -33,8 +34,9 @@ pub const STANDS_OUT: u64 = BASE_STANDS_OUT;
 /// How many times the burst is tried before the uplink is given up on.
 const TRIES: usize = 2;
 
-/// Reads the switch or access point at `at` in `ubus`'s signed-in session.
-pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure> {
+/// Reads the switch or access point at `at` in `ubus`'s signed-in session, with its forwarding
+/// table where it was read (`table`, #214).
+pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) -> Result<ItemReading, Failure> {
     let names = front_ports(ubus, at).await?;
     let octets_at = tokio::time::Instant::now();
     let mut status = devices(ubus, at, &names).await?;
@@ -66,8 +68,20 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Result<ItemReading, Failure>
     let vlans = vlans(ubus, at, &ports, &names).await?;
     let stations =
         if status.contains_key("br-lan") { stations(ubus, at).await.unwrap_or_default() } else { Vec::new() };
+    let forwarding_table = table.is_some();
+    let learned = table.unwrap_or_default();
     let octets_at = Some(octets_at);
-    Ok(ItemReading { ports, stations, vlans: Some(vlans), uplink, octets, octets_at, ..ItemReading::default() })
+    Ok(ItemReading {
+        ports,
+        learned,
+        forwarding_table,
+        stations,
+        vlans: Some(vlans),
+        uplink,
+        octets,
+        octets_at,
+        ..ItemReading::default()
+    })
 }
 
 /// Reads only its ports' links and byte counters (#340), in `ubus`'s signed-in session at `at`.

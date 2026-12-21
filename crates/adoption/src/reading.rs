@@ -14,6 +14,11 @@ pub struct ItemReading {
     pub neighbours: Vec<Neighbour>,
     /// Each hardware address its forwarding table has learned, once, with the port.
     pub learned: Vec<Learned>,
+    /// Whether `learned` is read from its own forwarding table: over SNMP, or from an adopted
+    /// OpenWrt with its reader installed (#214). One that has none to read has who is behind it
+    /// located by bursts instead (#221).
+    #[serde(default)]
+    pub forwarding_table: bool,
     /// An access point's Wi-Fi clients with their signal, where it lists them.
     pub stations: Vec<Station>,
     /// Each port's VLAN settings, by its number, where it tells them; `None` when it doesn't, so

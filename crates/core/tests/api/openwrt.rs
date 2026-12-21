@@ -246,9 +246,9 @@ async fn a_chain() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, wrenway_fakes:
     let second = core.openwrt("127.0.5.43", SECOND, 2).await;
     second.plug_into(&first, 2);
     // Its lease, once adopted, is behind the first's lan2 too.
-    core.behind_openwrt("127.0.5.43", &first, 2);
-    core.behind_openwrt("192.0.2.11", &first, 1);
-    core.behind_openwrt("192.0.2.12", &second, 1);
+    core.behind_openwrt("127.0.5.43", SECOND, &first, 2);
+    core.behind_openwrt("192.0.2.11", LAPTOP, &first, 1);
+    core.behind_openwrt("192.0.2.12", DESKTOP, &second, 1);
     core.report_lease_at(LAPTOP, "laptop", "192.0.2.11").await;
     core.report_lease_at(DESKTOP, "desktop", "192.0.2.12").await;
     core.mock.report(heard(&[(OPENWRT, 2), (SECOND, 2), (LAPTOP, 2), (DESKTOP, 2)]));
@@ -352,7 +352,7 @@ async fn an_access_point_plugged_in_behind_an_adopted_openwrt_gets_a_trunk_there
 
     // An access point on its lan1.
     core.answering("127.0.5.44", crate::support::Kind::AccessPoint, ATTIC_AP, "attic-ap", "Example AP-2").await;
-    core.behind_openwrt("127.0.5.44", &switch, 1);
+    core.behind_openwrt("127.0.5.44", ATTIC_AP, &switch, 1);
     core.mock.report(heard(&[(OPENWRT, 2), (ATTIC_AP, 2)]));
     core.mock.report(Observation::presence(Presence::online(ATTIC_AP, Some("127.0.5.44".into()))));
 
@@ -366,6 +366,100 @@ async fn an_access_point_plugged_in_behind_an_adopted_openwrt_gets_a_trunk_there
     assert!(!switch.pending(), "confirmed once it answered again");
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, checked["status"]["check"].as_str()), (200, Some("passed")), "{checked}");
+}
+
+// ---- its forwarding table (#214) ----
+
+const TABLET: &str = "02:00:00:00:00:01";
+
+/// Until the switch has OpenWrt's packages for its forwarding table and its guard installed,
+/// checking it meanwhile so that it is read again: within 20 seconds.
+async fn until_installed(core: &TestCore, switch: &wrenway_fakes::openwrt::OpenWrt, path: &str) {
+    let wanted: std::collections::BTreeSet<String> = wrenway_driver_openwrt::table::READER
+        .iter()
+        .map(|(p, _)| p.to_string())
+        .chain(["kmod-nft-bridge".into()])
+        .collect();
+    for _ in 0..40 {
+        if switch.packages() == wanted {
+            return;
+        }
+        core.post(&format!("{path}/check"), json!({})).await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    panic!("never installed: {:?}\n{:?}", switch.packages(), switch.log());
+}
+
+/// The tablet online at `127.0.5.50` on the box's port 2, behind the switch.
+fn a_tablet_behind(core: &TestCore) {
+    core.mock.report(heard(&[(OPENWRT, 2), (TABLET, 2)]));
+    core.mock.report(Observation::presence(Presence::online(TABLET, Some("127.0.5.50".into()))));
+}
+
+/// Until the tablet hangs off `item`'s port `port`, checking the switch meanwhile: the tablet.
+async fn until_tablet_on(core: &TestCore, path: &str, item: &str, port: u32) -> Value {
+    for _ in 0..80 {
+        let (_, devices) = core.get("/api/v1/devices").await;
+        let tablet =
+            devices["items"].as_array().unwrap().iter().find(|d| d["status"]["hardware_addresses"][0] == TABLET);
+        if let Some(tablet) =
+            tablet.filter(|t| t["status"]["attachment_point"] == json!({ "item": item, "port": port }))
+        {
+            return tablet.clone();
+        }
+        core.post(&format!("{path}/check"), json!({})).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    panic!("the tablet isn't on {item}'s port {port}: {}", core.get("/api/v1/devices").await.1);
+}
+
+#[tokio::test]
+async fn an_adopted_openwrt_gets_its_forwarding_table_read_and_a_tablet_behind_it_is_placed_by_it_without_a_burst() {
+    let (core, switch, path) = an_adopted_openwrt().await;
+    let id = path.rsplit('/').next().unwrap().to_string();
+    until_installed(&core, &switch, &path).await;
+    assert!(switch.log().iter().any(|l| l == "package-manager-call update"), "{:?}", switch.log());
+
+    // Learned on its lan1, where no burst toward it crosses the switch: `behind_openwrt` isn't told.
+    switch.learn(TABLET, 1);
+    a_tablet_behind(&core);
+    until_tablet_on(&core, &path, &id, 1).await;
+    assert!(switch.log().iter().any(|l| l == "luci command wrenway_fdb"), "{:?}", switch.log());
+    assert_eq!(
+        switch.running("luci", "wrenway_fdb", "command"),
+        Some(json!(wrenway_driver_openwrt::table::LINE)),
+        "kept for LuCI's Custom Commands"
+    );
+
+    // It moves to its lan3: the table tells it at the next reading.
+    switch.learn(TABLET, 3);
+    until_tablet_on(&core, &path, &id, 3).await;
+}
+
+#[tokio::test]
+async fn a_firmware_upgrade_wipes_its_packages_and_the_next_reading_installs_them_again() {
+    let (core, switch, path) = an_adopted_openwrt().await;
+    until_installed(&core, &switch, &path).await;
+    until(&core, &path, |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
+    switch.upgrade_firmware();
+    assert!(switch.packages().is_empty());
+    until_installed(&core, &switch, &path).await;
+}
+
+#[tokio::test]
+async fn with_no_feed_its_packages_arent_installed_and_bursts_still_place_a_tablet_behind_it() {
+    let (core, switch, id) = an_openwrt().await;
+    switch.fail_at(wrenway_fakes::openwrt::Fault::NoFeed);
+    let path = format!("/api/v1/infrastructure/{id}");
+    until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
+    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+    core.behind_openwrt("127.0.5.50", TABLET, &switch, 1);
+    a_tablet_behind(&core);
+    until_tablet_on(&core, &path, &id, 1).await;
+    assert!(switch.log().iter().any(|l| l == "package-manager-call update"), "tried: {:?}", switch.log());
+    assert!(switch.packages().is_empty());
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, checked["status"]["check"].as_str()), (200, Some("passed")), "a missing reader fails nothing");
 }
 
 #[tokio::test]

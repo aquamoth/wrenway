@@ -12,15 +12,20 @@
 mod guard;
 mod ports;
 pub mod read;
+pub mod table;
 pub mod ubus;
 pub mod wifi;
 
-use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+use std::{
+    collections::BTreeMap,
+    net::{Ipv4Addr, SocketAddrV4},
+    time::Duration,
+};
 
 use serde_json::{Value, json};
 use wrenway_adoption::{
     AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
-    DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ModelPattern, ModelSpec,
+    DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, Learned, MacAuthSupport, ModelPattern, ModelSpec,
     PortRole, PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session,
     StepOutcome, StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
 };
@@ -51,6 +56,9 @@ const GRANTS: &[(&str, &[&str])] = &[
     ("luci", &["setPassword"]),
     ("system", &["board"]),
 ];
+/// How long its package manager may take to answer (#214): rpcd answers a `file exec` within 30
+/// seconds, done or not.
+const MANAGER_WAIT: Duration = Duration::from_secs(45);
 /// The UCI configs it writes.
 const WRITTEN: &[&str] = &["network"];
 
@@ -96,6 +104,35 @@ impl OpenWrt {
             Err(ubus::Error::OtherPin) => Err(Unread::OtherPin),
             Err(e) => Err(Unread::NoAnswer(e.failure("its ubus couldn't be reached").0)),
         }
+    }
+
+    /// What tells one OpenWrt from another to [`table::changing`]: its address, and the port its
+    /// ubus answers on.
+    fn key(&self, at: Ipv4Addr) -> SocketAddrV4 {
+        SocketAddrV4::new(at, self.web.https)
+    }
+
+    /// Its forwarding table, read in `ubus`'s session at `reach` (#214), and whether its packages
+    /// are missing.
+    async fn table(&self, ubus: &mut Ubus, reach: &Reach, password: &str) -> (Option<Vec<Learned>>, bool) {
+        match table::read(ubus, reach.at, self.key(reach.at), password).await {
+            Ok(Some(learned)) => (Some(learned), false),
+            Ok(None) => (None, true),
+            Err(failure) => {
+                tracing::info!("the OpenWrt at {}: its forwarding table couldn't be read: {failure}", reach.at);
+                (None, false)
+            }
+        }
+    }
+
+    /// Installs `packages` at `reach` in the background ([`table::install`]), in a session of its
+    /// own: the install outlasts any answer a read waits for.
+    fn install(&self, reach: &Reach, password: &str, packages: Vec<(&'static str, &'static str)>) {
+        if packages.is_empty() {
+            return;
+        }
+        let web = Web::https_only(self.web, MANAGER_WAIT).through(reach.connector.clone()).pinned_to(reach.pin.clone());
+        table::install(Ubus::new(web), reach.at, self.key(reach.at), password.to_string(), packages);
     }
 
     /// Surveys an already-signed-in factory session for its firmware and first-boot layout.
@@ -162,7 +199,8 @@ impl Driver for OpenWrt {
             Err(Unread::OtherPin) => return DriverRead { reading: None, survey: None, auth: ReadAuth::OtherPin },
             Err(Unread::NoAnswer(why)) => return DriverRead::no_answer(why),
         };
-        let reading = match read::read(&mut ubus, reach.at).await {
+        let (table, reader_missing) = if own { self.table(&mut ubus, reach, password).await } else { (None, false) };
+        let reading = match read::read(&mut ubus, reach.at, table).await {
             Ok(mut reading) => {
                 if own && reading.ports.len() > 1 {
                     reading.guard = guard::read(&mut ubus, reach.at).await;
@@ -174,6 +212,18 @@ impl Driver for OpenWrt {
                 None
             }
         };
+        if own {
+            // What it lacks, installed in the background (#214).
+            let mut packages = if reader_missing { table::READER.to_vec() } else { Vec::new() };
+            // Where its guard would run (more than one port) but reads as unavailable.
+            let unguarded = reading
+                .as_ref()
+                .is_some_and(|r| r.ports.len() > 1 && r.guard == wrenway_adoption::reading::Guard::Unavailable);
+            if unguarded && guard::wants_module(&mut ubus, reach.at).await {
+                packages.push(guard::MODULE);
+            }
+            self.install(reach, password, packages);
+        }
         let survey = if !own { Some(self.survey_in(&mut ubus, reach.at).await) } else { None };
         DriverRead { reading, survey, auth: if own { ReadAuth::Own } else { ReadAuth::Factory } }
     }

@@ -19,7 +19,7 @@ test('a device reported from the command line is in Home before Activate, and th
         { id: 'home', devices: [], reaches: ['home', 'infrastructure'], internet: true, management: true, captive: false },
         { id: 'visitors', devices: [], reaches: [], internet: true, management: false, captive: false },
         { id: 'untrusted', devices: [], reaches: [], internet: true, management: false, captive: false },
-        { id: 'infrastructure', devices: [], reaches: [], internet: false, management: false, captive: false },
+        { id: 'infrastructure', devices: [], reaches: [], internet: true, management: false, captive: false },
         { id: 'setup', devices: ['02:00:00:00:00:0a'], reaches: [], internet: false, management: true, captive: true },
       ],
       default_group: 'setup',

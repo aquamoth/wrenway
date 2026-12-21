@@ -13,6 +13,9 @@ const PATH: &str = "/etc/firewall.user";
 const NAME: &str = "wrenway";
 
 const SETTINGS: &str = "wrenway_guard";
+/// The kernel's bridge filtering its rules need, which OpenWrt's images leave out, installed with
+/// the forwarding table's packages (#214), and its file that tells it is installed.
+pub const MODULE: (&str, &str) = ("kmod-nft-bridge", "/etc/modules.d/nft-bridge");
 const SCRIPT: &str = include_str!("guard.sh");
 
 async fn file(ubus: &mut Ubus, at: Ipv4Addr) -> Result<String, Failure> {
@@ -64,9 +67,22 @@ async fn socket(ubus: &mut Ubus, at: Ipv4Addr, port: u32) -> Result<String, Fail
         .ok_or_else(|| Failure::new("its uplink is missing"))
 }
 
+/// Whether its guard would run, a software bridge's (`x86/64`), but lacks [`MODULE`].
+pub async fn wants_module(ubus: &mut Ubus, at: Ipv4Addr) -> bool {
+    software_bridge(ubus, at).await
+        && crate::table::missing(ubus, at, &[MODULE]).await.is_ok_and(|missing| !missing.is_empty())
+}
+
+async fn software_bridge(ubus: &mut Ubus, at: Ipv4Addr) -> bool {
+    let Ok(board) = ubus.call(at, "system", "board", json!({})).await else { return false };
+    board.pointer("/release/target").and_then(Value::as_str) == Some("x86/64")
+}
+
+/// Its guard as it is: none to set without [`MODULE`], until it is installed.
 pub async fn read(ubus: &mut Ubus, at: Ipv4Addr) -> Guard {
-    let Ok(board) = ubus.call(at, "system", "board", json!({})).await else { return Guard::Unavailable };
-    if board.pointer("/release/target").and_then(Value::as_str) != Some("x86/64") {
+    if !software_bridge(ubus, at).await
+        || !crate::table::missing(ubus, at, &[MODULE]).await.is_ok_and(|missing| missing.is_empty())
+    {
         return Guard::Unavailable;
     }
     let Ok(contents) = file(ubus, at).await else { return Guard::Unavailable };

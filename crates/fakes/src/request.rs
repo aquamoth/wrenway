@@ -68,7 +68,7 @@ pub(crate) async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Optio
 }
 
 /// The fields of a form, `a=1&b=2`, decoded.
-fn form_fields(text: &str) -> Vec<(String, String)> {
+pub(crate) fn form_fields(text: &str) -> Vec<(String, String)> {
     text.split('&')
         .filter(|p| !p.is_empty())
         .map(|pair| {

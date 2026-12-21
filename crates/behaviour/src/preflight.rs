@@ -20,6 +20,8 @@ pub struct Prepared {
     pub openwrt: String,
     /// OpenWrt's router build's image, as an access point runs it, by its tag (#316).
     pub openwrt_router: String,
+    /// The lab's OpenWrt switch's image with its forwarding-table reader installed, by its tag (#214).
+    pub openwrt_reader: String,
     /// The HAL's program, built for this run.
     pub hal: PathBuf,
     /// The HAL's mDNS responder, built with it.
@@ -121,11 +123,12 @@ fn prepare() -> Result<Prepared, String> {
     log_versions(&image, &recipe.packages);
     let openwrt = crate::image::openwrt(&root, "switch")?;
     let openwrt_router = crate::image::openwrt(&root, "router")?;
+    let openwrt_reader = crate::image::openwrt(&root, "switch-reader")?;
 
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
-    Ok(Prepared { image, openwrt, openwrt_router, hal, mdns, results, containers, reserve })
+    Ok(Prepared { image, openwrt, openwrt_router, openwrt_reader, hal, mdns, results, containers, reserve })
 }
 
 /// How many containers may run at once on this host now, and once a reserve is given back,
