@@ -27,3 +27,5 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
 }
+/* PROTOTYPE (research/port-lamps-prototype): an activity lamp's flicker. */
+@keyframes act-flicker { 50% { opacity: 0.2; } }

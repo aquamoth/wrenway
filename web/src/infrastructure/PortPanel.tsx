@@ -25,8 +25,7 @@ import { speedText } from './ItemLinks'
 import { poeState } from './poe'
 import { PoeLine } from './PoeLine'
 import { firstPort, portsOf, type PortView } from './ports'
-
-const GREEN = '#10b981'
+import { LampsSwitcher, PortFace, usePrototype, useTraffic } from './PortLampsPrototype'
 
 export function PortPanel({ item, initial, follow }: { item: Infrastructure; initial?: number; follow?: Follow }) {
   const infrastructure = useLive('infrastructure') ?? []
@@ -34,6 +33,8 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
   const devices = useLive('devices') ?? []
   const anomalies = useLive('anomalies') ?? []
   const ports = portsOf(item, { infrastructure, links, devices, anomalies })
+  const { variant, turning } = usePrototype()
+  const traffic = useTraffic(ports)
   // Until a port is tapped, the one it opens on, as the appliance has it now.
   const [chosen, setChosen] = useState(initial)
   const selected = ports.find((p) => p.port === chosen) ?? ports.find((p) => p.port === firstPort(ports))
@@ -51,34 +52,24 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
         className="mx-auto grid w-fit max-w-full grid-flow-col gap-1 rounded-lg border-2 p-2"
         style={{ background: face.body, borderColor: flagged ? ATTENTION : face.stroke, gridTemplateRows: `repeat(${rows}, auto)`, gridTemplateColumns: `repeat(${cols}, minmax(0, 2.25rem))` }}
       >
-        {ports.map((p) => {
-          const fill = p.anomaly ? ATTENTION : p.far ? GREEN : face.port
-          const poe = p.poe && poeState(item, p.port, p.poe)
-          return (
-            <button
-              key={p.port}
-              type="button"
-              aria-label={`Port ${p.port}`}
-              aria-pressed={p.port === selected.port}
-              onClick={() => setChosen(p.port)}
-              className={cx('relative flex aspect-square w-full items-center justify-center rounded-md text-xs font-semibold', p.port === selected.port && 'outline-2 outline-offset-2 outline-blue-600')}
-              style={{ background: fill, color: p.far ? '#ffffff' : face.label }}
-            >
-              {p.wan ? <Globe /> : <span className={p.far ? undefined : 'opacity-60'}>{p.port}</span>}
-              {poe && (
-                <span
-                  aria-hidden="true"
-                  data-poe={poe.on ? 'on' : 'off'}
-                  data-changing={poe.changing || undefined}
-                  className={cx('absolute top-0.5 right-0.5 size-2 rounded-full ring-1 ring-black/40', poe.on ? 'bg-yellow-300' : 'bg-orange-700', poe.changing && 'motion-safe:animate-blink')}
-                />
-              )}
-            </button>
-          )
-        })}
+        {ports.map((p) => (
+          <PortFace
+            key={p.port}
+            variant={variant}
+            item={item}
+            p={p}
+            face={face}
+            selected={p.port === selected.port}
+            turning={turning && p.port === selected.port}
+            rate={traffic[p.port]}
+            onClick={() => setChosen(p.port)}
+            label={p.wan ? <Globe /> : <span className={p.far ? undefined : 'opacity-60'}>{p.port}</span>}
+          />
+        ))}
       </div>
       <PortLine port={selected} numbered={ports.length > 1} follow={follow} />
       {selected.poe && <PoeLine item={item} port={selected.port} poe={selected.poe} />}
+      <LampsSwitcher />
     </section>
   )
 }
