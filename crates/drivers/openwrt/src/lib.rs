@@ -209,7 +209,11 @@ impl Driver for OpenWrt {
         if own {
             // What it lacks, installed in the background (#214).
             let mut packages = if reader_missing { table::READER.to_vec() } else { Vec::new() };
-            if reading.as_ref().is_some_and(|r| r.ports.len() > 1) && guard::wants_module(&mut ubus, reach.at).await {
+            // Where its guard would run (more than one port) but reads as unavailable.
+            let unguarded = reading
+                .as_ref()
+                .is_some_and(|r| r.ports.len() > 1 && r.guard == wrenway_adoption::reading::Guard::Unavailable);
+            if unguarded && guard::wants_module(&mut ubus, reach.at).await {
                 packages.push(guard::MODULE);
             }
             self.install(reach, password, packages);

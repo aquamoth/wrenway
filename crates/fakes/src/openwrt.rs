@@ -708,6 +708,12 @@ impl OpenWrt {
                         json!({ "code": 4, "pkmcmd": "apk update ", "stderr": "WARNING: fetching failed" })
                     }
                     Some("update") => json!({ "code": 0, "pkmcmd": "apk update ", "stdout": "OK" }),
+                    Some("remove") => {
+                        for package in &params[1..] {
+                            inner.packages.remove(package);
+                        }
+                        json!({ "code": 0, "pkmcmd": "apk del", "stdout": "OK" })
+                    }
                     Some("install") if inner.faults.contains(&Fault::NoFeed) => {
                         json!({ "code": 1, "pkmcmd": "apk add", "stderr": "ERROR: unable to select packages" })
                     }

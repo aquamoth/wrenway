@@ -42,7 +42,7 @@ pub const MANAGER: &str = "/usr/libexec/package-manager-call";
 /// Where LuCI signs in.
 const LUCI: &str = "/cgi-bin/luci/";
 /// How many times an install whose call went unanswered is made ([`install_these`]).
-const TRIES: usize = 6;
+const TRIES: usize = 3;
 /// How long after a failed install the next is tried.
 pub const RETRY_AFTER: Duration = Duration::from_secs(600);
 
@@ -192,7 +192,7 @@ pub fn install(
             }
             Err(failure) => {
                 FAILED.lock().unwrap_or_else(|p| p.into_inner()).insert(key, Instant::now());
-                tracing::warn!("the OpenWrt at {at}: {names} couldn't be installed: {failure}");
+                tracing::warn!("the OpenWrt at {at}: its packages aren't all installed: {failure}");
             }
         }
     });
@@ -205,9 +205,13 @@ async fn installing(
     packages: &[(&'static str, &'static str)],
 ) -> Result<(), Failure> {
     sign_in(ubus, at, password).await?;
-    // An update that failed may have failed for one feed alone: the install tells.
-    if let Err(Unmanaged::Told(failure) | Unmanaged::Unanswered(failure)) = manage(ubus, at, &["update"]).await {
-        tracing::info!("the OpenWrt at {at}: {failure}");
+    match manage(ubus, at, &["update"]).await {
+        Ok(()) => {}
+        // One that failed may have failed for one feed alone: the install tells.
+        Err(Unmanaged::Told(failure)) => tracing::info!("the OpenWrt at {at}: {failure}"),
+        // One that outlasted rpcd's 30 seconds finds no feed in time, and an install would wait as
+        // long for each: none is tried until later.
+        Err(Unmanaged::Unanswered(failure)) => return Err(failure),
     }
     // The reader's packages apart from the guard's module: one that can't be installed keeps
     // neither of the others out.
@@ -215,40 +219,49 @@ async fn installing(
         packages.iter().map(|(package, _)| *package).partition(|p| READER.iter().any(|(r, _)| r == p));
     let mut failed = None;
     for group in [reader, module].into_iter().filter(|g| !g.is_empty()) {
-        if let Err(failure) = install_these(ubus, at, password, &group).await {
-            failed.get_or_insert(failure);
+        match install_these(ubus, at, password, &group).await {
+            Ok(()) => {}
+            Err(Unmanaged::Told(failure)) => {
+                // apk keeps what it was asked to add, even refused, and asks for it again with every
+                // later add: taken back out, it keeps no other out.
+                let mut params = vec!["remove"];
+                params.extend(&group);
+                let _ = manage(ubus, at, &params).await;
+                failed.get_or_insert(failure);
+            }
+            // The package manager may still run it: nothing more is queued behind it.
+            Err(Unmanaged::Unanswered(failure)) => return Err(failure),
         }
     }
     failed.map_or(Ok(()), Err)
 }
 
-/// Installs `packages` in one call. One that went unanswered (rpcd answers no `file exec` after 30
-/// seconds, and luci-app-commands reloads it as it installs) is made again, signed in again: the
-/// package manager runs one at a time, so the call waits for the one before and tells how it went.
-async fn install_these(ubus: &mut Ubus, at: Ipv4Addr, password: &str, packages: &[&str]) -> Result<(), Failure> {
+/// Installs `packages` in one call, signed in afresh: luci-app-commands reloads rpcd as it
+/// installs. One that went unanswered (rpcd answers no `file exec` after 30 seconds) is made
+/// again: the package manager runs one at a time, so the call waits for the one before.
+async fn install_these(ubus: &mut Ubus, at: Ipv4Addr, password: &str, packages: &[&str]) -> Result<(), Unmanaged> {
     let mut params = vec!["install"];
     params.extend(packages);
     let mut unanswered = Failure::new("its package manager never answered");
     for attempt in 0..TRIES {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            match ubus.login(at, crate::ROOT, password).await {
-                Ok(Some(_)) => {}
-                Ok(None) => return Err(Failure::new("it refused the password")),
-                Err(Error::OtherPin) => return Err(Failure::new("it showed another identity key")),
-                Err(e) => {
-                    unanswered = e.failure("couldn't sign in again");
-                    continue;
-                }
+        }
+        match ubus.login(at, crate::ROOT, password).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(Unmanaged::Told(Failure::new("it refused the password"))),
+            Err(Error::OtherPin) => return Err(Unmanaged::Told(Failure::new("it showed another identity key"))),
+            Err(e) => {
+                unanswered = e.failure("couldn't sign in again");
+                continue;
             }
         }
         match manage(ubus, at, &params).await {
-            Ok(()) => return Ok(()),
-            Err(Unmanaged::Told(failure)) => return Err(failure),
             Err(Unmanaged::Unanswered(failure)) => unanswered = failure,
+            done => return done,
         }
     }
-    Err(unanswered)
+    Err(Unmanaged::Unanswered(unanswered))
 }
 
 async fn sign_in(ubus: &mut Ubus, at: Ipv4Addr, password: &str) -> Result<(), Failure> {

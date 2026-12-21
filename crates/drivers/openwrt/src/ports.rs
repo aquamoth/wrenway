@@ -52,12 +52,16 @@ pub(crate) async fn configure(
         return Ok(Some(PortsApplied { changed: false }));
     }
     let seconds = driver.rollback.as_secs().max(1);
+    // From the apply until its confirm, its rollback may be pending: nothing else changes it
+    // before that runs out, whatever becomes of this call.
+    let mut pending = Pending(Some(changing), tokio::time::Instant::now() + std::time::Duration::from_secs(seconds));
     match ubus.call(at, "uci", "apply", json!({ "rollback": true, "timeout": seconds })).await {
         Ok(_) | Err(ubus::Error::NoAnswer(_)) => {}
-        Err(e) => return Err(e.failure("it refused to apply its ports")),
+        Err(e) => {
+            pending.0.take();
+            return Err(e.failure("it refused to apply its ports"));
+        }
     }
-    // Until it is confirmed, its rollback is pending: nothing else changes it before that runs out.
-    let mut pending = Pending(Some(changing), driver.rollback);
     // Confirmed only once it answers a session of the router's own again, well before it would put
     // the change back by itself.
     let deadline = tokio::time::Instant::now() + driver.timing.read_back.min(driver.rollback / 2);
@@ -94,15 +98,15 @@ pub(crate) async fn configure(
 
 /// The lock on a switch's changes ([`crate::table::changing`]) while an apply waits for its
 /// confirm: dropped unconfirmed, as when it fails or is given up on, it is kept until the switch's
-/// rollback has run out.
-struct Pending(Option<tokio::sync::OwnedMutexGuard<()>>, std::time::Duration);
+/// rollback has run out, at the time it holds.
+struct Pending(Option<tokio::sync::OwnedMutexGuard<()>>, tokio::time::Instant);
 
 impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(changing) = self.0.take() {
-            let rollback = self.1;
+            let until = self.1;
             tokio::spawn(async move {
-                tokio::time::sleep(rollback).await;
+                tokio::time::sleep_until(until).await;
                 drop(changing);
             });
         }
