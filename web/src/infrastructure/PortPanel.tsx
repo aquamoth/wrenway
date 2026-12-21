@@ -1,7 +1,7 @@
 // A hub's front panel, in its sheet (#172, as the #161 prototype settled): every port for a cable, in
-// the order the hub lists them, a known model in its own colours (pages/network/models.ts). A port's
-// colour is its link's state, as on the map: dark free, green in use, orange with an anomaly; the
-// Internet's carries a globe in place of its number. More than eight ports are two rows, odd ports on
+// the order the hub lists them, a known model in its own colours (pages/network/models.ts). Each port is
+// a jack with lamps for its link, its traffic and its PoE (PortLamps.tsx, #341), outlined orange with
+// an anomaly; the Internet's carries a globe in place of its number. More than eight ports are two rows, odd ports on
 // top, as on the front of a switch. The item's own anomaly outlines the panel orange.
 //
 // Under the panel, one line says what is on the selected port: "Port 9 · Storage · 100 Mbit/s",
@@ -9,9 +9,7 @@
 // under it in orange. The panel opens on a port (`firstPort`, or the one a followed cable arrives on),
 // so the line is always there and nothing moves when another port is tapped. The name of what is at
 // the other end follows the cable there (FollowLink.tsx). A port with PoE has a second line, its PoE,
-// with a switch that turns it on or off where the router sets it (PoeLine.tsx, #237), and a dot in its
-// upper right corner (#337): yellow while its PoE is on, dark orange while it is off, blinking in the
-// colour it is turning to until the switch has followed. A port without PoE has no dot.
+// with a switch that turns it on or off where the router sets it (PoeLine.tsx, #237).
 import { useState, type ReactNode } from 'react'
 import type { Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
@@ -24,9 +22,8 @@ import { FollowLink } from './FollowLink'
 import { speedText } from './ItemLinks'
 import { poeState } from './poe'
 import { PoeLine } from './PoeLine'
+import { PortLamps } from './PortLamps'
 import { firstPort, portsOf, type PortView } from './ports'
-
-const GREEN = '#10b981'
 
 export function PortPanel({ item, initial, follow }: { item: Infrastructure; initial?: number; follow?: Follow }) {
   const infrastructure = useLive('infrastructure') ?? []
@@ -52,7 +49,6 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
         style={{ background: face.body, borderColor: flagged ? ATTENTION : face.stroke, gridTemplateRows: `repeat(${rows}, auto)`, gridTemplateColumns: `repeat(${cols}, minmax(0, 2.25rem))` }}
       >
         {ports.map((p) => {
-          const fill = p.anomaly ? ATTENTION : p.far ? GREEN : face.port
           const poe = p.poe && poeState(item, p.port, p.poe)
           return (
             <button
@@ -62,17 +58,10 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
               aria-pressed={p.port === selected.port}
               onClick={() => setChosen(p.port)}
               className={cx('relative flex aspect-square w-full items-center justify-center rounded-md text-xs font-semibold', p.port === selected.port && 'outline-2 outline-offset-2 outline-blue-600')}
-              style={{ background: fill, color: p.far ? '#ffffff' : face.label }}
+              style={{ background: face.port, color: face.label, boxShadow: p.anomaly ? `inset 0 0 0 2px ${ATTENTION}` : undefined }}
             >
               {p.wan ? <Globe /> : <span className={p.far ? undefined : 'opacity-60'}>{p.port}</span>}
-              {poe && (
-                <span
-                  aria-hidden="true"
-                  data-poe={poe.on ? 'on' : 'off'}
-                  data-changing={poe.changing || undefined}
-                  className={cx('absolute top-0.5 right-0.5 size-2 rounded-full ring-1 ring-black/40', poe.on ? 'bg-yellow-300' : 'bg-orange-700', poe.changing && 'motion-safe:animate-blink')}
-                />
-              )}
+              <PortLamps linked={!!p.far || p.speed !== undefined} bps={p.bps} poe={poe || undefined} />
             </button>
           )
         })}

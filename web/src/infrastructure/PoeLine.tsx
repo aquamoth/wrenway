@@ -3,6 +3,8 @@
 // (`status.adoption.sets_poe`), a switch that turns it on or off, as the owner has it
 // (`spec.poe_off`). The router keeps it so; until the switch has followed, the words say it is turning
 // on or off (#337).
+// Its toggle tells both (#341): the thumb where the owner put it, the track coloured as the switch has it
+// now, so a change under way shows as a thumb on one side of a track still of the other's colour.
 // A port without PoE has no line.
 import type { Infrastructure } from '../api/client'
 import { api } from '../api/client'
@@ -43,7 +45,8 @@ export function PoeLine({ item, port, poe }: { item: Infrastructure; port: numbe
       />
       <span
         aria-hidden="true"
-        className="relative h-7 w-12 shrink-0 rounded-full bg-slate-300 transition-colors peer-checked:bg-blue-600 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-600 after:absolute after:top-0.5 after:left-0.5 after:size-6 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:after:translate-x-5"
+        data-switch-has={poe.on ? 'on' : 'off'}
+        className={cx('relative h-7 w-12 shrink-0 rounded-full transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-600 after:absolute after:top-0.5 after:left-0.5 after:size-6 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:after:translate-x-5', poe.on ? 'bg-blue-600' : 'bg-slate-300')}
       />
     </label>
   )

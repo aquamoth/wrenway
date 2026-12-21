@@ -42,6 +42,8 @@ export type PortView = {
   anomaly?: string
   /** Its PoE, as its switch last told it (#237); none on a port without PoE. */
   poe?: Schemas['PortPoe']
+  /** Its traffic in and out together, in bits per second, between its switch's last two readings (#340). */
+  bps?: number
 }
 
 /** Whether an item's sheet has a port panel: the router's, and a switch's or an access point's with more than one port for a cable. */
