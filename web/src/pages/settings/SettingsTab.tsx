@@ -18,6 +18,8 @@
 //   reset erase or replace before anything is tapped, with a red row for each: Install on this box
 //   (only while the router runs live from the USB stick and a disk can take it), Restore a
 //   configuration and Factory reset.
+// - **Open-source licences** under it all, a quiet link, not a row: it opens the third-party notices,
+//   the web UI's and the router programs', in a tab of their own (/third-party-notices.txt, #343).
 //
 // Each row opens its action's bottom sheet, which asks for what it needs and does it
 // (SettingsSheets.tsx).
@@ -143,6 +145,9 @@ export function SettingsTab() {
           <ActionRow danger icon={ICON.factoryReset} label="Factory reset" onOpen={() => openSheet((sheet) => <FactoryResetSheet {...sheet} />)} />
         </Rows>
       </section>
+      <a href="/third-party-notices.txt" target="_blank" rel="noopener noreferrer" className="mt-6 mb-2 block py-3 text-center text-sm text-slate-500 active:text-slate-700">
+        Open-source licences
+      </a>
     </div>
   )
 }
