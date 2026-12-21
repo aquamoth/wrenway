@@ -214,8 +214,14 @@ test('while one switch is adopted another on its own router port waits for it, a
   await expect(sheet.getByText(wait)).toBeVisible()
   await expect(button(page, 'Adopt')).toHaveAttribute('aria-disabled', 'true')
   await expect(button(page, 'Adopt')).toHaveAccessibleDescription(wait)
-  await button(page, 'Adopt').click()
+  // Pressed while grayed out, it sends nothing (a click event, as Playwright's click waits until it is enabled).
+  const sent: string[] = []
+  page.on('request', (request) => {
+    if (request.url().endsWith('/adopt')) sent.push(request.url())
+  })
+  await button(page, 'Adopt').dispatchEvent('click')
   await expect(sheet.getByRole('progressbar', { name: 'Adopting' })).toHaveCount(0)
+  expect(sent).toEqual([])
 
   // Once it is adopted, this one is offered as before.
   await expect(sheet.getByText(wait)).toHaveCount(0, { timeout: 60_000 })
