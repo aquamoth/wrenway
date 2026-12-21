@@ -178,9 +178,13 @@ pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Var
     if debug {
         authorized_keys(&tree)?;
     }
-    let (key_file, key) = upgrade_file::signing_key()?;
-    upgrade_file::install_public_key(&tree, &key)?;
-    step(&format!("the image takes upgrade files signed with {}", key_file.display()));
+    let key = upgrade_file::development_key(&root)?;
+    let signers = upgrade_file::signers(&root)?;
+    upgrade_file::install_trust(&tree, upgrade_file::Build::Development, signers.as_deref(), &key)?;
+    step(match signers {
+        Some(_) => "the image takes upgrade files signed with the development key or a release key",
+        None => "the image takes upgrade files signed with the development key (no release keys yet)",
+    });
     programs(&root, &cache, &tree, platform)?;
     web_ui(&root, &tree)?;
 
@@ -237,7 +241,15 @@ pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Var
     step(&format!("writing the upgrade file, {file_name}"));
     let about =
         upgrade_file::About { platform: platform.upgrade_platform(), profile: upgrade_profile, version: VERSION };
-    upgrade_file::write(&raw, &partitions, &roothash, &about, &key, &out.join(&file_name))?;
+    upgrade_file::write(
+        &raw,
+        &partitions,
+        &roothash,
+        &about,
+        &key,
+        signers.as_deref().unwrap_or_default(),
+        &out.join(&file_name),
+    )?;
     Ok(raw)
 }
 

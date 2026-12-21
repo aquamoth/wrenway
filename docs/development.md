@@ -193,6 +193,7 @@ How to build and try the appliance itself:
 
 - [The hardware simulator's command line](development/simulator.md): every `wrenway-sim` command, to play the box's hardware while the core runs.
 - [The image](development/image.md): building the appliance's image with mkosi, its two profiles and its layout, and running it on the box from a USB stick.
+- [Release keys](development/release.md): the root, the release keys and the signers file, made once by the maintainer, and the development key everyone else signs with.
 - [The hands-on lab](development/lab.md): the image booted in virtual machines, with a desktop client, to try it end to end on one computer.
 
 ## Conventions this build set

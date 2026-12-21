@@ -11,6 +11,9 @@
 //!
 //! `cargo xtask image [--pi] [--debug]` builds the alpha's image, or the Raspberry Pi's (see `image.rs`).
 //!
+//! `cargo xtask release keys <folder>` makes the release keys and `release/signers.md`, once, for the
+//! maintainer (see `release.rs`).
+//!
 //! `cargo xtask lab up [--pi] [--shipped]`, `lab desktop [2]`, `lab screen`, `lab down`, `lab cable <port>
 //! up|down`, `lab isp <port>`, `lab stick out|in`, `lab switch [1|2] in|out|reset`, `lab client 2
 //! in|out`, `lab chain`, `lab reset [--pi] [--shipped]` and `lab deploy` run the hands-on lab (see `lab.rs`).
@@ -29,6 +32,7 @@ mod image;
 #[cfg(unix)]
 mod lab;
 mod layout;
+mod release;
 mod upgrade_file;
 #[cfg(unix)]
 mod upgrade_test;
@@ -195,6 +199,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("test") => test(&args[1..]),
         Some("image") => image::run(&args[1..]),
+        Some("release") => release::run(&args[1..]),
         #[cfg(unix)]
         Some("lab") => lab::run(&args[1..]),
         #[cfg(unix)]
@@ -206,7 +211,7 @@ fn main() -> ExitCode {
         Some("pi-smoke") if args.len() == 1 => lab::smoke(),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi] [--debug]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask upgrade-test [--pi] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi] [--debug]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder>\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask upgrade-test [--pi] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = match (s.heavy, s.alone) {
