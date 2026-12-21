@@ -341,10 +341,21 @@ pub fn annotate(
             _ => None,
         })
         .collect();
+    // One at a time (#354): each other that Adopt or Try again would start waits for it, by name.
+    let running = adoptions.running.as_ref().map(|(running, _)| {
+        let name = items.iter().find(|i| i.id == *running).map_or(&running.0, |i| &i.spec.name);
+        (running.clone(), format!("Wait while the router adopts {name}."))
+    });
     for (item, waits) in items.iter_mut().zip(waits) {
         if let (Some(adoption), Some((state, why))) = (item.status.adoption.as_mut(), waits) {
             adoption.state = state;
             adoption.why = Some(why);
+        }
+        if let (Some(adoption), Some((running, wait))) = (item.status.adoption.as_mut(), &running)
+            && item.id != *running
+            && (adoption.state == AdoptionState::Offered || adoption.retry)
+        {
+            adoption.waits = Some(wait.clone());
         }
         // Offline, one offered shows no adoption at all: it is offered once it is back (#288).
         let offered = |a: &Adoption| {
@@ -584,6 +595,7 @@ fn adoption_of(
             state,
             untested,
             why,
+            waits: None,
             recovery_password_available: kept_retry.is_some_and(|r| r.may_have_password) && running.is_none(),
             asks_label_password: matched.is_some_and(|(manifest, _)| manifest.asks_label_password),
             firmware: survey.and_then(|s| s.firmware.clone()),

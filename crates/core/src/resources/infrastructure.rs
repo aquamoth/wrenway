@@ -445,6 +445,11 @@ pub struct Adoption {
     /// it is offered, under way or adopted.
     #[schema(example = "It isn't at its factory settings.")]
     pub why: Option<String>,
+    /// While the router adopts another device, one at a time (#354): on one offered, or that Try
+    /// again picks up, what to wait for, for people. `adopt` is refused (409 `adopting`) meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Wait while the router adopts Switch 2.")]
+    pub waits: Option<String>,
     /// Its firmware, as it tells it, where it does.
     #[schema(example = "V2.90(AAZI.3)")]
     pub firmware: Option<String>,

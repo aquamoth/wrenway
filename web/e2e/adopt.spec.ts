@@ -8,7 +8,8 @@
 // address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
 // A Zyxel NWA at its factory settings (`wrenway-sim zyxel-nwa`, #251) is adopted with the password on
 // its label: one it refused is refused again at once, without asking it, and its management stays
-// on the LAN untagged (#291), as its hand-setup steps leave it (#292). A GS108T whose adoption failed halfway (#258) offers Try again, which
+// on the LAN untagged (#291), as its hand-setup steps leave it (#292). While one is adopted, another
+// waits for it, its Adopt grayed out (#354). A GS108T whose adoption failed halfway (#258) offers Try again, which
 // goes on from where it failed and adopts it. An access point plugged in behind an adopted GS1900
 // (#259) gets a trunk there from the router itself, with nothing to do by hand, and is offered Adopt.
 // On an adopted GS1900 the owner turns PoE off and on per port from its port panel (#237).
@@ -184,6 +185,41 @@ test('in a chain of fresh OpenWrt switches the one farther out says which to ado
 
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:32/ }).click()
   await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+})
+
+test('while one switch is adopted another on its own router port waits for it, and is offered once it is done', async ({ testbed }) => {
+  await testbed.start()
+  // One at a time (#354): each on a box port of its own, neither after the other.
+  await testbed.openwrt('02:00:00:00:00:31', 2)
+  await testbed.openwrt('02:00:00:00:00:33', 3)
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  const sheet = page.getByRole('dialog')
+  const network = page.getByRole('list', { name: 'Network' })
+
+  await network.getByRole('button', { name: /Switch 00:33/ }).click()
+  await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+  await expect(button(page, 'Adopt')).not.toHaveAttribute('aria-disabled')
+  await page.keyboard.press('Escape')
+
+  await network.getByRole('button', { name: /Switch 00:31/ }).click()
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByRole('progressbar', { name: 'Adopting' })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await network.getByRole('button', { name: /Switch 00:33/ }).click()
+  const wait = 'Wait while the router adopts Switch 00:31.'
+  await expect(sheet.getByText(wait)).toBeVisible()
+  await expect(button(page, 'Adopt')).toHaveAttribute('aria-disabled', 'true')
+  await expect(button(page, 'Adopt')).toHaveAccessibleDescription(wait)
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByRole('progressbar', { name: 'Adopting' })).toHaveCount(0)
+
+  // Once it is adopted, this one is offered as before.
+  await expect(sheet.getByText(wait)).toHaveCount(0, { timeout: 60_000 })
+  await expect(button(page, 'Adopt')).not.toHaveAttribute('aria-disabled')
 })
 
 test('a GS108T sharing a router port with an unreadable switch is reachable with unknown cabling during setup and after activation', async ({ testbed }) => {
