@@ -385,7 +385,14 @@ async fn a_wifi_router_is_named_and_its_five_ports_follow_the_plan_after_adoptio
     let roles: Vec<_> = item["status"]["ports"].as_array().unwrap().iter().map(|p| p["role"].clone()).collect();
     assert_eq!(roles, ["untagged", "untagged", "untagged", "trunk", "untagged"]);
     let id = item["id"].as_str().unwrap();
+    let mut live = core.live().await;
+    live.subscribe("anomalies").await;
+    let factory = live.next().await;
+    let warning = format!("vlan_settings:{id}:5");
+    assert!(factory["items"].as_array().unwrap().iter().any(|a| a["id"] == warning), "{factory}");
     let job = adopt(&core, id).await;
     assert_eq!(job["status"]["state"], "done", "{job}");
     until(&core, &format!("/api/v1/infrastructure/{id}"), |i| i["status"]["adoption"]["guarded_uplink"] == 4).await;
+    // The sheet stays open through adoption. Its live warnings must clear without reloading.
+    while live.next().await["items"] != json!([]) {}
 }
