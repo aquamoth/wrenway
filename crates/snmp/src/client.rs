@@ -265,7 +265,7 @@ mod tests {
         agent.counts_octets(true);
         agent.traffic(1, 8_000_000_000, 0);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let answers = client.get(&[hc.clone()]).await.unwrap();
+        let answers = client.get(std::slice::from_ref(&hc)).await.unwrap();
         let Answer::Value(_, Value::Counter64(now)) = answers[0] else { panic!("{answers:?}") };
         assert!(now > (1 << 32) + 5 + 40_000_000, "a gigabyte a second rose by {}", now - (1 << 32) - 5);
     }
