@@ -52,10 +52,18 @@ impl Engine {
 
     /// Changes what people set for a WAN: the owner makes a port the WAN by hand. From then on the
     /// WAN stays on that port whatever the ports see, and the HAL is handed the new WAN at once. The
-    /// change is saved before this returns, so it survives a restart.
-    pub async fn update_wan(&self, id: &WanId, patch: &WanSpecPatch, by: Option<Author>) -> Result<Wan, Error> {
+    /// change is saved before this returns, so it survives a restart. `caller` is the device the
+    /// request comes from: before Activate, the lockout rules keep it from making its own port the WAN
+    /// ([`rules::check`]).
+    pub async fn update_wan(
+        &self,
+        id: &WanId,
+        patch: &WanSpecPatch,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<Wan, Error> {
         let operation = Operation::UpdateWan { id: id.clone(), spec: patch.clone() };
-        self.write(operation, by, None, |engine, _, state| {
+        self.write(operation, by, caller, |engine, _, state| {
             Ok(find_wan(derive::wans(state, engine.ports().as_ref()), id)?)
         })
         .await

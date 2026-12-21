@@ -22,11 +22,13 @@ impl Engine {
             Some(made) => {
                 // The rules that commit asks when it is applied: whether it may be made, and why it
                 // is risky.
+                let heard = current.ports.as_ref().map(Ports::heard).unwrap_or_default();
                 let change = rules::Change {
                     before: &current.state,
                     after: &made.state,
                     rollback: false,
                     caller: current.device(caller),
+                    heard: &heard,
                 };
                 let risky = rules::check(&change)? == Verdict::Risky;
                 PreviewStatus {
