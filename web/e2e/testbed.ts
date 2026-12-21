@@ -336,7 +336,11 @@ export class Testbed {
       browser = this.browser
     }
     const url = device ? await this.browse(device) : this.url
-    const context = await browser.newContext({ ...devices['Pixel 7'], baseURL: url, timezoneId: this.timeZone })
+    // WRENWAY_E2E_VIDEO=<dir> records each phone's screen there, as a WebM once its page closes: to show
+    // the owner a flow (docs/development.md).
+    const video = process.env.WRENWAY_E2E_VIDEO
+    const recordVideo = video ? { recordVideo: { dir: video, size: devices['Pixel 7'].viewport } } : {}
+    const context = await browser.newContext({ ...devices['Pixel 7'], baseURL: url, timezoneId: this.timeZone, ...recordVideo })
     if (isShared) this.sharedContexts.push(context)
     if (signedIn) {
       const value = await this.newSession()

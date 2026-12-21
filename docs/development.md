@@ -162,6 +162,7 @@ cargo test -p wrenway-core --test web doorway        # the web server's tests of
 pnpm --dir web typecheck
 pnpm --dir web test                                  # the web UI's unit tests (vitest); `pnpm --dir web lint` its lint
 pnpm --dir web test:e2e e2e/devices.spec.ts          # builds the Rust programs and the web UI first
+WRENWAY_E2E_VIDEO=$PWD/video pnpm --dir web test:e2e e2e/firmware.spec.ts   # each phone's screen as a WebM in video/, to show a flow
 cargo test -p wrenway-debian-hal ports               # the Debian HAL's port table
 cargo test -p wrenway-debian-hal clock               # the Debian HAL's alarm and clock jumps, on a fake timer
 cargo test -p wrenway-debian-hal dnsmasq             # dnsmasq's configuration, its locked shape, its DHCP log, and when it restarts
