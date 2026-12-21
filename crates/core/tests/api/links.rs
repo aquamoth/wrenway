@@ -192,7 +192,7 @@ async fn the_links_arrive_on_the_live_updates_and_again_when_they_change() {
     assert_eq!(ids, ["appliance:2", "appliance:4"]);
 }
 
-const DESK_SWITCH: &str = "02:00:00:00:00:22";
+pub(crate) const DESK_SWITCH: &str = "02:00:00:00:00:22";
 /// The appliance's own address on the LAN, which its switches learn on their uplinks.
 pub(crate) const THE_APPLIANCE: &str = "02:00:00:00:00:fe";
 

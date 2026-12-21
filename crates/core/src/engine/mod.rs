@@ -49,8 +49,9 @@
 //!   point, live state kept in memory (see [`Readings`]), held only to read or change it, never with
 //!   another;
 //! - `located` (a plain lock) guards what the bursts located (#221), held only to read or change
-//!   it, never with another; `bursting` (an async lock) is held for each burst whose counters are
-//!   watched, so two never cross;
+//!   it, never with another; `bursting` (an async read-write lock) is held to write for each burst
+//!   whose counters are watched, so two never cross, and to read by each read of an item a page
+//!   watches (#340), which skips while a burst runs;
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
 //!   beside the store included, never with another.
 //!
@@ -310,8 +311,10 @@ pub struct Engine {
     /// it is reached from there (#213).
     hal_endpoint: std::sync::OnceLock<wrenway_hal::varlink::Endpoint>,
     /// Held for every burst of traffic whose counters are watched (#221): an OpenWrt's uplink's, and
-    /// each burst that locates an address. One at a time, so no burst is taken for another.
-    bursting: tokio::sync::Mutex<()>,
+    /// each burst that locates an address. One at a time, so no burst is taken for another. The reads
+    /// of items a page watches (#340) hold it to read: none runs during a burst, and none keeps another
+    /// from running.
+    bursting: tokio::sync::RwLock<()>,
     /// What the bursts located, kept until something says it may have changed (#221): live state, in
     /// memory only (see [`crate::locating::Located`]), held only to read or change it, never with
     /// another.
@@ -432,7 +435,7 @@ impl Engine {
             drivers: std::sync::OnceLock::new(),
             probe_soon: tokio::sync::Notify::new(),
             hal_endpoint: std::sync::OnceLock::new(),
-            bursting: tokio::sync::Mutex::new(()),
+            bursting: tokio::sync::RwLock::new(()),
             located: Mutex::new(crate::locating::Located::default()),
             traffic: std::sync::OnceLock::new(),
             kept: std::sync::OnceLock::new(),

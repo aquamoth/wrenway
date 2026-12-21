@@ -292,7 +292,7 @@ impl Engine {
         let what = format!("{} {} at {}", reads.kind.as_str(), reads.id, reach.at);
         // Drivers that find their uplink by a traffic burst must not collide with locating bursts.
         let read = {
-            let _burst = self.bursting.lock().await;
+            let _burst = self.bursting.write().await;
             via.driver.read(&reach, &way.creds).await
         };
         let deferred = read.survey.as_ref().is_some_and(|survey| survey.deferred);

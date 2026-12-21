@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use wrenway_snmp::Agent;
 
 use crate::{
-    links::{HALL_SWITCH, THE_APPLIANCE, heard, reported, switch_port},
+    links::{DESK_SWITCH, HALL_SWITCH, THE_APPLIANCE, heard, reported, switch_port},
     support::{Kind, TestCore, WATCH_AGAIN, WATCH_FOR},
 };
 
@@ -18,23 +18,33 @@ use crate::{
 /// where `high_capacity`), port 1 receiving 8 Mbit/s and sending 0.8 Mbit/s; found and trusted, and
 /// read once. Gives its agent and its path.
 async fn a_counting_switch(core: &mut TestCore, high_capacity: bool) -> (Agent, String) {
+    counting(core, ("127.0.5.2", HALL_SWITCH, "hall-switch"), high_capacity, &[(HALL_SWITCH, 4)]).await
+}
+
+/// The switch `name` with hardware address `mac` at `ip_address`, as [`a_counting_switch`]; once it
+/// is found, the box hears what `heard_now` says.
+async fn counting(
+    core: &mut TestCore,
+    (ip_address, mac, name): (&str, &str, &str),
+    high_capacity: bool,
+    heard_now: &[(&str, u32)],
+) -> (Agent, String) {
     let ports = [
         switch_port(Some(1000), &[], None),
         switch_port(None, &[], None),
         switch_port(None, &[], None),
         switch_port(Some(1000), &[THE_APPLIANCE], None),
     ];
-    let agent =
-        core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &ports).await;
+    let agent = core.answering_wired(ip_address, Kind::Switch, mac, (name, "Example GS-5"), &ports).await;
     agent.counts_octets(high_capacity);
     agent.traffic(1, 8_000_000, 800_000);
     core.heard_answering().await;
     core.get_until("/api/v1/infrastructure", |list| {
-        list["items"].as_array().unwrap().iter().any(|i| i["spec"]["name"] == "hall-switch")
+        list["items"].as_array().unwrap().iter().any(|i| i["spec"]["name"] == name)
     })
     .await;
-    let id = reported(core, "hall-switch").await;
-    core.mock.report(heard(&[(HALL_SWITCH, 4)]));
+    let id = reported(core, name).await;
+    core.mock.report(heard(heard_now));
     let path = format!("/api/v1/infrastructure/{id}");
     core.get_until(&path, |item| port_of(item, 1).is_object()).await;
     (agent, path)
@@ -102,6 +112,28 @@ async fn a_watched_item_is_read_every_few_seconds_and_no_longer_once_its_watch_l
     // Watched again, it is read at once.
     core.post(&watch, json!({})).await;
     core.get_until(&path, |item| about(&port_of(item, 1)["traffic"], 1_000_000, 0)).await;
+}
+
+#[tokio::test]
+async fn two_items_watched_at_once_are_each_read_every_few_seconds() {
+    let mut core = TestCore::signed_in().await;
+    let (hall, hall_path) = a_counting_switch(&mut core, true).await;
+    let desk_switch = ("127.0.5.3", DESK_SWITCH, "desk-switch");
+    let (desk, desk_path) = counting(&mut core, desk_switch, true, &[(HALL_SWITCH, 4), (DESK_SWITCH, 3)]).await;
+    for path in [&hall_path, &desk_path] {
+        core.post(&format!("{path}/watch"), json!({})).await;
+    }
+    core.get_until(&hall_path, |item| about(&port_of(item, 1)["traffic"], 8_000_000, 800_000)).await;
+    core.get_until(&desk_path, |item| about(&port_of(item, 1)["traffic"], 8_000_000, 800_000)).await;
+
+    // Each follows its own traffic.
+    hall.traffic(1, 16_000_000, 0);
+    desk.traffic(1, 4_000_000, 0);
+    for path in [&hall_path, &desk_path] {
+        core.post(&format!("{path}/watch"), json!({})).await;
+    }
+    core.get_until(&hall_path, |item| about(&port_of(item, 1)["traffic"], 16_000_000, 0)).await;
+    core.get_until(&desk_path, |item| about(&port_of(item, 1)["traffic"], 4_000_000, 0)).await;
 }
 
 #[tokio::test]

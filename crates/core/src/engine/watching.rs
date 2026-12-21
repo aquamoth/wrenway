@@ -89,8 +89,9 @@ impl Engine {
         };
         let started = tokio::time::Instant::now();
         let ports = {
-            // Its traffic would be counted in the burst's.
-            let Ok(_burst) = self.bursting.try_lock() else { return Ok(()) };
+            // Its traffic would be counted in the burst's. Watched reads of other items share it: one
+            // that held it alone would leave every other watched item unread.
+            let Ok(_burst) = self.bursting.try_read() else { return Ok(()) };
             // One that doesn't answer now keeps what it told last, as at its scheduled reading.
             match tokio::time::timeout(WATCHED_READ_WITHIN, self.read_ports(&reads)).await {
                 Ok(Some(ports)) => ports,
