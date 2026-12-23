@@ -5,7 +5,7 @@
 //! SQLite with its C library built in. Inside it, the current state is one JSON document, each
 //! revision is one row holding a whole state with when, who and a summary, the wizard's place, the
 //! sessions and the confirm window are rows of their own, observations are normal tables, and so are
-//! the uploaded icons, which a state names by their hash.
+//! the uploaded icons, which a state names by their hash, and what is kept of each plugin.
 
 #[cfg(test)]
 pub(crate) mod power_cut;
@@ -19,7 +19,7 @@ use crate::{
     observations::{SeenDevice, SeenInfrastructure},
     resources::{Revision, RevisionId, RevisionStatus},
     snmp::Found,
-    state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, State, WizardPlace},
+    state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, PluginId, PluginVersion, State, WizardPlace},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +79,18 @@ pub struct HeardItem<'a> {
     pub ip_address: Option<&'a str>,
 }
 
+/// What the router keeps of a plugin outside the state, so that no rollback changes it. What is on the
+/// disk is the HAL's to say: this is only which version to prefer, and what is left to do.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KeptPlugin {
+    /// The last version that passed its trial here, or was installed.
+    pub version: Option<PluginVersion>,
+    /// The version whose trial failed: only a newer one is offered.
+    pub failed: Option<PluginVersion>,
+    /// Remove was asked, and its files and data aren't erased yet.
+    pub erase: bool,
+}
+
 /// What saving a revision does to the confirm window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowAfter {
@@ -124,6 +136,17 @@ pub trait Store: Send {
         state: &State,
         made: &RevisionStatus,
         window: WindowAfter,
+    ) -> Result<Revision, StoreError> {
+        self.save_revision_removing(state, made, window, &[])
+    }
+    /// [`Store::save_revision`], and in the same transaction marks each of the `removed` plugins to be
+    /// erased ([`KeptPlugin::erase`]): what a change that removes plugins is saved with.
+    fn save_revision_removing(
+        &mut self,
+        state: &State,
+        made: &RevisionStatus,
+        window: WindowAfter,
+        removed: &[PluginId],
     ) -> Result<Revision, StoreError>;
     /// Every revision, oldest first. Empty until Activate.
     fn revisions(&self) -> Result<Vec<Revision>, StoreError>;
@@ -278,6 +301,21 @@ pub trait Store: Send {
         &mut self,
         held: &std::collections::BTreeMap<InfrastructureId, crate::wiring::Link>,
     ) -> Result<(), StoreError>;
+
+    // ---- plugins, apart from the state (#368) ----
+
+    /// What is kept of each plugin outside the state, by id.
+    fn kept_plugins(&self) -> Result<std::collections::BTreeMap<PluginId, KeptPlugin>, StoreError>;
+    /// Keeps `kept` of plugin `id`, in place of what was kept.
+    fn keep_plugin(&mut self, id: &PluginId, kept: &KeptPlugin) -> Result<(), StoreError>;
+    /// Keeps nothing of plugin `id` any more: it is erased.
+    fn forget_plugin(&mut self, id: &PluginId) -> Result<(), StoreError>;
+    /// The serial of the newest plugin index accepted, 0 before the first. No older one is taken.
+    fn plugin_index_serial(&self) -> Result<u64, StoreError>;
+    fn save_plugin_index_serial(&mut self, serial: u64) -> Result<(), StoreError>;
+    /// The number of the next plugins area handed to the HAL: higher than every one before it, and than
+    /// `told`, the one the HAL last told. A store that was restored may have forgotten that one.
+    fn next_plugin_area(&mut self, told: u64) -> Result<u64, StoreError>;
 
     // ---- uploaded icons, apart from the state (#225) ----
 
