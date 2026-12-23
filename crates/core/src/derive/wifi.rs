@@ -57,6 +57,7 @@ mod tests {
             trusted,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId(id.into()), intent);
     }

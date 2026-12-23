@@ -202,7 +202,8 @@ test('an access point adopted after Activate is adopted once the Wi-Fi runs on i
   await apSheet.getByRole('button', { name: 'Adopt', exact: true }).click()
   await expect(apSheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
   // Adopted only once its Wi-Fi runs: starting it was adoption's last step.
-  await expect(apSheet.getByText('Shared Wi-Fi running.')).toBeVisible()
+  const wifiOf = apSheet.getByRole('region', { name: 'Details' })
+  await expect(wifiOf).toContainText('Wi-FiOn')
   type Item = { status: { adoption: { job: string; radio: { current: boolean } } } }
   type Job = { status: { steps: { label: string }[] } }
   const adopted = (await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item
@@ -216,15 +217,15 @@ test('an access point adopted after Activate is adopted once the Wi-Fi runs on i
 
   // Renamed, it is updated on the access point: under way, in no warning's colour, until it runs.
   expect((await testbed.request('PATCH', '/api/v1/wifi', { spec: { name: 'Attic Loft' } })).status).toBe(200)
-  await expect(apSheet.getByText('Shared Wi-Fi running.')).toBeVisible({ timeout: 60_000 })
+  await expect(wifiOf).toContainText('Wi-FiOn', { timeout: 60_000 })
   await expect(apSheet.getByText(/Couldn't update the Wi-Fi/)).toHaveCount(0)
   expect(((await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item).status.adoption.radio.current).toBe(true)
 
   // Unplugged, it says Offline and nothing of its Wi-Fi (#260).
   await testbed.sim('leave', '02:00:00:00:00:61')
-  await expect(apSheet.getByText('Shared Wi-Fi running.')).toHaveCount(0, { timeout: 20_000 })
-  await expect(apSheet.getByText('Adopted ✓')).toBeVisible()
-  await expect(apSheet.getByText(/Updating the Wi-Fi|Couldn't update the Wi-Fi|Wi-Fi starts at Activate/)).toHaveCount(0)
+  await expect(wifiOf).toContainText('StateOffline', { timeout: 20_000 })
+  await expect(wifiOf).toContainText('SetupAdopted ✓')
+  await expect(apSheet.getByText(/Wi-Fi/)).toHaveCount(0)
 })
 
 test('the Wi-Fi sheet says what the built-in Wi-Fi of a radio that serves one network does and doesn’t do (#273)', async ({ testbed }) => {

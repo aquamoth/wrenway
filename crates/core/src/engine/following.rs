@@ -162,7 +162,7 @@ impl Engine {
                 let (manifest, driver) = registry.ports_driver(seen.model.as_deref())?;
                 let mac = seen.hardware_address.to_ascii_lowercase();
                 // Not one that refused the password kept for it (#296).
-                let adopted = crate::adoption::kept(&state, &live, &mac)?;
+                let adopted = crate::adoption::kept(&state, &live, &seen.id, &mac)?;
                 if manifest.requires_pin && adopted.pin.is_none() {
                     return None;
                 }

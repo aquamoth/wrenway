@@ -3325,6 +3325,7 @@
           "offered",
           "adopting",
           "adopted",
+          "unadopted",
           "failed",
           "needs_factory_reset",
           "placing",
@@ -6068,6 +6069,13 @@
         "type": "object",
         "description": "A change to a switch's or an access point's spec, as a client writes it. A field left out stays\nas it is.",
         "properties": {
+          "adopted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false` un-adopts one the appliance adopted (#364): it sets nothing on it any more, and leaves\nits settings and its admin password as they are, which it goes on handing out. `true` takes one\nun-adopted up again as it is, with that password. One never adopted is adopted with `POST\n/infrastructure/{id}/adopt`."
+          },
           "black_hole": {
             "type": [
               "boolean",

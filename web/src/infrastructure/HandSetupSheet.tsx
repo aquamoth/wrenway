@@ -12,24 +12,37 @@
 // it moves it off the LAN once its way up carries that VLAN.
 //
 // One reached by cable is trusted from the moment it is found and has these steps at once (#203); one
-// reached over Wi-Fi gets them once the owner trusts it (#170). Then the check confirms them: until it
-// has passed, the item's own sheet lists them (HandSetupSteps); after, a row opens them in a sheet
-// of their own over its sheet (HandSetupSheet). Both read the item live by id, so the steps follow
-// the links.
+// reached over Wi-Fi gets them once the owner trusts it (#170). They are in a sheet of their own, over
+// the item's (#364), with Open settings and Check settings at its foot (CheckSettings.tsx): the check
+// confirms them, and what isn't set as they say shows above them too, as the item's anomalies. It reads
+// the item live by id, so the steps follow the links.
 import type { Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
 import { BottomSheet } from '../ui/BottomSheet'
 import { Address, CopyButton } from '../ui/CopyButton'
 import type { SheetProps } from '../ui/sheets'
+import { CheckSettings, OpenSettings } from './CheckSettings'
 import { addressStep, noMacAuthentication, portSteps } from './handSetup'
+import { isNotSetUp, ItemAnomalies } from './ItemAnomalies'
 
 export function HandSetupSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const item = useLive('infrastructure')?.find((i) => i.id === id)
-  if (!item?.status.hand_setup) return null
+  if (!item) return null
   return (
-    <BottomSheet open={open} onClose={onClose} label="Hand-setup steps">
+    <BottomSheet
+      open={open}
+      onClose={onClose}
+      label="Hand-setup steps"
+      bar={
+        <div className="grid grid-cols-2 gap-3">
+          <OpenSettings item={item} />
+          <CheckSettings item={item} />
+        </div>
+      }
+    >
       <h2 className="text-xl font-bold">Hand-setup steps</h2>
       <p className="mt-1 text-slate-600">Set these on {item.spec.name}'s own settings page.</p>
+      <ItemAnomalies item={item} show={isNotSetUp} />
       <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
         <HandSetupSteps item={item} />
       </div>
@@ -41,7 +54,7 @@ export function HandSetupSheet({ id, open, onClose }: SheetProps & { id: string 
  * Every hand-setup step of `item`, numbered. A model known to lack MAC authentication has no RADIUS
  * steps, and a line under the steps says why (#193); for any other they hold only if it supports MAB.
  */
-export function HandSetupSteps({ item, className }: { item: Infrastructure; className?: string }) {
+function HandSetupSteps({ item, className }: { item: Infrastructure; className?: string }) {
   const setup = item.status.hand_setup
   const why = noMacAuthentication(item)
   const ifMab = setup?.mac_authentication === 'unknown' ? 'If it supports MAB, ' : ''

@@ -1438,7 +1438,7 @@ export interface components {
          * @description Where a device stands with adoption.
          * @enum {string}
          */
-        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "placing" | "after_another";
+        AdoptionState: "offered" | "adopting" | "adopted" | "unadopted" | "failed" | "needs_factory_reset" | "placing" | "after_another";
         /**
          * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
          *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
@@ -2624,6 +2624,13 @@ export interface components {
          *     as it is.
          */
         InfrastructureSpecPatch: {
+            /**
+             * @description `false` un-adopts one the appliance adopted (#364): it sets nothing on it any more, and leaves
+             *     its settings and its admin password as they are, which it goes on handing out. `true` takes one
+             *     un-adopted up again as it is, with that password. One never adopted is adopted with `POST
+             *     /infrastructure/{id}/adopt`.
+             */
+            adopted?: boolean | null;
             /**
              * @description `true` sends it to the Black hole: everything it sends is logged and dropped. `false` takes it
              *     out again, trusted or not as it was. A switch or an access point is in no access group.

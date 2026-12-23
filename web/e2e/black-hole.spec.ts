@@ -73,9 +73,9 @@ test('a switch in the Black hole alone on a box port has the port carry nothing,
   await hallSwitch.click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await sheet.getByRole('button', { name: 'Move to the Black hole' }).click()
-  await expect(sheet.getByText(/^In the Black hole\./)).toBeVisible()
+  await expect(sheet.getByRole('region', { name: 'Details' })).toContainText('SetupBlack hole')
   // A risky change (#181): the page reaches the appliance still, so it confirms it by itself.
-  await expect(page.getByRole('status')).toHaveText('✅ Confirmed: Moved switch "hall-switch" to Black hole')
+  await expect(page.getByRole('status').filter({ hasText: 'Confirmed' })).toHaveText('✅ Confirmed: Moved switch "hall-switch" to Black hole')
   await page.keyboard.press('Escape')
 
   // Port 3 carries nothing, and the laptop is black-holed, though it keeps its group.

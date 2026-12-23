@@ -227,11 +227,28 @@ impl Adoptions {
     }
 }
 
-/// What the router kept for the device at `hardware_address` (lowercase) when it adopted it: none
-/// once it refused that, or showed another identity key (#296, #314, [`Adoptions::shut_out`]), so
-/// that the router signs in with it no more.
-pub fn kept<'a>(state: &'a State, adoptions: &Adoptions, hardware_address: &str) -> Option<&'a AdoptedSwitch> {
-    state.adopted.get(hardware_address).filter(|_| !adoptions.shut_out.contains_key(hardware_address))
+/// What the router kept for the device `id`, at `hardware_address`, when it adopted it: none once
+/// the owner un-adopted it (#364), so that the router sets nothing on it and signs in to it no more.
+pub fn adopted<'a>(state: &'a State, id: &InfrastructureId, hardware_address: &str) -> Option<&'a AdoptedSwitch> {
+    state.adopted.get(&hardware_address.to_ascii_lowercase()).filter(|_| !unadopted(state, id))
+}
+
+/// Whether the owner un-adopted the device `id` (#364).
+fn unadopted(state: &State, id: &InfrastructureId) -> bool {
+    state.infrastructure.get(id).is_some_and(|intent| intent.unadopted)
+}
+
+/// What the router kept for the [`adopted`] device `id`, at `hardware_address`: none once it refused
+/// that, or showed another identity key (#296, #314, [`Adoptions::shut_out`]), so that the router
+/// signs in with it no more.
+pub fn kept<'a>(
+    state: &'a State,
+    adoptions: &Adoptions,
+    id: &InfrastructureId,
+    hardware_address: &str,
+) -> Option<&'a AdoptedSwitch> {
+    adopted(state, id, hardware_address)
+        .filter(|_| !adoptions.shut_out.contains_key(&hardware_address.to_ascii_lowercase()))
 }
 
 /// What the adopted switch `id` is set to by the plan (#259): every VLAN a trunk carries, named as
@@ -268,11 +285,15 @@ fn ports_status(
 /// Whether `up`, on the way up to another, holds it back, by its ports on that way (`way`: towards
 /// it, and up): an adopted switch whose ports the router sets (#259) while it sets one of those, or
 /// hasn't read them back, and once it failed to, while one of them differs; any other while it
-/// hasn't passed its check ([`failed_off_the_way`]).
+/// hasn't passed its check ([`failed_off_the_way`]), but one adopted, which confirmed itself then,
+/// only once a check of it fails: the appliance forgets its checks as it restarts, and an adopted
+/// one's sheet asks for none (#364).
 pub fn holds(up: &Infrastructure, way: &[Option<u32>; 2]) -> bool {
     use crate::resources::Check;
     let Some(ports) = up.status.adoption.as_ref().and_then(|a| a.ports.as_ref()) else {
-        return up.status.check != Some(Check::Passed) && !failed_off_the_way(up, way);
+        let adopted = up.status.adoption.as_ref().is_some_and(|a| a.state == AdoptionState::Adopted);
+        let confirmed = up.status.check == Some(Check::Passed) || (adopted && up.status.check != Some(Check::Failed));
+        return !confirmed && !failed_off_the_way(up, way);
     };
     let on_the_way = way.iter().any(|port| match port {
         Some(port) => ports.ports.contains(port),
@@ -528,7 +549,7 @@ fn adoption_of(
     let hardware_address = item.status.hardware_address.as_deref()?.to_ascii_lowercase();
     // One that refused the password kept for it (#296), or showed another identity key (#314), is
     // offered as if never adopted.
-    let adopted = kept(state, adoptions, &hardware_address);
+    let adopted = kept(state, adoptions, &item.id, &hardware_address);
     let again = adoptions.shut_out.contains_key(&hardware_address).then(|| {
         match matched.is_some_and(|(manifest, _)| manifest.asks_label_password) {
             true => "Adopt it again with the password on its label.",
@@ -610,6 +631,15 @@ fn adoption_of(
     // factory address with its hardware address isn't offered in its place (#213).
     if adopted.is_some() && adoptions.own.contains(&item.id) && failed.is_none() {
         return Some(shown(AdoptionState::Adopted, None, None));
+    }
+    // Un-adopted (#364), and still as the router left it, as far as it knows: not at its factory
+    // settings again, nor refusing the password kept for it, nor failing to be adopted anew.
+    let let_go = unadopted(state, &item.id)
+        && state.adopted.contains_key(&hardware_address)
+        && !adoptions.shut_out.contains_key(&hardware_address);
+    let reset = survey.is_some_and(|survey| survey.fresh.is_ok()) && !adoptions.own.contains(&item.id);
+    if let_go && failed.is_none() && !reset {
+        return Some(shown(AdoptionState::Unadopted, None, None));
     }
     let Some(survey) = survey else {
         return match (failed, adopted) {
@@ -707,13 +737,11 @@ pub fn vlan_name(vlan: u16, infrastructure: u16) -> String {
     if vlan == infrastructure { "infrastructure".into() } else { format!("wrenway-{vlan}") }
 }
 
-/// `state` with every adopted switch `current` has that it hasn't: a rollback, a revert or a restore
-/// to before an adoption keeps the admin password the switch has now. What Try again needs (#258) is
+/// `state` with every adopted switch `current` has, as `current` has it: a rollback, a revert or a
+/// restore keeps the admin password each has now, to before its adoption or an earlier one. What Try again needs (#258) is
 /// `current`'s alone: it tells each device as it is now, whatever an older state or a file says.
 pub fn kept_from(mut state: State, current: &State) -> State {
-    for (address, adopted) in &current.adopted {
-        state.adopted.entry(address.clone()).or_insert_with(|| adopted.clone());
-    }
+    state.adopted.extend(current.adopted.clone());
     state.retries = current.retries.clone();
     state
 }

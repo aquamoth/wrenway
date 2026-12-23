@@ -515,7 +515,7 @@ test('a cable is followed from a device’s Connected to and from a hub’s port
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-test('a switch plugged in after Activate shows up on the Network tab by itself, trusted by cable, and its sheet has its steps, Open settings and Check settings at once; a printer joins the devices in Untrusted', async ({ testbed }) => {
+test('a switch plugged in after Activate shows up on the Network tab by itself, trusted by cable, and its sheet has its hand-setup steps at once; a printer joins the devices in Untrusted', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.activate()
@@ -532,16 +532,19 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   await expectInterfaces(item(page, 'Router'), ['1', '3'])
   await expect(device(page, 'office-printer')).toHaveAttribute('aria-label', 'office-printer Untrusted')
 
-  // A tap opens its sheet: its hand-setup steps at once, with Open settings and Check settings, and no Trust.
+  // A tap opens its sheet: it is to be set up by hand, and nobody has to trust it.
   await select(page, 'hall-switch')
   await hub(page, 'hall-switch').click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
-  const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
-  await expect(steps.last()).toHaveText(/^Management VLAN/)
   await expect(sheet.getByRole('img', { name: 'Switch', exact: true })).toHaveCSS('filter', 'none')
+  await expect(page.getByRole('button', { name: 'Trust', exact: true })).toHaveCount(0)
+  await sheet.getByRole('button', { name: 'Set up by hand' }).click()
+  const steps = page.getByRole('dialog', { name: 'Hand-setup steps' })
+  await expect(steps.getByRole('listitem').last()).toHaveText(/^Management VLAN/)
   await expect(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', 'http://127.0.3.10')
   await expect(page.getByRole('button', { name: 'Check settings' })).toBeEnabled()
-  await expect(page.getByRole('button', { name: 'Trust', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(steps).toHaveCount(0)
   await page.keyboard.press('Escape')
   await select(page, 'Router')
   await hub(page, 'Router').click()
@@ -569,7 +572,7 @@ test('a switch moved to the Black hole stays on the map with its group under its
   await hub(page, 'hall-switch').click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await sheet.getByRole('button', { name: 'Move to the Black hole' }).click()
-  await expect(sheet.getByText(/^In the Black hole\./)).toBeVisible()
+  await expect(sheet.getByRole('region', { name: 'Details' })).toContainText('SetupBlack hole')
   await page.keyboard.press('Escape')
 
   // It stays on port 3, where it was (#180), greyed, with the Black hole under its name.
@@ -591,7 +594,7 @@ test('a switch moved to the Black hole stays on the map with its group under its
   // A tap opens its sheet, which takes it out of the Black hole: trusted by cable again.
   await hub(page, 'hall-switch Black hole').click()
   await sheet.getByRole('button', { name: 'Take it out of the Black hole' }).click()
-  await expect(page.getByRole('link', { name: 'Open settings' })).toBeVisible()
+  await expect(sheet.getByRole('button', { name: 'Set up by hand' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(trusted).toBeVisible()
   await expect(holed).toHaveCount(0)
@@ -621,20 +624,18 @@ test('a switch’s sheet has Untrust and no Forget: Untrust drops it back to the
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   const actions = sheet.getByRole('button', { name: /^(Move to the Black hole|Untrust|Forget this switch)$/ })
   await expect(actions).toHaveText(['Move to the Black hole', 'Untrust'])
-  await expect(sheet.getByRole('link', { name: 'Open settings' })).toBeVisible()
-  const check = sheet.getByRole('button', { name: /^(Check settings|Check again)/ })
-  const checkAt = await place(check)
+  const byHand = sheet.getByRole('button', { name: 'Set up by hand' })
+  const next = await place(byHand)
 
   await sheet.getByRole('button', { name: 'Untrust' }).click()
 
-  // Untrusted: Trust in the bar at its foot where Open settings was, no steps, and Untrust away.
+  // Untrusted: Trust where Set up by hand was, and Untrust away.
   const trust = sheet.getByRole('button', { name: 'Trust', exact: true })
   await expect(trust).toBeVisible()
-  await expect(sheet.getByRole('link', { name: 'Open settings' })).toHaveCount(0)
+  await expect(byHand).toHaveCount(0)
   await expect(actions).toHaveText(['Move to the Black hole'])
-  await expect(sheet.getByText('Trust it first: its hand-setup steps follow.')).toBeVisible()
-  // Trust and Check settings stay where they were: Untrust holds its place in the action bar.
-  expect(await place(check)).toEqual(checkAt)
+  await expect(sheet.getByRole('region', { name: 'Details' })).toContainText('SetupNot trusted')
+  expect(await place(trust)).toEqual(next)
   await expect(sheet.getByRole('img', { name: 'Switch, not trusted yet' })).toBeVisible()
   await expect.poll(() => trunks(testbed)).toEqual([])
   // A risky change, which this page confirms as it reaches the router: it stays.
@@ -643,10 +644,10 @@ test('a switch’s sheet has Untrust and no Forget: Untrust drops it back to the
   await page.keyboard.press('Escape')
   await expect(item(page, 'hall-switch Untrusted')).toBeVisible()
 
-  // Trust brings it back, trusted, with Open settings.
+  // Trust brings it back, trusted.
   await hub(page, 'hall-switch Untrusted').click()
   await trust.click()
-  await expect(sheet.getByRole('link', { name: 'Open settings' })).toBeVisible()
+  await expect(byHand).toBeVisible()
   await expect(actions).toHaveText(['Move to the Black hole', 'Untrust'])
   await expect.poll(() => trunks(testbed)).toEqual([3])
   await page.keyboard.press('Escape')

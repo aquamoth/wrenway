@@ -1,10 +1,11 @@
 // Adoption (#205), at phone width, from first boot's Your network step: a GS1900 as it comes from the
-// factory (`wrenway-sim gs1900`, its SNMP agent and its web UI) is offered Adopt on its sheet, beside
-// its hand-setup steps; adopting it shows a ring of how far it is, ends "Adopted ✓" with the admin
-// password the router gave it, masked until asked for, and the check that follows says "Settings OK
-// ✓". One set up already isn't offered: its Adoption tab warns to factory reset it, and a reset brings
+// factory (`wrenway-sim gs1900`, its SNMP agent and its web UI) is offered Adopt at the foot of its
+// sheet, over Set up by hand; adopting it shows a ring of how far it is, ends "Adopted ✓" among its
+// details, with the admin password the router gave it, masked until asked for, and the check that
+// follows passes. An adopted one has only Un-adopt at its foot (#364), which leaves it as it is until it
+// is adopted again. One set up already isn't offered: its sheet says to factory reset it, and a reset brings
 // Adopt back. One the box hears only on its port, at no address, by its LLDP or its tagged frames
-// (#207), is on the map, and its Adoption tab warns the same. A fresh OpenWrt switch, at its factory
+// (#207), is on the map, and its sheet says the same. A fresh OpenWrt switch, at its factory
 // address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
 // A Zyxel NWA at its factory settings (`wrenway-sim zyxel-nwa`, #251) is adopted with the password on
 // its label: one it refused is refused again at once, without asking it, and its management stays
@@ -12,8 +13,9 @@
 // waits for it, its Adopt grayed out (#354). A GS108T whose adoption failed halfway (#258) offers Try again, which
 // goes on from where it failed and adopts it. An access point plugged in behind an adopted GS1900
 // (#259) gets a trunk there from the router itself, with nothing to do by hand, and is offered Adopt.
-// On an adopted GS1900 the owner turns PoE off and on per port from its port panel (#237).
-import type { Page } from '@playwright/test'
+// On an adopted GS1900 the owner turns PoE off and on per port from its port panel (#237), with a tap on
+// the switch itself alone, and nothing on the sheet moves meanwhile (#364).
+import type { Locator, Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
 const GS1900 = '02:00:00:00:00:41'
@@ -32,35 +34,51 @@ async function sheetOf(testbed: Testbed): Promise<Page> {
 }
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+/** The actions at the foot of a sheet that are for one state or another. */
+const foot = (sheet: Locator) => sheet.getByRole('button', { name: /^(Adopt|Adopt again|Try again|Un-adopt|Set up by hand|Hand-setup steps|Check settings.*|Move to the Black hole|Untrust)$/ })
+/** The sheet with an item's hand-setup steps, over its own. */
+const handSetup = (page: Page) => page.getByRole('dialog', { name: 'Hand-setup steps' })
+
+/** Waits until the router's check of the one with `hardware_address`, which follows its adoption, has passed. */
+async function checked(testbed: Testbed, hardware_address: string) {
+  type Item = { status: { hardware_address: string | null; check: string | null } }
+  const check = async () => ((await testbed.get('/api/v1/infrastructure')).body as { items: Item[] }).items.find((i) => i.status.hardware_address === hardware_address)?.status.check
+  await expect.poll(check, { timeout: 30_000 }).toBe('passed')
+}
 
 test('a factory GS1900 is adopted from its sheet: a ring shows how far it is, its admin password shows only when asked, and its check passes', async ({ testbed }) => {
   await testbed.start()
   const page = await sheetOf(testbed)
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
   const sheet = page.getByRole('dialog')
-  // Offered: the sheet opens on Adoption, with Adopt alone; Set up by hand is the other tab.
-  // Adoption has no Open settings, no Check settings and no hand-setup warnings: those are Set up by hand's.
-  await expect(sheet.getByRole('tab', { name: 'Adoption' })).toHaveAttribute('aria-selected', 'true')
-  await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: /^Check / })).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Open settings' })).toHaveCount(0)
-  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
-  await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toBeVisible()
+  // Offered: Adopt, or its hand-setup steps, in a sheet of their own with Open settings and Check
+  // settings. Nothing says it isn't set up as the steps have it, which it is not to be yet.
+  const details = sheet.getByRole('region', { name: 'Details' })
+  await expect(foot(sheet)).toHaveText(['Adopt', 'Set up by hand', 'Move to the Black hole', 'Untrust'])
+  await expect(details).toContainText('SetupNot set up')
+  await expect(details).not.toContainText('Admin password')
+  await expect(sheet).not.toContainText('as the steps say')
+  await button(page, 'Set up by hand').click()
+  await expect(handSetup(page).getByRole('list', { name: 'Hand-setup steps' })).toBeVisible()
+  await expect(handSetup(page).getByRole('link', { name: 'Open settings' })).toBeVisible()
   await expect(button(page, 'Check settings')).toBeVisible()
-  await expect(button(page, 'Adopt')).toHaveCount(0)
-  await sheet.getByRole('tab', { name: 'Adoption' }).click()
+  await page.keyboard.press('Escape')
+  await expect(handSetup(page)).toHaveCount(0)
 
   await button(page, 'Adopt').click()
 
-  // A ring of how far it is, the step under way only on hover or a tap; the hand-setup steps out of the way meanwhile.
+  // A ring of how far it is, the step under way only on hover or a tap; no other action meanwhile.
   const ring = sheet.getByRole('progressbar', { name: 'Adopting' })
   await expect(ring).toBeVisible()
   await expect(ring).toHaveAttribute('aria-valuemax', '9')
   await expect(sheet.getByRole('tooltip')).toBeHidden()
   await ring.click()
   await expect(sheet.getByRole('tooltip')).toBeVisible()
-  await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toHaveCount(0)
-  await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
+  await expect(foot(sheet)).toHaveCount(0)
+  await expect(details).toContainText('SetupAdopted ✓', { timeout: 60_000 })
+  // The router is in control of it: nothing else is left to do to it (#364).
+  await expect(foot(sheet)).toHaveText(['Un-adopt'])
+  await expect(details).toContainText('Useradmin')
   // The admin password it was given, kept by the router, is in no status and not on the page until asked.
   type Item = { id: string; status: { hardware_address: string | null; adoption: object | null } }
   const { body } = await testbed.get('/api/v1/infrastructure')
@@ -80,35 +98,72 @@ test('a factory GS1900 is adopted from its sheet: a ring shows how far it is, it
   await sheet.getByRole('button', { name: 'Hide admin password' }).click()
   await expect(sheet.getByText(password, { exact: true })).toHaveCount(0)
   // The router checked it as it would one set up by hand: every step reads back.
-  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
-  await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
+  await checked(testbed, GS1900)
 })
 
-test('a GS1900 set up already is not offered: Adoption warns to factory reset it, and a reset brings Adopt back', async ({ testbed }) => {
+test('an adopted GS1900 is un-adopted from its sheet once the owner confirms, keeps its password, and is adopted again as it is (#364)', async ({ testbed }) => {
   await testbed.start()
   const page = await sheetOf(testbed)
-  const sheet = page.getByRole('dialog')
+  const sheet = page.getByRole('dialog', { name: 'GS1900' })
+  const details = sheet.getByRole('region', { name: 'Details' })
+  await button(page, 'Adopt').click()
+  await expect(details).toContainText('SetupAdopted ✓', { timeout: 60_000 })
+  type Item = { id: string; status: { hardware_address: string | null; adoption: { state: string } | null } }
+  const item = async () => ((await testbed.get('/api/v1/infrastructure')).body as { items: Item[] }).items.find((i) => i.status.hardware_address === GS1900)!
+  const { id } = await item()
+  const password = async () => ((await testbed.get(`/api/v1/infrastructure/${id}/admin-password`)).body as { admin_password: string }).admin_password
+  const given = await password()
+
+  // It asks first, and Cancel leaves it adopted.
+  const dialog = page.getByRole('alertdialog', { name: 'Un-adopt GS1900?' })
+  await button(page, 'Un-adopt').click()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(details).toContainText('SetupAdopted ✓')
+
+  await button(page, 'Un-adopt').click()
+  await dialog.getByRole('button', { name: 'Un-adopt' }).click()
+
+  await expect(details).toContainText('SetupUn-adopted')
+  await expect(foot(sheet)).toHaveText(['Adopt again', 'Hand-setup steps', 'Move to the Black hole', 'Untrust'])
+  // Its PoE is no longer the router's to set, and its admin password is still to be had.
+  await expect(sheet.getByRole('switch')).toHaveCount(0)
+  await sheet.getByRole('button', { name: 'Show admin password' }).click()
+  await expect(sheet.getByText(given, { exact: true })).toBeVisible()
+
+  await button(page, 'Adopt again').click()
+
+  await expect(details).toContainText('SetupAdopted ✓')
+  await expect(foot(sheet)).toHaveText(['Un-adopt'])
+  expect(await password()).toBe(given)
+  expect((await item()).status.adoption?.state).toBe('adopted')
+})
+
+test('a GS1900 set up already is not offered: its sheet says to factory reset it, and a reset brings Adopt back', async ({ testbed }) => {
+  await testbed.start()
+  const page = await sheetOf(testbed)
+  const sheet = page.getByRole('dialog', { name: 'GS1900' })
+  const reset = sheet.getByText('Factory reset the switch to adopt it.')
   await expect(button(page, 'Adopt')).toBeVisible()
+  await expect(reset).toHaveCount(0)
   // Someone set it up by hand meanwhile: it answers another community besides public.
   await testbed.sim('community', GS1900, 'another-community', '--public')
 
-  // A check, on Set up by hand, reads it again and finds it set up: Adoption has one warning line, and nothing else.
-  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
-  await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toBeVisible()
+  // A check, with its hand-setup steps, reads it again and finds it set up: no Adopt, and one line that says how to have it back.
+  await button(page, 'Set up by hand').click()
   await button(page, 'Check settings').click()
-  await sheet.getByRole('tab', { name: 'Adoption' }).click()
-  await expect(sheet.getByRole('tabpanel')).toHaveText('⚠ Factory reset the switch to enable adoption.')
+  await expect(reset).toBeAttached()
   await expect(button(page, 'Adopt')).toHaveCount(0)
-  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
 
   // A reset (the simulator's power cycle brings back its factory settings), and a check offers Adopt again.
   await testbed.sim('power-cycle', GS1900)
   await page.getByRole('button', { name: /^Check (settings|again)/ }).click()
-  await sheet.getByRole('tab', { name: 'Adoption' }).click()
+  await page.keyboard.press('Escape')
   await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+  await expect(reset).toHaveCount(0)
 })
 
-test('a switch the box hears only on its port, by its LLDP and its frames tagged on another VLAN, is on the map during setup, and its Adoption tab says to factory reset it', async ({ testbed }) => {
+test('a switch the box hears only on its port, by its LLDP and its frames tagged on another VLAN, is on the map during setup, and its sheet says to factory reset it', async ({ testbed }) => {
   await testbed.start()
   // At no address: its management is on VLAN 10, which the box's port 3 doesn't carry (#207).
   await testbed.sim('unreachable', '02:00:00:00:00:43', '--port', '3', '--vlan', '10', '--name', 'hall-switch')
@@ -122,8 +177,7 @@ test('a switch the box hears only on its port, by its LLDP and its frames tagged
   await row.click()
 
   const sheet = page.getByRole('dialog')
-  await expect(sheet.getByRole('tab', { name: 'Adoption' })).toHaveAttribute('aria-selected', 'true')
-  await expect(sheet.getByRole('tabpanel')).toHaveText('⚠ Factory reset the switch to enable adoption.')
+  await expect(sheet.getByText('Factory reset the switch to adopt it.')).toBeVisible()
   await expect(button(page, 'Adopt')).toHaveCount(0)
 })
 
@@ -137,7 +191,7 @@ test('a switch the box hears only by its tagged frames is on the map too, named 
 
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:44/ }).click()
 
-  await expect(page.getByRole('dialog').getByRole('tabpanel')).toHaveText('⚠ Factory reset the switch to enable adoption.')
+  await expect(page.getByRole('dialog').getByText('Factory reset the switch to adopt it.')).toBeVisible()
 })
 
 test('a fresh OpenWrt switch is found at its factory address, adopted from its sheet, shows its user root, and its check passes', async ({ testbed }) => {
@@ -157,8 +211,7 @@ test('a fresh OpenWrt switch is found at its factory address, adopted from its s
   await expect(sheet.getByLabel('User', { exact: true })).toHaveText('root')
   await expect(sheet.getByRole('button', { name: 'Show admin password' })).toBeVisible()
   // Checked over its ubus at its lease, signed in as root over the certificate it showed when found.
-  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
-  await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
+  await checked(testbed, '02:00:00:00:00:31')
 })
 
 test('in a chain of fresh OpenWrt switches the one farther out says which to adopt first, and is offered once that one is adopted', async ({ testbed }) => {
@@ -174,8 +227,8 @@ test('in a chain of fresh OpenWrt switches the one farther out says which to ado
   const sheet = page.getByRole('dialog')
 
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:32/ }).click()
-  await expect(sheet.getByRole('tabpanel')).toHaveText('Adopt Switch 00:31 first.', { timeout: 30_000 })
-  await expect(sheet.getByRole('button', { name: 'Adopt' })).toHaveCount(0)
+  await expect(sheet.getByText('Adopt Switch 00:31 first.')).toBeVisible({ timeout: 30_000 })
+  await expect(button(page, 'Adopt')).toHaveAttribute('aria-disabled', 'true')
   await page.keyboard.press('Escape')
 
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:31/ }).click()
@@ -184,7 +237,7 @@ test('in a chain of fresh OpenWrt switches the one farther out says which to ado
   await page.keyboard.press('Escape')
 
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:32/ }).click()
-  await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+  await expect(button(page, 'Adopt')).not.toHaveAttribute('aria-disabled', { timeout: 30_000 })
 })
 
 test('while one switch is adopted another on its own router port waits for it, and is offered once it is done', async ({ testbed }) => {
@@ -248,8 +301,8 @@ test('a GS108T sharing a router port with an unreadable switch is reachable with
   await expect(unknown(/GS108T v1/)).toBeVisible()
   await expect(unknown(/GS1900/)).toHaveCount(0)
   await netgear.getByRole('button').click()
-  await expect(page.getByRole('dialog').getByRole('tabpanel')).toContainText('GS1900')
-  await expect(button(page, 'Adopt')).toHaveCount(0)
+  await expect(page.getByRole('dialog').getByText(/GS1900/)).toBeVisible()
+  await expect(button(page, 'Adopt')).toHaveAttribute('aria-disabled', 'true')
   await page.keyboard.press('Escape')
   await testbed.activate()
   await page.reload()
@@ -270,20 +323,20 @@ test('a GS108T waits for the nearer switch and offers just Adopt before any fail
   const network = page.getByRole('list', { name: 'Network' })
   const netgear = network.getByRole('button', { name: /GS108T v1 00:48/ })
   await netgear.click()
-  await expect(sheet.getByRole('tabpanel')).toHaveText('Adopt GS1900 first.', { timeout: 30_000 })
+  await expect(sheet.getByText('Adopt GS1900 first.')).toBeVisible({ timeout: 30_000 })
   await page.keyboard.press('Escape')
   await network.getByRole('button', { name: /GS1900/ }).click()
   await button(page, 'Adopt').click()
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
   await page.keyboard.press('Escape')
   await netgear.click()
-  await expect(sheet.getByRole('tabpanel')).toHaveText('Adopt', { timeout: 30_000 })
+  await expect(button(page, 'Adopt')).not.toHaveAttribute('aria-disabled', { timeout: 30_000 })
+  await expect(foot(sheet)).toHaveText(['Adopt', 'Set up by hand', 'Move to the Black hole', 'Untrust'])
   await button(page, 'Adopt').click()
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
   await expect(sheet.getByLabel('User', { exact: true })).toHaveCount(0)
   await expect(button(page, 'Show admin password')).toBeVisible()
-  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
-  await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
+  await checked(testbed, '02:00:00:00:00:48')
 })
 
 test('a GS108T whose adoption failed is tried again from its sheet, from where it failed', async ({ testbed }) => {
@@ -297,12 +350,12 @@ test('a GS108T whose adoption failed is tried again from its sheet, from where i
   const sheet = page.getByRole('dialog')
   await button(page, 'Adopt').click()
   await expect(sheet.getByText(/Enable monitoring failed/)).toBeVisible({ timeout: 60_000 })
+  await expect(sheet.getByRole('region', { name: 'Details' })).toContainText('SetupAdoption failed')
   await expect(button(page, 'Adopt')).toHaveCount(0)
   await button(page, 'Try again').click()
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
   await expect(button(page, 'Try again')).toHaveCount(0)
-  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
-  await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
+  await checked(testbed, '02:00:00:00:00:49')
 })
 
 const NWA = '02:00:00:00:00:61'
@@ -316,15 +369,16 @@ test('a factory Zyxel NWA is adopted with the password on its label: one it refu
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /NWA50AX PRO/ }).click()
-  const sheet = page.getByRole('dialog')
+  const sheet = page.getByRole('dialog', { name: 'NWA50AX PRO 00:61' })
   const label = sheet.getByRole('textbox', { name: 'Password on its label' })
 
   // Set up by hand, too, its management stays on the LAN (#292): no management VLAN.
-  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
-  const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
+  await button(page, 'Set up by hand').click()
+  const steps = handSetup(page).getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
   await expect(steps.last()).toHaveText('Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.')
   await expect(steps.filter({ hasText: 'Management VLAN' })).toHaveCount(0)
-  await sheet.getByRole('tab', { name: 'Adoption' }).click()
+  await page.keyboard.press('Escape')
+  await expect(handSetup(page)).toHaveCount(0)
 
   // A wrong one: the access point says so, and Adopt is back with what to check.
   await label.fill('not-the-label')
@@ -341,7 +395,7 @@ test('a factory Zyxel NWA is adopted with the password on its label: one it refu
   await label.fill(LABEL)
   await button(page, 'Adopt').click()
   await expect(sheet.getByText('Adopted ✓')).toBeVisible({ timeout: 60_000 })
-  await expect(sheet.getByText('Wi-Fi starts at Activate.')).toBeVisible()
+  await expect(sheet.getByRole('region', { name: 'Details' })).toContainText('Wi-FiStarts at Activate')
 
   // Managed on the LAN untagged, where it came from the factory (#291): no move, and no anomaly for it.
   type Item = { id: string; status: { hardware_address: string | null; check: string | null; adoption: { job: string } | null } }
@@ -366,7 +420,8 @@ test('an access point plugged in behind an adopted GS1900 gets a trunk there fro
   await testbed.sim('zyxel-nwa', NWA, '--on', GS1900, '--port', '3', '--label', LABEL)
 
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /NWA50AX PRO/ }).click()
-  await expect(button(page, 'Adopt')).toBeVisible({ timeout: 60_000 })
+  await expect(button(page, 'Adopt')).toBeVisible()
+  await expect(button(page, 'Adopt')).not.toHaveAttribute('aria-disabled', { timeout: 60_000 })
   // The switch's port 3 is a trunk, set by the router and read back so: nothing to do by hand.
   type Port = { port: number; role: string | null }
   type Item = { status: { hardware_address: string | null; ports: Port[]; adoption: { ports?: { updating: boolean; ports: number[] } } | null } }
@@ -378,7 +433,22 @@ test('an access point plugged in behind an adopted GS1900 gets a trunk there fro
   expect((anomalies as { items: { status: { kind: string } }[] }).items.map((a) => a.status.kind)).not.toContain('vlan_settings')
 })
 
-test('on an adopted GS1900 the owner turns PoE off and on per port from its port panel, and sees what each port powers', async ({ testbed }) => {
+/** From now on, notes at each frame where every part of `sheet` that has a place of its own is (`layouts`). */
+const watchLayout = (sheet: Locator) =>
+  sheet.evaluate((root) => {
+    const seen = new Set<string>()
+    ;(window as unknown as { layouts: Set<string> }).layouts = seen
+    const note = () => {
+      const parts = [...root.querySelectorAll('section, [role="group"], dl > div, input, button, [data-switch-has]')]
+      seen.add(parts.map((part) => part.getBoundingClientRect()).map((r) => [r.x, r.y, r.width, r.height].map(Math.round).join()).join(' '))
+      requestAnimationFrame(note)
+    }
+    requestAnimationFrame(note)
+  })
+/** Every layout `sheet` has had since `watchLayout`: one, if nothing moved. */
+const layouts = (sheet: Locator) => sheet.evaluate(() => [...(window as unknown as { layouts: Set<string> }).layouts])
+
+test('on an adopted GS1900 the owner turns PoE off and on per port from its port panel, at the switch itself alone, with nothing moving, and sees what each port powers', async ({ testbed }) => {
   await testbed.start()
   const page = await sheetOf(testbed)
   // A device that takes power, of class 4, on its port 3.
@@ -398,19 +468,28 @@ test('on an adopted GS1900 the owner turns PoE off and on per port from its port
   const track = sheet.locator('[data-switch-has]')
   await expect(track).toHaveAttribute('data-switch-has', 'on')
 
+  // Its label and the rest of its line are for reading: a tap there turns nothing off (#364).
+  await sheet.getByText('PoE', { exact: true }).click()
+  await sheet.getByText('Powering, class 4').click()
+  await expect(poe).toBeChecked()
+
+  // From the tap on, until the switch has followed, nothing on the sheet moves but its lamp and its switch.
+  await watchLayout(sheet)
   await poe.click()
   await expect(poe).not.toBeChecked()
   // Unlit at once, as the owner turned it, and steady once the switch has followed, when the track says so too.
   await expect(dot).toHaveAttribute('data-poe', 'off')
-  await expect(sheet.getByText('Off', { exact: true })).toBeVisible({ timeout: 30_000 })
+  await expect(track).toHaveAttribute('data-switch-has', 'off', { timeout: 30_000 })
   await expect(dot).not.toHaveAttribute('data-changing')
-  await expect(track).toHaveAttribute('data-switch-has', 'off')
 
   await poe.click()
   await expect(poe).toBeChecked()
   await expect(sheet.getByText('Powering, class 4')).toBeVisible({ timeout: 30_000 })
+  // No word beside the switch says what it shows, and nothing moved.
+  await expect(sheet.getByText(/^(On|Off|Turning (on|off)…)$/)).toHaveCount(0)
+  expect(await layouts(sheet)).toHaveLength(1)
 
-  // A port without PoE has no PoE line, and no PoE lamp, but its link and traffic lamps.
+  // A port without PoE has no PoE line, and no PoE lamp, but its link and traffic lamps; its line's room stays.
   await ports.getByRole('button', { name: 'Port 9' }).click()
   await expect(sheet.getByRole('switch', { name: /^PoE/ })).toHaveCount(0)
   await expect(ports.getByRole('button', { name: 'Port 9' }).locator('[data-poe]')).toHaveCount(0)

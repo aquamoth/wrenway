@@ -365,7 +365,7 @@ impl Engine {
         }
         let trusted = communities.trusted();
         // Not with the password it refused (#296), nor to another identity key (#314): as one never adopted.
-        let adopted = crate::adoption::kept(state, &adoptions, &address);
+        let adopted = crate::adoption::kept(state, &adoptions, &seen.id, &address);
         let mut ways = Vec::new();
         if seen.address().is_some() {
             match adopted {
@@ -436,7 +436,8 @@ impl Engine {
         let adopted: Vec<&SeenInfrastructure> = known
             .iter()
             .filter(|seen| {
-                !holed.contains(&seen.id) && state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
+                !holed.contains(&seen.id)
+                    && crate::adoption::adopted(&state, &seen.id, &seen.hardware_address).is_some()
             })
             .collect();
         // An adopted unit's link is held whether it is online or not: the switch may stop placing it a

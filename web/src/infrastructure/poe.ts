@@ -16,16 +16,18 @@ export function poeState(item: Infrastructure, port: number, poe: Poe): PoeState
   return { on, changing: on !== poe.on }
 }
 
-/** What a port's PoE is doing: "Turning on…" while it changes, else "Powering, class 4", "On", "Off", "Fault". */
-export function poeText(poe: Poe, state?: PoeState): string {
-  if (state?.changing) return state.on ? 'Turning on…' : 'Turning off…'
+/**
+ * What a port's PoE is doing, in words: "Powering, class 4", "Fault", and "On" or "Off", but beside a
+ * switch that shows that already (`toggled`, #364).
+ */
+export function poeText(poe: Poe, toggled = false): string {
   switch (poe.power) {
     case 'delivering':
       return poe.class == null ? 'Powering' : `Powering, class ${poe.class}`
     case 'searching':
-      return 'On'
+      return toggled ? '' : 'On'
     case 'off':
-      return 'Off'
+      return toggled ? '' : 'Off'
     case 'fault':
       return 'Fault'
   }

@@ -574,6 +574,7 @@ impl Engine {
         let before = self.shown();
         if failed.is_none()
             && let Err(why) = self.keep_password(
+                &id,
                 &target.hardware_address,
                 if password_set { &plan.admin_password } else { "" },
                 session.pinned(),
@@ -832,9 +833,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Waits until device `id` answers through the router on the Infrastructure VLAN, or on the LAN
-    /// untagged for a model managed there (#291): the router hears it there, and its driver session
-    /// confirms it answers there. Returns its new address.
+    /// Waits until device `id` answers through the router on the Infrastructure VLAN, or for a model
+    /// managed on the LAN (#291) wherever it answers there ([`reached_on`]): the router hears it
+    /// there, and its driver session confirms it answers there. Returns its new address.
     /// Should it not, `last_seen` tells what the router saw of it meanwhile (#258).
     async fn reached(
         &self,
@@ -850,16 +851,15 @@ impl Engine {
         let mut seen = Seen::default();
         loop {
             let answers_on = self.ports().as_ref().and_then(|p| p.answers_on.get(&hardware_address).copied());
-            let wanted = match target.managed_on {
-                ManagedOn::InfrastructureVlan => Some(target.infrastructure_vlan),
-                ManagedOn::Lan => None,
-            };
-            let on_vlan = answers_on == Some(wanted);
+            let heard_on = answers_on.filter(|vlan| reached_on(target, *vlan));
             let address = self.store().seen_infrastructure_item(id).ok().flatten().and_then(|s| s.address());
             seen.heard(answers_on, address);
-            if on_vlan && let Some(address) = address {
+            if let Some(vlan) = heard_on
+                && let Some(address) = address
+            {
                 if session.answers(address, plan).await {
-                    tracing::info!("device {id} answers at {address} on {}", on(target));
+                    let on = vlan.map_or("the LAN untagged".into(), |vlan| format!("VLAN {vlan}"));
+                    tracing::info!("device {id} answers at {address} on {on}");
                     return Ok(address);
                 }
                 seen.unanswered = true;
@@ -877,10 +877,20 @@ impl Engine {
 
     /// Keeps the admin password the router gave the device at `hardware_address` (never logged),
     /// and the identity key the adoption pinned, if any (#218).
-    fn keep_password(&self, hardware_address: &str, password: &str, pin: Option<String>) -> Result<(), Failure> {
+    fn keep_password(
+        &self,
+        id: &InfrastructureId,
+        hardware_address: &str,
+        password: &str,
+        pin: Option<String>,
+    ) -> Result<(), Failure> {
         let mut store = self.store();
         let mut state = store.state().map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
         crate::adoption::adopt(&mut state, hardware_address, password, pin);
+        // One the owner un-adopted before is adopted again (#364).
+        if let Some(intent) = state.infrastructure.get_mut(id) {
+            intent.unadopted = false;
+        }
         store.save_state(&state).map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
         drop(store);
         // Adopted again: the password it refused is gone (#296).
@@ -1026,6 +1036,17 @@ impl Seen {
         let at = self.address.map(|a| format!(", at {a}")).unwrap_or_default();
         let unanswered = if self.unanswered { ", not answering the router there" } else { "" };
         format!("Last seen on {}{at}{unanswered}.", on.join(" and "))
+    }
+}
+
+/// Whether `target`, heard answering on `vlan` (`None`: the LAN untagged), is where the router waits
+/// for it. One managed on the Infrastructure VLAN, there alone. One managed on the LAN (#291),
+/// untagged or on the Infrastructure VLAN: a GS108T served from the Infrastructure subnet answers
+/// on both, and the HAL reports the VLAN whose subnet holds its address (#358).
+fn reached_on(target: &Target, vlan: Option<u16>) -> bool {
+    match target.managed_on {
+        ManagedOn::InfrastructureVlan => vlan == Some(target.infrastructure_vlan),
+        ManagedOn::Lan => vlan.is_none_or(|vlan| vlan == target.infrastructure_vlan),
     }
 }
 

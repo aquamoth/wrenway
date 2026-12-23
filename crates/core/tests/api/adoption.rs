@@ -118,6 +118,8 @@ async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
     assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
     let (status, refused) = core.get(&format!("{path}/admin-password")).await;
     assert_eq!((status, refused["code"].as_str()), (404, Some("not_adopted")), "no password kept for it: {refused}");
+    let (status, refused) = core.patch(&path, json!({ "spec": { "adopted": false } })).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_adopted")), "nothing to un-adopt: {refused}");
     assert!(switch.log().is_empty(), "nothing tried on it: {:?}", switch.log());
 }
 
@@ -414,6 +416,23 @@ async fn a_gs108t_is_managed_on_the_lan_where_it_answers_whatever_its_management
     let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
     assert_eq!(item["status"]["adoption"]["state"], "adopted");
     assert_eq!(item["status"]["ip_address"], "127.0.5.48");
+    let (_, anomalies) = core.get("/api/v1/anomalies").await;
+    assert!(!anomalies.to_string().contains("management_vlan"), "{anomalies}");
+}
+
+#[tokio::test]
+async fn a_gs108t_the_hal_reports_on_the_infrastructure_vlan_is_adopted_there() {
+    // Served from the Infrastructure subnet, a real one answers there untagged and on VLAN 99, and
+    // the HAL reports it on VLAN 99 (#358): the router took it for not there and gave up.
+    let mut core = TestCore::signed_in().await;
+    core.gs108t_reported_on(INFRASTRUCTURE_VLAN);
+    let switch = core.gs108t(NETGEAR, true, 2).await;
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(switch.settings().management, 0);
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    assert_eq!(item["status"]["ip_address"], "127.0.5.49");
     let (_, anomalies) = core.get("/api/v1/anomalies").await;
     assert!(!anomalies.to_string().contains("management_vlan"), "{anomalies}");
 }

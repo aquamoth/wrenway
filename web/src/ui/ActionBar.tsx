@@ -13,9 +13,8 @@
 // refuse is `ruledOut` (docs/design/interaction.md: Ruled out, not refused): grayed out the same
 // way, doing nothing, with the reason as its tooltip and accessible description.
 //
-// An action a sheet offers in some states only, under controls pinned above the bar that must never
-// move (a switch's Trust and Check settings, #170), is `away` in the others: drawn invisible, it
-// holds its place, out of reach of taps and of assistive technology.
+// Two that say much the same of an item, such as a switch's Move to the Black hole and Untrust, are
+// `half`: side by side, under the others that stay, so a bar of several stays low (#364).
 import { Spinner } from './Spinner'
 import { blocked, useSend } from './send'
 import { cx } from './cx'
@@ -38,54 +37,56 @@ export type Action = {
   local?: boolean
   /** `go`: filled green, which only the final Activate is; `danger`: filled red, which only the last step of a factory reset or a restore is, and a confirmation dialog's action. */
   tone?: 'go' | 'danger'
-  /** Not offered in this state: invisible, it holds its place, so the controls pinned above the bar never move. */
-  away?: boolean
+  /** It shares a line with the next such action, in smaller text. */
+  half?: boolean
 }
 
 export function ActionBar({ actions }: { actions: Action[] }) {
   const { hint, pending, send } = useSend()
   const group = (leaves: boolean) => actions.filter((a) => !!a.leaves === leaves).sort((a, b) => Number(!!b.primary) - Number(!!a.primary))
+  const button = (a: Action) => {
+    const sends = !a.local && (!!a.onClick || !!a.form)
+    const why = a.ruledOut ?? (sends ? hint : undefined)
+    const busy = a.pending || pending === a.label
+    return (
+      <button
+        key={a.label}
+        type={a.form ? 'submit' : 'button'}
+        form={a.form}
+        disabled={a.disabled}
+        {...blocked(why)}
+        aria-busy={busy || undefined}
+        // A button blurs after a tap, so no focus ring lingers on one that stays on screen.
+        onClick={(e) => {
+          e.currentTarget.blur()
+          // Neither a form sent while the router can't be reached, nor one sent twice.
+          if (why || (a.form && busy)) return e.preventDefault()
+          if (!a.onClick) return
+          if (sends) send(a.label, a.onClick)
+          else void a.onClick()
+        }}
+        className={cx(
+          'w-full font-semibold',
+          a.primary
+            ? cx(
+                'min-h-14 rounded-2xl text-lg font-bold text-white disabled:bg-slate-300',
+                why ? 'cursor-not-allowed bg-slate-300' : a.tone === 'go' ? 'bg-emerald-600 active:bg-emerald-700' : a.tone === 'danger' ? 'bg-red-600 active:bg-red-700' : 'bg-blue-600 active:bg-blue-700',
+              )
+            : cx('min-h-11 rounded-xl text-blue-600 disabled:opacity-40', a.half && 'text-sm', why ? 'cursor-not-allowed opacity-40' : 'active:bg-blue-50'),
+        )}
+      >
+        {a.label}
+        {busy && <Spinner className="ml-2" />}
+      </button>
+    )
+  }
+  const stays = group(false)
+  const halves = stays.filter((a) => a.half)
   return (
     <div className="flex flex-col gap-2">
-      {[...group(false), ...group(true)].map((a) => {
-        const sends = !a.local && (!!a.onClick || !!a.form)
-        const why = a.ruledOut ?? (sends ? hint : undefined)
-        const busy = a.pending || pending === a.label
-        return (
-          <button
-            key={a.label}
-            type={a.form ? 'submit' : 'button'}
-            form={a.form}
-            disabled={a.disabled || a.away}
-            aria-hidden={a.away || undefined}
-            tabIndex={a.away ? -1 : undefined}
-            {...blocked(why)}
-            aria-busy={busy || undefined}
-            // A button blurs after a tap, so no focus ring lingers on one that stays on screen.
-            onClick={(e) => {
-              e.currentTarget.blur()
-              // Neither a form sent while the router can't be reached, nor one sent twice.
-              if (why || (a.form && busy)) return e.preventDefault()
-              if (!a.onClick) return
-              if (sends) send(a.label, a.onClick)
-              else void a.onClick()
-            }}
-            className={cx(
-              'w-full font-semibold',
-              a.away && 'invisible',
-              a.primary
-                ? cx(
-                    'min-h-14 rounded-2xl text-lg font-bold text-white disabled:bg-slate-300',
-                    why ? 'cursor-not-allowed bg-slate-300' : a.tone === 'go' ? 'bg-emerald-600 active:bg-emerald-700' : a.tone === 'danger' ? 'bg-red-600 active:bg-red-700' : 'bg-blue-600 active:bg-blue-700',
-                  )
-                : cx('min-h-11 rounded-xl text-blue-600 disabled:opacity-40', why ? 'cursor-not-allowed opacity-40' : 'active:bg-blue-50'),
-            )}
-          >
-            {a.label}
-            {busy && <Spinner className="ml-2" />}
-          </button>
-        )
-      })}
+      {stays.filter((a) => !a.half).map(button)}
+      {halves.length > 0 && <div className="grid auto-cols-fr grid-flow-col gap-2">{halves.map(button)}</div>}
+      {group(true).map(button)}
     </div>
   )
 }

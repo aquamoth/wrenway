@@ -10,8 +10,8 @@
 // no funnel to change it, and no anomaly is drawn. A device has its group's mark, orange while it is
 // still on an old IP (#321), and a tap opens its sheet as the Devices step has it (DeviceSheet,
 // `firstBoot`): its name, and its group. A switch or an access point reached by cable is trusted from
-// the moment it is found (#203): its colour at once, and a tap opens its sheet (InfrastructureSheet)
-// with the hand-setup steps, Open settings and Check settings. One reached over Wi-Fi, an extender, is
+// the moment it is found (#203): its colour at once, and a tap opens its sheet (InfrastructureSheet),
+// which offers Adopt, or Set up by hand. One reached over Wi-Fi, an extender, is
 // greyed with only its name until the owner trusts it, and so is everything behind it, which waits for
 // it; once trusted it gets its colour back, and a green tick. Its sheet offers Trust first, and while
 // it waits behind one nobody trusted yet, Trust says which ("Trust Cellar AP first"). The step's only

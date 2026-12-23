@@ -101,6 +101,9 @@ pub struct InfrastructureSpec {
     /// The ports whose PoE the owner turned off (#237), on an adopted switch whose driver sets PoE;
     /// every other port with PoE has it on.
     pub poe_off: BTreeSet<u32>,
+    /// Whether the owner un-adopted it (#364): the appliance keeps the admin password it gave it, and
+    /// sets nothing on it until the owner has it take it up again.
+    pub unadopted: bool,
 }
 
 /// What people set for a switch or an access point, as the state document keeps it: everything in
@@ -122,6 +125,9 @@ pub struct InfrastructureIntent {
     /// The ports whose PoE the owner turned off (#237). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub poe_off: BTreeSet<u32>,
+    /// The owner un-adopted it (#364). Left out of the document while it isn't set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unadopted: bool,
 }
 
 impl InfrastructureSpec {
@@ -133,6 +139,7 @@ impl InfrastructureSpec {
             black_hole: intent.black_hole,
             trusted: intent.trusted,
             poe_off: intent.poe_off,
+            unadopted: intent.unadopted,
         }
     }
 
@@ -145,6 +152,7 @@ impl InfrastructureSpec {
             trusted: self.trusted,
             untrusted: false,
             poe_off: self.poe_off.clone(),
+            unadopted: self.unadopted,
         }
     }
 
@@ -171,6 +179,12 @@ impl InfrastructureSpec {
             done.push(match self.trusted {
                 true => Done { first: format!("Trusted {item}"), then: "trusted it".into() },
                 false => Done { first: format!("Untrusted {item}"), then: "untrusted it".into() },
+            });
+        }
+        if self.unadopted != before.unadopted {
+            done.push(match self.unadopted {
+                true => Done { first: format!("Un-adopted {item}"), then: "un-adopted it".into() },
+                false => Done { first: format!("Adopted {item} again"), then: "adopted it again".into() },
             });
         }
         let turned = |on: bool| {
@@ -226,6 +240,12 @@ pub struct InfrastructureSpecPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<BTreeMap<String, bool>>, example = json!({ "3": false }))]
     pub poe: Option<BTreeMap<u32, bool>>,
+    /// `false` un-adopts one the appliance adopted (#364): it sets nothing on it any more, and leaves
+    /// its settings and its admin password as they are, which it goes on handing out. `true` takes one
+    /// un-adopted up again as it is, with that password. One never adopted is adopted with `POST
+    /// /infrastructure/{id}/adopt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted: Option<bool>,
 }
 
 impl InfrastructureSpecPatch {
@@ -244,6 +264,9 @@ impl InfrastructureSpecPatch {
         }
         if let Some(trusted) = self.trusted {
             changed.trusted = trusted;
+        }
+        if let Some(adopted) = self.adopted {
+            changed.unadopted = !adopted;
         }
         for (port, on) in self.poe.iter().flatten() {
             match on {
@@ -267,11 +290,17 @@ mod tests {
             black_hole: false,
             trusted: false,
             poe_off: BTreeSet::new(),
+            unadopted: false,
         }
     }
 
     fn patch(name: Option<&str>, black_hole: Option<bool>, trusted: Option<bool>) -> InfrastructureSpecPatch {
-        InfrastructureSpecPatch { name: name.map(Into::into), black_hole, trusted, poe: None }
+        InfrastructureSpecPatch {
+            name: name.map(Into::into),
+            black_hole,
+            trusted,
+            ..InfrastructureSpecPatch::default()
+        }
     }
 
     #[test]
@@ -319,7 +348,8 @@ mod tests {
                 black_hole: false,
                 trusted: false,
                 untrusted: false,
-                poe_off: Default::default()
+                poe_off: Default::default(),
+                unadopted: false,
             }
         );
         let written = serde_json::to_value(&intent).unwrap();
@@ -364,6 +394,22 @@ mod tests {
         let written = serde_json::to_value(off.intent()).unwrap();
         assert_eq!(written["poe_off"], serde_json::json!([3, 5, 7]));
         assert_eq!(serde_json::to_value(switch().intent()).unwrap().get("poe_off"), None, "left out while none");
+    }
+
+    #[test]
+    fn it_is_un_adopted_and_adopted_again_and_a_revision_says_so() {
+        let adopted =
+            |adopted| InfrastructureSpecPatch { adopted: Some(adopted), ..InfrastructureSpecPatch::default() };
+
+        let let_go = adopted(false).apply_to(&switch()).unwrap();
+        assert_eq!(let_go, InfrastructureSpec { unadopted: true, ..switch() });
+        assert_eq!(let_go.summary_since(&switch(), "Black hole"), "Un-adopted switch \"hall-switch\"");
+        assert_eq!(serde_json::to_value(let_go.intent()).unwrap()["unadopted"], serde_json::json!(true));
+
+        let again = adopted(true).apply_to(&let_go).unwrap();
+        assert_eq!(again, switch());
+        assert_eq!(again.summary_since(&let_go, "Black hole"), "Adopted switch \"hall-switch\" again");
+        assert_eq!(serde_json::to_value(again.intent()).unwrap().get("unadopted"), None, "left out while it isn't");
     }
 
     #[test]
