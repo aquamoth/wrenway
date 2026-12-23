@@ -403,12 +403,20 @@ impl Listener {
     /// Call it inside a Tokio runtime.
     #[cfg(unix)]
     pub fn from_systemd() -> std::io::Result<Option<Self>> {
-        use std::os::fd::FromRawFd;
+        use std::{
+            os::fd::FromRawFd,
+            sync::atomic::{AtomicBool, Ordering},
+        };
+        static TAKEN: AtomicBool = AtomicBool::new(false);
+        if TAKEN.swap(true, Ordering::SeqCst) {
+            return Ok(None);
+        }
         let mut fds = sd_notify::listen_fds()?;
         match (fds.next(), fds.len()) {
             (None, _) => Ok(None),
             // SAFETY: systemd passed this descriptor to this process (`LISTEN_PID` names it), and
-            // nothing else here owns it. Rust can't check that; systemd's protocol guarantees it.
+            // nothing else here owns it: it is taken once. Rust can't check that; systemd's protocol
+            // guarantees it.
             (Some(fd), 0) => Self::handed_over(unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) }).map(Some),
             (Some(_), more) => Err(std::io::Error::other(format!(
                 "systemd passed {} sockets; this program listens on one (ListenStream=)",

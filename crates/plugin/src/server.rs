@@ -1,0 +1,133 @@
+//! The plugin's end of the socket: what a plugin's program is made of.
+
+use std::{future::Future, process::ExitCode, sync::Arc};
+
+use async_trait::async_trait;
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+use wrenway_varlink::{Endpoint, Listener, QuietDisconnects};
+
+use crate::{Configuration, Group, Health, Info, Link, Status};
+
+/// A plugin, as the core calls it. Its calls come one at a time and have 10 seconds each, so do what
+/// takes longer beside them, in a task of its own, and answer how far it is.
+#[async_trait]
+pub trait Plugin: Send + Sync {
+    /// Which plugin this is, and its version: the manifest's.
+    fn info(&self) -> Info;
+
+    /// The settings to run with, whole. It is the first call on every connection, so a plugin that was
+    /// started again is configured before it is asked anything, and it comes again at every change: the
+    /// same settings may come twice. What is wrong with them is [`Plugin::status`]'s to say; an error
+    /// means they weren't taken, and the core sends them again.
+    async fn configure(&self, configuration: Configuration) -> Result<(), String>;
+
+    /// How it is now. It is asked every few seconds.
+    async fn status(&self) -> Status;
+}
+
+/// Runs `plugin`, as the program systemd starts: on the socket systemd hands it, or in development on
+/// the one its command line names (`--listen unix:PATH`, or `tcp:127.0.0.1:PORT`), until it is told to
+/// stop (SIGTERM, Ctrl-C). It logs with `tracing` to its standard error, which is the journal's.
+pub async fn run(plugin: impl Plugin + 'static) -> ExitCode {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let lines = tracing_subscriber::fmt::layer().without_time().with_writer(std::io::stderr).with_ansi(false);
+    // A plugin that logs its own way has set it up already.
+    let _ = tracing_subscriber::registry().with(filter).with(QuietDisconnects).with(lines).try_init();
+    let done = match listener(std::env::args().skip(1)).await {
+        Ok(listener) => {
+            let Info { id, version } = plugin.info();
+            tracing::info!("{id} {version} listens on {}", listener.endpoint());
+            serve(Arc::new(plugin), listener, stopped()).await.map_err(|e| e.to_string())
+        }
+        Err(why) => Err(why),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            tracing::error!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The socket systemd handed this process, or else the one `arguments` name.
+async fn listener(mut arguments: impl Iterator<Item = String>) -> Result<Listener, String> {
+    #[cfg(unix)]
+    if let Some(listener) = Listener::from_systemd().map_err(|e| format!("the socket systemd passed: {e}"))? {
+        return Ok(listener);
+    }
+    match (arguments.next().as_deref(), arguments.next(), arguments.next()) {
+        (Some("--listen"), Some(endpoint), None) => {
+            let endpoint: Endpoint = endpoint.parse().map_err(|e| format!("{endpoint}: {e}"))?;
+            endpoint.bind().await.map_err(|e| format!("{endpoint}: {e}"))
+        }
+        _ => Err("systemd starts a plugin; to start one by hand, say where it listens: --listen unix:PATH".into()),
+    }
+}
+
+/// Serves `plugin` on `listener` until `stop` completes.
+///
+/// zlink serves every connection from one task, so this future isn't `Send`: run it on the thread that
+/// made it (`block_on`, or `main`), not with `tokio::spawn`.
+pub async fn serve(
+    plugin: Arc<dyn Plugin>,
+    listener: Listener,
+    stop: impl Future<Output = ()>,
+) -> Result<(), zlink::Error> {
+    let service = Service { plugin: Plugin1(plugin) };
+    zlink::Server::new(listener.serving("the core"), service).run_until(stop).await?;
+    Ok(())
+}
+
+/// Until this process is told to stop.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => tokio::select! {
+                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            },
+            Err(e) => {
+                tracing::warn!("can't listen for SIGTERM: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+/// The whole service on the socket.
+#[derive(zlink::Service)]
+#[zlink(vendor = "Wrenway", product = "Wrenway plugin", version = env!("CARGO_PKG_VERSION"))]
+struct Service {
+    plugin: Plugin1,
+}
+
+struct Plugin1(Arc<dyn Plugin>);
+
+#[zlink::interface("org.wrenway.Plugin1", types = [Configuration, Group, Health, Link])]
+impl Plugin1 {
+    /// Which plugin answers, and which version of it.
+    async fn get_info(&self) -> Result<Info, Plugin1Error> {
+        Ok(self.0.info())
+    }
+
+    /// The settings to run with, whole: the first call on every connection, and again at every change.
+    async fn configure(&self, configuration: Configuration) -> Result<(), Plugin1Error> {
+        self.0.configure(configuration).await.map_err(|message| Plugin1Error::Failed { message })
+    }
+
+    /// How the plugin is now, for the owner to see.
+    async fn status(&self) -> Result<Status, Plugin1Error> {
+        Ok(self.0.status().await)
+    }
+}
+
+#[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]
+#[zlink(interface = "org.wrenway.Plugin1")]
+enum Plugin1Error {
+    Failed { message: String },
+}

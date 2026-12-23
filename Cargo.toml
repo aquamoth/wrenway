@@ -6,6 +6,7 @@ members = [
     "crates/hal",
     "crates/upgrade-file",
     "crates/plugin-file",
+    "crates/plugin",
     "crates/snmp",
     "crates/adoption",
     "crates/drivers/gs108t",
@@ -26,6 +27,7 @@ default-members = [
     "crates/hal",
     "crates/upgrade-file",
     "crates/plugin-file",
+    "crates/plugin",
     "crates/snmp",
     "crates/adoption",
     "crates/drivers/gs108t",
@@ -49,6 +51,7 @@ wrenway-varlink = { path = "crates/varlink" }
 wrenway-hal = { path = "crates/hal" }
 wrenway-upgrade-file = { path = "crates/upgrade-file" }
 wrenway-plugin-file = { path = "crates/plugin-file" }
+wrenway-plugin = { path = "crates/plugin" }
 wrenway-adoption = { path = "crates/adoption" }
 wrenway-driver-gs108t = { path = "crates/drivers/gs108t" }
 wrenway-driver-gs1900 = { path = "crates/drivers/gs1900" }

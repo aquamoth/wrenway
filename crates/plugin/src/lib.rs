@@ -1,0 +1,170 @@
+//! The plugin interface, `org.wrenway.Plugin1`: Varlink over the plugin's socket, where the plugin
+//! listens and the core calls (`docs/design/plugins.md`).
+//!
+//! - **A plugin's program** implements [`Plugin`] and hands it to [`run`], which is all its `main`
+//!   does:
+//!
+//!   ```no_run
+//!   use wrenway_plugin::{Configuration, Info, Plugin, Status, async_trait};
+//!
+//!   struct Hello;
+//!
+//!   #[async_trait]
+//!   impl Plugin for Hello {
+//!       fn info(&self) -> Info {
+//!           Info { id: "hello".into(), version: env!("CARGO_PKG_VERSION").into() }
+//!       }
+//!       async fn configure(&self, _: Configuration) -> Result<(), String> {
+//!           Ok(())
+//!       }
+//!       async fn status(&self) -> Status {
+//!           Status::well("Hello")
+//!       }
+//!   }
+//!
+//!   #[tokio::main]
+//!   async fn main() -> std::process::ExitCode {
+//!       wrenway_plugin::run(Hello).await
+//!   }
+//!   ```
+//!
+//! - **The core** calls it through a [`Client`], which believes nothing: each call has a time limit,
+//!   each answer a size limit, and what a person will read is cleaned first.
+//!
+//! The interface has one version, [`INTERFACE`], with only additions within it: the core knows every
+//! field a plugin of that version sends, and passes over one it doesn't.
+//!
+//! The fields of the types that cross the socket are commented with `//`, not `///`, as in the HAL
+//! contract (`crates/hal`): zlink 0.9 puts field doc comments where `varlinkctl introspect` can't
+//! parse the interface description.
+
+mod client;
+mod server;
+mod shown;
+
+use std::collections::BTreeMap;
+
+pub use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use client::{CALL_TIME_LIMIT, CallError, Client, MOST_ANSWER};
+pub use server::{Plugin, run, serve};
+pub use shown::{MOST_TEXT, MOST_URL};
+pub use wrenway_varlink::{Endpoint, Listener};
+
+/// The version of the interface a plugin built with this crate speaks, as its manifest says it.
+pub const INTERFACE: u32 = 1;
+
+/// The versions of the interface this core calls: a plugin that speaks another isn't offered.
+pub const INTERFACES: &[u32] = &[INTERFACE];
+
+/// The interface's name on the socket.
+const NAME: &str = "org.wrenway.Plugin1";
+
+/// Which plugin answers, and which version of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Info {
+    // The plugin's id, as its manifest says it: `tailscale`.
+    pub id: String,
+    // Its version, as its manifest says it: `1.2.0`.
+    pub version: String,
+}
+
+/// What a plugin runs with: every setting its manifest declares, at what the owner set or at its
+/// default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Configuration {
+    // Each switch, text and choice by its name: `true`, a text, or the chosen option's value.
+    #[serde(default)]
+    pub settings: BTreeMap<String, Value>,
+    // Each set of access groups by its setting's name: the groups the owner chose, as they are now.
+    #[serde(default)]
+    pub groups: BTreeMap<String, Vec<Group>>,
+}
+
+impl Configuration {
+    /// Whether the switch `name` is on; off for one that isn't there.
+    pub fn switch(&self, name: &str) -> bool {
+        self.settings.get(name).and_then(Value::as_bool).unwrap_or_default()
+    }
+
+    /// The text `name`, or the value of the option chosen for the choice `name`; empty for one that
+    /// isn't there.
+    pub fn text(&self, name: &str) -> &str {
+        self.settings.get(name).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    /// The access groups chosen for the setting `name`; none for one that isn't there.
+    pub fn groups(&self, name: &str) -> &[Group] {
+        self.groups.get(name).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// An access group the owner chose for a plugin: all it is told of the home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Group {
+    // The group's id, the same however it is renamed: `home`.
+    pub id: String,
+    // Its name, as the owner reads it.
+    pub name: String,
+    // Its devices' subnets now, as in `192.0.2.0/24`.
+    pub subnets: Vec<String>,
+}
+
+/// How a plugin is, for the owner to see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Status {
+    // Whether it is well.
+    pub health: Health,
+    // What to show, in a few words: `Connected`. The core shows one line of at most 100 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    // Where the owner goes to do what the plugin needs: `Sign in`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
+}
+
+impl Status {
+    /// All is well, and `text` says how.
+    pub fn well(text: impl Into<String>) -> Self {
+        Status { health: Health::Well, text: Some(text.into()), link: None }
+    }
+
+    /// The owner has something to do, and `text` says what.
+    pub fn attention(text: impl Into<String>) -> Self {
+        Status { health: Health::Attention, ..Status::well(text) }
+    }
+
+    /// Something is wrong, and `text` says what.
+    pub fn problem(text: impl Into<String>) -> Self {
+        Status { health: Health::Problem, ..Status::well(text) }
+    }
+
+    /// The same, with a link the owner follows.
+    pub fn with_link(self, label: impl Into<String>, url: impl Into<String>) -> Self {
+        Status { link: Some(Link { label: label.into(), url: url.into() }), ..self }
+    }
+}
+
+/// Whether a plugin is well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+#[serde(rename_all = "snake_case")]
+#[zlink(rename_all = "snake_case")]
+pub enum Health {
+    // It does what it should.
+    Well,
+    // It waits for the owner to do something.
+    Attention,
+    // Something is wrong.
+    Problem,
+}
+
+/// A link for the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Link {
+    // What the owner presses: `Sign in`.
+    pub label: String,
+    // Where it leads, over HTTPS: the core drops any other, and one over 2 KiB.
+    pub url: String,
+}
