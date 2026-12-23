@@ -135,7 +135,8 @@ pub fn link_settings(interface: &str) -> io::Result<crate::link_speed::LinkSetti
         let mut request = Ifreq { name: [0; libc::IFNAMSIZ], data: settings, rest: [0; 16] };
         request.name[..name.len()].copy_from_slice(name);
         // SAFETY: the request points at settings with room for the longest bitmaps the kernel writes.
-        match unsafe { libc::ioctl(socket.as_raw_fd(), SIOCETHTOOL, &mut request) } {
+        // The request number is a `c_ulong` with glibc and a `c_int` with musl.
+        match unsafe { libc::ioctl(socket.as_raw_fd(), SIOCETHTOOL as libc::Ioctl, &mut request) } {
             0 => Ok(()),
             _ => Err(io::Error::last_os_error()),
         }
