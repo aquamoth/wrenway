@@ -90,7 +90,9 @@ impl Published {
             }
         }
 
-        let all_there = already.len() == packed.plugins.iter().map(|p| p.versions.len()).sum::<usize>();
+        // Without its index's file, only the copy is there: a run broke off as it replaced the index.
+        let all_there = self.assets.contains(INDEX_FILE)
+            && already.len() == packed.plugins.iter().map(|p| p.versions.len()).sum::<usize>();
         let mut plugins = before.plugins.clone();
         for plugin in &mut plugins {
             plugin.versions.retain(|v| self.assets.contains(&v.file));
@@ -149,7 +151,8 @@ mod tests {
 
     /// A release with `index`, and every file it lists.
     fn published(index: Index) -> Published {
-        let assets = index.plugins.iter().flat_map(|p| &p.versions).map(|v| v.file.clone()).collect();
+        let files = index.plugins.iter().flat_map(|p| &p.versions).map(|v| v.file.clone());
+        let assets = files.chain([INDEX_FILE.into()]).collect();
         Published { index: Some(index), assets }
     }
 
@@ -187,6 +190,15 @@ mod tests {
         assert!(other.contains("words-1.0.0-arm64.wrenway-plugin is published with other bytes"), "{other}");
         let same = published.with(index(0, &[("words", &[("1.0.0", 'a')])])).unwrap_err();
         assert!(same.contains("nothing is new"), "{same}");
+    }
+
+    #[test]
+    fn an_index_whose_replacing_broke_off_is_written_again() {
+        let mut published = published(index(7, &[("words", &[("1.0.0", 'a')])]));
+        published.assets.remove(INDEX_FILE);
+        let merged = published.with(index(0, &[("words", &[("1.0.0", 'a')])])).unwrap();
+        assert_eq!(merged.index, index(8, &[("words", &[("1.0.0", 'a')])]));
+        assert_eq!(merged.already.len(), 2);
     }
 
     #[test]

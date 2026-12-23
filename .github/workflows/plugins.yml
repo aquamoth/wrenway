@@ -59,7 +59,7 @@ jobs:
           name: plugins
           path: target/plugins/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
 
   ci:
     name: CI
@@ -100,4 +100,4 @@ jobs:
           cp index.tar index-copy.tar
           upload index-copy.tar
           upload index.tar
-          echo "Published ${files[*]}"
+          echo "Published index.tar ${files[*]}"
