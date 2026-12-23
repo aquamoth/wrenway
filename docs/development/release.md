@@ -53,6 +53,7 @@ gh workflow run plugins.yml -f plugins="words bells"     # those alone
 `plugins.yml`, on `main` only, builds them for both platforms (`cargo xtask plugin --official`), signs them with the release key and adds them to the published index, with the next serial number. Once CI has passed on the commit it uploads the files, then the index, to one permanent prerelease, tagged `plugins`. Routers read the index there. The tag is no version, so the versions counted from tags and the pruning of canary and nightly builds pass it over; never delete it. The example is never published ([`plugins.md`](plugins.md)).
 
 - **A published version never changes.** The run stops if a file it built has other bytes than the one published by that version: raise the version, or name only the plugins you mean. The same bytes are passed over, and a run with nothing new fails and says so.
+- **One run at a time.** The next one waits, and a third cancels the one waiting, so publish several plugins in one run.
 - **Older versions stay listed** as long as their files are in the release.
 - **To withdraw a version**, delete its files, both platforms', and start a run right away, since the index lists them until then:
 
@@ -63,7 +64,7 @@ gh workflow run plugins.yml -f plugins="words bells"     # those alone
   ```
 
   The run takes the version off the index, also when it is still the one on `main`, and with nothing else to publish. It is withdrawn for good: the index remembers its files, and every later run passes them over. Publish the plugin again under a higher version. A router that has the withdrawn version keeps it until then.
-- **A run that breaks off** is started again. The files go up before the index that lists them, and the index's copy, `index-copy.tar`, before `index.tar` is replaced, which GitHub does by deleting it first. The next run reads the copy if `index.tar` is gone.
+- **A run that breaks off** is followed by a new one: `gh workflow run plugins.yml`, not GitHub's "Re-run jobs", which publishes what the old run built. That one stops if another index was published in the meantime. The files go up before the index that lists them, and the index's copy, `index-copy.tar`, before `index.tar` is replaced, which GitHub does by deleting it first. The next run reads the copy if `index.tar` is gone.
 - **Files and no index at all** stop a run, since an index that starts again from serial 1 is refused by every router that has seen a newer one. If no index was ever published, delete the release (`gh release delete plugins --cleanup-tag`) and run it again. Otherwise upload the last index, the artifact `plugins` of the last run that worked, as `index.tar`; GitHub keeps it for 90 days.
 
 ## Versions

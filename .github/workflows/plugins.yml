@@ -16,7 +16,8 @@ on:
 permissions:
   contents: read
 
-# One at a time, and none stopped halfway: each index follows the one before.
+# One at a time, and none stopped halfway: each index follows the one before. GitHub keeps only one
+# waiting: a third run cancels the second, so several plugins go in one run.
 concurrency:
   group: plugins
 
@@ -25,10 +26,14 @@ jobs:
     name: Build
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      merged-into: ${{ steps.published.outputs.index }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - name: What is published
+        id: published
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -47,6 +52,9 @@ jobs:
               break
             fi
           done
+          index=none
+          [ ! -e published/index.tar ] || index=$(sha256sum published/index.tar | cut -d ' ' -f 1)
+          echo "index=$index" >> "$GITHUB_OUTPUT"
       - name: Build
         env:
           PLUGINS: ${{ inputs.plugins }}
@@ -86,18 +94,44 @@ jobs:
         working-directory: plugins
         env:
           GH_TOKEN: ${{ github.token }}
+          MERGED_INTO: ${{ needs.build.outputs.merged-into }}
+        # GitHub can run this job again long after its build, and by then another run may have published:
+        # only the index this one was merged into is replaced, or this one itself, whose files are up.
         # The files first, so the index never lists one that isn't there. A file the index doesn't list is
         # a broken-off run's, and is replaced. Replacing the index deletes it first, so its copy goes ahead.
         run: |
           shopt -s nullglob
-          if ! gh release view plugins --repo "$GITHUB_REPOSITORY" > /dev/null; then
+          sha256() { sha256sum "$1" | cut -d ' ' -f 1; }
+          released=yes
+          if ! gh release view plugins --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | select(.state == "uploaded") | .name' > ../assets 2> ../error; then
+            cat ../error
+            grep -q "release not found" ../error
+            released=
+          fi
+          live=none
+          for index in index.tar index-copy.tar; do
+            if grep -qx "$index" ../assets; then
+              gh release download plugins --repo "$GITHUB_REPOSITORY" --pattern "$index" --output ../live.tar --clobber
+              live=$(sha256 ../live.tar)
+              break
+            fi
+          done
+          own=$(sha256 index.tar)
+          if [ "$live" != "$own" ] && [ "$live" != "$MERGED_INTO" ]; then
+            echo "::error::Another index was published since this run read it. Start a new run: gh workflow run plugins.yml"
+            exit 1
+          fi
+          if [ -z "$released" ]; then
             gh release create plugins --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Plugins" --notes "The plugins a Wrenway router installs, and their index. The router fetches them by itself."
           fi
           upload() { gh release upload plugins --repo "$GITHUB_REPOSITORY" --clobber "$@"; }
           files=(*.wrenway-plugin)
-          [ ${#files[@]} -eq 0 ] || upload "${files[@]}"
-          cp index.tar index-copy.tar
-          upload index-copy.tar
+          if [ "$live" != "$own" ]; then
+            [ ${#files[@]} -eq 0 ] || upload "${files[@]}"
+            cp index.tar index-copy.tar
+            upload index-copy.tar
+          fi
           upload index.tar
           echo "Published index.tar ${files[*]}"
