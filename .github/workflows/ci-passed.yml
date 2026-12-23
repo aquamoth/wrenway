@@ -1,8 +1,8 @@
 name: CI passed
 
 # Waits for the CI run of a commit on main and fails unless it passed: a published build doesn't
-# run the tests again (docs/development/release.md). Called by canary.yml, nightly.yml and
-# release.yml.
+# run the tests again (docs/development/release.md). Called by canary.yml, nightly.yml,
+# release.yml and plugins.yml.
 on:
   workflow_call:
     inputs:

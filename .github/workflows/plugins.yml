@@ -1,0 +1,103 @@
+name: Plugins
+
+# Publishes the plugins of main, started by hand: `gh workflow run plugins.yml`, every plugin with a
+# version not published yet, or `-f plugins="words bells"`, those alone (docs/development/release.md,
+# "Plugins"). It builds them for both platforms, signs them with the release key, and adds them to the
+# plugin index. The files and the index are assets of one permanent prerelease, tagged `plugins`, which
+# is no version: the canary and nightly builds' pruning and the versions counted from tags pass it over.
+# The example is never published.
+on:
+  workflow_dispatch:
+    inputs:
+      plugins:
+        description: Which plugins, by id, with spaces between; every one when empty
+        default: ""
+
+permissions:
+  contents: read
+
+# One at a time, and none stopped halfway: each index follows the one before.
+concurrency:
+  group: plugins
+
+jobs:
+  build:
+    name: Build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: What is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir published
+          if ! gh release view plugins --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | select(.state == "uploaded") | .name' > published/assets 2> error; then
+            cat error
+            grep -q "release not found" error
+            echo "Nothing is published yet"
+          fi
+          cat published/assets
+          # The copy, when a run broke off as it replaced the index.
+          for index in index.tar index-copy.tar; do
+            if grep -qx "$index" published/assets; then
+              gh release download plugins --repo "$GITHUB_REPOSITORY" --pattern "$index" --output published/index.tar
+              break
+            fi
+          done
+      - name: Build
+        env:
+          PLUGINS: ${{ inputs.plugins }}
+          WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
+          WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
+        # Unquoted: each id is a word.
+        run: cargo xtask plugin $PLUGINS --official --published published
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugins
+          path: target/plugins/
+          if-no-files-found: error
+          retention-days: 7
+
+  ci:
+    name: CI
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci-passed.yml
+    permissions:
+      actions: read
+    with:
+      sha: ${{ github.sha }}
+
+  publish:
+    name: Publish
+    needs: [build, ci]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugins
+          path: plugins
+      - name: Publish
+        working-directory: plugins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The files first, so the index never lists one that isn't there. A file the index doesn't list is
+        # a broken-off run's, and is replaced. Replacing the index deletes it first, so its copy goes ahead.
+        run: |
+          shopt -s nullglob
+          if ! gh release view plugins --repo "$GITHUB_REPOSITORY" > /dev/null; then
+            gh release create plugins --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Plugins" --notes "The plugins a Wrenway router installs, and their index. The router fetches them by itself."
+          fi
+          upload() { gh release upload plugins --repo "$GITHUB_REPOSITORY" --clobber "$@"; }
+          files=(*.wrenway-plugin)
+          [ ${#files[@]} -eq 0 ] || upload "${files[@]}"
+          cp index.tar index-copy.tar
+          upload index-copy.tar
+          upload index.tar
+          echo "Published ${files[*]}"
