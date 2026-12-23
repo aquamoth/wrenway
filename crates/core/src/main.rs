@@ -82,8 +82,8 @@ struct Cli {
     #[arg(long, value_name = "PORT", default_value_t = wrenway_core::adoption::WebPorts::DEVELOPMENT.https)]
     switch_https_port: u16,
 
-    /// The port the core reaches an adopted switch's web UI on over plain HTTP, where it serves no
-    /// HTTPS: 80 on real hardware, the simulator's unless given.
+    /// The port the core reaches an adopted switch's web UI on over plain HTTP, for a model that
+    /// serves no HTTPS (a GS108T): 80 on real hardware, the simulator's unless given.
     #[arg(long, value_name = "PORT", default_value_t = wrenway_core::adoption::WebPorts::DEVELOPMENT.http)]
     switch_http_port: u16,
 

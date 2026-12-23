@@ -15,6 +15,10 @@
 //! switch is restarted, back at its factory settings. Each firmware it was tested on has its real
 //! pages in `pages/`, which its tests and the fake switch use.
 //!
+//! **Over HTTPS alone** (#218): it serves HTTPS from the factory, with a certificate it made at its
+//! first start, pinned at first contact. One that doesn't, such as another firmware's, isn't adopted:
+//! `inspect` fails before anything is changed.
+//!
 //! **Try again** (#258): a failed adoption restarts it, which drops everything unsaved, so a retry
 //! mostly finds it back at its factory settings and starts over. One that couldn't be restarted is
 //! signed in to with the password that adoption set, and its VLANs, their ports, its communities
@@ -110,7 +114,11 @@ impl Driver for Gs1900 {
         siblings.ports = PortsSupport::Follows;
         siblings.poe = true;
 
-        DriverManifest { admin_user: Some("admin".into()), ..DriverManifest::new("gs1900", vec![confirmed, siblings]) }
+        DriverManifest {
+            admin_user: Some("admin".into()),
+            requires_pin: true,
+            ..DriverManifest::new("gs1900", vec![confirmed, siblings])
+        }
     }
 
     async fn read(&self, reach: &Reach, creds: &Credentials) -> DriverRead {
@@ -152,7 +160,7 @@ impl Driver for Gs1900 {
             snmp_port: self.snmp_port,
             timing: self.timing,
             ui: web::Ui {
-                web: Web::new(self.web, self.timing.answer)
+                web: Web::https_only(self.web, self.timing.answer)
                     .through(reach.connector.clone())
                     .pinned_to(reach.pin.clone()),
             },
@@ -350,9 +358,6 @@ impl Gs1900Session {
     async fn admin_password(&mut self, password: &str) -> Result<StepOutcome, Failure> {
         let at = self.at;
         self.factory_login().await?;
-        if self.ui.web.over_https() == Some(false) {
-            tracing::warn!("adoption: the switch at {at} serves no HTTPS: its new admin password goes over plain HTTP");
-        }
         // Every page is the forced change while the password is the factory one.
         let (page, _) = self.ui.page(at, 30).await?;
         let form = password_form(&page)?;
@@ -522,8 +527,7 @@ impl Session for Gs1900Session {
     }
 
     fn pinned(&self) -> Option<String> {
-        // Over plain HTTP, nothing was pinned.
-        self.ui.web.over_https().filter(|https| *https).and_then(|_| self.ui.web.pinned())
+        self.ui.web.pinned()
     }
 }
 

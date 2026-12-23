@@ -1,14 +1,16 @@
 //! A device's web UI, as a driver reaches it: plain HTTP/1.0 requests, one per connection, read
 //! leniently (some switches end their header lines in a bare line feed, which strict clients
-//! refuse), over HTTPS where it serves it. A cookie goes back on later requests in its path.
+//! refuse), over HTTPS. A cookie goes back on later requests in its path.
 //!
 //! **HTTPS with a pinned certificate.** A device's certificate is self-signed at its first start,
 //! so nothing can vouch for it: the first one it shows is pinned (its SHA-256 fingerprint,
 //! [`fingerprint`]), and every later connection, at its address now or later at another, must show
 //! the same one, or it is refused before anything is sent. A pin can be given in advance
-//! ([`Web::pinned_to`]): the one kept with an adopted device, or seen when it was found. One that
-//! serves no HTTPS at the first connection is reached over plain HTTP from then on, which the log
-//! says; one that served HTTPS once is never reached over plain HTTP.
+//! ([`Web::pinned_to`]): the one kept with an adopted device, or seen when it was found.
+//!
+//! **Never plain HTTP instead** (#218). A driver says how its model is reached, HTTPS
+//! ([`Web::https_only`]) or, for one with no HTTPS at all, plain HTTP ([`Web::plain`]). A failed or
+//! slow handshake fails the request, so a busy device is never sent a password in the clear.
 //!
 //! **How it is reached** ([`Connector`]): directly at its address, or, for a device at its factory
 //! address, through the HAL's relay to that device alone. TLS runs here either way, so the
@@ -110,19 +112,19 @@ impl Connector {
     }
 }
 
-/// How a device's web UI is reached, decided at the first connection.
+/// How a device's web UI is reached, as its driver says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scheme {
     Https,
     Http,
 }
 
-/// A client of one device's web UI, for one adoption: it keeps how it reached it, the certificate
+/// A client of one device's web UI, for one adoption: it keeps how it is reached, the certificate
 /// it pinned and the cookies it was given.
 pub struct Web {
     ports: WebPorts,
     answer: Duration,
-    scheme: Option<Scheme>,
+    scheme: Scheme,
     connector: Connector,
     /// The pinned certificate's fingerprint, shared with every client [`Web::alongside`] it.
     pinned: Arc<Mutex<Option<String>>>,
@@ -137,11 +139,11 @@ pub struct Web {
 pub type Body = String;
 
 impl Web {
-    pub fn new(ports: WebPorts, answer: Duration) -> Web {
+    fn new(scheme: Scheme, ports: WebPorts, answer: Duration) -> Web {
         Web {
             ports,
             answer,
-            scheme: None,
+            scheme,
             connector: Connector::direct(),
             pinned: Arc::default(),
             tls_config: None,
@@ -151,13 +153,13 @@ impl Web {
 
     /// Only for a model whose factory web interface has no TLS listener. Its relay carries HTTP.
     pub fn plain(ports: WebPorts, answer: Duration) -> Web {
-        Web { scheme: Some(Scheme::Http), ..Web::new(ports, answer) }
+        Web::new(Scheme::Http, ports, answer)
     }
 
     /// A client that reaches the web UI over HTTPS alone, and never over plain HTTP: for a model
     /// that always serves HTTPS, so that a failed handshake fails rather than sends in the clear.
     pub fn https_only(ports: WebPorts, answer: Duration) -> Web {
-        Web { scheme: Some(Scheme::Https), ..Web::new(ports, answer) }
+        Web::new(Scheme::Https, ports, answer)
     }
 
     /// The same client, its connections opened by `connector`.
@@ -171,7 +173,7 @@ impl Web {
         match pin {
             Some(pin) => {
                 let tls_config = pinned_tls_config(&pin).ok();
-                Web { scheme: Some(Scheme::Https), pinned: Arc::new(Mutex::new(Some(pin))), tls_config, ..self }
+                Web { scheme: Scheme::Https, pinned: Arc::new(Mutex::new(Some(pin))), tls_config, ..self }
             }
             None => self,
         }
@@ -189,11 +191,6 @@ impl Web {
             tls_config: self.tls_config.clone(),
             cookies: Vec::new(),
         }
-    }
-
-    /// Whether it reaches the web UI over HTTPS, once it has reached it.
-    pub fn over_https(&self) -> Option<bool> {
-        self.scheme.map(|s| s == Scheme::Https)
     }
 
     /// The fingerprint of the certificate pinned, once one is: given in advance, or the first shown.
@@ -223,32 +220,14 @@ impl Web {
             "{method} {target} HTTP/1.0\r\nHost: {at}\r\n{cookies}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        let first_tls = match self.scheme {
-            Some(_) => None,
-            None => match self.tls(at).await {
-                Ok(stream) => {
-                    self.scheme = Some(Scheme::Https);
-                    Some(stream)
-                }
-                Err(e) => {
-                    tracing::warn!("{at} serves no HTTPS ({e}): its web UI is reached over plain HTTP");
-                    self.scheme = Some(Scheme::Http);
-                    None
-                }
-            },
-        };
-        let scheme = self.scheme.expect("scheme decided above");
-        let tls_config = match (scheme, &first_tls) {
-            (Scheme::Https, None) => Some(self.tls_config()?),
-            _ => None,
+        let tls_config = match self.scheme {
+            Scheme::Https => Some(self.tls_config()?),
+            Scheme::Http => None,
         };
         let answer = async {
-            match (scheme, first_tls) {
-                (Scheme::Https, Some(stream)) => exchange(stream, &request).await,
-                (Scheme::Https, None) => {
-                    exchange(self.tls_with(tls_config.expect("built above"), at).await?, &request).await
-                }
-                (Scheme::Http, _) => {
+            match tls_config {
+                Some(config) => exchange(self.tls(config, at).await?, &request).await,
+                None => {
                     let stream = self
                         .connector
                         .connect(at, self.ports.http)
@@ -281,12 +260,7 @@ impl Web {
     }
 
     /// A TLS connection to `at`'s web UI, its certificate pinned, or checked against the pinned one.
-    async fn tls(&mut self, at: Ipv4Addr) -> Result<tokio_rustls::client::TlsStream<Box<dyn Stream>>, Failure> {
-        let config = self.tls_config()?;
-        self.tls_with(config, at).await
-    }
-
-    async fn tls_with(
+    async fn tls(
         &self,
         config: Arc<rustls::ClientConfig>,
         at: Ipv4Addr,
@@ -572,7 +546,7 @@ mod tests {
         let (address, pin, read) = served().await;
         let at = Ipv4Addr::new(192, 0, 2, 1);
         let web = |pin: &str| {
-            Web::new(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
+            Web::https_only(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
                 .through(Connector::relayed(at, Endpoint::Tcp(address)))
                 .pinned_to(Some(pin.to_string()))
         };
@@ -592,14 +566,14 @@ mod tests {
         let (second_addr, _second_pin, second_read) = served().await;
         let at = Ipv4Addr::new(192, 0, 2, 2);
 
-        let mut client = Web::new(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
+        let mut client = Web::https_only(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
             .through(Connector::relayed(at, Endpoint::Tcp(first_addr)))
             .pinned_to(Some(first_pin.clone()));
         assert_eq!(client.request(at, "GET", "/one", None).await.unwrap().as_deref(), Some("ok"));
         assert_eq!(client.request(at, "GET", "/two", None).await.unwrap().as_deref(), Some("ok"));
 
         // A new Web pinned to the same fingerprint shares the cached TLS config and still works.
-        let mut again = Web::new(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
+        let mut again = Web::https_only(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
             .through(Connector::relayed(at, Endpoint::Tcp(first_addr)))
             .pinned_to(Some(first_pin.clone()));
         assert_eq!(again.request(at, "GET", "/three", None).await.unwrap().as_deref(), Some("ok"));
@@ -607,7 +581,7 @@ mod tests {
 
         // If another server with a different certificate answers at the same address, the cached
         // pin still refuses it before sending anything.
-        let mut imposter = Web::new(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
+        let mut imposter = Web::https_only(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
             .through(Connector::relayed(at, Endpoint::Tcp(second_addr)))
             .pinned_to(Some(first_pin));
         let refused = imposter.request(at, "POST", "/login", Some("password=secret")).await.unwrap_err();

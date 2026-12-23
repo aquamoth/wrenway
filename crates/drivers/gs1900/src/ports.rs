@@ -596,7 +596,7 @@ pub(crate) async fn configure(
     }
 
     let mut ui = web::Ui {
-        web: Web::new(web_ports, timing.answer).through(reach.connector.clone()).pinned_to(reach.pin.clone()),
+        web: Web::https_only(web_ports, timing.answer).through(reach.connector.clone()).pinned_to(reach.pin.clone()),
     };
     match ui.login(at, password, timing.read_back).await {
         Ok(true) => {}
