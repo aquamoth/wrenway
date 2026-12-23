@@ -10,6 +10,7 @@ mod chain;
 mod clock;
 mod confirm;
 mod contract;
+mod counters;
 mod dhcp;
 mod drift;
 mod factory;

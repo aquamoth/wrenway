@@ -188,7 +188,7 @@ fn table(ruleset: &mut Ruleset, family: Family) -> &mut Table {
     let at = match ruleset.tables.iter().position(|t| t.family == family) {
         Some(at) => at,
         None => {
-            ruleset.tables.push(Table { family, sets: vec![], chains: vec![] });
+            ruleset.tables.push(Table { family, sets: vec![], counted: vec![], chains: vec![] });
             ruleset.tables.len() - 1
         }
     };

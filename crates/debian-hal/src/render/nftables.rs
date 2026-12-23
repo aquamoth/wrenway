@@ -58,6 +58,8 @@
 //! chains and maps, in `inet` and in the `netdev` table on the bridge's egress, from their module
 //! ([`super::rate_limits::firewall`]).
 //!
+//! The counters add a set and a chain of their own to each of the two tables ([`super::counters`]).
+//!
 //! Internet off adds a set and a chain of its own to the `inet` table ([`super::internet_off`]),
 //! keyed on the connection's mark too.
 
@@ -136,6 +138,9 @@ pub struct Ruleset {
 pub struct Table {
     pub family: Family,
     pub sets: Vec<Set>,
+    /// The sets the kernel fills from the packets ([`super::counters`]), by name: the HAL declares
+    /// them, and neither writes nor checks what is in them.
+    pub counted: Vec<&'static str>,
     pub chains: Vec<Chain>,
 }
 
@@ -264,6 +269,9 @@ impl Ruleset {
             for set in &table.sets {
                 commands.push(json!({"add": set.declaration(table.family)}));
             }
+            for set in &table.counted {
+                commands.push(json!({"add": super::counters::declaration(table.family, set)}));
+            }
             for chain in &table.chains {
                 commands.push(json!({"add": {"chain": chain.declaration(table.family)}}));
             }
@@ -285,7 +293,14 @@ impl Ruleset {
         self.sets().into_iter().map(|(key, set)| (key, &set.elements)).collect()
     }
 
-    /// Every set and map, by its key.
+    /// The sets the kernel fills, by their keys.
+    pub fn counted(&self) -> BTreeSet<SetKey> {
+        let keys =
+            |t: &Table| t.counted.iter().map(|s| (t.family, TABLE.to_string(), s.to_string())).collect::<Vec<_>>();
+        self.tables.iter().flat_map(keys).collect()
+    }
+
+    /// Every set and map the HAL fills, by its key.
     pub fn sets(&self) -> BTreeMap<SetKey, &Set> {
         self.tables
             .iter()
@@ -554,6 +569,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
             map: Some("verdict"),
             elements: elements(&group_chain),
         }],
+        counted: vec![],
         chains: inet_chains,
     };
 
@@ -646,6 +662,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
                 elements: paused.into_iter().map(|address| Element { address, data: None }).collect(),
             },
         ],
+        counted: vec![],
         chains: bridge_chains,
     };
 

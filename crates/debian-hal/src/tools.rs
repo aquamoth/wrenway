@@ -7,7 +7,10 @@ use tokio::io::AsyncWriteExt;
 
 use crate::{
     readback::{Seen, ip, networkd, nftables, tc},
-    render::networkd::DIRECTORY,
+    render::{
+        networkd::DIRECTORY,
+        nftables::{Family, TABLE},
+    },
 };
 
 /// `program ARGS`, waited for: its output, or why it failed.
@@ -88,6 +91,12 @@ pub async fn seen() -> Result<Seen, String> {
 /// The nftables ruleset as listed now (`nft -j list ruleset`).
 pub async fn nft_listing() -> Result<nftables::Listing, String> {
     nftables::listing(&run("nft", &["-j", "list", "ruleset"]).await?)
+}
+
+/// The set `name` of the HAL's table of `family` as listed now, its elements with their counters
+/// (`nft -j list set`).
+pub async fn nft_set(family: Family, name: &str) -> Result<String, String> {
+    run("nft", &["-j", "list", "set", family.as_str(), TABLE, name]).await
 }
 
 /// Carries out `commands` (`{"nftables": […]}`) in one transaction (`nft -j -f -`).

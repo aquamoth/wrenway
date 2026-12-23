@@ -13,7 +13,8 @@
 //! - **the nftables ruleset** ([`nftables`]): who reaches what, the pause, and NAT out of the WAN
 //!   port, once the reachability area has been handed, with the black hole ([`black_hole`]) on
 //!   the served ports and the box's own radio, other DHCP servers blocked there from Activate on
-//!   ([`other_servers`]), and the groups whose internet is off ([`internet_off`]);
+//!   ([`other_servers`]), the groups whose internet is off ([`internet_off`]), and
+//!   each device's bytes to and from the internet counted ([`counters`]);
 //! - **the sysctls** the HAL relies on, each set, never assumed;
 //!
 //! the DHCP area's server:
@@ -33,6 +34,7 @@
 //! address and the WAN lease's DNS servers, which change without a call from the core.
 
 pub mod black_hole;
+pub mod counters;
 pub mod dnsmasq;
 pub mod internet_off;
 pub mod mdns;
@@ -332,6 +334,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
             if let Some(inet) = ruleset.tables.iter_mut().find(|t| t.family == nftables::Family::Inet) {
                 internet_off::add(inet, &desired.internet_off);
             }
+            counters::add(&mut ruleset, wan_name, &lan_side);
             // The ports a switch or an access point in the Black hole is on carry nothing (#180).
             let cut: BTreeSet<String> = ports
                 .iter()

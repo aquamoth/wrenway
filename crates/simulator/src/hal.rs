@@ -6,8 +6,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
+    InstallPhase, InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay,
+    UpgradeProgress,
 };
 
 use crate::world::{Power, Radio, World};
@@ -115,6 +116,11 @@ impl Hal for SimHal {
 
     async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
         Ok(self.world.port_counters())
+    }
+
+    /// None: the simulator's devices send nothing to the internet yet (#386).
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        Ok(vec![])
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

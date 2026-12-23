@@ -14,9 +14,9 @@ use zlink::Call;
 
 use super::{Connection, Endpoint, names};
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InstallProgress, InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, Time,
-    UpgradeProgress,
+    Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
+    InstallPhase, InstallProgress, InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability,
+    Relay, Time, UpgradeProgress,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -218,6 +218,15 @@ impl Hal for VarlinkHal {
         }
         let reply: Reply = self.call(&format!("{}.Counters", names::NETWORKS), json!({})).await?;
         Ok(reply.ports)
+    }
+
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        #[derive(Deserialize)]
+        struct Reply {
+            devices: Vec<DeviceCounters>,
+        }
+        let reply: Reply = self.call(&format!("{}.Devices", names::COUNTERS), json!({})).await?;
+        Ok(reply.devices)
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
