@@ -876,6 +876,25 @@ mod tests {
         out
     }
 
+    /// A program one of the packages gains is shipped, and `wrenway-deployed` binds it too.
+    #[test]
+    fn every_program_of_the_packages_is_shipped_and_deployed() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let metadata = notices::metadata(root, &["--no-deps"]).unwrap();
+        let packages = metadata["packages"].as_array().unwrap().iter();
+        let targets = packages
+            .filter(|p| PACKAGES.contains(&p["name"].as_str().unwrap()))
+            .flat_map(|p| p["targets"].as_array().unwrap());
+        let mut programs: Vec<&str> =
+            targets.filter(|t| t["kind"][0] == "bin").map(|t| t["name"].as_str().unwrap()).collect();
+        programs.sort();
+        assert_eq!(programs, PROGRAMS);
+
+        let script = "image/mkosi.profiles/debug/mkosi.extra/usr/libexec/wrenway-debug/wrenway-deployed";
+        let script = std::fs::read_to_string(root.join(script)).unwrap();
+        assert!(script.contains(&format!("\nprograms=\"{}\"\n", PROGRAMS.join(" "))));
+    }
+
     /// A repart definition's settings, its comments left out, but for `except`.
     fn settings(dir: &str, file: &str, except: &[&str]) -> Vec<String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
