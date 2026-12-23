@@ -25,3 +25,4 @@ The router picks a random admin password for each switch it adopts ([ADR 0005](0
 - A stolen disk, or a configuration file with its password, gives every adopted switch's password. The same holds for the RADIUS secret and the SNMP community.
 - The factory reset's confirmation should say that adopted switches must be factory reset too.
 - A GS1900 adopted over plain HTTP by an earlier version has no pin. It is sent no password, and its check asks for a factory reset and a new adoption, as for an OpenWrt switch without one.
+- A GS108T v1 serves no HTTPS, so its password is sent unencrypted and nothing is pinned. It is adopted all the same: using old hardware is the owner's choice.
