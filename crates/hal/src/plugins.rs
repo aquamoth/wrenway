@@ -4,14 +4,18 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Time;
-
 /// Every plugin the HAL has on its disk or was handed, as it is now (contract version 50). The HAL
 /// sends a report whenever it changes, and again once the plugins' disk has gained or lost some space;
 /// a new report replaces the one before, and a core that starts observing hears the latest first. A
 /// HAL that never sends one runs no plugins.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct PluginStates {
+    // The `serial` of the area this is about, the last the core handed; none before the first since the
+    // HAL started. No plugin's state here is left over from the area before: one that was refused then,
+    // and is tried again, is no longer told as refused, and `Erased` answers this area's
+    // `erase` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<u64>,
     // The plugins, by id.
     pub plugins: Vec<PluginState>,
     // The bytes free on the disk the plugins' files and data are on, as far as a plugin may fill it:
@@ -25,10 +29,6 @@ pub struct PluginStates {
 pub struct PluginState {
     // The plugin's id: `tailscale`.
     pub id: String,
-    // The version the core last handed it with; none when it handed it with none, or to be erased.
-    // It tells the core a report of what it handed last from one of what it handed before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wanted: Option<String>,
     // The versions on the disk whose signature stands. A damaged one is left out.
     #[serde(default)]
     pub on_disk: Vec<PluginOnDisk>,
@@ -46,9 +46,6 @@ pub struct PluginState {
     // there. A call waits there while the plugin is started again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
-    // When the version that runs last started, by the HAL's clock.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub since: Option<Time>,
     // How many times the version that runs has stopped by itself since the HAL started it, and so been
     // started again, or is about to be. 0 again each time the HAL starts one.
     #[serde(default)]
@@ -104,6 +101,7 @@ pub enum PluginRefusal {
     WrongPlatform,
     // It doesn't fit on the disk.
     NoSpace,
-    // The box failed at it, not the file: the disk, or a program of the HAL's. Trying again may help.
+    // The box failed at it, not the file: the disk, or a program of the HAL's. Trying again may help
+    // ([`crate::Plugins`]).
     Failed,
 }

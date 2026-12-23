@@ -2,7 +2,7 @@
 //! crate implements, and that the core uses without knowing any model or channel.
 //!
 //! Every value crossing [`Driver`], [`Session`] and [`Watch`] is plain, serialisable data so each
-//! driver crate can later move into its own `Adoption1` Varlink plugin service without redesign.
+//! driver crate can later move into its own `Adoption1` Varlink plugin without redesign.
 //! Drivers depend on this crate (and whatever protocol crates they speak), never on `wrenway-core`.
 
 pub mod counters;

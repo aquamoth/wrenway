@@ -267,8 +267,9 @@ pub trait Hal: Send + Sync {
     /// Area: plugins. Converge to this whole desired state, beside the call: it answers once the area is
     /// taken, for unpacking and starting take their time, and what comes of it is told on the
     /// observation stream ([`PluginStates`]). No plugin holds up the HAL: one that can't be unpacked,
-    /// checked or started is only told as refused or restarting. Refused whole for an id or a version that
-    /// isn't one, and for a plugin that is named twice.
+    /// checked or started is only told as refused or restarting, and one that was refused is tried again
+    /// when the area comes with another number ([`Plugins::serial`]). Refused whole for an id or a version
+    /// that isn't one, and for a plugin that is named twice.
     async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError>;
 
     /// Sends a RADIUS Disconnect-Request (RFC 5176) to the switch or access point at `client`, one of

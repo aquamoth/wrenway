@@ -54,7 +54,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 ### HAL
 
 - **Job:** carries out what the core decides on the box's own hardware, through the packages its platform already has. One HAL per platform, and in practice per hardware model.
-- **Boundaries:** the only privileged process. No business logic and no state between boots. One Varlink socket with one contract version. Each primitive hook takes the whole state of one area. Plugin services never talk to it.
+- **Boundaries:** the only privileged process. No business logic, and no state between boots but the plugins on its disk. One Varlink socket with one contract version. Each primitive hook takes the whole state of one area. Plugins never talk to it.
 - **Contracts:** [`design/hal.md`](design/hal.md), [ADR 0002](adr/0002-only-the-hal-is-privileged.md); its behaviour suite in [`design/testing.md`](design/testing.md).
 - **Open:** maps 3 and 6.
 
@@ -140,7 +140,7 @@ The real HAL for a two-NIC x86 box on Debian 13, with the behaviour suite in Deb
 
 Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/65), which ends in [PRD: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/80): contract v9, the HAL's packages, the image, the behaviour suite, the HAL and the core as processes, drift readback and the hands-on lab. **Done:** the first build ran on its box from a USB stick (PRD closed; follow-ups #64 and #106 to #111). What the map left out:
 
-- the systemd confinement of an OS component in its own network namespace, which comes with the plugin installer (map 5);
+- a plugin in a network namespace of its own, which comes with the first plugin that needs network powers (ADR 0017);
 - a hardware watchdog with a health check into the core, which returns with a later HAL;
 - checking the Varlink interface description against the Rust types, which isn't needed: zlink derives it from them.
 

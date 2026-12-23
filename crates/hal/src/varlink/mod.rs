@@ -4,7 +4,8 @@
 //! connects to it. [`VarlinkHal`] is the core's end: it implements [`Hal`](crate::Hal) by calling
 //! the socket, so the core can't tell it from the mock. [`HalServer`] is the HAL's end: it puts any
 //! [`Hal`](crate::Hal) on the socket. Where the socket is, a Unix socket or loopback TCP, is an
-//! [`Endpoint`]; the transport is ours, a crate of its own ([`transport`]), since zlink ships only a Unix one.
+//! [`Endpoint`]; the transport is ours, a crate of its own (`crates/varlink`), since zlink ships only a
+//! Unix one.
 //!
 //! Each area is a Varlink interface of its own (`org.wrenway.hal.Reachability`, …), so
 //! `varlinkctl introspect` shows them one by one. Their descriptions are generated from the Rust
@@ -15,7 +16,7 @@ mod server;
 
 pub use client::{CALL_TIME_LIMIT, VarlinkHal};
 pub use server::HalServer;
-pub use wrenway_varlink::{self as transport, Connection, Endpoint, EndpointError, Listener, QuietDisconnects};
+pub use wrenway_varlink::{Connection, Endpoint, EndpointError, Listener, QuietDisconnects};
 
 /// The interface names, shared by both ends.
 mod names {

@@ -5179,6 +5179,7 @@ dependencies = [
  "wrenway-fakes",
  "wrenway-hal",
  "wrenway-snmp",
+ "wrenway-varlink",
  "zlink-core",
 ]
 

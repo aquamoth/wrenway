@@ -15,7 +15,7 @@ use std::{net::SocketAddr, process::ExitCode, sync::Arc};
 use clap::{Parser, Subcommand};
 use wrenway_hal::{
     CONTRACT_VERSION, Hal,
-    varlink::{Endpoint, HalServer, transport::DEVELOPMENT_CONTROL_PORT},
+    varlink::{Endpoint, HalServer},
 };
 
 use control::{
@@ -619,7 +619,7 @@ fn default_core_https() -> SocketAddr {
 /// The control socket unless told otherwise: `simulator.sock` beside the HAL's, or
 /// `tcp:127.0.0.1:8442` on Windows.
 fn default_control() -> Endpoint {
-    Endpoint::development("simulator.sock", DEVELOPMENT_CONTROL_PORT)
+    Endpoint::development("simulator.sock", wrenway_varlink::DEVELOPMENT_CONTROL_PORT)
 }
 
 fn main() -> ExitCode {

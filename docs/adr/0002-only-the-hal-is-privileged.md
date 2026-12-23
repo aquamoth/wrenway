@@ -2,6 +2,8 @@
 
 The HAL is the only privileged part of the appliance. It runs as a process of its own, one per hardware model, and the core talks to it over one Varlink socket with one contract version. The core, the web server and every plugin service run unprivileged, and no plugin talks to the HAL: a plugin asks the core, and the core hands the HAL the new desired state. The HAL holds no business logic and keeps no state between boots. It also installs plugins' OS components and runs their daemons; a daemon that needs network powers runs in its own network namespace, so it can't touch the box's own firewall. We chose this because a firewall must not fail when a plugin does, and because any process with `CAP_NET_ADMIN` in the box's own namespace can flush the whole firewall (tested in [Research: OPNsense and pfSense plugins against the proposed plugin architecture](https://github.com/aquamoth/wrenway/issues/32)).
 
+_Note, 2026-12-23:_ a plugin is now one unprivileged service in a root folder of its own, with no "OS component" beside it ([ADR 0017](0017-a-plugin-runs-in-a-root-folder-of-its-own.md)). The HAL unpacks it onto `/var`, so its files and data are what the HAL does keep between boots.
+
 ## Considered options
 
 - **The HAL as Rust code compiled into the core:** the simplest, but the core would then need root, and a bug anywhere in the web server or the API would run with it.

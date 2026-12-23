@@ -1073,7 +1073,7 @@ async fn the_hal_gets_the_whole_plugins_area() {
         version: "2.0.0-rc.1".into(),
         file: Some("/var/cache/wrenway/another-2.0.0-rc.1-arm64.wrenway-plugin".into()),
     };
-    let desired = Plugins { run: vec![on_disk, to_unpack], erase: vec!["removed".into()] };
+    let desired = Plugins { serial: 7, run: vec![on_disk, to_unpack], erase: vec!["removed".into()] };
 
     served.client().apply_plugins(desired.clone()).await.unwrap();
     mock.set_failing(true);
@@ -1089,7 +1089,6 @@ async fn what_each_plugin_is_doing_crosses_the_socket_and_a_core_that_connects_l
     let setting = serde_json::json!({ "name": "greeting", "label": "Greeting", "kind": "text", "default": "Hello" });
     let updating = PluginState {
         id: "example".into(),
-        wanted: Some("1.2.0".into()),
         on_disk: vec![PluginOnDisk {
             version: "1.1.0".into(),
             interface: 1,
@@ -1101,21 +1100,18 @@ async fn what_each_plugin_is_doing_crosses_the_socket_and_a_core_that_connects_l
         state: PluginActivity::Refused,
         reason: Some(PluginRefusal::NotSigned),
         endpoint: Some("unix:/run/wrenway-plugins/example.sock".into()),
-        since: Some(Time("2030-01-01T10:00:00Z".parse().unwrap())),
         restarts: 2,
     };
     let erased = PluginState {
         id: "removed".into(),
-        wanted: None,
         on_disk: vec![],
         running: None,
         state: PluginActivity::Erased,
         reason: None,
         endpoint: None,
-        since: None,
         restarts: 0,
     };
-    let states = PluginStates { plugins: vec![updating, erased], free_bytes: Some(400 * 1024 * 1024) };
+    let states = PluginStates { serial: Some(7), plugins: vec![updating, erased], free_bytes: Some(400 * 1024 * 1024) };
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
     let mut stream = served.client().observe().await.unwrap();
