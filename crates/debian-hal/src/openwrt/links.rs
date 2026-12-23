@@ -287,8 +287,12 @@ fn first_hardware_address() -> Option<String> {
     std::fs::read_to_string(sysfs.join("class/net").join(&first.name).join("address")).ok()
 }
 
+/// Has the kernel keep a link's other addresses in a subnet when the first one goes, as networkd has it.
+const KEEP_OTHER_ADDRESSES: &str = "/proc/sys/net/ipv4/conf/all/promote_secondaries";
+
 /// Makes the devices the files name that aren't there.
 pub async fn reload() -> Result<(), String> {
+    std::fs::write(KEEP_OTHER_ADDRESSES, "1").map_err(|e| format!("{KEEP_OTHER_ADDRESSES}: {e}"))?;
     let files = tools::networkd_files()?;
     let missing = devices(&files).into_iter().filter(|d| !Path::new(SYSFS).join("class/net").join(d.name()).exists());
     for device in missing {
@@ -309,16 +313,18 @@ pub async fn reload() -> Result<(), String> {
 /// Brings each of `links` to its file.
 pub async fn reconfigure(links: &[&str]) -> Result<(), String> {
     let files = tools::networkd_files()?;
+    // The clients that go first: each takes its lease's address with it.
+    for link in links {
+        if network(&files, link).is_some_and(|n| n.dhcp.is_none()) {
+            dhcp_client::stop(link).await?;
+        }
+    }
     let seen = seen(&run("ip", &["-j", "address", "show"]).await?)?;
     let carried = ip::bridge_vlans(&run("bridge", &["-j", "vlan", "show"]).await?).unwrap_or_default();
     for link in links {
         let (Some(network), Some(seen)) = (network(&files, link), seen.iter().find(|s| s.name == *link)) else {
             continue;
         };
-        // Its client first: it takes its lease's address with it.
-        if network.dhcp.is_none() {
-            dhcp_client::stop(link).await?;
-        }
         let plan = plan(&network, seen, carried.get(*link).map_or(&[], Vec::as_slice));
         for (program, lines) in [("ip", &plan.ip), ("bridge", &plan.bridge)] {
             if !lines.is_empty() {
@@ -364,16 +370,42 @@ pub async fn list() -> Result<Vec<networkd::Link>, String> {
         .collect())
 }
 
+/// The number the kernel gave each link: another one under the same name is another NIC, or the same one
+/// plugged in again.
+fn numbers() -> BTreeMap<String, u32> {
+    let links = std::fs::read_dir(Path::new(SYSFS).join("class/net")).into_iter().flatten().flatten();
+    links
+        .filter_map(|link| {
+            let number = std::fs::read_to_string(link.path().join("ifindex")).ok()?;
+            Some((link.file_name().into_string().ok()?, number.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+/// The links in `now` that weren't in `before`, or were another one.
+fn new_links<'a>(before: &BTreeMap<String, u32>, now: &'a BTreeMap<String, u32>) -> Vec<&'a str> {
+    now.iter().filter(|(link, number)| before.get(*link) != Some(number)).map(|(link, _)| link.as_str()).collect()
+}
+
 /// How often the HAL looks whether a cable was pulled or plugged in ([`follow_carrier`]).
 const LOOK_AT_CARRIER_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Tells each port's DHCP client when its cable is pulled and plugged in again, for as long as the HAL
-/// runs, as networkd does by itself: a lease goes with its cable, and is asked for again at once.
+/// runs, as networkd does by itself: a lease goes with its cable, and is asked for again at once. A NIC
+/// that is plugged in again is a new link, and is brought to its file.
 pub async fn follow_carrier() {
     let mut had: BTreeMap<String, bool> = BTreeMap::new();
+    let mut there = numbers();
     let mut every = tokio::time::interval(LOOK_AT_CARRIER_EVERY);
     loop {
         every.tick().await;
+        let before = std::mem::replace(&mut there, numbers());
+        let new = new_links(&before, &there);
+        if !new.is_empty()
+            && let Err(e) = reconfigure(&new).await
+        {
+            tracing::warn!("configuring {}: {e}", new.join(", "));
+        }
         let links = match list().await {
             Ok(links) => links,
             Err(e) => {
@@ -403,6 +435,16 @@ pub async fn follow_carrier() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nic_plugged_in_again_under_its_name_is_a_new_link() {
+        let of = |links: &[(&str, u32)]| links.iter().map(|(l, n)| (l.to_string(), *n)).collect();
+        let before = of(&[("lan1", 3), ("usb0", 7)]);
+
+        assert_eq!(new_links(&before, &of(&[("lan1", 3), ("usb0", 7)])), [""; 0]);
+        assert_eq!(new_links(&before, &of(&[("lan1", 3)])), [""; 0]);
+        assert_eq!(new_links(&before, &of(&[("lan1", 3), ("lan2", 4), ("usb0", 9)])), ["lan2", "usb0"]);
+    }
     use crate::render::{
         networkd::Files,
         render,

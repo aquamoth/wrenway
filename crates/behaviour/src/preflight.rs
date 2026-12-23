@@ -9,13 +9,15 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::{image::Recipe, podman::podman};
+use crate::{image::Recipe, podman::podman, testbed::Os};
 
 /// What every test of this run uses.
 #[derive(Debug)]
 pub struct Prepared {
     /// The container image, by its tag.
     pub image: String,
+    /// The OpenWrt box's image, by its tag; empty when this run's boxes are Debian's.
+    pub openwrt_box: String,
     /// The lab's OpenWrt switch's image, by its tag (#209).
     pub openwrt: String,
     /// OpenWrt's router build's image, as an access point runs it, by its tag (#316).
@@ -90,6 +92,10 @@ pub const RUN_LABEL: &str = "wrenway.behaviour.run";
 /// The trixie release's glibc. The HAL is built on the host, so the host's may be no newer.
 const TRIXIE_GLIBC: (u32, u32) = (2, 41);
 
+/// What the HAL is built for when the box is OpenWrt, whose C library is musl. Its C parts are
+/// compiled with `musl-gcc`, or whatever `CC_x86_64_unknown_linux_musl` names.
+const OPENWRT_TARGET: &str = "x86_64-unknown-linux-musl";
+
 /// Runs the preflight once per run, and gives every test what it made. Panics, saying why and how
 /// to fix it, when it failed.
 pub fn prepared() -> &'static Prepared {
@@ -121,6 +127,10 @@ fn prepare() -> Result<Prepared, String> {
     let image = recipe.tag();
     recipe.build(&image)?;
     log_versions(&image, &recipe.packages);
+    let openwrt_box = match Os::of_this_run() {
+        Os::Debian => String::new(),
+        Os::OpenWrt => crate::image::openwrt_box(&root)?,
+    };
     let openwrt = crate::image::openwrt(&root, "switch")?;
     let openwrt_router = crate::image::openwrt(&root, "router")?;
     let openwrt_reader = crate::image::openwrt(&root, "switch-reader")?;
@@ -128,7 +138,18 @@ fn prepare() -> Result<Prepared, String> {
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
-    Ok(Prepared { image, openwrt, openwrt_router, openwrt_reader, hal, mdns, results, containers, reserve })
+    Ok(Prepared {
+        image,
+        openwrt_box,
+        openwrt,
+        openwrt_router,
+        openwrt_reader,
+        hal,
+        mdns,
+        results,
+        containers,
+        reserve,
+    })
 }
 
 /// How many containers may run at once on this host now, and once a reserve is given back,
@@ -249,8 +270,13 @@ fn build_hal(root: &Path) -> Result<(PathBuf, PathBuf), String> {
             cmd.env_remove(&key);
         }
     }
+    if Os::of_this_run() == Os::OpenWrt {
+        cmd.args(["build", "--target", OPENWRT_TARGET]);
+    } else {
+        cmd.arg("build");
+    }
     let out = cmd
-        .args(["build", "-p", "wrenway-debian-hal", "--bin", "wrenway-debian-hal", "--bin", "wrenway-mdns"])
+        .args(["-p", "wrenway-debian-hal", "--bin", "wrenway-debian-hal", "--bin", "wrenway-mdns"])
         .args(["--message-format", "json-render-diagnostics"])
         .current_dir(root)
         .stdin(Stdio::null())

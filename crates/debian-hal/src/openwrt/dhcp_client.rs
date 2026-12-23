@@ -94,15 +94,24 @@ fn daemon(link: &str, client: &Client, hostname: &str) -> Daemon {
     Daemon { command, env, ..Daemon::default() }
 }
 
-/// Runs `client` on `link`, starting it again when it runs already.
-pub async fn start(link: &str, client: &Client) -> Result<(), String> {
+/// Writes the script, unless it is there as this HAL has it. Another port's client may be running it,
+/// so a new one takes its place whole.
+fn write_script() -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    std::fs::create_dir_all(DIR).map_err(|e| format!("{DIR}: {e}"))?;
     let script = file("udhcpc.sh");
-    let written = std::fs::write(&script, SCRIPT)
-        .and_then(|()| std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)));
-    written.map_err(|e| format!("{}: {e}", script.display()))?;
+    if std::fs::read_to_string(&script).is_ok_and(|there| there == SCRIPT) {
+        return Ok(());
+    }
+    let new = file("udhcpc.sh.new");
+    std::fs::write(&new, SCRIPT)?;
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::rename(&new, &script)
+}
+
+/// Runs `client` on `link`, starting it again when it runs already.
+pub async fn start(link: &str, client: &Client) -> Result<(), String> {
+    std::fs::create_dir_all(DIR).and_then(|()| write_script()).map_err(|e| format!("{DIR}: {e}"))?;
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     tracing::info!("{link}: asking for a lease");
     procd::start_as(&service(link), &daemon(link, client, hostname.trim())).await
