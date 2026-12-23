@@ -153,7 +153,9 @@ pub fn open<R: Read>(from: R, id: &PluginId, version: &Version, trust: &Trust) -
     open_for(from, id, version, Platform::here(), trust)
 }
 
-fn open_for<R: Read>(
+/// Opens a plugin file as [`open`] does, as a router of `platform` would: for the build that made it, which
+/// checks it for a platform that isn't its own. A router calls [`open`].
+pub fn open_for<R: Read>(
     from: R,
     id: &PluginId,
     version: &Version,

@@ -5294,7 +5294,10 @@ dependencies = [
  "rpassword",
  "rusqlite",
  "rustix",
+ "serde",
  "serde_json",
+ "tempfile",
+ "wrenway-plugin-file",
  "wrenway-upgrade-file",
  "zstd",
 ]
