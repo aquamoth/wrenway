@@ -5126,6 +5126,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrenway-plugin-file"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "wrenway-upgrade-file",
+ "zstd",
+]
+
+[[package]]
 name = "wrenway-simulator"
 version = "0.1.0"
 dependencies = [
