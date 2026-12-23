@@ -10,8 +10,9 @@ use futures_util::StreamExt;
 use wrenway_hal::{
     AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer, FileRefusal,
     Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
-    InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PortSpeed, Presence, Radius, RadiusDevice,
-    RadiusRequest, RateLimits, Reachability, Relay, Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
+    InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PluginActivity, PluginOnDisk, PluginRefusal,
+    PluginRun, PluginState, PluginStates, Plugins, PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest,
+    RateLimits, Reachability, Relay, Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -1060,6 +1061,71 @@ async fn the_hal_gets_the_whole_radius_area() {
 
     assert_eq!(mock.calls(), vec![Call::ApplyRadius(desired.clone())]);
     assert_eq!(mock.radius(), Some(desired));
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_plugins_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let on_disk = PluginRun { id: "example".into(), version: "1.2.0".into(), file: None };
+    let to_unpack = PluginRun {
+        id: "another".into(),
+        version: "2.0.0-rc.1".into(),
+        file: Some("/var/cache/wrenway/another-2.0.0-rc.1-arm64.wrenway-plugin".into()),
+    };
+    let desired = Plugins { run: vec![on_disk, to_unpack], erase: vec!["removed".into()] };
+
+    served.client().apply_plugins(desired.clone()).await.unwrap();
+    mock.set_failing(true);
+    let failed = served.client().apply_plugins(Plugins::default()).await;
+
+    assert_eq!(mock.calls(), vec![Call::ApplyPlugins(desired), Call::ApplyPlugins(Plugins::default())]);
+    assert_eq!(mock.plugins(), Some(Plugins::default()));
+    assert!(matches!(&failed, Err(HalError::Failed(m)) if m.contains("org.wrenway.hal.Plugins")), "{failed:?}");
+}
+
+#[tokio::test]
+async fn what_each_plugin_is_doing_crosses_the_socket_and_a_core_that_connects_later_hears_it_too() {
+    let setting = serde_json::json!({ "name": "greeting", "label": "Greeting", "kind": "text", "default": "Hello" });
+    let updating = PluginState {
+        id: "example".into(),
+        wanted: Some("1.2.0".into()),
+        on_disk: vec![PluginOnDisk {
+            version: "1.1.0".into(),
+            interface: 1,
+            name: "Example".into(),
+            summary: "Says hello.".into(),
+            settings: vec![setting],
+        }],
+        running: Some("1.1.0".into()),
+        state: PluginActivity::Refused,
+        reason: Some(PluginRefusal::NotSigned),
+        endpoint: Some("unix:/run/wrenway-plugins/example.sock".into()),
+        since: Some(Time("2030-01-01T10:00:00Z".parse().unwrap())),
+        restarts: 2,
+    };
+    let erased = PluginState {
+        id: "removed".into(),
+        wanted: None,
+        on_disk: vec![],
+        running: None,
+        state: PluginActivity::Erased,
+        reason: None,
+        endpoint: None,
+        since: None,
+        restarts: 0,
+    };
+    let states = PluginStates { plugins: vec![updating, erased], free_bytes: Some(400 * 1024 * 1024) };
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let mut stream = served.client().observe().await.unwrap();
+    eventually("the stream to be observed", || mock.observers() == 1).await;
+
+    mock.report(Observation::plugins(states.clone()));
+
+    assert_eq!(stream.next().await, Some(Observation::plugins(states.clone())));
+    let mut later = served.client().observe().await.unwrap();
+    assert_eq!(later.next().await, Some(Observation::plugins(states)));
 }
 
 #[tokio::test]

@@ -50,7 +50,8 @@ use futures_util::stream::BoxStream;
 use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, InstallPhase,
-    InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
+    UpgradeProgress,
 };
 
 use crate::{
@@ -486,6 +487,11 @@ impl Hal for DebianHal {
         let mut areas = self.areas.lock().await;
         areas.radius = Some(desired);
         self.converge_radius(&mut areas).await
+    }
+
+    /// Runs no plugins yet: it takes the area and reports none (#368).
+    async fn apply_plugins(&self, _: Plugins) -> Result<(), HalError> {
+        Ok(())
     }
 
     /// Sends a RADIUS Disconnect with `radclient` ([`DebianHal::radius_disconnect`]), answering once

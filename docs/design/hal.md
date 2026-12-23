@@ -54,8 +54,8 @@ The contract between the core and the hardware access layer, as settled by [Gril
 | Counters | traffic per device and per access group |
 | WAN | the DHCPv4 lease, internet reachability, the speed test |
 | Clock | the time now, in UTC (the box has no time zone), and how long ago the box booted; an event when it jumps, and timers that wake the core at a time or after a duration |
-| Plugin installer | install, remove and mark broken a plugin's OS component; start and stop its daemons; give it a network namespace |
-| Observations | a stream of what the HAL sees: new hardware addresses, leases, every hardware address heard on the ports and where, what each port runs at, drift, each RADIUS request it answered, the tagged frames it drops on a port that doesn't carry their VLAN |
+| Plugins | which plugins run, each at which version and from which file when the HAL doesn't have it yet, and whose data to erase |
+| Observations | a stream of what the HAL sees: new hardware addresses, leases, every hardware address heard on the ports and where, what each port runs at, drift, each RADIUS request it answered, what each plugin is doing, the tagged frames it drops on a port that doesn't carry their VLAN |
 | System | the OS's part of a factory reset (erase the DHCP server's leases and the logs), power off, reboot |
 | Factory | the devices that answer ARP for a factory address on the LAN untagged, and a TCP relay to one of them, by its hardware address |
 | Install | the disks an install may use; installing onto one from the install stick, carrying the core's snapshot, streaming its phases |
@@ -200,20 +200,21 @@ The contract between the core and the hardware access layer, as settled by [Gril
 - **In the behaviour suite** (`factory.rs`): two OpenWrt switches at their first boot on two served ports are both found, each on its port; a relay to each reaches that one (its ubus, over HTTPS, signed in as root with the empty first-boot password, tells its own bridge's hardware address); one for a hardware address that didn't answer is refused; with nothing there, nobody answers; an address off the list, or the factory address once the LAN is in its subnet, isn't probed.
 - **The core's part** (`crates/core/src/engine/factory.rs`, and Adoption in `docs/development/features.md`): it probes each factory address a model it adopts sits at as it starts reading, with every reading of the switches, and soon after it hears an address nobody knew, 30 seconds at most for the probes and what follows; asks each device that answered, through a relay, a few at a time, whether it is that model as it comes (OpenWrt answers ubus's JSON-RPC without signing in; its switch build at its first boot signs root in with the empty password and lays its ports out in a VLAN-aware bridge), pins the certificate it showed, and records it as a switch at no LAN address; anything else is logged once and left alone. It reads it and adopts it through the relay, while it is there.
 
-## OS components
+## Plugins
 
-- **The HAL installs them** through the plugin-installer hook, when the core tells it to. An OS component is a signed system extension (sysext), kept in a store in the writable plugin area on `/var` and matched by our own `SYSEXT_LEVEL`, from [Research: plugin OS components on a read-only appliance image](https://github.com/aquamoth/wrenway/issues/29).
-- **At boot**, a unit in the image links each verified version that isn't marked broken into `/run/extensions/`. A version that fails to load is marked broken for the next boot.
-- **The HAL starts and stops their daemons**, as the plugin's manifest declares them, on the core's instruction. The plugin service only talks to their APIs, such as Tailscale's local API. A new version gets a one-boot trial.
-- **A daemon that needs network powers runs in its own network namespace.** It may be root there, but it can't touch the box's own firewall. The HAL connects the namespace to the box like any other network, in the access group the core says. Tailscale runs this way, with `--netfilter-mode=off`.
-- **A plugin service never talks to the HAL** and is never privileged. Whatever a plugin needs from the firewall or the network, it asks of the core, and the core hands the HAL the new desired state.
+What a plugin is and how it runs is in [`plugins.md`](plugins.md) and [ADR 0017](../adr/0017-a-plugin-runs-in-a-root-folder-of-its-own.md); this is the HAL's part.
+
+- **The core hands the area** (`Plugins`, `org.wrenway.hal.Plugins.Apply`, contract version 50): the plugins that run, each with its version, and with its file while the HAL doesn't have that version; and the plugins to erase. A plugin in neither list is stopped, and keeps its files and its data.
+- **The HAL answers at once and works beside the call:** it unpacks, checks every file against the signed manifest, and starts and stops the plugins. It never takes the core's word for a file: it checks the signature itself.
+- **The `plugins` observation** (`PluginStates`) tells what came of it, whole at every change: for each plugin the versions on the disk with what their manifests say (the settings a plugin declares among them), the version that runs, whether it is unpacked, runs, is started again, was refused and why, or is erased, where its socket is, and how many times it stopped by itself, which is what an update's trial goes by. It also tells how much room is left on the disk. It names the version the core handed last, so that a report from before is never taken for one of now.
+- **A plugin never talks to the HAL** and is never privileged. Whatever a plugin needs from the firewall or the network, it asks of the core, and the core hands the HAL the new desired state.
 
 ## Boot
 
 1. The image boots closed, as at first boot: a static ruleset in the image is loaded before any interface comes up, so nothing is routed.
 2. systemd starts the core, and passes it ports 443 and 80. The core's first connection to the HAL's socket starts the HAL.
 3. The core reads the last confirmed revision from the store and hands every area to the HAL. The revisions still pending when the appliance stopped are reverted, together.
-4. The HAL converges the OS and starts the OS components the core names.
+4. The HAL converges the OS and starts the plugins the core names.
 
 An update's health check counts a boot as good only once the core has converged, so an update whose core won't start falls back by itself.
 
@@ -234,7 +235,7 @@ An update's health check counts a boot as good only once the core has converged,
 
 ## Plugin settings
 
-A plugin's settings are an opaque blob. The core keeps it in the store and in each revision, together with the plugin and the plugin version that wrote it. Reading an old version and migrating it is the plugin's job.
+A plugin declares its settings in its manifest; the core checks them, keeps them in the store and in each revision as the owner set them, and sends the plugin those its version knows ([`plugins.md`](plugins.md#settings-and-the-web-ui)). The HAL only passes on what the manifest declares.
 
 ## HALs in development and testing
 
@@ -259,7 +260,7 @@ None of this is needed in the first version, but the hooks must leave room for i
 
 ## Left open elsewhere
 
-- What a plugin is, when the first one arrives and how plugins are released: [`plugins.md`](plugins.md), from [Grilling: the plugin architecture](https://github.com/aquamoth/wrenway/issues/31). How plugins are updated, trusted and shown in the web UI, and what a rollback does across a plugin upgrade, wait for the first plugin.
+- What a plugin is, when the first one arrives and how plugins are released: [`plugins.md`](plugins.md), from [Grilling: the plugin architecture](https://github.com/aquamoth/wrenway/issues/31).
 - The Debian HAL's packages were decided in [Grilling: the Debian HAL's packages and how it converges each area](https://github.com/aquamoth/wrenway/issues/71): dnsmasq as a DHCPv4-only server, Unbound as the resolver, networkd, nftables and tc with HTB.
-- The exact systemd confinement of an OS component in its own namespace: to be checked in the hands-on lab.
+- A plugin that needs network powers, in a network namespace of its own, connected by the HAL (ADR 0017).
 - Checking the Varlink interface description against the Rust types in CI.

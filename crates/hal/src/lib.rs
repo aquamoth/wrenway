@@ -64,6 +64,10 @@
 //! - **No more is observed than the contract carries**: a port's link shows only as its speed, and
 //!   the clock says nothing of whether it is synced.
 //! - **The DHCP server may keep its own lease file on `/var`**, so leases outlive a reboot.
+//! - **A plugin's files and what it keeps stay on `/var`** until the core has them erased ([`Plugins`])
+//!   or a factory reset does.
+//! - **No plugin runs that the core hasn't named since the box booted**, nor before the HAL has checked
+//!   its files against their signed manifest.
 
 pub mod areas;
 mod error;
@@ -71,6 +75,7 @@ mod factory;
 mod firmware;
 mod install;
 mod observation;
+mod plugins;
 pub mod restart;
 mod time;
 pub mod varlink;
@@ -79,8 +84,8 @@ pub mod varlink;
 pub mod mock;
 
 pub use areas::{
-    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks, Radius,
-    RadiusDevice, RateLimits, Reachability,
+    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks,
+    PluginRun, Plugins, Radius, RadiusDevice, RateLimits, Reachability,
 };
 pub use error::HalError;
 pub use factory::{FactoryAnswer, Relay, probable_factory_address};
@@ -91,6 +96,7 @@ pub use observation::{
     LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortCounters, PortSpeed, Presence, RadiusRequest,
     Upstream, UpstreamLease, VlanServer, VlanServers, live_until_behind,
 };
+pub use plugins::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates};
 pub use time::{ClockReading, Time};
 
 use async_trait::async_trait;
@@ -98,7 +104,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 49;
+pub const CONTRACT_VERSION: u32 = 50;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -257,6 +263,13 @@ pub trait Hal: Send + Sync {
     /// Area: RADIUS. Converge to this whole desired state. The HAL reports each request it accepts on
     /// the observation stream.
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError>;
+
+    /// Area: plugins. Converge to this whole desired state, beside the call: it answers once the area is
+    /// taken, for unpacking and starting take their time, and what comes of it is told on the
+    /// observation stream ([`PluginStates`]). No plugin holds up the HAL: one that can't be unpacked,
+    /// checked or started is only told as refused or restarting. Refused whole for an id or a version that
+    /// isn't one, and for a plugin that is named twice.
+    async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError>;
 
     /// Sends a RADIUS Disconnect-Request (RFC 5176) to the switch or access point at `client`, one of
     /// the RADIUS area's clients, on UDP port 3799: `Calling-Station-Id` names `hardware_address`

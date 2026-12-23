@@ -103,6 +103,19 @@ pub fn check(settings: &[Setting]) -> Result<(), String> {
     })
 }
 
+/// `settings` as the HAL tells them to the core, each as the manifest has it.
+pub fn to_json(settings: &[Setting]) -> Vec<Value> {
+    settings.iter().map(|s| serde_json::to_value(s).expect("a setting always serializes")).collect()
+}
+
+/// The settings the HAL told ([`to_json`]), checked.
+pub fn from_json(settings: &[Value]) -> Result<Vec<Setting>, String> {
+    let settings: Result<Vec<Setting>, _> = settings.iter().cloned().map(serde_json::from_value).collect();
+    let settings = settings.map_err(|e| e.to_string())?;
+    check(&settings)?;
+    Ok(settings)
+}
+
 /// The settings a plugin that declares `settings` runs with, when the owner has set `stored`: each it
 /// declares, at what the owner set, or at its default where they set nothing or something this
 /// version doesn't take. What another version declared is left out, and stays in `stored` untouched.
@@ -194,6 +207,13 @@ mod tests {
         assert!(
             refused(&|s| s.kind = Kind::Choice { options: vec![twice.clone(), twice.clone()] }).contains("one twice")
         );
+    }
+
+    #[test]
+    fn the_settings_the_hal_tells_are_the_manifests() {
+        assert_eq!(from_json(&to_json(&all())), Ok(all()));
+        assert!(from_json(&[json!({ "name": "a" })]).is_err());
+        assert!(from_json(&[to_json(&all()), to_json(&all())].concat()).unwrap_err().contains("two settings"));
     }
 
     #[test]

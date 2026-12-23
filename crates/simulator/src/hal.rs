@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
+    UpgradeProgress,
 };
 
 use crate::world::{Power, Radio, World};
@@ -126,6 +127,12 @@ impl Hal for SimHal {
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
         println!("core handed RADIUS: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_radius(desired);
+        Ok(())
+    }
+
+    /// Prints what it is handed, and runs nothing yet: it reports no plugins.
+    async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
+        println!("core handed plugins: {}", serde_json::to_string(&desired).unwrap_or_default());
         Ok(())
     }
 

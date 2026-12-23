@@ -62,7 +62,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 
 - **Job:** let a plugin add one feature that brings third-party software, reaches outside the box, or only some households want.
 - **Boundaries:** features start in the core and become plugins only when that pays off. There are no plugins yet, and the first one is an adoption plugin. The plugin host offers only the hooks some real plugin needs.
-- **Contracts:** [`design/plugins.md`](design/plugins.md), the OS components and plugin settings in [`design/hal.md`](design/hal.md).
+- **Contracts:** [`design/plugins.md`](design/plugins.md), the HAL's part of plugins in [`design/hal.md`](design/hal.md).
 - **Open:** map 5.
 
 ### Appliance image
