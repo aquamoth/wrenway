@@ -1,0 +1,5 @@
+# OpenWrt's services that don't start at boot: the HAL runs these daemons itself, on its own files.
+dnsmasq
+radiusd
+unbound
+wpad

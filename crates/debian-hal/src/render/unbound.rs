@@ -31,6 +31,8 @@ use std::{
     net::Ipv4Addr,
 };
 
+use crate::platform::Platform;
+
 /// Where the HAL writes Unbound's configuration: its own runtime directory.
 pub const CONFIG: &str = "/run/wrenway-hal/unbound.conf";
 
@@ -70,6 +72,17 @@ pub struct Unbound {
     /// Each group's view (`group-<id>`, [`group_view`]) and its local data in [`ZONE`]: the
     /// appliance's names, at its address in the group's subnet.
     pub group_data: BTreeMap<String, BTreeSet<Record>>,
+}
+
+impl Unbound {
+    /// The same resolver as `platform`'s own build of Unbound takes it: OpenWrt's looks for its files in a
+    /// directory of its own, as its root, unless told not to.
+    pub fn on(mut self, platform: Platform) -> Unbound {
+        if platform == Platform::OpenWrt {
+            self.config = self.config.replacen("server:\n", "server:\n\tchroot: \"\"\n\tdirectory: \"/\"\n", 1);
+        }
+        self
+    }
 }
 
 /// The view of the listener on the appliance's address in the group `id`'s subnet.

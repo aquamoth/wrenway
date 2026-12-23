@@ -332,7 +332,7 @@ pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound
     let groups: Vec<(String, Ipv4Addr)> = groups.into_iter().map(|(id, group)| (id, group.address)).collect();
     let vlans = render::group_vlans(networks).map_err(HalError::Failed)?;
     let lan_side = render::nftables::LanSide::of(&vlans);
-    let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
+    let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders).on(platform::now());
     Ok(Some((unbound, render::mdns::config(&lan_side.interfaces()))))
 }
 

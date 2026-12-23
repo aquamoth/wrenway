@@ -1,0 +1,5 @@
+# netifd has the loopback only: the HAL configures every other link.
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	list ipaddr '127.0.0.1/8'

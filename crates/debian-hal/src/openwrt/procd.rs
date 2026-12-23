@@ -23,6 +23,9 @@ const INSTANCE: &str = "main";
 /// that hasn't ended in 5 seconds.
 const WITHIN: Duration = Duration::from_secs(6);
 
+/// How long a daemon that ends again and again is given.
+const DOESNT_STAY_UP: Duration = Duration::from_millis(2500);
+
 const LOOK_EVERY: Duration = Duration::from_millis(50);
 
 /// What a service runs.
@@ -181,7 +184,8 @@ pub async fn start_as(service: &str, daemon: &Daemon) -> Result<(), String> {
         if matches!(state, State::Running(_)) && daemon.udp_port.is_none_or(listening) {
             return Ok(());
         }
-        if started.elapsed() > WITHIN {
+        let within = if matches!(state, State::Running(_)) { WITHIN } else { DOESNT_STAY_UP };
+        if started.elapsed() > within {
             return Err(match state {
                 State::Running(_) => format!("{service} runs, and listens on nothing"),
                 State::Ended | State::Undefined => {

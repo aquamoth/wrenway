@@ -93,7 +93,11 @@ mod linux {
     async fn run(cli: Cli) -> Result<(), String> {
         let listener = match systemd::socket().map_err(|e| format!("the socket systemd passed: {e}"))? {
             Some(socket) => Listener::handed_over(socket).map_err(|e| format!("the socket systemd passed: {e}"))?,
-            None => cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?,
+            None => {
+                let listener = cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?;
+                for_the_group(listener.endpoint()).map_err(|e| format!("{}: {e}", cli.socket))?;
+                listener
+            }
         };
         // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
         // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
@@ -174,6 +178,16 @@ mod linux {
             () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),
             () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),
             () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
+        }
+    }
+
+    /// Lets the group of the socket the HAL made itself call it, as `SocketMode=` does for systemd's.
+    fn for_the_group(endpoint: &Endpoint) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        match endpoint {
+            Endpoint::Unix(path) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660)),
+            Endpoint::Tcp(_) => Ok(()),
         }
     }
 
