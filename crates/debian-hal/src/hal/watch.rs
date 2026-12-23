@@ -19,11 +19,13 @@ use crate::{
     holding::{self, Holding},
     internet::{self, Schedule},
     link_speed::{self, LinkSettings},
+    links,
     listening::{self, Listening},
+    openwrt, platform,
     ports::Port,
     probe::{self, Heard, OnVlans},
     radius_requests, readback,
-    render::BRIDGE,
+    render::{BRIDGE, radius::REQUEST_TAG},
     renewal, tools,
     upstream::{self, Held, LeaseId, Obtained},
 };
@@ -67,7 +69,7 @@ impl DebianHal {
                     };
                 }
             }
-            let links = match tools::networkd_links().await {
+            let links = match links::list().await {
                 Ok(links) => links,
                 Err(e) => {
                     // networkd isn't up yet, or is restarting: what the ports saw last stands.
@@ -529,7 +531,10 @@ impl DebianHal {
     /// Follows the leases dnsmasq hands out, for as long as the HAL runs, and reports each one.
     #[cfg(target_os = "linux")]
     pub async fn follow_leases(&self) {
-        crate::bus::follow_leases(&self.observations).await
+        match platform::openwrt() {
+            true => openwrt::leases::follow(&self.observations).await,
+            false => crate::bus::follow_leases(&self.observations).await,
+        }
     }
 
     /// Follows the journal of FreeRADIUS's unit, for as long as the HAL runs, and reports each request
@@ -540,19 +545,26 @@ impl DebianHal {
         use tokio::io::AsyncBufReadExt;
 
         loop {
-            let started = tokio::process::Command::new("journalctl")
-                .args(radius_requests::JOURNALCTL)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn();
+            let started = match platform::openwrt() {
+                true => openwrt::log::follow(REQUEST_TAG),
+                false => tokio::process::Command::new("journalctl")
+                    .args(radius_requests::JOURNALCTL)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true)
+                    .spawn(),
+            };
             match started {
                 Ok(mut journal) => {
                     if let Some(out) = journal.stdout.take() {
                         let mut lines = tokio::io::BufReader::new(out).lines();
                         while let Ok(Some(line)) = lines.next_line().await {
-                            let Some(request) = radius_requests::request(&line) else { continue };
+                            let request = match platform::openwrt() {
+                                true => radius_requests::in_log(&line),
+                                false => radius_requests::request(&line),
+                            };
+                            let Some(request) = request else { continue };
                             self.observations.radius(RadiusRequest {
                                 client: request.client.to_string(),
                                 hardware_address: request.hardware_address,
@@ -563,11 +575,20 @@ impl DebianHal {
                         }
                     }
                     let _ = journal.wait().await;
-                    tracing::warn!("journalctl, following FreeRADIUS, ended");
+                    tracing::warn!("following FreeRADIUS's log ended");
                 }
-                Err(e) => tracing::warn!("can't follow FreeRADIUS's journal: {e}"),
+                Err(e) => tracing::warn!("can't follow FreeRADIUS's log: {e}"),
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Has each port's DHCP client follow its cable, for as long as the HAL runs, where the HAL configures
+    /// the links itself ([`openwrt::links`]). On Debian networkd does.
+    pub async fn follow_carrier(&self) {
+        match platform::openwrt() {
+            true => openwrt::links::follow_carrier().await,
+            false => std::future::pending().await,
         }
     }
 

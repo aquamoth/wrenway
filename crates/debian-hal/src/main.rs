@@ -34,7 +34,7 @@ mod linux {
     use wrenway_debian_hal::{
         box_id, drift,
         hal::DebianHal,
-        interfaces, internet, live,
+        interfaces, internet, live, platform,
         ports::{Nic, Port, PortTable},
         presence, render, systemd,
         timerfd::Timerfd,
@@ -118,7 +118,8 @@ mod linux {
         };
         // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick,
         // and on one whose card couldn't take its layout.
-        let found = live::of(Path::new(live::VAR), Path::new("/"));
+        let state = if platform::openwrt() { live::OPENWRT } else { live::VAR };
+        let found = live::of(Path::new(state), Path::new("/"));
         if found.live {
             tracing::info!("the box runs live, from the install stick: /var is in memory");
         }
@@ -164,6 +165,7 @@ mod linux {
             }) => r.map_err(|e| format!("the internet off area's timer failed: {e}")),
             () = restarting("the upstream watch", || hal.watch_upstream(kept.clone(), passing_every, failing_every)) => Ok(()),
             () = restarting("the leases", || hal.follow_leases()) => Ok(()),
+            () = restarting("the cables", || hal.follow_carrier()) => Ok(()),
             () = restarting("the probe", || hal.probe()) => Ok(()),
             () = restarting("presence", || hal.follow_presence(presence_grace)) => Ok(()),
             () = restarting("hearing", || hal.hear()) => Ok(()),
@@ -206,7 +208,7 @@ mod linux {
         let read = |path: &Path| std::fs::read_to_string(path).ok();
         let port_1 = ports
             .iter()
-            .find(|p| p.number == 1 && !matches!(p.nic, Nic::Name(_)))
+            .find(|p| p.number == 1 && (platform::openwrt() || !matches!(p.nic, Nic::Name(_))))
             .and_then(|p| read(&sysfs.join("class/net").join(p.interface.as_deref()?).join("address")));
         let id = box_id::choose(
             read(&sysfs.join(box_id::PRODUCT_UUID)).as_deref(),

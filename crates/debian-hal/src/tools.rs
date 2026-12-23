@@ -6,7 +6,8 @@ use std::{collections::BTreeMap, process::Stdio};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    readback::{Seen, ip, networkd, nftables, tc},
+    links,
+    readback::{Seen, ip, nftables, tc},
     render::networkd::DIRECTORY,
 };
 
@@ -36,11 +37,6 @@ pub async fn run_with_input<S: AsRef<str>>(program: &str, args: &[S], input: Opt
     } else {
         Err(format!("{} failed ({}): {}", command(), out.status, String::from_utf8_lossy(&out.stderr).trim()))
     }
-}
-
-/// networkd's description of its links, from `networkctl` (its `Describe` over D-Bus).
-pub async fn networkd_links() -> Result<Vec<networkd::Link>, String> {
-    networkd::links(&run("networkctl", &["--json=short", "status"]).await?)
 }
 
 /// Each file in networkd's runtime directory, by its name. A directory that isn't there holds none.
@@ -78,7 +74,7 @@ pub async fn seen() -> Result<Seen, String> {
     Ok(Seen {
         rules: ip::rules(&run("ip", &["-j", "-N", "rule", "show"]).await?)?,
         links,
-        networkd: networkd_links().await?,
+        networkd: links::list().await?,
         files: networkd_files()?,
         vlan_filtering,
         vlans,
@@ -105,12 +101,6 @@ pub async fn tc_listing(interface: &str) -> Result<tc::Listing, String> {
 /// fails.
 pub async fn tc_batch(lines: &[String]) -> Result<(), String> {
     run_with_input("tc", &["-batch", "-"], Some(&format!("{}\n", lines.join("\n")))).await.map(drop)
-}
-
-/// The `InvocationID` of `unit`'s current run: a new one each time systemd starts it. Empty when it
-/// has never run.
-pub async fn invocation(unit: &str) -> Result<String, String> {
-    Ok(run("systemctl", &["show", "--property=InvocationID", "--value", unit]).await?.trim().to_string())
 }
 
 /// The box's disks, as an install may use them ([`crate::disks`]): `lsblk`'s listing, the ESP the

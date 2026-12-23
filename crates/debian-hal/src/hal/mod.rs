@@ -61,14 +61,18 @@ use crate::{
     holding::Holding,
     install, interfaces,
     internet_off::Off,
+    links,
     listening::Listening,
     observations::Observations,
+    openwrt, platform,
     ports::{Port, PortTable},
     power::{self, Power},
     probe::OnVlans,
     probe::{HardwareAddress, Heard},
     render, tools, upstream,
 };
+
+pub(crate) use wifi::{RADIOS, UNIT as WIFI};
 
 mod areas;
 #[cfg(target_os = "linux")]
@@ -387,7 +391,7 @@ impl Hal for DebianHal {
         areas.networks = Some(desired);
         self.converge(&mut areas, &WITH_THE_NETWORKS).await?;
         // The resolver follows the LAN address, and the DNS servers the WAN lease names now.
-        if let Ok(links) = tools::networkd_links().await {
+        if let Ok(links) = links::list().await {
             let wan = areas.networks.as_ref().and_then(|n| n.wan);
             areas.forwarders = upstream::wan_dns(&self.ports(), wan, &links);
         }
@@ -518,7 +522,11 @@ impl Hal for DebianHal {
     /// Erases the DHCP server's leases and the journal (the image's unit does), and forgets the
     /// leases it knows, so a core that connects later hears none.
     async fn factory_reset(&self) -> Result<(), HalError> {
-        tools::run("systemctl", &power::factory_reset()).await.map_err(failed)?;
+        match platform::openwrt() {
+            true => openwrt::power::factory_reset().await,
+            false => tools::run("systemctl", &power::factory_reset()).await.map(drop),
+        }
+        .map_err(failed)?;
         self.observations.leases_in_file(vec![]);
         tracing::info!("factory reset: the leases and the journal are erased");
         Ok(())

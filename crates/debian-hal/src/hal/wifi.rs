@@ -4,6 +4,15 @@
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 use tokio::process::Command;
 
+use crate::{openwrt, platform, services};
+
+/// The service that runs hostapd on the box's own radios.
+pub(crate) const UNIT: &str = "wrenway-wifi.service";
+
+/// Where the HAL names hostapd's configuration files, one for each radio, for that service
+/// (`CONFIGS=`).
+pub(crate) const RADIOS: &str = "/run/wrenway-hal/radios";
+
 pub(super) struct Radio {
     interface: String,
     address: String,
@@ -345,6 +354,9 @@ fn setup_name(radio: &Radio) -> String {
 /// What hostapd said since `since` (seconds since the epoch), from the journal: its own lines, not
 /// systemd's about its unit.
 async fn hostapd_said(since: u64) -> String {
+    if platform::openwrt() {
+        return openwrt::log::said_since("hostapd", since).await;
+    }
     let since = format!("@{since}");
     let args = ["_SYSTEMD_UNIT=wrenway-wifi.service", "--since", &since, "-o", "cat", "--no-pager", "-q"];
     match Command::new("journalctl").args(args).output().await {
@@ -404,19 +416,16 @@ async fn serve(
         // The setup Wi-Fi on one radio: one that serves the pair, before one that serves one network.
         radios.truncate(1);
     }
-    let stop = || async {
-        Command::new("systemctl").args(["stop", "wrenway-wifi.service"]).status().await.map_err(|e| e.to_string())
-    };
     if radios.is_empty() {
-        let stopped = stop().await?;
-        if !stopped.success() || name.is_some() {
+        let stopped = services::stop(UNIT).await;
+        if stopped.is_err() || name.is_some() {
             return Err("no usable local radio".into());
         }
         tracing::warn!("No radio of its own serves the setup Wi-Fi. Use a cable for setup.");
         return Ok(None);
     }
     if let Some(radio) = radios.iter().find(|r| r.blocked) {
-        let _ = stop().await;
+        let _ = services::stop(UNIT).await;
         let refused = format!("{} is switched off (rfkill)", radio.interface);
         if name.is_none() {
             tracing::warn!("Setup Wi-Fi did not start: {refused}. Use a cable for setup.");
@@ -454,19 +463,16 @@ async fn serve(
         }
         configs.push(path);
     }
-    let list = "/run/wrenway-hal/radios";
     let args = format!("CONFIGS={}\n", configs.join(" "));
-    changed |= fs::read_to_string(list).ok().as_ref() != Some(&args);
-    fs::write(list, args).map_err(|e| e.to_string())?;
+    changed |= fs::read_to_string(RADIOS).ok().as_ref() != Some(&args);
+    fs::write(RADIOS, args).map_err(|e| e.to_string())?;
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let status = Command::new("systemctl")
-        .arg(if changed { "restart" } else { "start" })
-        .arg("wrenway-wifi.service")
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
+    let started = match changed || services::state(UNIT).await? != "active" {
+        true => services::restart(UNIT).await,
+        false => Ok(()),
+    };
     let mut up = false;
-    if status.success() {
+    if started.is_ok() {
         for _ in 0..28 {
             let mut ready = true;
             for iface in &expected {
@@ -488,7 +494,7 @@ async fn serve(
     }
     let refused = refused(&hostapd_said(since).await).unwrap_or_else(|| "it did not come up".into());
     if name.is_none() {
-        let _ = stop().await;
+        let _ = services::stop(UNIT).await;
         tracing::warn!("Setup Wi-Fi did not start: {refused}. Use a cable for setup.");
         return Ok(None);
     }

@@ -7,7 +7,7 @@ use wrenway_hal::{HalError, InstallPhase, UpgradeProgress};
 
 use super::failed;
 use crate::{
-    firmware, install,
+    firmware, install, openwrt, platform,
     power::{self, Power},
     tools,
 };
@@ -15,6 +15,9 @@ use crate::{
 /// Turns the box off or restarts it: its target, started through PID 1 ([`power`]).
 #[cfg(target_os = "linux")]
 pub(super) async fn go_down(power: Power) -> Result<(), HalError> {
+    if platform::openwrt() {
+        return openwrt::power::go_down(power).await.map_err(failed);
+    }
     let target = power::target(power);
     crate::bus::start_unit(target, power::JOB_MODE).await.map_err(|e| failed(format!("can't start {target}: {e}")))
 }

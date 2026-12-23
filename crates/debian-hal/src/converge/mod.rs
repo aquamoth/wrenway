@@ -41,7 +41,7 @@ use std::{
 };
 
 use crate::{
-    readback,
+    links, readback,
     render::{Os, nftables::Ruleset, rate_limits::Shaping},
     tools,
 };
@@ -194,7 +194,7 @@ async fn settled(os: &Os, deadline: Instant) -> Result<(), String> {
                 "networkd left {} unmanaged, by another file or with other VLANs: reconfiguring",
                 unmanaged.join(", ")
             );
-            networkd::reconfigure(&unmanaged).await?;
+            links::reconfigure(&unmanaged).await?;
             nudged = Instant::now();
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

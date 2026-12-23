@@ -15,7 +15,7 @@ use crate::{
         Os,
         dnsmasq::{CONFIG, HOSTS, UNIT, host_lines, moves, settings},
     },
-    tools,
+    services,
 };
 
 /// How long the HAL waits for systemd to start dnsmasq: inside the core's 10 seconds.
@@ -80,17 +80,17 @@ pub async fn converge(os: &Os) -> Result<(), String> {
             tracing::info!("starting {UNIT}");
             // A unit that failed too often in a row refuses to start until it is reset.
             if before.unit == "failed" {
-                tools::run("systemctl", &["reset-failed", UNIT]).await?;
+                services::reset_failed(UNIT).await?;
             }
-            systemctl("start").await?;
+            in_time(services::start(UNIT)).await?;
         }
         Unit::Restart => {
             tracing::info!("restarting {UNIT}: its configuration changed");
-            systemctl("restart").await?;
+            in_time(services::restart(UNIT)).await?;
         }
         Unit::Reload => {
             tracing::info!("{UNIT}: reading its hosts again");
-            tools::run("systemctl", &["kill", "--signal=SIGHUP", "--kill-whom=main", UNIT]).await?;
+            services::hang_up(UNIT).await?;
         }
     }
     let differences = readback::dhcp(os, &seen().await?);
@@ -117,12 +117,12 @@ pub async fn drifted(os: &Os) -> Result<Vec<String>, String> {
     Ok(readback::dhcp(os, &seen))
 }
 
-/// `systemctl VERB` on dnsmasq's unit, waiting for systemd to carry it out: once started, dnsmasq is
-/// on the bus (`Type=dbus`).
-async fn systemctl(verb: &str) -> Result<(), String> {
-    match tokio::time::timeout(START_WITHIN, tools::run("systemctl", &[verb, UNIT])).await {
-        Ok(done) => done.map(|_| ()),
-        Err(_) => Err(format!("systemctl {verb} {UNIT} took more than {} s", START_WITHIN.as_secs())),
+/// Waits for dnsmasq's unit to have `started`, within [`START_WITHIN`]: on Debian dnsmasq is on the bus
+/// then (`Type=dbus`).
+async fn in_time(started: impl Future<Output = Result<(), String>>) -> Result<(), String> {
+    match tokio::time::timeout(START_WITHIN, started).await {
+        Ok(done) => done,
+        Err(_) => Err(format!("{UNIT} took more than {} s to start", START_WITHIN.as_secs())),
     }
 }
 
@@ -149,8 +149,7 @@ fn read(at: &str) -> Result<Option<String>, String> {
 /// The configuration and hosts files as they are, and the unit's state.
 async fn seen() -> Result<SeenDhcp, String> {
     let (config, hosts) = (read(CONFIG)?, read(HOSTS)?);
-    let unit = tools::run("systemctl", &["show", "--property=ActiveState", "--value", UNIT]).await?;
-    Ok(SeenDhcp { config, hosts, unit: unit.trim().into() })
+    Ok(SeenDhcp { config, hosts, unit: services::state(UNIT).await? })
 }
 
 #[cfg(test)]

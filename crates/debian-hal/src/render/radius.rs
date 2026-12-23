@@ -24,6 +24,7 @@ use std::net::Ipv4Addr;
 use wrenway_hal::Radius;
 
 use super::nftables::hardware_address;
+use crate::platform::Platform;
 
 /// The HAL's FreeRADIUS directory.
 pub const DIR: &str = "/run/wrenway-hal/freeradius";
@@ -49,6 +50,17 @@ pub struct FreeRadius {
     pub clients: String,
     /// The users file.
     pub users: String,
+}
+
+impl FreeRadius {
+    /// The same files as `platform`'s own build of FreeRADIUS takes them: it finds its modules elsewhere on
+    /// OpenWrt.
+    pub fn on(mut self, platform: Platform) -> FreeRadius {
+        if platform == Platform::OpenWrt {
+            self.config = self.config.replace("libdir = /usr/lib/freeradius\n", "libdir = /usr/lib/freeradius3\n");
+        }
+        self
+    }
 }
 
 /// FreeRADIUS's files for `radius`. Refuses a client that isn't an IPv4 address, a hardware address
@@ -224,6 +236,14 @@ mod tests {
             ],
             default_vlan: Some(30),
         }
+    }
+
+    #[test]
+    fn openwrts_freeradius_finds_its_modules_where_its_package_puts_them() {
+        let files = render(&area()).unwrap();
+
+        assert!(files.clone().on(Platform::OpenWrt).config.contains("\nlibdir = /usr/lib/freeradius3\n"));
+        assert_eq!(files.clone().on(Platform::Debian), files);
     }
 
     #[test]
