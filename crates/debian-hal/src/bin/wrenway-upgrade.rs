@@ -245,27 +245,6 @@ mod linux {
         leave_slots(Some(&disk), &reconciled)
     }
 
-    /// The keys the box takes files from: its image's signers file, and a development image's
-    /// development key.
-    fn trust() -> file::Trust {
-        let signers = match std::fs::read(firmware::SIGNERS) {
-            Ok(bytes) => {
-                file::Signers::parse(&bytes).inspect_err(|e| tracing::error!("{}: {e}", firmware::SIGNERS)).ok()
-            }
-            Err(_) => None,
-        };
-        let keys = match std::fs::read_dir(firmware::KEYS) {
-            Ok(dir) => dir
-                .filter_map(Result::ok)
-                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-                .map(|k| k.trim().to_owned())
-                .filter(|k| !k.is_empty())
-                .collect(),
-            Err(_) => vec![],
-        };
-        file::Trust { signers, keys }
-    }
-
     /// What the box is, for what files it takes. A box whose disk isn't of a layout this version
     /// knows (a card of an older layout) is of layout 0, which no file needs.
     fn running(disk: Option<&Disk>) -> Result<Running, String> {
@@ -381,7 +360,7 @@ mod linux {
 
     fn found(disk: Option<&Disk>) -> Result<Vec<Found>, String> {
         let running = running(disk)?;
-        let trust = trust();
+        let trust = file::Trust::of_the_image();
         let mut found = Vec::new();
         for device in sticks(disk.map(|d| d.name.as_str()))? {
             for name in files_on(&device) {
@@ -434,7 +413,8 @@ mod linux {
         if !sticks(Some(&disk.name))?.iter().any(|d| d == device) || !files_on(device).iter().any(|n| n == name) {
             return Err("the upgrade file isn't there any more".into());
         }
-        let opened = file::open(Stream::open(device, name)?, &trust()).map_err(|r| r.text().to_owned())?;
+        let opened =
+            file::open(Stream::open(device, name)?, &file::Trust::of_the_image()).map_err(|r| r.text().to_owned())?;
         let manifest = opened.manifest;
         file::check(&manifest, &running(Some(disk))?).map_err(|r| r.text().to_owned())?;
         let target = disk.booted.slot.other();
