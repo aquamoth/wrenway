@@ -36,8 +36,16 @@ export function anomaliesOfDevice(device: Device, anomalies: Anomaly[]): Anomaly
   return anomalies.filter(({ spec, status: { on } }) => !spec.accepted && ports.some((at) => on.item === at.item && on.port === at.port))
 }
 
-export function ItemAnomalies({ item }: { item: Infrastructure }) {
-  return <AnomalyCards anomalies={anomaliesOf(item, useLive('anomalies') ?? [], useLive('links') ?? [])} />
+/** The kinds of anomaly that say only that a device isn't set up as the plan has it. */
+const NOT_SET_UP: Schemas['AnomalyKind'][] = ['vlan_settings', 'management_vlan', 'dropped_vlan']
+
+/** Whether `anomaly` says that a device isn't set up as the plan has it, which its hand-setup steps fix. */
+export const isNotSetUp = ({ status }: Anomaly) => NOT_SET_UP.includes(status.kind)
+
+/** `only`: those its hand-setup steps fix (`steps`), or the others, of one the router is to set up, or does (`others`, #364). */
+export function ItemAnomalies({ item, only }: { item: Infrastructure; only?: 'steps' | 'others' }) {
+  const anomalies = anomaliesOf(item, useLive('anomalies') ?? [], useLive('links') ?? [])
+  return <AnomalyCards anomalies={only ? anomalies.filter((a) => isNotSetUp(a) === (only === 'steps')) : anomalies} />
 }
 
 export function DeviceAnomalies({ device }: { device: Device }) {

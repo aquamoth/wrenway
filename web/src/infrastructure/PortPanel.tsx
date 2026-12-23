@@ -22,17 +22,20 @@ import { useTrafficUnit } from '../ui/trafficUnit'
 import { plural } from '../ui/plural'
 import type { Follow } from './follow'
 import { FollowLink } from './FollowLink'
+import { isNotSetUp } from './ItemAnomalies'
 import { poeState } from './poe'
 import { PoeLine } from './PoeLine'
 import { PortLamps } from './PortLamps'
 import { firstPort, portsOf, usageText, type PortView } from './ports'
 import { useWatch } from './watch'
 
-export function PortPanel({ item, initial, follow }: { item: Infrastructure; initial?: number; follow?: Follow }) {
+/** `beforeSetUp`: the router is to set it up, or does, so a port isn't outlined for not being set up yet (#364). */
+export function PortPanel({ item, initial, follow, beforeSetUp = false }: { item: Infrastructure; initial?: number; follow?: Follow; beforeSetUp?: boolean }) {
   const infrastructure = useLive('infrastructure') ?? []
   const links = useLive('links') ?? []
   const devices = useLive('devices') ?? []
-  const anomalies = useLive('anomalies') ?? []
+  const all = useLive('anomalies') ?? []
+  const anomalies = beforeSetUp ? all.filter((a) => !isNotSetUp(a)) : all
   const ports = portsOf(item, { infrastructure, links, devices, anomalies })
   // Its ports' traffic as it is, while the panel is on the screen (#340).
   useWatch(item)
@@ -72,7 +75,7 @@ export function PortPanel({ item, initial, follow }: { item: Infrastructure; ini
         })}
       </div>
       <PortLine port={selected} numbered={ports.length > 1} follow={follow} />
-      {selected.poe && <PoeLine item={item} port={selected.port} poe={selected.poe} />}
+      {ports.some((p) => p.poe) && <PoeLine item={item} port={selected.port} poe={selected.poe} />}
     </section>
   )
 }

@@ -70,7 +70,7 @@ test('a reported switch’s sheet holds its hand-setup steps, with the router’
   const { radius_server, radius_secret, vlans, infrastructure_subnet } = hall.status.hand_setup
 
   await tap(page, 'hall-switch')
-  await page.getByRole('dialog', { name: 'hall-switch' }).getByRole('button', { name: 'Hand-setup steps' }).click()
+  await page.getByRole('dialog', { name: 'hall-switch' }).getByRole('button', { name: /^(Set up by hand|Hand-setup steps)$/ }).click()
 
   const steps = page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem')
   await expect(steps).toHaveText([

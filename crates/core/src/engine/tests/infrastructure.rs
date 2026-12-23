@@ -24,7 +24,7 @@ pub(super) fn infrastructure_patch(
     black_hole: Option<bool>,
     trusted: Option<bool>,
 ) -> InfrastructureSpecPatch {
-    InfrastructureSpecPatch { name: name.map(Into::into), black_hole, trusted, poe: None }
+    InfrastructureSpecPatch { name: name.map(Into::into), black_hole, trusted, ..InfrastructureSpecPatch::default() }
 }
 
 /// The reachability area before Activate with these addresses in the Infrastructure network, and
@@ -83,6 +83,7 @@ pub(super) async fn a_stored_trusted_false_counts_for_nothing_by_cable() {
         trusted: false,
         untrusted: false,
         poe_off: Default::default(),
+        unadopted: false,
     };
     state.infrastructure.insert(switch.id.clone(), intent);
     engine.store().save_state(&state).unwrap();

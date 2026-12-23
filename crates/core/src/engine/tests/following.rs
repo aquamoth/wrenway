@@ -252,6 +252,30 @@ pub(super) async fn a_port_set_by_hand_is_put_back_at_the_next_reading_or_at_its
 }
 
 #[tokio::test]
+pub(super) async fn an_un_adopted_switch_is_left_as_the_owner_sets_it_until_it_is_taken_up_again() {
+    let (engine, _mock, bench, [hall, _desk]) = two_adopted_switches().await;
+    engine.follow_plan(None).await.unwrap();
+    let set = bench.port(HALL_AT, 2);
+    bench.calls();
+    let adopted = |adopted| InfrastructureSpecPatch { adopted: Some(adopted), ..InfrastructureSpecPatch::default() };
+
+    let item = engine.update_infrastructure(&hall, &adopted(false), root()).await.unwrap();
+    assert_eq!(item.status.adoption.unwrap().state, AdoptionState::Unadopted);
+    assert_eq!(engine.admin_password(&hall).unwrap(), "k7mq2xv9pt4hn3wa", "the switch keeps it");
+    bench.by_hand(HALL_AT, 2, lan_alone());
+    engine.read_infrastructure().await.unwrap();
+    engine.follow_plan(None).await.unwrap();
+    assert_eq!(bench.calls(), Vec::<String>::new(), "the owner's to set now");
+    let poe = InfrastructureSpecPatch { poe: Some([(2, false)].into()), ..InfrastructureSpecPatch::default() };
+    assert!(engine.update_infrastructure(&hall, &poe, root()).await.is_err(), "its PoE too");
+
+    let item = engine.update_infrastructure(&hall, &adopted(true), root()).await.unwrap();
+    assert_eq!(item.status.adoption.unwrap().state, AdoptionState::Adopted);
+    engine.follow_plan(None).await.unwrap();
+    assert_eq!(bench.port(HALL_AT, 2), set, "set to the plan again");
+}
+
+#[tokio::test]
 pub(super) async fn moving_a_switch_into_the_black_hole_disables_its_port_at_once_and_a_revert_follows_back() {
     let (engine, mock, bench, [hall, desk]) = two_adopted_switches().await;
     engine.follow_plan(None).await.unwrap();

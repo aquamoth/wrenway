@@ -173,6 +173,7 @@ mod tests {
             trusted: true,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(access_point.id.clone(), trusted);
         assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&access_point)), untrusted(&[]), "Infrastructure");
@@ -183,6 +184,7 @@ mod tests {
             trusted: false,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(access_point.id.clone(), intent);
         assert_eq!(rate_limits(&state, &[], &[access_point]), untrusted(&[]));

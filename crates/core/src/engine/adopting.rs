@@ -574,6 +574,7 @@ impl Engine {
         let before = self.shown();
         if failed.is_none()
             && let Err(why) = self.keep_password(
+                &id,
                 &target.hardware_address,
                 if password_set { &plan.admin_password } else { "" },
                 session.pinned(),
@@ -877,10 +878,20 @@ impl Engine {
 
     /// Keeps the admin password the router gave the device at `hardware_address` (never logged),
     /// and the identity key the adoption pinned, if any (#218).
-    fn keep_password(&self, hardware_address: &str, password: &str, pin: Option<String>) -> Result<(), Failure> {
+    fn keep_password(
+        &self,
+        id: &InfrastructureId,
+        hardware_address: &str,
+        password: &str,
+        pin: Option<String>,
+    ) -> Result<(), Failure> {
         let mut store = self.store();
         let mut state = store.state().map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
         crate::adoption::adopt(&mut state, hardware_address, password, pin);
+        // One the owner un-adopted before is adopted again (#364).
+        if let Some(intent) = state.infrastructure.get_mut(id) {
+            intent.unadopted = false;
+        }
         store.save_state(&state).map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
         drop(store);
         // Adopted again: the password it refused is gone (#296).

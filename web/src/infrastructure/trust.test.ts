@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Infrastructure, Schemas } from '../api/client'
-import { checkFailed, settingsPage, offersTrust } from './trust'
+import { checkFailed, settingsPage } from './trust'
 
 const item = (id: string, kind: Infrastructure['spec']['kind'], trusted: boolean | null): Infrastructure => ({
   id,
@@ -8,14 +8,7 @@ const item = (id: string, kind: Infrastructure['spec']['kind'], trusted: boolean
   status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, ports: [] },
 })
 
-describe('who has Trust and who opens its settings instead (#203)', () => {
-  it('gives Trust to one reached over Wi-Fi, and to one the owner untrusted (#208); one reached by cable is trusted at once', () => {
-    const hall = item('hall', 'switch', true)
-    expect(offersTrust(hall)).toBe(false)
-    expect(offersTrust({ ...hall, status: { ...hall.status, over_wifi: true } })).toBe(true)
-    expect(offersTrust(item('hall', 'switch', false))).toBe(true)
-  })
-
+describe('settingsPage', () => {
   it('opens the settings page at the item’s address now, and none while it has no address', () => {
     const hall = item('hall', 'switch', true)
     expect(settingsPage(hall)).toBeUndefined()

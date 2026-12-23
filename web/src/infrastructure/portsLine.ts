@@ -1,5 +1,5 @@
-// The one line an adopted switch's Adoption tab says of its ports, which the router sets to the plan
-// itself (#259): being set, a task under way and never a warning; or why setting them failed, in the
+// The one line an adopted switch's sheet says of its ports, which the router sets to the plan itself
+// (#259): being set, a task under way and never a warning; or why setting them failed, in the
 // router's words, the anomalies on its ports saying what to do by hand. None once they are as planned.
 import type { Schemas } from '../api/client'
 

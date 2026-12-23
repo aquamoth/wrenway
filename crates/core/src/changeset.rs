@@ -428,6 +428,10 @@ impl Operation {
                 let seen = known_infrastructure(state, context, id)?;
                 let current = derive::infrastructure_spec(state, seen);
                 let spec = patch.apply_to(&current)?;
+                // Un-adopted or taken up again (#364): only one the appliance keeps a password for.
+                if patch.adopted.is_some() && !state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase()) {
+                    return Err(not_adopted(&current));
+                }
                 if spec.poe_off != current.poe_off {
                     let empty = crate::adoption::Catalog::empty();
                     let catalog = context.catalog.unwrap_or(&empty);
@@ -850,6 +854,12 @@ pub(crate) fn behind_untrusted(
 /// adopted, or whose driver doesn't set PoE.
 fn poe_not_set(spec: &crate::state::InfrastructureSpec) -> Refusal {
     Refusal::invalid("poe_not_set", format!("The router doesn't set PoE on \"{}\".", spec.name))
+}
+
+/// Refused, with 422 `not_adopted`, for one the appliance never adopted, un-adopted or taken up again
+/// (#364).
+fn not_adopted(spec: &crate::state::InfrastructureSpec) -> Refusal {
+    Refusal::invalid("not_adopted", format!("The router hasn't adopted \"{}\".", spec.name))
 }
 
 /// Refused, with 422 `no_poe`, for PoE turned off on a port its switch tells no PoE of (#237).

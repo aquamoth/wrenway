@@ -350,7 +350,7 @@ fn an_adopted_one_that_refused_the_kept_password_is_offered_again_as_if_never_ad
 
     // Shut out: read without it, it tells what one never adopted tells.
     adoptions.shut_out.insert("02:00:00:00:00:21".into(), ShutOut::Refused);
-    assert_eq!(kept(&state, &adoptions, "02:00:00:00:00:21"), None);
+    assert_eq!(kept(&state, &adoptions, &id, "02:00:00:00:00:21"), None);
     let refused = shown(switch(MODEL), &state, &adoptions).status.adoption.unwrap();
     assert_eq!((refused.state, refused.why.as_deref()), (AdoptionState::NeedsFactoryReset, Some("It refuses.")));
     adoptions.refused.clear();
@@ -387,6 +387,51 @@ fn a_rollback_keeps_the_admin_password_of_every_switch_adopted_since() {
     adopt(&mut current, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa", None);
     let kept = kept_from(State::default(), &current);
     assert_eq!(kept.adopted, current.adopted);
+
+    // Reset and adopted again since: the password it has now, not the one it had then.
+    let mut older = State::default();
+    adopt(&mut older, "02:00:00:00:00:21", "p3wn8tq5vx2mk9ra", None);
+    assert_eq!(kept_from(older, &current).adopted, current.adopted);
+}
+
+#[test]
+fn an_un_adopted_one_keeps_its_password_until_it_is_taken_up_again_or_reset() {
+    let id = InfrastructureId("2".into());
+    let mac = "02:00:00:00:00:21";
+    let mut state = State::default();
+    adopt(&mut state, mac, "k7mq2xv9pt4hn3wa", None);
+    let unadopted = crate::state::InfrastructureIntent {
+        name: "Hall switch".into(),
+        black_hole: false,
+        trusted: true,
+        untrusted: false,
+        poe_off: Default::default(),
+        unadopted: true,
+    };
+    state.infrastructure.insert(id.clone(), unadopted);
+    let own = Adoptions { own: BTreeSet::from([id.clone()]), ..Adoptions::default() };
+    let state_of = |state: &State, adoptions: &Adoptions| {
+        shown(switch(MODEL), state, adoptions).status.adoption.map(|a| (a.state, a.ports.is_some(), a.sets_poe))
+    };
+
+    // Set to nothing any more, whether it was read since or not, and its password stays.
+    assert_eq!(state_of(&state, &own), Some((AdoptionState::Unadopted, false, false)));
+    assert_eq!(state_of(&state, &Adoptions::default()), Some((AdoptionState::Unadopted, false, false)));
+    assert_eq!(kept(&state, &own, &id, mac), None, "signed in to no more");
+    assert!(state.adopted.contains_key(mac));
+
+    // At its factory settings again, it is offered, and an adoption that fails says so.
+    let fresh = Survey { firmware: Some(FIRMWARE.into()), deferred: false, fresh: Ok(()) };
+    let mut reset = Adoptions { surveys: BTreeMap::from([(id.clone(), fresh)]), ..Adoptions::default() };
+    assert_eq!(state_of(&state, &reset).unwrap().0, AdoptionState::Offered);
+    reset.surveys.clear();
+    reset.ended.insert(id.clone(), (JobId("7".into()), Some("Setting its ports failed.".into())));
+    assert_eq!(state_of(&state, &reset).unwrap().0, AdoptionState::Failed);
+
+    // Taken up again as it is.
+    state.infrastructure.get_mut(&id).unwrap().unadopted = false;
+    assert_eq!(state_of(&state, &own).unwrap().0, AdoptionState::Adopted);
+    assert_eq!(kept(&state, &own, &id, mac).unwrap().admin_password, "k7mq2xv9pt4hn3wa");
 }
 
 #[test]
