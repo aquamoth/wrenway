@@ -138,22 +138,23 @@ mod linux {
         Ok(())
     }
 
-    /// Registers the new disk in the firmware's boot menu: its ESP mounted, `bootctl install`. A
-    /// firmware that refuses is only logged: the fallback path boots the disk anyway.
+    /// Installs systemd-boot onto the new disk's ESP: mounted, `bootctl install`, which leaves the
+    /// firmware's boot order alone (#363). A failure is only logged: the ESP's files, the fallback
+    /// path's among them, came from the stick, and they start the disk anyway.
     async fn register(disk: &str) {
         let esp = match esp_of(disk).await {
             Ok(esp) => esp,
-            Err(e) => return tracing::warn!("the new disk isn't in the boot menu: {e}"),
+            Err(e) => return tracing::warn!("bootctl didn't run on the new disk: {e}"),
         };
         if let Err(e) = std::fs::create_dir_all(install::ESP_MOUNT) {
-            return tracing::warn!("the new disk isn't in the boot menu: {}: {e}", install::ESP_MOUNT);
+            return tracing::warn!("bootctl didn't run on the new disk: {}: {e}", install::ESP_MOUNT);
         }
         if let Err(e) = tools::run("mount", &["-o", "umask=0077", "-t", "vfat", &esp, install::ESP_MOUNT]).await {
-            return tracing::warn!("the new disk isn't in the boot menu: {e}");
+            return tracing::warn!("bootctl didn't run on the new disk: {e}");
         }
         match bootctl().await {
-            Ok(_) => tracing::info!("the new disk is in the firmware's boot menu"),
-            Err(e) => tracing::warn!("the new disk isn't in the boot menu, the fallback path boots it: {e}"),
+            Ok(_) => tracing::info!("systemd-boot is on the new disk"),
+            Err(e) => tracing::warn!("bootctl failed on the new disk, the fallback path starts it: {e}"),
         }
         if let Err(e) = tools::run("umount", &[install::ESP_MOUNT]).await {
             tracing::warn!("{e}");

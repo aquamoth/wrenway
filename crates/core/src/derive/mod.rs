@@ -66,8 +66,8 @@ use crate::{
 pub struct Desired {
     pub onboard: bool,
     pub wifi: Option<crate::state::WifiSpec>,
-    /// Whether the box's screen shows the Wi-Fi its radio serves, the setup Wi-Fi's too: the owner's
-    /// setting, on until they turn it off.
+    /// Whether the box's screen shows the Wi-Fi: the household's whatever serves it, the setup Wi-Fi
+    /// where the box's own radio serves it. The owner's setting, on until they turn it off.
     pub wifi_on_screen: bool,
     pub networks: Networks,
     pub reachability: Reachability,

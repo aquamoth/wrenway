@@ -353,9 +353,8 @@ async fn hostapd_said(since: u64) -> String {
     }
 }
 
-/// Serves the Wi-Fi asked ([`serve`]), and shows the one that came up on the box's screen where
-/// `on_screen` ([`crate::screen`]): the setup Wi-Fi as an open network, the household's with its
-/// password. None while none came up.
+/// Serves the Wi-Fi asked ([`serve`]), and shows it on the box's screen where `on_screen`
+/// ([`crate::screen`], [`on_the_screen`]).
 pub(super) async fn apply(
     sys: &Path,
     name: Option<&str>,
@@ -364,15 +363,29 @@ pub(super) async fn apply(
     on_screen: bool,
 ) -> Result<(), String> {
     let served = serve(sys, name, password, country).await;
-    let shown = match (&served, on_screen) {
-        (Ok(Some(ssid)), true) => Some((ssid.as_str(), crate::screen::join_code(ssid, password))),
-        _ => None,
-    };
+    let shown = on_the_screen(name, &served, on_screen).map(|ssid| (ssid, crate::screen::join_code(ssid, password)));
     let shown = shown.as_ref().map(|(ssid, code)| (*ssid, code.as_str()));
     if let Err(e) = crate::screen::show(Path::new(crate::screen::PICTURE), shown) {
         tracing::warn!("The screen doesn't show the Wi-Fi as asked: {e}");
     }
     served.map(|_| ())
+}
+
+/// The name of the Wi-Fi the box's screen shows, where `on_screen`: the household's whenever it is
+/// set, whatever serves it (the box's own radio, access points, or both) and whether or not the
+/// radio took it; the setup Wi-Fi only where the box's own radio brought it up, since nothing else
+/// serves it.
+fn on_the_screen<'a>(
+    name: Option<&'a str>,
+    served: &'a Result<Option<String>, String>,
+    on_screen: bool,
+) -> Option<&'a str> {
+    match (on_screen, name, served) {
+        (false, ..) => None,
+        (true, Some(name), _) => Some(name),
+        (true, None, Ok(setup)) => setup.as_deref(),
+        (true, None, Err(_)) => None,
+    }
 }
 
 /// Brings the box's own radios to the Wi-Fi asked, and tells which network they serve now, by its
@@ -869,5 +882,17 @@ mod tests {
     fn the_bridge_sends_back_out_of_the_radio_and_iw_takes_a_device_off_it() {
         assert_eq!(hairpin("wlan0").join(" "), "link set dev wlan0 hairpin on");
         assert_eq!(station_del("wlan0", "02:00:00:00:00:66").join(" "), "dev wlan0 station del 02:00:00:00:00:66");
+    }
+    #[test]
+    fn the_screen_shows_the_households_wifi_whatever_serves_it_and_the_setup_wifi_where_it_came_up() {
+        let household = Some("Attic Loft");
+        let no_radio = Err("no usable local radio".to_string());
+        assert_eq!(on_the_screen(household, &Ok(Some("Attic Loft".into())), true), household, "on the box's radio");
+        assert_eq!(on_the_screen(household, &no_radio, true), household, "on access points alone");
+        assert_eq!(on_the_screen(household, &Err("switched off (rfkill)".into()), true), household, "refused");
+        assert_eq!(on_the_screen(household, &Ok(Some("Attic Loft".into())), false), None, "taken off the screen");
+        assert_eq!(on_the_screen(None, &Ok(Some("wrenway-0a0b0c".into())), true), Some("wrenway-0a0b0c"));
+        assert_eq!(on_the_screen(None, &Ok(None), true), None, "no setup Wi-Fi came up");
+        assert_eq!(on_the_screen(None, &Ok(Some("wrenway-0a0b0c".into())), false), None);
     }
 }

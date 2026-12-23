@@ -425,3 +425,23 @@ async fn the_screen_shows_the_setup_wifi_then_the_households_and_the_owner_takes
     assert_eq!(mock.wifi_on_screen(), Some(true));
     assert_eq!(summaries(&engine).last().map(String::as_str), Some("Showed the Wi-Fi on the screen"));
 }
+
+#[tokio::test]
+async fn on_a_box_with_no_radio_of_its_own_the_screen_shows_the_households_wifi_and_the_owner_takes_it_off() {
+    let (engine, mock, _) = with_an_access_point().await;
+    assert_eq!(mock.wifi(), None, "no setup Wi-Fi to show: only the box's own radio serves one");
+    // The HAL refuses the Wi-Fi itself, with no radio to serve it, but shows it on the screen.
+    mock.set_refusing_wifi(Some("no usable local radio"));
+
+    engine.activate(root()).await.unwrap();
+
+    let name = engine.wifi().unwrap().unwrap().spec.name;
+    assert_eq!((mock.wifi(), mock.wifi_on_screen()), (Some(Some(name)), Some(true)), "the household's, on the screen");
+    let anomalies = engine.anomalies().unwrap();
+    assert!(
+        !anomalies.iter().any(|a| a.status.kind == AnomalyKind::WifiRefused),
+        "no radio of its own to refuse it: no fault: {anomalies:?}"
+    );
+    assert!(engine.update_wifi(&on_screen(false), root()).await.is_ok());
+    assert_eq!(mock.wifi_on_screen(), Some(false), "handed to the HAL at once");
+}
