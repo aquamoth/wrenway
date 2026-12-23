@@ -13,7 +13,8 @@
 //!   Ethernet from the initrd on (`image/raspberry-pi/mkosi.profiles/debug/`), and the journal,
 //!   followed over SSH, and followed again once the board is back after a restart. Both go into
 //!   `target/board/console.log`, each line timestamped by the dev host and marked by where it came
-//!   from.
+//!   from. With a Raspberry Pi Debug Probe on the board's debug connector and in the dev host's
+//!   USB, the board's serial console goes in too, from power on with the bootloader.
 //!
 //! A board flashed again has new SSH host keys, so SSH here keeps none, as the lab's client keeps
 //! none.
@@ -37,7 +38,7 @@ use serde_json::Value;
 use crate::lab::deploy::{self, APPLY, CHECK, ON_BOX, seconds};
 
 const USAGE: &str = "usage: cargo xtask board deploy <host>    put the core, the HAL and the web UI as they are now onto the board
-       cargo xtask board console <host>   log the board's kernel messages and journal to target/board/console.log, until stopped";
+       cargo xtask board console <host>   log the board's serial console, kernel messages and journal to target/board/console.log, until stopped";
 
 /// Where the debug Pi image's netconsole sends from: a link-local address, since it sends before
 /// the board's port has an address (`90-wrenway-netconsole.rules`).
@@ -49,8 +50,18 @@ const NETCONSOLE_PORT: u16 = 6666;
 /// How long a line of the kernel's may grow, unended, before it is logged as it is.
 const PENDING_MAX: usize = 16 * 1024;
 
-/// How long `board console` waits before it tries the journal again.
+/// How long `board console` waits before it tries the journal, or the Debug Probe, again.
 const AGAIN: Duration = Duration::from_secs(5);
+
+/// Where udev names the dev host's serial ports by what they are.
+const SERIAL_BY_ID: &str = "/dev/serial/by-id";
+
+/// How udev names a Raspberry Pi Debug Probe's serial port there: by its USB vendor and product,
+/// its serial number and the interface, `usb-Raspberry_Pi_Debug_Probe__CMSIS-DAP__<serial>-if01`.
+const PROBE: &str = "usb-Raspberry_Pi_Debug_Probe";
+
+/// The board's serial console: its bootloader's and the kernel's `console=serial0,115200`.
+const BAUD: &str = "115200";
 
 pub fn run(args: &[String]) -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -220,6 +231,8 @@ fn answers(host: &str) -> Result<(), String> {
 /// Where a line of the console's log came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
+    /// The board's serial console, through the Debug Probe.
+    Serial,
     /// The board's kernel, by netconsole.
     Kernel,
     /// The board's journal, over SSH.
@@ -231,6 +244,7 @@ enum Source {
 impl Source {
     fn label(self) -> &'static str {
         match self {
+            Source::Serial => "serial",
             Source::Kernel => "kernel",
             Source::Journal => "journal",
             Source::Xtask => "xtask",
@@ -251,6 +265,8 @@ fn console(root: &Path, host: &str) -> Result<(), String> {
     let (lines, logged) = mpsc::channel();
     let kernel = lines.clone();
     thread::spawn(move || hear_kernel(&socket, &kernel));
+    let serial = lines.clone();
+    thread::spawn(move || follow_serial(Path::new(SERIAL_BY_ID), &serial));
     let journal_host = host.to_string();
     thread::spawn(move || follow_journal(&journal_host, &lines));
     for (source, text) in logged {
@@ -330,6 +346,123 @@ impl Lines {
         }
         ended
     }
+}
+
+/// The Debug Probe's serial port among the dev host's (`by_id`, udev's names for them), the first
+/// by name if there are several. None when no probe is plugged in.
+fn probe(by_id: &Path) -> Option<PathBuf> {
+    let mut found: Vec<PathBuf> = fs::read_dir(by_id)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(PROBE)))
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
+/// Follows the board's serial console through the Debug Probe, until `board console` is stopped:
+/// at 115200 baud, 8N1, as the board's bootloader and kernel send it. When the probe is unplugged,
+/// or not plugged in yet, it looks for it again every [`AGAIN`].
+fn follow_serial(by_id: &Path, out: &Sender<(Source, String)>) {
+    // Whether the last look found it: Some(false) once it is said that it didn't.
+    let mut following: Option<bool> = None;
+    loop {
+        let note = match probe(by_id) {
+            None => (following != Some(false))
+                .then(|| "no Debug Probe is plugged in; the serial console comes when one is".to_string()),
+            Some(port) => match read_serial(&port, out) {
+                Ok(()) => return,
+                Err((opened, why)) => {
+                    if opened {
+                        following = Some(true);
+                    }
+                    (following != Some(false)).then_some(why)
+                }
+            },
+        };
+        following = Some(false);
+        if let Some(note) = note
+            && out.send((Source::Xtask, note)).is_err()
+        {
+            return;
+        }
+        thread::sleep(AGAIN);
+    }
+}
+
+/// Reads the serial console from `port` until it is gone: Ok when `board console` is stopped;
+/// otherwise whether it was read at all, and why it stopped.
+fn read_serial(port: &Path, out: &Sender<(Source, String)>) -> Result<(), (bool, String)> {
+    // stty opens the port without waiting for a carrier, and `clocal` lets the open below not wait
+    // either.
+    let set = Command::new("stty")
+        .arg("-F")
+        .arg(port)
+        .args([BAUD, "cs8", "-cstopb", "-parenb", "-crtscts", "clocal", "raw", "-echo"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| (false, format!("can't run stty: {e}")))?;
+    if !set.status.success() {
+        let why = String::from_utf8_lossy(&set.stderr).trim().to_string();
+        return Err((
+            false,
+            format!(
+                "can't use the Debug Probe at {} ({why}); docs/development/lab.md, \"A board on the physical lab\", says how to let yourself",
+                port.display()
+            ),
+        ));
+    }
+    let mut serial =
+        File::open(port).map_err(|e| (false, format!("can't open the Debug Probe at {}: {e}", port.display())))?;
+    if out.send((Source::Xtask, format!("following the serial console through {}", port.display()))).is_err() {
+        return Ok(());
+    }
+    let mut lines = Lines::default();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let size = match serial.read(&mut buffer) {
+            Ok(0) => return Err((true, "lost the Debug Probe; looking for it again".into())),
+            Ok(size) => size,
+            Err(e) => return Err((true, format!("lost the Debug Probe ({e}); looking for it again"))),
+        };
+        for line in lines.push(&buffer[..size]) {
+            let line = plain(&line);
+            if !line.trim().is_empty() && out.send((Source::Serial, line)).is_err() {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// A line of the serial console as text: without the terminal's escape sequences (systemd's
+/// colours, the getty's clearing of the screen) or other control characters but tabs. A carriage
+/// return within it starts it again, as a terminal shows it.
+fn plain(line: &str) -> String {
+    let line = line.rsplit('\r').find(|part| !part.is_empty()).unwrap_or("");
+    let mut text = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => {
+                // CSI: `ESC [`, parameters, then a final byte from `@` to `~`. Any other escape is
+                // two characters.
+                if chars.next_if_eq(&'[').is_some() {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                } else {
+                    chars.next();
+                }
+            }
+            '\t' => text.push(c),
+            c if c.is_control() => {}
+            c => text.push(c),
+        }
+    }
+    text
 }
 
 /// Follows the board's journal over SSH, until `board console` is stopped: from the start of the
@@ -577,6 +710,45 @@ mod tests {
     }
 
     #[test]
+    fn the_probe_is_found_by_its_name_among_the_serial_ports() {
+        let by_id = std::env::temp_dir().join(format!("wrenway-board-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&by_id);
+        assert_eq!(probe(&by_id), None, "no serial ports at all");
+        fs::create_dir_all(&by_id).unwrap();
+        File::create(by_id.join("usb-FTDI_FT232R_USB_UART_A1B2C3-if00-port0")).unwrap();
+        assert_eq!(probe(&by_id), None);
+
+        for serial in ["E6633861A3978538", "A0633861A3978538"] {
+            File::create(by_id.join(format!("usb-Raspberry_Pi_Debug_Probe__CMSIS-DAP__{serial}-if01"))).unwrap();
+        }
+
+        assert_eq!(
+            probe(&by_id),
+            Some(by_id.join("usb-Raspberry_Pi_Debug_Probe__CMSIS-DAP__A0633861A3978538-if01")),
+            "the first by name, so the same one each time"
+        );
+        fs::remove_dir_all(&by_id).unwrap();
+    }
+
+    #[test]
+    fn the_serial_console_is_logged_as_plain_text() {
+        assert_eq!(
+            plain("[\u{1b}[0;32m  OK  \u{1b}[0m] Started \u{1b}[0;1;39mwrenway-core.service\u{1b}[0m."),
+            "[  OK  ] Started wrenway-core.service."
+        );
+        assert_eq!(
+            plain("\u{1b}[H\u{1b}[2J\u{1b}cwrenway login: root (automatic login)"),
+            "wrenway login: root (automatic login)"
+        );
+        assert_eq!(plain("Trying partition: 0\rTrying partition: 1"), "Trying partition: 1");
+        assert_eq!(
+            plain("\u{0}\u{7}RPi: BOOTLOADER release\tVERSION:b3a9e6c4"),
+            "RPi: BOOTLOADER release\tVERSION:b3a9e6c4"
+        );
+        assert_eq!(plain("\u{1b}[?25l"), "");
+    }
+
+    #[test]
     fn a_log_line_has_the_time_and_where_it_came_from() {
         let time = UNIX_EPOCH + Duration::from_millis(1_709_210_096_789);
 
@@ -584,6 +756,7 @@ mod tests {
             log_line(time, Source::Kernel, "[    1.000000] x"),
             "2024-02-29T12:34:56.789Z kernel  [    1.000000] x"
         );
+        assert_eq!(log_line(time, Source::Serial, "w"), "2024-02-29T12:34:56.789Z serial  w");
         assert_eq!(log_line(time, Source::Journal, "y"), "2024-02-29T12:34:56.789Z journal y");
         assert_eq!(log_line(time, Source::Xtask, "z"), "2024-02-29T12:34:56.789Z xtask   z");
     }
