@@ -4,13 +4,19 @@
 //! **Two sets the kernel fills itself**, one element per device and access group, each with a byte
 //! counter of its own:
 //!
-//! - **Upload**: `counted_up` in the `inet` table, by the hardware address a packet came from. Its
-//!   chain is on `forward` after the reachability's own, so only what may pass is counted: from the
-//!   LAN side out of the WAN port.
+//! - **Upload**: `counted_up` in the `inet` table, by the hardware address a packet came from. The
+//!   rule of `forward` that lets a device out to the internet ends in the chain of that name, which
+//!   counts the packet and accepts it. (No connection is opened from the internet to a device; the
+//!   rule that would accept the device's answers to one has to end there too.)
 //! - **Download**: `counted_down` in the `bridge` table, by the hardware address a packet goes to.
-//!   That address isn't known on `forward` yet, so the chain there marks what came in from the WAN
-//!   port ([`FROM_THE_WAN`], a packet mark), and the bridge's `output` counts what carries the mark,
-//!   after the pause and after the rate limits have dropped what they drop.
+//!   That address isn't known on `forward` yet, so the first rule there marks what came in from the
+//!   WAN port ([`FROM_THE_WAN`], a packet mark), and a rule of the bridge's `output` counts what
+//!   carries the mark, after the pause and after the rate limits have dropped what they drop.
+//!
+//! **A rule that counts gives no verdict.** A packet that finds its set full breaks the rule off, so
+//! a rule that counted and accepted would cut off every device past [`MOST_COUNTED`]; in a rule of
+//! its own it goes uncounted, and on to the next rule. A chain of its own on each hook would do as
+//! well, but costs every packet twice as much (#384).
 //!
 //! Traffic between two groups' subnets, the box's own and what the bridge passes between its ports
 //! are no internet traffic and never counted.
@@ -21,8 +27,7 @@
 //!
 //! **Nobody lists the devices**: a packet from an address not counted yet adds it. The converger and
 //! the readback leave the elements alone ([`super::nftables::Table::counted`]), and loading the rules
-//! again keeps them, so the counts run on until the box restarts. Each chain only counts, and lets
-//! every packet pass: once a set holds [`MOST_COUNTED`], a new device goes uncounted, never cut off.
+//! again keeps them, so the counts run on until the box restarts.
 //!
 //! The upload is counted before the WAN port's rate limit, whose drops count too (no hook after it
 //! knows the hardware address), the download after its own.
@@ -35,12 +40,12 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use wrenway_hal::DeviceCounters;
 
-use super::nftables::{Chain, Family, Hook, LanSide, Ruleset, ether, is, mark};
+use super::nftables::{Chain, Family, ether, is, mark};
 
 /// The set, and the chain that fills it, for what the devices send.
 pub const UP: &str = "counted_up";
 
-/// The set, and the chain that fills it, for what they receive.
+/// The set for what they receive.
 pub const DOWN: &str = "counted_down";
 
 /// The mark of a packet routed in from the WAN port, from `forward` to the bridge's `output`: apart
@@ -50,38 +55,25 @@ const FROM_THE_WAN: u32 = 0x2_0000;
 /// The most devices each set counts, a device in two groups twice.
 pub const MOST_COUNTED: u32 = 4096;
 
-/// The priority of the counting chains: after the chains that decide (0).
-const COUNTING: i32 = 10;
+/// The chain that ends the forwarding of what a device sends to the internet: counts it, and
+/// accepts it in a rule of its own, which a packet that didn't fit in the set gets to as well.
+pub(super) fn upload() -> Chain {
+    Chain { name: UP.into(), hook: None, rules: vec![vec![counted(UP, "saddr")], vec![json!({"accept": null})]] }
+}
 
-/// Adds the sets and chains that count what the devices on the `lan` side send to and receive from
-/// the internet, out of `wan`, the WAN port's interface. The sets are there without a WAN too, so
-/// one that goes and comes back loses no count.
-pub fn add(ruleset: &mut Ruleset, wan: Option<&str>, lan: &LanSide) {
-    let meta = |key: &str| json!({"meta": {"key": key}});
-    for table in &mut ruleset.tables {
-        let (name, hook, rules) = match table.family {
-            Family::Inet => {
-                let rules = wan.map(|wan| {
-                    let mark = json!({"mangle": {"key": meta("mark"), "value": FROM_THE_WAN}});
-                    vec![
-                        vec![lan.matches("iifname"), is(meta("oifname"), json!(wan)), counted(UP, "saddr")],
-                        vec![is(meta("iifname"), json!(wan)), mark],
-                    ]
-                });
-                (UP, "forward", rules.unwrap_or_default())
-            }
-            Family::Bridge => {
-                (DOWN, "output", vec![vec![is(meta("mark"), json!(FROM_THE_WAN)), counted(DOWN, "daddr")]])
-            }
-            Family::Netdev => continue,
-        };
-        table.counted.push(name);
-        table.chains.push(Chain {
-            name: name.into(),
-            hook: Some(Hook { kind: "filter", hook, priority: COUNTING, policy: "accept", device: None }),
-            rules,
-        });
-    }
+/// Ends a rule of `forward` that lets a packet out to the internet: counts and accepts it.
+pub(super) fn count_and_accept() -> Value {
+    json!({"goto": {"target": UP}})
+}
+
+/// Marks a packet that came in from the WAN port, for [`download`] to know it by.
+pub(super) fn mark_from_the_wan() -> Value {
+    json!({"mangle": {"key": {"meta": {"key": "mark"}}, "value": FROM_THE_WAN}})
+}
+
+/// The rule of the bridge's `output` that counts what came in from the WAN port, and passes it on.
+pub(super) fn download() -> Vec<Value> {
+    vec![is(json!({"meta": {"key": "mark"}}), json!(FROM_THE_WAN)), counted(DOWN, "daddr")]
 }
 
 /// The set `name` as the HAL declares it: by hardware address and mark, filled by the packets.
@@ -168,7 +160,7 @@ mod tests {
     use crate::{
         converge::nftables::{Loaded, must_load, plan},
         readback::nftables::{firewall, listing},
-        render::nftables::{Table, ruleset, tests::reachability},
+        render::nftables::{LanSide, Ruleset, ruleset, tests::reachability},
     };
 
     /// `nft -j list set` of 1.1.3, on a set with a device of Home's and one of a group that is gone.
@@ -182,42 +174,37 @@ mod tests {
     }
 
     fn rendered(wan: Option<&str>) -> Ruleset {
-        let lan = LanSide { vlans: vec![(10, "home".into())] };
-        let mut ruleset = ruleset(wan, &lan, &reachability()).unwrap();
-        add(&mut ruleset, wan, &lan);
-        ruleset
+        ruleset(wan, &LanSide { vlans: vec![(10, "home".into())] }, &reachability()).unwrap()
     }
 
-    fn chain<'a>(ruleset: &'a Ruleset, family: Family, name: &str) -> (&'a Table, &'a Chain) {
+    fn chain<'a>(ruleset: &'a Ruleset, family: Family, name: &str) -> &'a Chain {
         let table = ruleset.tables.iter().find(|t| t.family == family).unwrap();
-        (table, table.chains.iter().find(|c| c.name == name).unwrap())
+        table.chains.iter().find(|c| c.name == name).unwrap()
     }
 
     #[test]
-    fn only_what_the_firewall_let_through_is_counted_and_the_counting_chains_drop_nothing() {
+    fn no_rule_that_counts_gives_a_verdict_so_a_full_set_costs_no_packet() {
         let ruleset = rendered(Some("wp1"));
+        let rules = ruleset.tables.iter().flat_map(|t| &t.chains).flat_map(|c| &c.rules);
 
-        for (family, name, on) in [(Family::Inet, UP, "forward"), (Family::Bridge, DOWN, "output")] {
-            let (table, counting) = chain(&ruleset, family, name);
-            let decided = chain(&ruleset, family, on).1.hook.as_ref().unwrap();
-            let hook = counting.hook.as_ref().unwrap();
-            assert_eq!((hook.hook, hook.policy), (on, "accept"));
-            assert!(hook.priority > decided.priority);
-            assert!(!counting.rules.iter().flatten().any(|e| e.get("drop").is_some() || e.get("accept").is_some()));
-            assert_eq!(table.counted, [name]);
+        let counting: Vec<_> = rules.filter(|r| r.iter().any(|e| e.get("set").is_some())).collect();
+
+        assert_eq!(counting.len(), 2);
+        for rule in counting {
+            assert!(rule.last().unwrap().get("set").is_some(), "{rule:?}");
         }
+        assert_eq!(chain(&ruleset, Family::Inet, UP).rules[1], [json!({"accept": null})]);
     }
 
     #[test]
-    fn the_upload_is_from_the_whole_lan_side_out_of_the_wan_and_the_download_is_marked_as_it_comes_in() {
+    fn the_upload_is_what_forward_lets_out_and_the_download_what_it_marked_from_the_wan_after_the_pause() {
         let ruleset = rendered(Some("wp1"));
 
-        let up = &chain(&ruleset, Family::Inet, UP).1.rules;
-        assert_eq!(up[0][0], is(json!({"meta": {"key": "iifname"}}), json!({"set": ["lan", "lan.10"]})));
-        assert_eq!(up[0][1], is(json!({"meta": {"key": "oifname"}}), json!("wp1")));
-        assert_eq!(up[1][0], is(json!({"meta": {"key": "iifname"}}), json!("wp1")));
-        let down = &chain(&ruleset, Family::Bridge, DOWN).1.rules;
-        assert_eq!(down[0][0], is(json!({"meta": {"key": "mark"}}), json!(FROM_THE_WAN)));
+        let forward = &chain(&ruleset, Family::Inet, "forward").rules;
+        assert!(forward[0].contains(&mark_from_the_wan()));
+        let out = forward.iter().find(|r| r.contains(&is(json!({"meta": {"key": "oifname"}}), json!("wp1")))).unwrap();
+        assert_eq!(out.last(), Some(&count_and_accept()));
+        assert_eq!(chain(&ruleset, Family::Bridge, "output").rules[3], download());
         assert_eq!(FROM_THE_WAN & crate::render::rate_limits::class_mark(0), 0, "no rate limit's class");
     }
 
@@ -232,7 +219,8 @@ mod tests {
     fn with_no_wan_the_sets_stay_and_nothing_goes_to_the_internet_to_be_counted() {
         let ruleset = rendered(None);
 
-        assert!(chain(&ruleset, Family::Inet, UP).1.rules.is_empty());
+        let forward = &chain(&ruleset, Family::Inet, "forward").rules;
+        assert!(!forward.iter().any(|r| r.contains(&count_and_accept())));
         assert_eq!(ruleset.counted(), rendered(Some("wp1")).counted());
     }
 
@@ -269,7 +257,9 @@ mod tests {
         let set = |elem: &str| {
             let mut listed: Value = serde_json::from_str(include_str!("../../testdata/nft-ruleset.json")).unwrap();
             let mut counted: Value = serde_json::from_str(elem).unwrap();
-            listed["nftables"].as_array_mut().unwrap().push(counted["nftables"][1].take());
+            let objects = listed["nftables"].as_array_mut().unwrap();
+            objects.retain(|o| o["set"]["name"] != UP);
+            objects.push(counted["nftables"][1].take());
             listing(&listed.to_string()).unwrap()
         };
         let empty = EMPTY.replace("bridge", "inet").replace("counted_down", "counted_up");

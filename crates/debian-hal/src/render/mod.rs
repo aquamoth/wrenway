@@ -334,7 +334,6 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
             if let Some(inet) = ruleset.tables.iter_mut().find(|t| t.family == nftables::Family::Inet) {
                 internet_off::add(inet, &desired.internet_off);
             }
-            counters::add(&mut ruleset, wan_name, &lan_side);
             // The ports a switch or an access point in the Black hole is on carry nothing (#180).
             let cut: BTreeSet<String> = ports
                 .iter()
