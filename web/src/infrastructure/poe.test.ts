@@ -14,11 +14,11 @@ describe('poeText', () => {
     expect(poeText({ on: true, power: 'fault', class: null })).toBe('Fault')
   })
 
-  it('says it is turning on or off until the switch has followed', () => {
-    const on = { on: true, power: 'searching', class: null } as const
-    expect(poeText(on, { on: false, changing: true })).toBe('Turning off…')
-    expect(poeText({ on: false, power: 'off', class: null }, { on: true, changing: true })).toBe('Turning on…')
-    expect(poeText(on, { on: true, changing: false })).toBe('On')
+  it('leaves on and off to the switch beside it, which shows them', () => {
+    expect(poeText({ on: true, power: 'searching', class: null }, true)).toBe('')
+    expect(poeText({ on: false, power: 'off', class: null }, true)).toBe('')
+    expect(poeText({ on: true, power: 'delivering', class: 4 }, true)).toBe('Powering, class 4')
+    expect(poeText({ on: true, power: 'fault', class: null }, true)).toBe('Fault')
   })
 })
 

@@ -88,7 +88,7 @@ impl Engine {
             trusted.contains(&ap.id)
                 && !ap.over_wifi
                 && online.contains(&ap.hardware_address)
-                && crate::adoption::kept(&state, &live, &ap.hardware_address.to_ascii_lowercase())
+                && crate::adoption::kept(&state, &live, &ap.id, &ap.hardware_address)
                     .is_some_and(|a| !manifest.requires_pin || a.pin.is_some())
                 && (live.rejected_wifi.contains(&ap.id)
                     || live.radios.get(&ap.id).is_none_or(|(spec, _)| *spec != wifi))
@@ -124,7 +124,7 @@ impl Engine {
             catalog
                 .wifi_capabilities(ap.model.as_deref())
                 .is_some_and(|(_, caps)| caps.group_vlans != FeatureSupport::Unsupported)
-                && after.adopted.contains_key(&ap.hardware_address.to_ascii_lowercase())
+                && crate::adoption::adopted(after, &ap.id, &ap.hardware_address).is_some()
         }) {
             live.moved_stations.entry(ap.id.clone()).or_default().extend(moved.clone());
         }
@@ -174,7 +174,8 @@ impl Engine {
             .filter_map(|ap| {
                 let (manifest, caps, driver) = registry.wifi_driver(ap.model.as_deref())?;
                 let mac = ap.hardware_address.to_ascii_lowercase();
-                let adopted = state.adopted.get(&mac).filter(|_| !shut_out.contains_key(&mac))?;
+                let adopted =
+                    crate::adoption::adopted(&state, &ap.id, &mac).filter(|_| !shut_out.contains_key(&mac))?;
                 if manifest.requires_pin && adopted.pin.is_none() {
                     return None;
                 }

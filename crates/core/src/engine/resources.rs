@@ -297,7 +297,8 @@ impl Engine {
             .as_deref()
             .and_then(|address| state.adopted.get(&address.to_ascii_lowercase()))
             .filter(|_| {
-                item.status.adoption.as_ref().is_some_and(|a| a.state == crate::resources::AdoptionState::Adopted)
+                use crate::resources::AdoptionState::{Adopted, Unadopted};
+                item.status.adoption.as_ref().is_some_and(|a| matches!(a.state, Adopted | Unadopted))
             });
         Ok(kept.map(|adopted| adopted.admin_password.clone()).ok_or_else(|| {
             Refusal::not_found(
@@ -563,7 +564,7 @@ impl Engine {
             }
             None => {}
         }
-        let kept = crate::adoption::kept(state, &self.adoptions(), &mac);
+        let kept = crate::adoption::kept(state, &self.adoptions(), &seen.id, &mac);
         if let Some(kept) = kept
             && manifest.requires_pin
             && kept.pin.is_none()

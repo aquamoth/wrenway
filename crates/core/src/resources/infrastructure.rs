@@ -532,6 +532,10 @@ pub enum AdoptionState {
     Adopting,
     /// The appliance adopted it, and saved its settings on it.
     Adopted,
+    /// The owner un-adopted it (#364): the appliance sets nothing on it, and its settings and its admin
+    /// password are as the appliance left them. It can be taken up again as it is (`adopted` in `PATCH
+    /// /infrastructure/{id}`).
+    Unadopted,
     /// The last adoption failed. See `why` for what changed and how to recover.
     Failed,
     /// It isn't at its factory settings, so it isn't offered: set it up by hand, or reset it first.

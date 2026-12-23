@@ -25,6 +25,7 @@ import { useFitText } from '../ui/fitText'
 import type { SheetProps } from '../ui/sheets'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
+import { Switch } from '../ui/Switch'
 import { needs, wifiChange, type WifiField } from './change'
 import { RadioStatus } from './RadioStatus'
 import { qrCode, wifiText } from './wifiCode'
@@ -213,23 +214,11 @@ function Field({ label, value, onChange, refused, maxLength, secret = false, end
 function OnScreen({ on, set, busy }: { on: boolean; set: (on: boolean) => void; busy: boolean }) {
   const { hint } = useSend()
   return (
-    <label className={cx('relative mt-3 flex min-h-12 items-center gap-3 rounded-xl bg-white px-3 shadow-sm', hint && 'text-slate-400')}>
+    <div className={cx('mt-3 flex min-h-12 items-center gap-3 rounded-xl bg-white px-3 shadow-sm', hint && 'text-slate-400')}>
       <span className="flex-1 font-semibold">Show on the router's screen</span>
       {busy && <Spinner />}
-      <input
-        type="checkbox"
-        role="switch"
-        checked={on}
-        {...blocked(hint)}
-        disabled={!!hint || busy}
-        onChange={() => set(!on)}
-        className="peer absolute inset-0 size-full cursor-pointer appearance-none opacity-0 disabled:cursor-not-allowed"
-      />
-      <span
-        aria-hidden="true"
-        className="relative h-7 w-12 shrink-0 rounded-full bg-slate-300 transition-colors peer-checked:bg-blue-600 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-600 after:absolute after:top-0.5 after:left-0.5 after:size-6 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:after:translate-x-5"
-      />
-    </label>
+      <Switch label="Show on the router's screen" on={on} hint={hint} busy={busy} onChange={set} />
+    </div>
   )
 }
 

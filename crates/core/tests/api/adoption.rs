@@ -118,6 +118,8 @@ async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
     assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
     let (status, refused) = core.get(&format!("{path}/admin-password")).await;
     assert_eq!((status, refused["code"].as_str()), (404, Some("not_adopted")), "no password kept for it: {refused}");
+    let (status, refused) = core.patch(&path, json!({ "spec": { "adopted": false } })).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_adopted")), "nothing to un-adopt: {refused}");
     assert!(switch.log().is_empty(), "nothing tried on it: {:?}", switch.log());
 }
 

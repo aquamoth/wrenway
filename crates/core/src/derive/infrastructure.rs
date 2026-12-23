@@ -213,7 +213,7 @@ pub fn plan(
 
 /// Whether `seen` is an adopted unit whose model's driver sets its ports to the plan (#259).
 pub fn follows(state: &State, seen: &SeenInfrastructure, catalog: &Catalog) -> bool {
-    state.adopted.contains_key(&seen.hardware_address.to_ascii_lowercase())
+    crate::adoption::adopted(state, &seen.id, &seen.hardware_address).is_some()
         && crate::adoption::to_device_kind(seen.kind)
             .and_then(|kind| catalog.lookup_for_kind(kind, seen.model.as_deref()))
             .is_some_and(|(_, spec)| spec.ports == crate::adoption::PortsSupport::Follows)
@@ -521,7 +521,14 @@ fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
         let address = &seen.hardware_address;
         format!("{kind} {}", address.get(address.len().saturating_sub(5)..).unwrap_or(address))
     });
-    InfrastructureIntent { name, black_hole: false, trusted: false, untrusted: false, poe_off: Default::default() }
+    InfrastructureIntent {
+        name,
+        black_hole: false,
+        trusted: false,
+        untrusted: false,
+        poe_off: Default::default(),
+        unadopted: false,
+    }
 }
 
 #[cfg(test)]
@@ -600,6 +607,7 @@ mod tests {
             trusted: true,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), intent.clone());
 
@@ -629,6 +637,7 @@ mod tests {
             trusted: true,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         let steps = item(&state).status.hand_setup.expect("the steps to take once it is trusted");
@@ -642,6 +651,7 @@ mod tests {
             trusted: true,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         assert_eq!(item(&state).status.hand_setup, None);
@@ -672,6 +682,7 @@ mod tests {
             trusted: true,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         trusted.infrastructure.insert(InfrastructureId("1".into()), intent);
 
@@ -706,6 +717,7 @@ mod tests {
             trusted: false,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), renamed);
         assert_eq!(item(&state).spec.trusted, Some(true), "a stored false counts for nothing by cable");
@@ -717,6 +729,7 @@ mod tests {
             trusted: false,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), holed);
         assert_eq!(item(&state).status.hand_setup, None, "the Black hole wins");
@@ -734,6 +747,7 @@ mod tests {
             trusted: false,
             untrusted: true,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), untrusted);
         assert!(!spec(&state, &switch).trusted, "the owner's Untrust wins over the cable (#208)");
@@ -745,6 +759,7 @@ mod tests {
             trusted: true,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), trusted);
         assert!(spec(&state, &switch).trusted);
@@ -765,6 +780,7 @@ mod tests {
             trusted: true,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), trusted);
         assert!(spec(&state, &extender).trusted, "once the owner trusts it");
@@ -852,6 +868,7 @@ mod tests {
             trusted: true,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
     }
@@ -974,6 +991,7 @@ mod tests {
             trusted: true,
             untrusted: false,
             poe_off: Default::default(),
+            unadopted: false,
         };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));

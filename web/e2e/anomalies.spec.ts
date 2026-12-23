@@ -8,7 +8,7 @@
 // both its ends can (#152) shows its speed on its wire, orange, and its anomaly in the sheet of the
 // device or switch at its end. What counts as an anomaly is the plan's unit tests'
 // (crates/core/src/plan.rs).
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
 const DESKTOP = '02:00:00:00:00:01'
@@ -70,7 +70,7 @@ test('a reported switch’s sheet holds its hand-setup steps, with the router’
   const { radius_server, radius_secret, vlans, infrastructure_subnet } = hall.status.hand_setup
 
   await tap(page, 'hall-switch')
-  await page.getByRole('dialog', { name: 'hall-switch' }).getByRole('button', { name: 'Hand-setup steps' }).click()
+  await page.getByRole('dialog', { name: 'hall-switch' }).getByRole('button', { name: /^(Set up by hand|Hand-setup steps)$/ }).click()
 
   const steps = page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem')
   await expect(steps).toHaveText([
@@ -107,6 +107,9 @@ test('the owner sees anomalies in orange on the switch and the shared port’s c
   await expect(sheet.getByRole('listitem').filter({ hasText: "This switch can't put devices" })).toHaveText(
     "This switch can't put devices on their group's VLAN, so its devices are kept apart by address only.If it can do MAC authentication (MAB), set it up by its hand-setup steps.Keep apart by address only",
   )
+  // Both are limitations, under its details, which stay in their place (#364).
+  const top = async (part: Locator) => (await part.boundingBox())!.y
+  expect(await top(shared)).toBeGreaterThan(await top(sheet.getByRole('region', { name: 'Details' })))
 
   await shared.getByRole('button', { name: 'Leave them on one port' }).click()
 

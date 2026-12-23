@@ -8,9 +8,12 @@
 // slide. Controls of its own that must never move, such as a switch's Trust and Check settings side
 // by side (`bar`), are pinned there too, above the action bar.
 //
+// While it is open, content that grows or shrinks, such as a switch's once the router has adopted it,
+// slides the sheet to its new height rather than jumping there (#364).
+//
 // Sheets can stack, such as a device opened from its group's sheet: Esc dismisses only the top one, and
 // none while a confirmation dialog is open over it (ConfirmDialog), whose Esc is Cancel.
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ActionBar, type Action } from './ActionBar'
 import { cx } from './cx'
 
@@ -21,6 +24,7 @@ export function BottomSheet({ open, onClose, label, actions, bar, children }: { 
   const [mounted, setMounted] = useState(open)
   const [shown, setShown] = useState(false)
   const dialog = useRef<HTMLDivElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (open) {
@@ -49,17 +53,36 @@ export function BottomSheet({ open, onClose, label, actions, bar, children }: { 
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
+  // Its bottom edge stays where it is, so what moves is everything above what changed: it starts from
+  // where it was, and slides.
+  useLayoutEffect(() => {
+    const sheet = panel.current
+    if (!sheet || !shown) return
+    let height = sheet.offsetHeight
+    const observer = new ResizeObserver(() => {
+      const grown = sheet.offsetHeight - height
+      height = sheet.offsetHeight
+      if (grown && !matchMedia('(prefers-reduced-motion: reduce)').matches) sheet.animate({ transform: [`translateY(${grown}px)`, 'none'] }, { duration: 200, easing: 'ease-out' })
+    })
+    observer.observe(sheet)
+    return () => observer.disconnect()
+  }, [shown])
+
   const leave = (action: Action) => dismissThen(onClose, action.onClick)
 
   if (!mounted) return null
   return (
     <div ref={dialog} className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label={label} data-open={open || undefined}>
       <div onClick={onClose} className={cx('absolute inset-0 bg-black/40 transition-opacity', shown ? 'opacity-100 duration-300' : 'opacity-0 duration-200')} />
-      <div className={cx('pb-safe absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl bg-slate-50 transition-transform', shown ? 'translate-y-0 duration-300 ease-out' : 'translate-y-full duration-200 ease-in')}>
+      {/* Its own colour goes on under it (`after`), for while it slides down to a lower height. */}
+      <div ref={panel} className={cx('pb-safe absolute inset-x-0 bottom-0 mx-auto @container flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl bg-slate-50 transition-transform after:absolute after:inset-x-0 after:top-full after:h-dvh after:bg-slate-50', shown ? 'translate-y-0 duration-300 ease-out' : 'translate-y-full duration-200 ease-in')}>
         <button type="button" aria-label="Dismiss" onClick={onClose} className="mx-auto flex h-7 w-20 shrink-0 items-center justify-center">
           <span className="h-1.5 w-10 rounded-full bg-slate-300" />
         </button>
-        <div className={cx('overflow-y-auto px-5', actions || bar ? 'pb-4' : 'pb-8')}>{children}</div>
+        {/* As wide as the sheet whether it scrolls or not: a scrollbar that takes room takes it from the padding, so nothing moves as it comes and goes (#364). */}
+        <div className="overflow-x-hidden overflow-y-auto">
+          <div className={cx('w-[100cqw] px-5', actions || bar ? 'pb-4' : 'pb-8')}>{children}</div>
+        </div>
         {(actions || bar) && (
           <div className="flex flex-col gap-2 px-5 pt-2 pb-6">
             {bar}
