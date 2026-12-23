@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 /// Activate on there is no setup group, and the default group is Untrusted.
 ///
 /// The core lists the Infrastructure network, `infrastructure`, before Activate too: the switches
-/// and access points the owner trusted, reaching no group, with the internet from Activate on, and
-/// no management access. Every group with management access reaches it.
+/// and access points the owner trusted, reaching no group, with the internet, before Activate too
+/// (#214), and no management access. Every group with management access reaches it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Reachability {
     // The access groups whose devices are routed, each with its devices and what they may reach.

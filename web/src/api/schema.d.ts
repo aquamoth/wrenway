@@ -1231,7 +1231,8 @@ export interface paths {
         /**
          * Set the WAN by hand: make any port of the box the WAN, with a lease or not. From then on the
          *     appliance no longer picks the WAN by itself, so no lease on another port moves it. It applies
-         *     at once, and every live subscriber hears the WAN as it is now.
+         *     at once, and every live subscriber hears the WAN as it is now. Before Activate, the port the device
+         *     the request comes from is on is refused: it would cut that device off (`cuts_your_own_access`).
          */
         patch: operations["update_wan"];
         trace?: never;
@@ -1420,6 +1421,12 @@ export interface components {
              * @example admin
              */
             user?: string | null;
+            /**
+             * @description While the router adopts another device, one at a time (#354): on one offered, or that Try
+             *     again picks up, what to wait for, for people. `adopt` is refused (409 `adopting`) meanwhile.
+             * @example Wait while the router adopts Switch 2.
+             */
+            waits?: string | null;
             /**
              * @description Why it isn't offered, or why the last adoption failed and what to do, for people; null while
              *     it is offered, under way or adopted.
@@ -6457,7 +6464,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as a port the box doesn't have */
+            /** @description The change can't be made, such as a port the box doesn't have, or before Activate the port the device the request comes from is on (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;

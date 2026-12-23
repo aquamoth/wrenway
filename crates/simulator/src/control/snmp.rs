@@ -121,6 +121,12 @@ pub struct PowerCycled {
     pub on: String,
 }
 
+/// What `release_lease` did: which GS108T is heard at its lease now.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Released {
+    pub on: String,
+}
+
 /// What `powered` did: on which switch's port a device that takes power is plugged in, and its class;
 /// none once unplugged.
 #[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
@@ -301,6 +307,7 @@ impl SnmpInterface {
         on: Option<String>,
         on_port: Option<u32>,
         ignore_station_once: Option<bool>,
+        hold_lease: Option<bool>,
     ) -> Result<Answered, SnmpError> {
         let (address, hardware_address, on) =
             factory_switch(ip_address, hardware_address, box_port, on, on_port, &self.0)?;
@@ -317,7 +324,13 @@ impl SnmpInterface {
         };
         let answering = self
             .0
-            .answer_gs108t(address, answering, box_port, ignore_station_once.unwrap_or(false))
+            .answer_gs108t(
+                address,
+                answering,
+                box_port,
+                ignore_station_once.unwrap_or(false),
+                hold_lease.unwrap_or(false),
+            )
             .await
             .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
         println!("answering as a factory GS108T: {}", serde_json::to_string(&answering).unwrap_or_default());
@@ -406,6 +419,16 @@ impl SnmpInterface {
         };
         println!("a Zyxel NWA at its factory settings: {}", serde_json::to_string(&plugged).unwrap_or_default());
         Ok(plugged)
+    }
+
+    /// A GS108T plugged in holding its lease is heard at it, at last.
+    async fn release_lease(&self, on: String) -> Result<Released, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        if !self.0.release_lease(&item) {
+            return Err(SnmpError::NoSuchSwitch);
+        }
+        println!("lease released: {item}");
+        Ok(Released { on: item })
     }
 
     /// Restart the switch with the settings it has saved, including partial changes on a GS108T.
@@ -555,6 +578,7 @@ pub trait SnmpProxy {
         on: Option<&str>,
         on_port: Option<u32>,
         ignore_station_once: Option<bool>,
+        hold_lease: Option<bool>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
     async fn openwrt(
         &mut self,
@@ -571,6 +595,7 @@ pub trait SnmpProxy {
         on: Option<&str>,
         on_port: Option<u32>,
     ) -> zlink::Result<Result<PluggedZyxelNwa, SnmpError>>;
+    async fn release_lease(&mut self, on: &str) -> zlink::Result<Result<Released, SnmpError>>;
     async fn power_cycle(&mut self, on: &str) -> zlink::Result<Result<PowerCycled, SnmpError>>;
     async fn powered(&mut self, on: &str, port: u32, class: Option<u8>) -> zlink::Result<Result<Powered, SnmpError>>;
     async fn traffic(
@@ -596,7 +621,7 @@ pub enum SnmpError {
     /// The simulated box has no such port, or the switch has no such port.
     InvalidPort { port: u32 },
     /// The simulator runs no switch or access point with the hardware address `on` names (for
-    /// `power_cycle`, no GS1900, GS108T or OpenWrt switch; for `powered`, no GS1900; for `traffic`, no
+    /// `power_cycle`, no GS1900, GS108T or OpenWrt switch; for `release_lease`, no GS108T; for `powered`, no GS1900; for `traffic`, no
     /// GS1900 or GS108T).
     NoSuchSwitch,
     /// The switch `on` names has no such port, or none was given; an access point takes things on its

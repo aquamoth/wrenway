@@ -7,6 +7,8 @@
 //! the API tells it by the request's source address (`api::caller`) and hands it in, and `None` is
 //! a request from no device the appliance can tell.
 
+use wrenway_hal::HeardAddress;
+
 use crate::{
     derive,
     observations::SeenDevice,
@@ -25,6 +27,10 @@ pub struct Change<'a> {
     /// The device the request comes from, when the core can tell; `None` when it can't, and for a
     /// change nobody asked for.
     pub caller: Option<&'a SeenDevice>,
+    /// Every hardware address the HAL heard on the box's ports, each with the port it was last heard
+    /// on ([`crate::observations::Ports::heard`]): where the caller's device is. Empty when the core
+    /// knows nothing of it.
+    pub heard: &'a [HeardAddress],
 }
 
 /// What the rules say about a change that may be made.
@@ -41,6 +47,7 @@ pub enum Verdict {
 /// confirm window is open: the engine has every change made then join the window, risky or not.
 pub fn check(change: &Change) -> Result<Verdict, Refusal> {
     lockout(change)?;
+    own_port(change)?;
     let Change { before, rollback, .. } = *change;
     // Before Activate nothing is routed, so nothing can cut anyone off, and there is no history to
     // revert to.
@@ -69,7 +76,7 @@ pub fn check(change: &Change) -> Result<Verdict, Refusal> {
 /// move or pause the caller's own device too. It is risky like every rollback, so if it does cut the
 /// caller off, it reverts unless confirmed within the confirm window.
 fn lockout(change: &Change) -> Result<(), Refusal> {
-    let Change { before, after, caller, rollback } = *change;
+    let Change { before, after, caller, rollback, .. } = *change;
     let Some(device) = caller.filter(|_| !rollback) else { return Ok(()) };
     let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
     let group = |state: &State, id| derive::group(state, id, None).map(|g| g.spec);
@@ -102,6 +109,31 @@ fn lockout(change: &Change) -> Result<(), Refusal> {
     match reason {
         Some(message) => Err(Refusal::invalid("cuts_your_own_access", message)),
         None => Ok(()),
+    }
+}
+
+/// Before Activate, nobody makes the WAN the port the device they are using is on (#355): the WAN
+/// port serves nobody, so it would be cut off, and before Activate there is no confirm window to bring
+/// it back. It is a lockout rule, refused as [`lockout`]'s are (`cuts_your_own_access`), and goes by
+/// the port where any of the caller's hardware addresses was last heard (`heard`), behind a switch or
+/// an access point too. From Activate on, moving the WAN is risky instead, and reverts unless
+/// confirmed ([`warnings`]). From no device the appliance can tell, or one it hasn't heard on a port,
+/// nothing is refused.
+fn own_port(change: &Change) -> Result<(), Refusal> {
+    let Change { before, after, caller, heard, .. } = *change;
+    let (Some(device), Some(port)) = (caller, after.wan_port) else { return Ok(()) };
+    if before.activated || before.wan_port == Some(port) {
+        return Ok(());
+    }
+    let on_it = heard.iter().any(|h| {
+        h.port == Some(port) && device.hardware_addresses.iter().any(|a| a.eq_ignore_ascii_case(&h.hardware_address))
+    });
+    match on_it {
+        true => Err(Refusal::invalid(
+            "cuts_your_own_access",
+            format!("You are connected through port {port}. Pick another port."),
+        )),
+        false => Ok(()),
     }
 }
 
@@ -393,7 +425,7 @@ mod tests {
     }
 
     fn change<'a>(before: &'a State, after: &'a State) -> Change<'a> {
-        Change { before, after, rollback: false, caller: None }
+        Change { before, after, rollback: false, caller: None, heard: &[] }
     }
 
     #[test]
@@ -962,5 +994,34 @@ mod tests {
         assert_eq!(check(&change(&found, &renamed)), Ok(Verdict::Safe));
         let before = |state: &State| State { activated: false, ..state.clone() };
         assert_eq!(check(&change(&before(&trusted), &before(&untrusted))), Ok(Verdict::Safe));
+    }
+
+    #[test]
+    fn before_activate_the_wan_cant_be_set_to_the_port_the_caller_is_on() {
+        // The phone that drives setup is behind an access point on port 2; a laptop is on port 1.
+        let (phone, laptop) = (seen("1"), seen("2"));
+        let heard = [HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_port("02:00:00:00:00:02", 1)];
+        let before = State::default();
+        let on = |port| State { wan_port: Some(port), ..State::default() };
+        let (two, one) = (on(2), on(1));
+        let by = |caller, after| Change { caller: Some(caller), heard: &heard, ..change(&before, after) };
+
+        let refusal = check(&by(&phone, &two)).unwrap_err();
+        assert_eq!(refusal.code(), "cuts_your_own_access");
+        assert_eq!(check(&by(&phone, &one)), Ok(Verdict::Safe), "another port");
+        assert_eq!(check(&by(&laptop, &two)), Ok(Verdict::Safe), "the caller is on another port");
+        assert_eq!(check(&Change { heard: &heard, ..change(&before, &two) }), Ok(Verdict::Safe), "from no device");
+        assert_eq!(check(&Change { before: &two, ..by(&phone, &two) }), Ok(Verdict::Safe), "already the WAN");
+        let shouting = [HeardAddress::on_port("02:00:00:00:00:01".to_uppercase(), 2)];
+        assert!(check(&Change { heard: &shouting, ..by(&phone, &two) }).is_err(), "addresses match in any case");
+    }
+
+    #[test]
+    fn after_activate_moving_the_wan_to_the_callers_port_is_risky_not_refused() {
+        let phone = seen("1");
+        let heard = [HeardAddress::on_port("02:00:00:00:00:01", 4)];
+        let (before, moved) = (activated(), State { wan_port: Some(4), ..activated() });
+        let change = Change { caller: Some(&phone), heard: &heard, ..change(&before, &moved) };
+        assert_eq!(check(&change), Ok(Verdict::Risky));
     }
 }

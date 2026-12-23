@@ -341,3 +341,33 @@ async fn a_device_still_at_an_address_in_the_old_range_is_on_an_old_ip_until_it_
     assert_eq!(renewed["status"]["ip_address"], "192.0.2.10");
     assert_eq!(device(&core, LAPTOP).await["status"]["old_ip"], false);
 }
+
+#[tokio::test]
+async fn before_activate_the_wan_is_not_set_to_the_port_the_device_driving_setup_is_on() {
+    // The phone is behind an access point on port 2: as the WAN, port 2 would serve it nothing.
+    let core = TestCore::start().await;
+    let (_, on_the_phone) = core.device_browser("02:00:00:00:00:01", "phone", "127.0.2.1").await;
+    core.mock.report(crate::links::heard(&[("02:00:00:00:00:01", 2)]));
+    let to = |port: u32| json!({ "spec": { "port": port } });
+
+    // Until the core has heard where the phone is, nothing is refused: set the WAN back each time.
+    let mut answer = on_the_phone.patch("/api/v1/wans/1", to(2)).await;
+    for _ in 0..200 {
+        if answer.0 != 200 {
+            break;
+        }
+        assert_eq!(core.patch("/api/v1/wans/1", to(1)).await.0, 200);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        answer = on_the_phone.patch("/api/v1/wans/1", to(2)).await;
+    }
+
+    assert_eq!(
+        answer,
+        (
+            422,
+            json!({ "code": "cuts_your_own_access", "message": "You are connected through port 2. Pick another port." })
+        )
+    );
+    assert_eq!(on_the_phone.patch("/api/v1/wans/1", to(3)).await.0, 200, "another port");
+    assert_eq!(core.patch("/api/v1/wans/1", to(2)).await.0, 200, "from no device the appliance can tell");
+}

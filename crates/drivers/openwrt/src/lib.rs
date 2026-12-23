@@ -12,15 +12,20 @@
 mod guard;
 mod ports;
 pub mod read;
+pub mod table;
 pub mod ubus;
 pub mod wifi;
 
-use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+use std::{
+    collections::BTreeMap,
+    net::{Ipv4Addr, SocketAddrV4},
+    time::Duration,
+};
 
 use serde_json::{Value, json};
 use wrenway_adoption::{
     AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
-    DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ModelPattern, ModelSpec,
+    DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, Learned, MacAuthSupport, ModelPattern, ModelSpec,
     PortRole, PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session,
     StepOutcome, StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
 };
@@ -29,6 +34,7 @@ use crate::ubus::Ubus;
 
 /// OpenWrt discovery assigns the model from the first-boot layout.
 pub const MODEL_SWITCH: &str = "OpenWrt";
+pub const MODEL_ROUTER: &str = "OpenWrt router";
 pub const MODEL_AP: &str = "OpenWrt access point";
 /// Releases proven on real units in the lab.
 pub const CONFIRMED_FIRMWARE: &[&str] = &["25.12.6"];
@@ -50,6 +56,9 @@ const GRANTS: &[(&str, &[&str])] = &[
     ("luci", &["setPassword"]),
     ("system", &["board"]),
 ];
+/// How long its package manager may take to answer (#214): rpcd answers a `file exec` within 30
+/// seconds, done or not.
+const MANAGER_WAIT: Duration = Duration::from_secs(45);
 /// The UCI configs it writes.
 const WRITTEN: &[&str] = &["network"];
 
@@ -97,6 +106,35 @@ impl OpenWrt {
         }
     }
 
+    /// What tells one OpenWrt from another to [`table::changing`]: its address, and the port its
+    /// ubus answers on.
+    fn key(&self, at: Ipv4Addr) -> SocketAddrV4 {
+        SocketAddrV4::new(at, self.web.https)
+    }
+
+    /// Its forwarding table, read in `ubus`'s session at `reach` (#214), and whether its packages
+    /// are missing.
+    async fn table(&self, ubus: &mut Ubus, reach: &Reach, password: &str) -> (Option<Vec<Learned>>, bool) {
+        match table::read(ubus, reach.at, self.key(reach.at), password).await {
+            Ok(Some(learned)) => (Some(learned), false),
+            Ok(None) => (None, true),
+            Err(failure) => {
+                tracing::info!("the OpenWrt at {}: its forwarding table couldn't be read: {failure}", reach.at);
+                (None, false)
+            }
+        }
+    }
+
+    /// Installs `packages` at `reach` in the background ([`table::install`]), in a session of its
+    /// own: the install outlasts any answer a read waits for.
+    fn install(&self, reach: &Reach, password: &str, packages: Vec<(&'static str, &'static str)>) {
+        if packages.is_empty() {
+            return;
+        }
+        let web = Web::https_only(self.web, MANAGER_WAIT).through(reach.connector.clone()).pinned_to(reach.pin.clone());
+        table::install(Ubus::new(web), reach.at, self.key(reach.at), password.to_string(), packages);
+    }
+
     /// Surveys an already-signed-in factory session for its firmware and first-boot layout.
     async fn survey_in(&self, ubus: &mut Ubus, at: Ipv4Addr) -> Survey {
         let board = ubus.call(at, "system", "board", json!({})).await.ok();
@@ -121,6 +159,11 @@ impl Driver for OpenWrt {
             reads_clients: true,
         });
 
+        let mut router = ap.clone();
+        router.pattern = ModelPattern::exact(MODEL_ROUTER);
+        router.ports = PortsSupport::Follows;
+        router.mac_authentication = MacAuthSupport::Unsupported;
+
         let mut switch =
             ModelSpec::confirmed(ModelPattern::prefix(MODEL_SWITCH), DeviceKind::Switch, CONFIRMED_FIRMWARE);
         switch.mac_authentication = MacAuthSupport::Unsupported;
@@ -131,7 +174,7 @@ impl Driver for OpenWrt {
             admin_user: Some(ROOT.into()),
             factory_probes: vec![FactoryProbe { address: FACTORY_ADDRESS, port: self.web.https }],
             requires_pin: true,
-            ..DriverManifest::new("openwrt", vec![ap, switch])
+            ..DriverManifest::new("openwrt", vec![ap, router, switch])
         }
     }
 
@@ -156,7 +199,8 @@ impl Driver for OpenWrt {
             Err(Unread::OtherPin) => return DriverRead { reading: None, survey: None, auth: ReadAuth::OtherPin },
             Err(Unread::NoAnswer(why)) => return DriverRead::no_answer(why),
         };
-        let reading = match read::read(&mut ubus, reach.at).await {
+        let (table, reader_missing) = if own { self.table(&mut ubus, reach, password).await } else { (None, false) };
+        let reading = match read::read(&mut ubus, reach.at, table).await {
             Ok(mut reading) => {
                 if own && reading.ports.len() > 1 {
                     reading.guard = guard::read(&mut ubus, reach.at).await;
@@ -168,6 +212,18 @@ impl Driver for OpenWrt {
                 None
             }
         };
+        if own {
+            // What it lacks, installed in the background (#214).
+            let mut packages = if reader_missing { table::READER.to_vec() } else { Vec::new() };
+            // Where its guard would run (more than one port) but reads as unavailable.
+            let unguarded = reading
+                .as_ref()
+                .is_some_and(|r| r.ports.len() > 1 && r.guard == wrenway_adoption::reading::Guard::Unavailable);
+            if unguarded && guard::wants_module(&mut ubus, reach.at).await {
+                packages.push(guard::MODULE);
+            }
+            self.install(reach, password, packages);
+        }
         let survey = if !own { Some(self.survey_in(&mut ubus, reach.at).await) } else { None };
         DriverRead { reading, survey, auth: if own { ReadAuth::Own } else { ReadAuth::Factory } }
     }
@@ -231,11 +287,21 @@ impl Driver for OpenWrt {
         }
         let (kind, model) = match laid_out_as_a_switch(&mut ubus, at).await {
             Ok(()) => (DeviceKind::Switch, MODEL_SWITCH),
-            Err(_) if first_boot(&mut ubus, at).await.is_ok_and(|b| b.is_ap()) => (DeviceKind::AccessPoint, MODEL_AP),
-            Err(f) => return Err(format!("it is OpenWrt, but {f}")),
+            Err(f) => {
+                let bridge = first_boot(&mut ubus, at).await.map_err(|_| format!("it is OpenWrt, but {f}"))?;
+                if !bridge.is_ap() {
+                    return Err(format!("it is OpenWrt, but {f}"));
+                }
+                (DeviceKind::AccessPoint, if bridge.extend_section.is_some() { MODEL_ROUTER } else { MODEL_AP })
+            }
         };
         let pin = ubus.web.pinned().ok_or_else(|| "it showed no identity key".to_string())?;
-        Ok(Recognised { model: model.into(), kind, pin: Some(pin), name_prefix: None })
+        Ok(Recognised {
+            model: model.into(),
+            kind,
+            pin: Some(pin),
+            name_prefix: (model == MODEL_ROUTER).then(|| "Router".into()),
+        })
     }
 
     async fn configure_wifi(
@@ -330,15 +396,52 @@ struct Bridge {
     lan: String,
     /// Its ports, by name, as the LAN's VLAN has them: `lan1`, `lan2`, … on a switch.
     ports: Vec<String>,
+    /// Bridge section to extend when retiring a separate factory WAN.
+    extend_section: Option<String>,
 }
 
 impl Bridge {
     fn is_ap(&self) -> bool {
         self.name == "br-lan" && self.lan == "wrenway_native"
     }
-    fn port(&self, number: u32) -> String {
-        if self.ports == ["eth0"] && number == 1 { "eth0".into() } else { port_name(number) }
+}
+
+/// Keep printed LAN numbers. A separate socket follows the last LAN number.
+fn number(ports: &[String], name: &str) -> Option<u32> {
+    match name {
+        "eth0" => Some(1),
+        "wan" | "eth1" => ports.iter().filter_map(|p| read::port_number(p)).max().unwrap_or(1).checked_add(1),
+        _ => read::port_number(name),
     }
+}
+
+async fn ap_ports(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Option<(String, Vec<String>)>, Failure> {
+    let devices = sections(ubus, at, "network", "device").await?;
+    Ok(devices
+        .iter()
+        .find(|(_, d)| text(d, "name") == Some("br-lan") && text(d, "type") == Some("bridge"))
+        .map(|(id, d)| (id.clone(), list(d, "ports"))))
+}
+
+async fn factory_socket(ubus: &mut Ubus, at: Ipv4Addr, ports: &[String]) -> Result<Option<String>, Failure> {
+    let mut socket = None;
+    for interface in ["wan", "wan6"] {
+        let Some(section) = section(ubus, at, "network", interface).await? else { continue };
+        let device = text(&section, "device").unwrap_or_default();
+        if device == "@wan" && socket.is_some() {
+            continue;
+        }
+        let unknown = || Failure::new("its separate network port couldn't be identified");
+        let port = number(ports, device).filter(|n| *n > 0).ok_or_else(unknown)?;
+        if device == "eth0"
+            || ports.iter().any(|p| number(ports, p) == Some(port))
+            || socket.as_deref().is_some_and(|s| s != device)
+        {
+            return Err(unknown());
+        }
+        socket = Some(device.to_owned());
+    }
+    Ok(socket)
 }
 
 async fn router_settings(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Vec<Value>, Failure> {
@@ -494,19 +597,18 @@ async fn first_boot(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Bridge, Failure> {
         {
             return Err(Failure::new("its radios aren't at their first-boot settings"));
         }
-        let devices = sections(ubus, at, "network", "device").await?;
-        let bridge = devices
-            .values()
-            .find(|d| text(d, "name") == Some(device) && text(d, "type") == Some("bridge"))
-            .ok_or_else(not_a_switch)?;
-        let ports = list(bridge, "ports");
+        let (id, mut ports) = ap_ports(ubus, at).await?.ok_or_else(not_a_switch)?;
         if ports.is_empty()
             || (ports != ["eth0"] && ports.iter().any(|p| read::port_number(p).is_none()))
             || !sections(ubus, at, "network", "bridge-vlan").await?.is_empty()
         {
             return Err(not_a_switch());
         }
-        return Ok(Bridge { name: device.into(), lan: "wrenway_native".into(), ports });
+        let extend_section = factory_socket(ubus, at, &ports).await?.map(|socket| {
+            ports.push(socket);
+            id
+        });
+        return Ok(Bridge { name: device.into(), lan: "wrenway_native".into(), ports, extend_section });
     }
     let (name, vlan) = device.rsplit_once('.').ok_or_else(not_a_switch)?;
     if vlan != LAN.to_string() {
@@ -534,7 +636,7 @@ async fn first_boot(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Bridge, Failure> {
     if let Some(set) = ports.iter().find(|p| p.contains(':')) {
         return Err(Failure::new(format!("its port {set} on VLAN {LAN} was set since its first boot")));
     }
-    Ok(Bridge { name: name.to_string(), lan: section.clone(), ports })
+    Ok(Bridge { extend_section: None, name: name.to_string(), lan: section.clone(), ports })
 }
 
 /// Whether it is laid out as OpenWrt's switch build, at its first boot or close to it.
@@ -575,7 +677,12 @@ async fn adopted(ubus: &mut Ubus, at: Ipv4Addr, plan: &AdoptionPlan) -> Result<B
         .find(|d| text(d, "name") == Some(name) && text(d, "type") == Some("bridge"))
         .ok_or_else(other)?;
     if name == "br-lan" {
-        return Ok(Bridge { name: name.into(), lan: "wrenway_native".into(), ports: list(device, "ports") });
+        return Ok(Bridge {
+            extend_section: None,
+            name: name.into(),
+            lan: "wrenway_native".into(),
+            ports: list(device, "ports"),
+        });
     }
     let vlans = sections(ubus, at, "network", "bridge-vlan").await?;
     let on = |v: &Value| text(v, "device") == Some(name);
@@ -589,7 +696,7 @@ async fn adopted(ubus: &mut Ubus, at: Ipv4Addr, plan: &AdoptionPlan) -> Result<B
         .collect();
     ports.sort_by_key(|p| read::port_number(p));
     ports.dedup();
-    Ok(Bridge { name: name.into(), lan: lan.clone(), ports })
+    Ok(Bridge { extend_section: None, name: name.into(), lan: lan.clone(), ports })
 }
 
 /// The `bridge-vlan` section of VLAN `vlan` on `bridge`.
@@ -602,10 +709,7 @@ pub fn members(ports: &[String], roles: &BTreeMap<u32, PortRole>, vlan: u16) -> 
     ports
         .iter()
         .filter_map(|port| {
-            let role = roles
-                .iter()
-                .find(|(n, _)| port_name(**n) == *port || (ports == ["eth0"] && **n == 1))
-                .map(|(_, role)| *role);
+            let role = number(ports, port).and_then(|n| roles.get(&n)).copied();
             match (role, vlan == LAN) {
                 (Some(PortRole::Disabled), _) => None,
                 (_, true) => Some(format!("{port}:u*")),
@@ -773,7 +877,9 @@ impl OpenWrtSession {
 
     async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<StepOutcome, Failure> {
         let bridge = self.bridge()?;
-        if let Some(port) = roles.keys().find(|p| !bridge.ports.contains(&bridge.port(**p))) {
+        if let Some(port) =
+            roles.keys().find(|p| !bridge.ports.iter().any(|name| number(&bridge.ports, name) == Some(**p)))
+        {
             return Err(Failure::new(format!("its bridge has no port {}", port_name(*port))));
         }
         for vlan in std::iter::once(LAN).chain(vlans.iter().copied().filter(|v| *v != LAN)) {
@@ -816,10 +922,14 @@ impl OpenWrtSession {
 
     async fn management(&mut self, vlan: u16) -> Result<StepOutcome, Failure> {
         let at = self.at;
-        if self.bridge()?.is_ap() {
+        let bridge = self.bridge()?;
+        if bridge.is_ap() {
             self.retire_router().await?;
+            if let Some(id) = bridge.extend_section {
+                self.stage("network", &id, json!({"ports":bridge.ports}), "its bridge ports").await?;
+            }
         }
-        let interface = format!("{}.{vlan}", self.bridge()?.name);
+        let interface = format!("{}.{vlan}", bridge.name);
         self.stage("network", INTERFACE, json!({ "device": interface, "proto": "dhcp" }), "its management").await?;
         self.ubus
             .call(

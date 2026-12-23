@@ -370,7 +370,7 @@ pub(super) async fn a_change_undone_by_hand_leaves_the_appliance_as_at_the_revis
 pub(super) async fn after_activate_the_wan_set_by_hand_and_a_groups_management_access_go_through_the_window() {
     let (engine, mock, _tablet) = with_three_revisions().await;
 
-    engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
+    engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web(), None).await.unwrap();
 
     assert_eq!(wan_port(&mock), Some(4), "applied at once");
     let window = engine.confirm_window().unwrap().expect("pending");
@@ -427,7 +427,7 @@ pub(super) async fn a_change_made_while_a_change_is_pending_is_applied_at_once_a
 pub(super) async fn a_rollback_made_while_a_change_is_pending_answers_the_window_it_joined_and_its_confirm_keeps_every_change_in_it()
  {
     let (engine, mock, tablet) = with_three_revisions().await;
-    engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
+    engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web(), None).await.unwrap();
     mock.set_time(utc("2030-01-07T12:00:30Z"));
 
     let window = engine.roll_back(RevisionId(2), root_on_the_web(), None).await.unwrap();
@@ -571,7 +571,7 @@ pub(super) async fn a_confirm_that_comes_after_the_deadline_by_the_hals_clock_is
 pub(super) async fn rolling_back_across_the_wan_and_a_schedule_hands_the_hal_every_area_as_it_was() {
     let (engine, mock, _tablet) = with_three_revisions().await;
     let before = (mock.networks(), mock.dhcp(), mock.internet_off(), mock.reachability(), mock.rate_limits());
-    engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
+    engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web(), None).await.unwrap();
     engine.confirm(RevisionId(4), RevisionId(4), root_on_the_web()).await.unwrap();
     engine.create_schedule(&every_day("Lunch", &[GroupId::home()], "11:00", "13:00"), root_on_the_web()).await.unwrap();
     engine

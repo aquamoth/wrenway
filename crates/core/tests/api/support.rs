@@ -562,9 +562,10 @@ impl TestCore {
         }));
     }
 
-    /// The device at `ip_address` is cabled to port `port` of the fake OpenWrt `switch` (#221): a
-    /// burst toward it crosses that switch there.
-    pub fn behind_openwrt(&self, ip_address: &str, switch: &wrenway_fakes::openwrt::OpenWrt, port: u32) {
+    /// The device at `ip_address`, `mac`, is cabled to port `port` of the fake OpenWrt `switch` (#221):
+    /// a burst toward it crosses that switch there, and its forwarding table learns it there (#214).
+    pub fn behind_openwrt(&self, ip_address: &str, mac: &str, switch: &wrenway_fakes::openwrt::OpenWrt, port: u32) {
+        switch.learn(mac, port);
         self.bursts.0.lock().unwrap().push((ip_address.parse().unwrap(), switch.clone(), port));
     }
 

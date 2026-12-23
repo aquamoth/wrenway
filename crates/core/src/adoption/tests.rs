@@ -294,6 +294,51 @@ fn one_under_way_is_adopting_one_failed_says_why_and_one_adopted_shows_its_passw
 }
 
 #[test]
+fn while_one_is_adopted_every_other_waits_for_it_by_name() {
+    let other = |id: &str, address: &str| {
+        let mut item = switch(MODEL);
+        item.id = InfrastructureId(id.into());
+        item.spec.name = format!("Switch {id}");
+        item.status.hardware_address = Some(address.into());
+        item
+    };
+    let mut state = State::default();
+    state.retries.insert("02:00:00:00:00:24".into(), retry("k7mq2xv9pt4hn3wa"));
+    let mut adoptions = surveyed(Ok(()), Some(FIRMWARE));
+    let fresh = Survey { firmware: Some(FIRMWARE.into()), deferred: false, fresh: Ok(()) };
+    adoptions.surveys.insert(InfrastructureId("3".into()), fresh);
+    adoptions.ended.insert(InfrastructureId("4".into()), (JobId("6".into()), Some("It failed.".into())));
+    let annotated = |adoptions: &Adoptions| {
+        let mut items = [
+            switch(MODEL),
+            other("3", "02:00:00:00:00:23"),
+            other("4", "02:00:00:00:00:24"),
+            other("5", "02:00:00:00:00:25"),
+        ];
+        let wiring = crate::wiring::Wiring {
+            links: ["2", "3", "4", "5"].iter().flat_map(|id| wired(&[id], &[]).links).collect(),
+            ..crate::wiring::Wiring::default()
+        };
+        annotate(&mut items, &state, adoptions, &BTreeSet::new(), &wiring, &no_plan(), &catalog());
+        items.map(|item| item.status.adoption.map(|a| (a.state, a.retry, a.waits)))
+    };
+
+    // Each may be adopted, or tried again, alone.
+    let [hall, offered, failed, unknown] = annotated(&adoptions);
+    assert_eq!(hall, Some((AdoptionState::Offered, false, None)));
+    assert_eq!(offered, Some((AdoptionState::Offered, false, None)));
+    assert_eq!(failed, Some((AdoptionState::Failed, true, None)));
+    assert_eq!(unknown, None);
+
+    adoptions.running = Some((InfrastructureId("2".into()), JobId("7".into())));
+    let [hall, offered, failed, _] = annotated(&adoptions);
+    let wait = Some("Wait while the router adopts Hall switch.".to_string());
+    assert_eq!(hall, Some((AdoptionState::Adopting, false, None)));
+    assert_eq!(offered, Some((AdoptionState::Offered, false, wait.clone())));
+    assert_eq!(failed, Some((AdoptionState::Failed, true, wait)));
+}
+
+#[test]
 fn an_adopted_one_that_refused_the_kept_password_is_offered_again_as_if_never_adopted() {
     let id = InfrastructureId("2".into());
     let mut state = State::default();

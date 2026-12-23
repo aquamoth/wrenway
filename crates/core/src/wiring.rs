@@ -32,8 +32,7 @@
 //!
 //! - a switch's **uplink**, the port towards the box, is the one where it learned addresses the box
 //!   didn't hear on this port: the box's own, and those on its other ports; or the one it tells as its
-//!   uplink outright, as an OpenWrt switch read over ubus does, which has no forwarding table to read
-//!   (#214);
+//!   uplink outright, as an OpenWrt read over ubus does (#214);
 //! - two items whose LLDP names one the other are linked port to port (source `lldp`); the far end's
 //!   port is the one its own reading names the near one on, or else the one its LLDP port id names;
 //! - else an item is linked to the switch that learned it on a port other than its uplink, the
@@ -56,6 +55,7 @@
 //! untagged behind a switch, but alone on a port of a switch, or on the Wi-Fi of an access point, that
 //! has asked the appliance's RADIUS server (`asked_radius`, only ever a reported one): the plan has
 //! MAB there, or a VLAN per Wi-Fi client, so it is on its group's VLAN, strongly separated.
+//! On a model without MAB, a RADIUS request for Wi-Fi says nothing about wired clients.
 //!
 //! **A Wi-Fi client an access point lists** with its signal ([`ItemReading::stations`], #155) is on
 //! that access point's Wi-Fi, with that signal, whatever the forwarding tables say: the access point
@@ -93,7 +93,7 @@ use wrenway_hal::{DroppedVlan, HeardAddress, PortSpeed};
 use crate::{
     observations::{Readings, SeenDevice},
     readings::{ItemReading, PortVlans},
-    resources::{ItemPort, LinkSource, Separation},
+    resources::{ItemPort, LinkSource, MacAuthentication, Separation},
     state::{DeviceId, InfrastructureId},
 };
 
@@ -135,9 +135,9 @@ pub struct Facts<'a> {
     pub black_holed: &'a [(InfrastructureId, String)],
     /// The latest reading of each reported switch or access point that answered over SNMP.
     pub readings: &'a Readings,
-    /// The reported switches and access points that put devices on their group's VLAN: those that
-    /// have asked the appliance's RADIUS server (MAB, or a VLAN per Wi-Fi client), by id.
-    pub asked_radius: &'a BTreeSet<InfrastructureId>,
+    /// Items that have asked RADIUS, and whether their Ethernet ports can do MAC authentication.
+    /// A Wi-Fi router can ask for its stations while leaving wired clients on the untagged LAN.
+    pub asked_radius: &'a BTreeMap<InfrastructureId, MacAuthentication>,
 }
 
 /// How the network is cabled, as far as the appliance can tell.
@@ -1099,7 +1099,7 @@ impl Tree {
                     let attachment = Attachment {
                         signal_dbm: Some(signal),
                         // A VLAN per Wi-Fi client, from RADIUS, once the access point asks for them.
-                        separation: on_vlans(facts, id),
+                        separation: wifi_separation(facts, id),
                         ..weakly(ItemPort { item: id.clone(), port: None }, None, addresses)
                     };
                     wiring.attach(device.clone(), attachment);
@@ -1144,7 +1144,7 @@ impl Tree {
                 }
             } else if on_wifi {
                 // A VLAN per Wi-Fi client, from RADIUS, once the access point asks for them.
-                let separation = on_vlans(facts, &id);
+                let separation = wifi_separation(facts, &id);
                 for (device, hardware_addresses) in devices {
                     let attachment = Attachment {
                         point: ItemPort { item: id.clone(), port: None },
@@ -1176,8 +1176,11 @@ impl Tree {
                     port.link = Some(inferred);
                 }
             } else {
-                // Its port gets MAB, which puts it on its group's VLAN once the switch asks.
-                let separation = on_vlans(facts, &id);
+                // A router without wired MAB can still have asked RADIUS for a Wi-Fi client.
+                let separation = match facts.asked_radius.get(&id) {
+                    None | Some(MacAuthentication::Unsupported) => Separation::Weak,
+                    Some(_) => Separation::Strong,
+                };
                 for (device, hardware_addresses) in devices {
                     let point = ItemPort { item: id.clone(), port: Some(on) };
                     let link_speed_mbps = speed(&id, Some(on));
@@ -1291,11 +1294,9 @@ fn cut_off(facts: &Facts, wiring: &Wiring) -> CutOff {
     cut
 }
 
-/// How strongly a device alone on a port of the reported `id`, or on its Wi-Fi, is kept apart: strongly
-/// once `id` has asked the appliance's RADIUS server, which puts it on its group's VLAN; until then it
-/// is on the LAN untagged.
-fn on_vlans(facts: &Facts, id: &InfrastructureId) -> Separation {
-    if facts.asked_radius.contains(id) { Separation::Strong } else { Separation::Weak }
+/// A Wi-Fi client is on its group's VLAN once its access point has asked RADIUS.
+fn wifi_separation(facts: &Facts, id: &InfrastructureId) -> Separation {
+    if facts.asked_radius.contains_key(id) { Separation::Strong } else { Separation::Weak }
 }
 
 fn reading_of<'a>(facts: &Facts<'a>, id: &InfrastructureId) -> Option<&'a ItemReading> {
@@ -1366,7 +1367,7 @@ mod tests {
             untrusted: &[],
             black_holed: &[],
             readings: &Readings::new(),
-            asked_radius: &BTreeSet::new(),
+            asked_radius: &BTreeMap::new(),
         })
     }
 
@@ -1391,7 +1392,7 @@ mod tests {
             untrusted: &[],
             black_holed: &[],
             readings: &Readings::new(),
-            asked_radius: &BTreeSet::new(),
+            asked_radius: &BTreeMap::new(),
         });
 
         assert_eq!(
@@ -1579,7 +1580,7 @@ mod tests {
             untrusted: &[],
             black_holed: &[],
             readings: &Readings::new(),
-            asked_radius: &BTreeSet::new(),
+            asked_radius: &BTreeMap::new(),
         });
 
         assert_eq!((wiring.links[0].speed_mbps, wiring.links[0].both_can_mbps), (Some(100), Some(1000)));
@@ -1641,6 +1642,7 @@ mod tests {
                 .iter()
                 .map(|(address, port)| Learned { hardware_address: address.to_string(), port: *port })
                 .collect(),
+            forwarding_table: true,
             stations: vec![],
             vlans: None,
             uplink: None,
@@ -1686,7 +1688,7 @@ mod tests {
             untrusted: &owned(untrusted),
             black_holed: &[],
             readings: &readings,
-            asked_radius: &BTreeSet::new(),
+            asked_radius: &BTreeMap::new(),
         })
     }
 
@@ -2282,7 +2284,7 @@ mod tests {
         let devices = [device("1", &[TABLET]), device("2", &[LAPTOP]), device("3", &[PRINTER]), device("5", &[PHONE])];
         let known = [(hall(), HALL_SWITCH.to_string()), (attic(), ATTIC_AP.to_string())];
         let readings: Readings = [(hall(), hall_reading), (attic(), attic_reading)].into_iter().collect();
-        let wired = |asked_radius: &BTreeSet<InfrastructureId>| {
+        let wired = |asked_radius: &BTreeMap<InfrastructureId, MacAuthentication>| {
             wire(Facts {
                 ports: &[1, 2, 3, 4],
                 wan: Some(1),
@@ -2299,14 +2301,23 @@ mod tests {
         };
         let separation = |wiring: &Wiring, id: &str| wiring.attachments[&DeviceId(id.into())].separation;
 
-        let asked = wired(&BTreeSet::from([hall(), attic()]));
+        let capabilities = |hall_mab| BTreeMap::from([(hall(), hall_mab), (attic(), MacAuthentication::Unsupported)]);
+        let asked = wired(&capabilities(MacAuthentication::Unknown));
         assert_eq!(separation(&asked, "2"), Separation::Strong, "alone on a port, so on its VLAN by MAB");
         assert_eq!(separation(&asked, "5"), Separation::Strong, "on Wi-Fi, a VLAN per client from RADIUS");
         assert_eq!(separation(&asked, "1"), Separation::Weak, "behind an unmanaged switch");
         assert_eq!(separation(&asked, "3"), Separation::Weak, "behind an unmanaged switch");
         assert!(item_port(&asked, &attic(), 2).wifi, "the access point's radio");
 
-        let not_yet = wired(&BTreeSet::new());
+        let wifi_only = wired(&capabilities(MacAuthentication::Unsupported));
+        assert_eq!(
+            separation(&wifi_only, "2"),
+            Separation::Weak,
+            "RADIUS for Wi-Fi cannot separate a port without MAB"
+        );
+        assert_eq!(separation(&wifi_only, "5"), Separation::Strong, "the radio still puts each client on its VLAN");
+
+        let not_yet = wired(&BTreeMap::new());
         for id in ["1", "2", "3", "5"] {
             assert_eq!(separation(&not_yet, id), Separation::Weak, "on the LAN untagged until it asks");
         }
@@ -2337,7 +2348,8 @@ mod tests {
             (attic(), ATTIC_AP.to_string()),
             (cellar.clone(), CELLAR_AP.to_string()),
         ];
-        let asked_radius = BTreeSet::from([hall(), attic()]);
+        let asked_radius =
+            BTreeMap::from([(hall(), MacAuthentication::Unknown), (attic(), MacAuthentication::Unknown)]);
         let phone_on = |in_the_attic: bool| {
             let phone_at = if in_the_attic { 4 } else { 7 };
             let hall_reading = reading(
@@ -2428,7 +2440,7 @@ mod tests {
             untrusted: &owned(untrusted),
             black_holed: &owned(holed),
             readings,
-            asked_radius: &BTreeSet::new(),
+            asked_radius: &BTreeMap::new(),
         })
     }
 
@@ -2826,7 +2838,7 @@ mod tests {
             untrusted: &[],
             black_holed,
             readings: &readings,
-            asked_radius: &BTreeSet::new(),
+            asked_radius: &BTreeMap::new(),
         })
     }
 
@@ -2860,7 +2872,7 @@ mod tests {
             untrusted: &found,
             black_holed: &[],
             readings: &Readings::new(),
-            asked_radius: &BTreeSet::new(),
+            asked_radius: &BTreeMap::new(),
         });
 
         let ends: Vec<&[ItemPort; 2]> = wiring.links.iter().map(|l| &l.ends).collect();
@@ -2912,7 +2924,7 @@ mod tests {
             untrusted: &[],
             black_holed: &owned(holed),
             readings,
-            asked_radius: &BTreeSet::new(),
+            asked_radius: &BTreeMap::new(),
         })
     }
 
@@ -2951,7 +2963,7 @@ mod tests {
             untrusted: &[],
             black_holed: &[],
             readings: &Readings::new(),
-            asked_radius: &BTreeSet::new(),
+            asked_radius: &BTreeMap::new(),
         });
 
         let laptop = DeviceId("1".into());

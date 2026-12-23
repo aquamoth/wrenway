@@ -100,7 +100,7 @@ fn arch() -> &'static str {
 /// The lab's OpenWrt images (#209), each built from `crates/behaviour/openwrt/Containerfile` with
 /// `build` as its `BUILD`: `switch`, OpenWrt's x86-64 root filesystem made into its switch build, or
 /// `router`, that root filesystem kept whole, OpenWrt's router build, as an access point runs it
-/// (#316). Each is tagged by a hash of that file, so it is built once and kept, and built again only
+/// (#316), or `switch-reader`, the switch build with the packages an adopted one gets (#214). Each is tagged by a hash of that file, so it is built once and kept, and built again only
 /// when the file changes. The first build downloads OpenWrt's image; podman keeps it.
 pub(crate) fn openwrt(root: &Path, build: &str) -> Result<String, String> {
     let dir = root.join("crates/behaviour/openwrt");

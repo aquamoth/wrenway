@@ -658,12 +658,16 @@ impl World {
         answering: Answering,
         box_port: Option<u32>,
         ignore_station_once: bool,
+        hold_lease: bool,
     ) -> std::io::Result<Answering> {
         let mac =
             bytes(&answering.hardware_address).ok_or_else(|| std::io::Error::other("invalid hardware address"))?;
         let switch = wrenway_fakes::gs108t::Gs108t::factory(mac, 8);
         if ignore_station_once {
             switch.ignore_station_once();
+        }
+        if hold_lease {
+            switch.hold_lease();
         }
         let listener = tokio::net::TcpListener::bind((address, self.switch_web.1)).await?;
         let task = tokio::spawn(switch.clone().serve_http(listener));
@@ -683,6 +687,20 @@ impl World {
             Some(SimulatedSwitch::Netgear(switch, task)),
         )
         .await
+    }
+
+    /// The simulated GS108T `item`, holding its lease, is heard at it: `false` when the simulator
+    /// runs no such switch.
+    pub fn release_lease(&self, item: &str) -> bool {
+        let inner = self.lock();
+        let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == item);
+        let Some(SimulatedSwitch::Netgear(switch, _)) = answer.and_then(|a| a.switch.as_ref()) else {
+            return false;
+        };
+        let switch = switch.clone();
+        drop(inner);
+        switch.release_lease();
+        true
     }
 
     /// The simulated switch `item` loses power and starts again on what
@@ -1799,6 +1817,10 @@ impl World {
                 answer.agent.replace(&agent_of(inner, &answer.answering));
             }
         }
+        // An adopted OpenWrt reads who is behind which port from its forwarding table (#214).
+        for openwrt in &inner.openwrt {
+            openwrt.switch.forwards(forwarding_of(inner, &openwrt.hardware_address));
+        }
     }
 
     /// Sends what a port sees upstream to every observing core. Called under the lock, so that a
@@ -1965,6 +1987,20 @@ fn rehear(inner: &mut Inner) -> bool {
         }
     }
     moved
+}
+
+/// What `item`'s forwarding table holds: everything online behind each of its ports.
+fn forwarding_of(inner: &Inner, item: &str) -> BTreeMap<String, u32> {
+    let mut table = BTreeMap::new();
+    for (address, (on, port)) in &inner.behind {
+        let Some(port) = port.filter(|_| on == item) else { continue };
+        for behind in std::iter::once(address.clone()).chain(under(inner, address)) {
+            if inner.online.contains_key(&behind) {
+                table.insert(behind, port);
+            }
+        }
+    }
+    table
 }
 
 /// Everything behind `item`, however far.

@@ -7,7 +7,7 @@ use super::*;
 const SERVER: &str = "02:00:00:00:00:31";
 
 /// Port 3 sees another DHCP server, handing out `192.168.1.0/24` from `server`.
-fn another_server(server: Option<&str>) -> Observation {
+pub(super) fn another_server(server: Option<&str>) -> Observation {
     Observation::upstream(Upstream {
         port: 3,
         lease: Some(UpstreamLease {

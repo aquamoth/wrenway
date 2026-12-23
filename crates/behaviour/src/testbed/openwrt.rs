@@ -92,6 +92,9 @@ impl OpenWrtSwitch {
             uci set network.switch.name=br-lan
             uci add_list network.switch.ports=lan4
             uci delete network.@device[1]
+            uci set network.wan=interface
+            uci set network.wan.device=lan2
+            uci set network.wan.proto=dhcp
             uci set network.lan.device=br-lan
             uci commit network
             printf '%s\n' 'config wifi-device radio0' ' option type mac80211' \
@@ -115,12 +118,12 @@ impl OpenWrtSwitch {
                 r#"
             set -e
             uci set network.radio=device
-            uci set network.radio.name=br-station
+            uci set network.radio.name=br-ww{vlan}
             uci set network.radio.type=bridge
             uci add_list network.radio.ports=br-lan.{vlan}
             uci add_list network.radio.ports=lan1
             uci set network.station=interface
-            uci set network.station.device=br-station
+            uci set network.station.device=br-ww{vlan}
             uci set network.station.proto=none
             uci commit network
             ubus call network reload
@@ -197,6 +200,22 @@ impl Testbed {
             &tag,
             port,
             hardware_address,
+            &format!("cable{port}"),
+        )
+        .await
+    }
+
+    /// Plugs an OpenWrt switch into `port` as [`Testbed::plug_openwrt`] does, with the packages
+    /// an adopted one gets installed (#214), as the router installs them from OpenWrt's
+    /// feed once it is adopted, which the testbed has no internet to reach.
+    pub async fn plug_openwrt_with_reader(&self, port: u32) -> OpenWrtSwitch {
+        let tag = format!("ow{port}");
+        self.boot_openwrt(
+            &prepared().openwrt_reader,
+            &format!("{}-openwrt{port}", self.container),
+            &tag,
+            port,
+            OPENWRT_HARDWARE,
             &format!("cable{port}"),
         )
         .await

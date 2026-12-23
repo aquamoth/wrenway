@@ -770,6 +770,12 @@ impl Shown {
         let serves = |address: &String| servers.contains(&address.to_ascii_lowercase());
         for item in &mut items {
             item.status.dhcp_server = item.status.hardware_address.as_ref().is_some_and(serves);
+            if item.status.dhcp_server
+                && !state.infrastructure.contains_key(&item.id)
+                && let Some(unit) = infrastructure.iter().find(|unit| unit.id == item.id && unit.name.is_none())
+            {
+                item.spec.name = adoption::default_name_with("Router", &unit.hardware_address);
+            }
         }
         // A device still at an address another DHCP server gave it, once the box serves its own
         // range again (#321).

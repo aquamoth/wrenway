@@ -13,9 +13,13 @@
 # for dnsmasq (Ubuntu's, attached by the path /usr/{bin,sbin}/dnsmasq) confines the container's
 # too, and lets it read no configuration in /var/etc, so the program moves aside and its path stays
 # as a link to it, as the box's container does with its own.
+#
+# With `--build-arg BUILD=switch-reader` it is the switch build with the packages an adopted one
+# gets (#214) installed already: its forwarding table's reader and its guard's bridge filtering, as
+# the router installs them from OpenWrt's feed, which the testbed has no internet to reach.
 FROM docker.io/openwrt/rootfs:x86-64-25.12.6@sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af
 ARG BUILD=switch
-RUN if [ "$BUILD" = switch ]; then \
+RUN if [ "$BUILD" != router ]; then \
       apk del --no-network dnsmasq odhcpd-ipv6only ppp-mod-pppoe ppp kmod-pppoe kmod-pppox kmod-ppp kmod-slhc \
       && rm -f /etc/config/dhcp; \
     else \
@@ -23,4 +27,7 @@ RUN if [ "$BUILD" = switch ]; then \
       && mkdir -p /usr/lib/wrenway-testbed \
       && mv /usr/sbin/dnsmasq /usr/lib/wrenway-testbed/dnsmasq \
       && ln -s /usr/lib/wrenway-testbed/dnsmasq /usr/sbin/dnsmasq; \
+    fi
+RUN if [ "$BUILD" = switch-reader ]; then \
+      mkdir -p /var/lock && apk update && apk add ip-bridge luci-app-commands kmod-nft-bridge; \
     fi

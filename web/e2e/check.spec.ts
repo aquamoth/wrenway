@@ -230,3 +230,24 @@ function firmwareRow(page: Page) {
 function colour(element: Locator) {
   return element.evaluate((e) => getComputedStyle(e).color)
 }
+
+test('the WAN sheet refuses the port the phone driving setup is on, with one line why, and takes another', async ({ testbed }) => {
+  // The phone is behind an access point on port 2: as the WAN, port 2 would serve it nothing (#355).
+  const PHONE = '02:00:00:00:00:01'
+  await testbed.start()
+  await testbed.sim('lease', PHONE, '--hostname', 'phone', '--port', '2')
+  const page = await testbed.phone({ device: PHONE })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
+  await page.getByRole('button', { name: /Internet/ }).click()
+  const sheet = page.getByRole('dialog', { name: 'Internet' })
+  const why = sheet.getByRole('alert')
+
+  await sheet.getByRole('radio', { name: 'Port 2' }).click()
+  await expect(why).toHaveText('You are connected through port 2. Pick another port.')
+  await expect(sheet.getByRole('radio', { name: 'Port 2' })).not.toBeChecked()
+
+  await sheet.getByRole('radio', { name: 'Port 3' }).click()
+  await expect(sheet.getByRole('radio', { name: 'Port 3' })).toBeChecked()
+  await expect(why).toBeHidden()
+})

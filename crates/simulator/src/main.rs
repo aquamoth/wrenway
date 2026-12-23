@@ -278,6 +278,10 @@ enum Command {
         /// "Enable monitoring", and Try again adopts it.
         #[arg(long)]
         ignore_station_once: bool,
+        /// It takes its lease on the Infrastructure network but isn't heard there until
+        /// `release-lease`: its adoption waits at "Wait for device on management network" meanwhile.
+        #[arg(long)]
+        hold_lease: bool,
     },
     /// An OpenWrt switch at its first boot is plugged in: at its factory address, 192.168.1.1, it asks
     /// for no address and answers no SNMP, but the core finds it there through the simulator's HAL
@@ -313,6 +317,11 @@ enum Command {
         /// switch's port.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
+    },
+    /// A GS108T plugged in with --hold-lease is heard at its lease, at last.
+    ReleaseLease {
+        /// The switch, by its hardware address.
+        hardware_address: String,
     },
     /// Restart a GS1900, GS108T or OpenWrt switch with the settings it saved.
     /// A GS108T keeps every change even if adoption stopped halfway.
@@ -727,7 +736,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
-        Command::Gs108t { ip_address, hardware_address, port, on, ignore_station_once } => {
+        Command::Gs108t { ip_address, hardware_address, port, on, ignore_station_once, hold_lease } => {
             let mut conn = control::connect(&cli.control).await?;
             let answered = conn
                 .gs108t(
@@ -737,6 +746,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     on.as_deref(),
                     port.filter(|_| on.is_some()),
                     Some(ignore_station_once),
+                    Some(hold_lease),
                 )
                 .await
                 .map_err(|e| e.to_string())?
@@ -768,6 +778,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&plugged).expect("JSON"));
+            Ok(())
+        }
+        Command::ReleaseLease { hardware_address } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let released = conn
+                .release_lease(&hardware_address)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&released).expect("JSON"));
             Ok(())
         }
         Command::PowerCycle { hardware_address } => {
