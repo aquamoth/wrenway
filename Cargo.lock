@@ -4979,6 +4979,7 @@ dependencies = [
  "ring",
  "rusqlite",
  "rustls",
+ "rustls-native-certs",
  "sd-notify",
  "serde",
  "serde_json",
@@ -5002,7 +5003,11 @@ dependencies = [
  "wrenway-driver-zyxel-nwa",
  "wrenway-fakes",
  "wrenway-hal",
+ "wrenway-plugin",
+ "wrenway-plugin-file",
  "wrenway-snmp",
+ "wrenway-upgrade-file",
+ "wrenway-varlink",
  "x509-parser",
 ]
 
@@ -5100,9 +5105,15 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-rustls",
+ "wrenway-hal",
+ "wrenway-plugin",
+ "wrenway-plugin-file",
  "wrenway-snmp",
+ "wrenway-upgrade-file",
+ "wrenway-varlink",
 ]
 
 [[package]]
@@ -5174,10 +5185,12 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "wrenway-core",
  "wrenway-fakes",
  "wrenway-hal",
+ "wrenway-plugin-file",
  "wrenway-snmp",
  "wrenway-varlink",
  "zlink-core",
