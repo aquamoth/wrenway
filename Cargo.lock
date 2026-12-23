@@ -5121,6 +5121,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wrenway-hal",
+ "wrenway-varlink",
  "zlink-core",
 ]
 
@@ -5161,7 +5162,22 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tempfile",
+ "tracing",
  "zstd",
+]
+
+[[package]]
+name = "wrenway-varlink"
+version = "0.1.0"
+dependencies = [
+ "sd-notify",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zlink-core",
 ]
 
 [[package]]

@@ -2,6 +2,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/varlink",
     "crates/hal",
     "crates/upgrade-file",
     "crates/snmp",
@@ -20,6 +21,7 @@ members = [
 # `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner nor the
 # behaviour suite (which needs podman: `cargo xtask test behaviour`).
 default-members = [
+    "crates/varlink",
     "crates/hal",
     "crates/upgrade-file",
     "crates/snmp",
@@ -41,6 +43,7 @@ publish = false
 license = "PolyForm-Noncommercial-1.0.0"
 
 [workspace.dependencies]
+wrenway-varlink = { path = "crates/varlink" }
 wrenway-hal = { path = "crates/hal" }
 wrenway-upgrade-file = { path = "crates/upgrade-file" }
 wrenway-adoption = { path = "crates/adoption" }
@@ -102,7 +105,7 @@ utoipa-axum = "0.3"
 # default runtime.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 # Varlink: zlink's core alone, without its `std` feature, which passes file descriptors and so
-# builds only on Unix. Our own transport (`wrenway_hal::varlink::Endpoint`) carries it over a Unix
+# builds only on Unix. Our own transport (`crates/varlink`) carries it over a Unix
 # socket or loopback TCP, the same code on Linux and on Windows. Named `zlink`, as its macros expect.
 zlink = { package = "zlink-core", version = "0.9", default-features = false, features = ["service", "proxy", "tracing"] }
 

@@ -20,7 +20,7 @@ mod system;
 
 use std::{future::Future, sync::Arc};
 
-use super::{Endpoint, transport::Listener};
+use super::{Endpoint, Listener};
 use crate::Hal;
 
 /// The whole service on the socket: one field per interface.

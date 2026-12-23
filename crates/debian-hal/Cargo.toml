@@ -31,7 +31,7 @@ tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-# The socket systemd hands the HAL, and READY=1 and WATCHDOG=1 back to it.
+# READY=1 and WATCHDOG=1, to systemd.
 [target.'cfg(unix)'.dependencies]
 sd-notify.workspace = true
 

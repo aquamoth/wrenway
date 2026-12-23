@@ -1,0 +1,21 @@
+[package]
+name = "wrenway-varlink"
+description = "How Wrenway's programs reach each other: Varlink over a Unix socket or loopback TCP, for the HAL's socket, the plugins' and the hardware simulator's."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zlink.workspace = true
+
+# The socket systemd hands a program (socket activation).
+[target.'cfg(unix)'.dependencies]
+sd-notify.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

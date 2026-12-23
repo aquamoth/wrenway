@@ -91,8 +91,8 @@ mod linux {
     }
 
     async fn run(cli: Cli) -> Result<(), String> {
-        let listener = match systemd::socket().map_err(|e| format!("the socket systemd passed: {e}"))? {
-            Some(socket) => Listener::handed_over(socket).map_err(|e| format!("the socket systemd passed: {e}"))?,
+        let listener = match Listener::from_systemd().map_err(|e| format!("the socket systemd passed: {e}"))? {
+            Some(listener) => listener,
             None => cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?,
         };
         // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the

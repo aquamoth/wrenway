@@ -1,28 +1,13 @@
-//! The HAL and systemd: the socket systemd opened for it (`wrenway-hal.socket`), and telling
-//! systemd it is ready and still alive (`Type=notify`, `WatchdogSec=`).
+//! The HAL and systemd: telling systemd it is ready and still alive (`Type=notify`, `WatchdogSec=`).
+//! The socket systemd opened for it (`wrenway-hal.socket`) is `Listener::from_systemd`'s.
 
-use std::{os::fd::FromRawFd, time::Duration};
+use std::time::Duration;
 
 use sd_notify::NotifyState;
 
 /// How often the HAL tells systemd it is alive. The unit's `WatchdogSec=` is 30 seconds, so a
 /// HAL that hangs is restarted within 30.
 pub const WATCHDOG_EVERY: Duration = Duration::from_secs(10);
-
-/// The listening Unix socket systemd handed this process, if it handed one.
-pub fn socket() -> std::io::Result<Option<std::os::unix::net::UnixListener>> {
-    let mut fds = sd_notify::listen_fds()?;
-    match (fds.next(), fds.len()) {
-        (None, _) => Ok(None),
-        // SAFETY: systemd passed this descriptor to this process (`LISTEN_PID` names it), and
-        // nothing else here owns it. Rust can't check that; systemd's protocol guarantees it.
-        (Some(fd), 0) => Ok(Some(unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) })),
-        (Some(_), more) => Err(std::io::Error::other(format!(
-            "systemd passed {} sockets; the HAL listens on one (ListenStream=)",
-            more + 1
-        ))),
-    }
-}
 
 /// Tells systemd the HAL is ready: it holds its socket and knows its ports. Nothing happens when
 /// systemd didn't start it.
