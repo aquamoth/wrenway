@@ -39,7 +39,23 @@ Canary, nightly and rc builds are GitHub prereleases, never its *Latest*. Each r
 
 Every image is built with its version in it (the partition labels, `IMAGE_VERSION`, the upgrade file's manifest), so each ring builds its own: nothing is rebuilt with another version stamped in. A published build doesn't run the tests: it is published only once the CI run of its commit on `main` has passed.
 
-**On a pull request**, `canary.yml` builds the branch's dev images, signed with the development key, and publishes nothing; `ci.yml` runs the quick and heavy suites and `cargo xtask release check` (below).
+**On a pull request**, `canary.yml` builds the branch's dev images, signed with the development key, and publishes nothing; `ci.yml` runs the quick and heavy suites, packs the plugins with the development key, and runs `cargo xtask release check` (below).
+
+## Plugins
+
+Plugins have versions of their own and are published apart from Wrenway, by hand: raise the version in the plugin's `Cargo.toml`, merge to `main`, and
+
+```sh
+gh workflow run plugins.yml                              # every plugin with a new version
+gh workflow run plugins.yml -f plugins="words bells"     # those alone
+```
+
+`plugins.yml`, on `main` only, builds them for both platforms (`cargo xtask plugin --official`), signs them with the release key and adds them to the published index, with the next serial number. Once CI has passed on the commit it uploads the files, then the index, to one permanent prerelease, tagged `plugins`. Routers read the index there. The tag is no version, so the versions counted from tags and the pruning of canary and nightly builds pass it over; never delete it. The example is never published ([`plugins.md`](plugins.md)).
+
+- **A published version never changes.** The run stops if a file it built has other bytes than the one published by that version: raise the version, or name only the plugins you mean. The same bytes are passed over, and a run with nothing new fails and says so.
+- **Older versions stay listed** as long as their files are in the release. To withdraw one, delete its files there (`gh release delete-asset plugins <file>`): the next run no longer lists it.
+- **A run that breaks off** is started again. The files go up before the index that lists them, and the index's copy, `index-copy.tar`, before `index.tar` is replaced, which GitHub does by deleting it first. The next run reads the copy if `index.tar` is gone.
+- **Files and no index at all** stop a run, since an index that starts again from serial 1 is refused by every router that has seen a newer one. If no index was ever published, delete the release (`gh release delete plugins --cleanup-tag`) and run it again. Otherwise upload the last index, the artifact `plugins` of the last run that worked, as `index.tar`; GitHub keeps it for 90 days.
 
 ## Versions
 
@@ -71,7 +87,7 @@ gh secret set WRENWAY_RELEASE_KEY < ~/wrenway-keys/release-1.pem
 gh secret set WRENWAY_RELEASE_PASSWORD
 ```
 
-`cargo xtask release check` opens it and checks `release/signers.md` names it, signing nothing; CI runs it on every pull request and push to `main`. Only `canary.yml` on `main`, `nightly.yml` and `release.yml` sign with it.
+`cargo xtask release check` opens it and checks `release/signers.md` names it, signing nothing; CI runs it on every pull request and push to `main`. Only `canary.yml` on `main`, `nightly.yml`, `release.yml` and `plugins.yml` sign with it.
 
 ## Later
 
