@@ -53,7 +53,9 @@
 //!   whose counters are watched, so two never cross, and to read by each read of an item a page
 //!   watches (#340), which skips while a burst runs;
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
-//!   beside the store included, never with another.
+//!   beside the store included, never with another;
+//! - `plugins` holds two plain locks (what is known of the plugins, and what clients last heard of them),
+//!   held only to read or change them, never with another but `store`, which is taken first.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
@@ -88,6 +90,7 @@ mod icons;
 mod jobs;
 mod locating;
 mod log;
+mod plugins;
 mod readings;
 mod resources;
 mod setup;
@@ -108,7 +111,7 @@ pub use wifi::WIFI_EVERY;
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
 use crate::adoption::ShutOut;
-use {accounts::*, jobs::*, window::*, write::*};
+use {accounts::*, firmware::the_root, jobs::*, window::*, write::*};
 
 use crate::{
     adoption::{self, Adoptions},
@@ -193,6 +196,10 @@ pub enum Changed {
     /// The revert notice as it is now: a confirm window reverted since nobody confirmed it in time, or
     /// `None` once someone dismissed it.
     RevertNotice(Option<RevertNotice>),
+    /// A plugin as it is now: it was installed, went on, or says something else of itself.
+    Plugin(crate::resources::Plugin),
+    /// Every plugin, as they are now: after one is gone, so that clients drop it.
+    Plugins(Vec<crate::resources::Plugin>),
 }
 
 pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
@@ -333,6 +340,8 @@ pub struct Engine {
     watched: Mutex<BTreeMap<InfrastructureId, tokio::time::Instant>>,
     /// Told when a page starts watching one, so it is read at once ([`Engine::keep_watching`]).
     watch_soon: tokio::sync::Notify,
+    /// The plugins (`plugins`).
+    plugins: plugins::Plugins,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -442,6 +451,7 @@ impl Engine {
             reading_one: Mutex::new(BTreeMap::new()),
             watched: Mutex::new(BTreeMap::new()),
             watch_soon: tokio::sync::Notify::new(),
+            plugins: plugins::Plugins::default(),
         })
     }
 
@@ -621,6 +631,10 @@ impl Engine {
     }
 
     fn announce(&self, changed: Changed) {
+        // A plugin that was removed is erased once no window is open.
+        if matches!(changed, Changed::ConfirmWindow(_)) {
+            self.plugins_changed();
+        }
         // Nobody listening is fine.
         let _ = self.live.send(changed);
     }

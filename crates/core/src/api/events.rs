@@ -33,8 +33,8 @@ use super::{caller::Caller, deadline, session};
 use crate::{
     engine::{Changed, Engine},
     resources::{
-        Anomaly, ConfirmWindow, Device, Group, Infrastructure, Job, Link, RevertNotice, Revision, Schedule, Setup, Wan,
-        Wifi,
+        Anomaly, ConfirmWindow, Device, Group, Infrastructure, Job, Link, Plugin, RevertNotice, Revision, Schedule,
+        Setup, Wan, Wifi,
     },
 };
 
@@ -93,6 +93,9 @@ pub enum Topic {
     /// item has no id, so the topic sends its `snapshot` again with every change: a newer revert, or
     /// the notice dismissed.
     RevertNotice,
+    /// Every plugin, installed or on offer: each as it is installed, goes on and says something else of
+    /// itself, and the whole `snapshot` again when one is gone.
+    Plugins,
 }
 
 /// What a client sends on the socket.
@@ -123,6 +126,7 @@ pub enum ServerMessage {
     Jobs(CollectionEvent<Job>),
     Wifi(CollectionEvent<Wifi>),
     RevertNotice(CollectionEvent<RevertNotice>),
+    Plugins(CollectionEvent<Plugin>),
     /// The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,
     /// subscribed or not. It is no topic: nobody subscribes to it.
     Heartbeat {
@@ -252,6 +256,7 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::RevertNotice => {
             Ok(ServerMessage::RevertNotice(Snapshot { items: engine.revert_notice().into_iter().collect() }))
         }
+        Topic::Plugins => engine.plugins().map(|items| ServerMessage::Plugins(Snapshot { items })),
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -295,6 +300,8 @@ fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Optio
             Topic::RevertNotice,
             ServerMessage::RevertNotice(CollectionEvent::Snapshot { items: notice.into_iter().collect() }),
         ),
+        Changed::Plugin(item) => (Topic::Plugins, ServerMessage::Plugins(Item { item })),
+        Changed::Plugins(items) => (Topic::Plugins, ServerMessage::Plugins(CollectionEvent::Snapshot { items })),
     };
     topics.contains(&topic).then_some(message)
 }

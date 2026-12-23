@@ -90,6 +90,7 @@ impl Engine {
         let checks = self.checks().clone();
         let readings = self.readings().clone();
         let handed_over = self.handed_over().clone();
+        let plugins = self.known_plugins()?;
         let store = self.store();
         Ok(Current {
             state: store.state()?,
@@ -103,6 +104,7 @@ impl Engine {
             last_own_group: store.last_own_group()?,
             icons: store.icons()?,
             catalog: self.catalog().clone(),
+            plugins,
         })
     }
 
@@ -131,6 +133,7 @@ pub(super) struct Current {
     /// The uploaded images the store keeps, by hash.
     pub(super) icons: std::collections::BTreeSet<String>,
     pub(super) catalog: adoption::Catalog,
+    pub(super) plugins: crate::plugins::Known,
 }
 
 impl Current {
@@ -152,6 +155,7 @@ impl Current {
             last_own_group: self.last_own_group,
             icons: Some(&self.icons),
             catalog: Some(&self.catalog),
+            plugins: Some(&self.plugins),
         }
     }
 }

@@ -34,11 +34,14 @@ use wrenway_core::{
     api,
     engine::{Engine, READ_EVERY},
     factory_reset::Files,
-    hal_link, snapshot,
+    hal_link,
+    plugins::{Source, Timing},
+    snapshot,
     snmp::SnmpReader,
     store::SqliteStore,
     web::certificate::Certificate,
 };
+use wrenway_fakes::plugins::{Host, Published};
 use wrenway_hal::{Lease, Observation, Presence, Time, Upstream, UpstreamLease, mock::MockHal};
 use wrenway_snmp::Agent;
 pub use wrenway_snmp::{Kind, Neighbour, Port};
@@ -87,6 +90,46 @@ pub struct TestCore {
     /// the VLAN [`TestCore::gs108t_reported_on`] names (#358).
     gs108t_reported_on: Arc<std::sync::Mutex<Option<u16>>>,
     engine: Arc<Engine>,
+}
+
+/// How fast everything for plugins goes here, in place of `Timing::REAL`.
+pub const PLUGINS_SOON: Timing = Timing {
+    ask_every: Duration::from_millis(100),
+    ask_eagerly: Duration::from_millis(25),
+    trial: Duration::from_millis(400),
+    stalled: Duration::from_millis(500),
+    again: (Duration::from_millis(100), Duration::from_secs(1)),
+    index_every: Duration::from_secs(3600),
+};
+
+/// A box's plugins, and where a core gets them from (`wrenway-fakes`). They outlive a core: another that
+/// [`TestCore::takes_plugins`] finds them as the last one left them.
+pub struct PluginBox {
+    pub published: Published,
+    pub host: Arc<Host>,
+    /// Where the fetched files go, for a core to empty.
+    pub cache: std::path::PathBuf,
+    /// The mock HAL that reports them now.
+    hal: Arc<std::sync::Mutex<Option<Arc<MockHal>>>>,
+    _folder: tempfile::TempDir,
+}
+
+impl PluginBox {
+    pub fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let published = Published::in_folder(&folder.path().join("published")).unwrap();
+        let hal = Arc::new(std::sync::Mutex::new(None::<Arc<MockHal>>));
+        let host = Host::new(folder.path().join("box"), published.trust(), {
+            let hal = hal.clone();
+            move |states| {
+                if let Some(hal) = hal.lock().unwrap().as_ref() {
+                    hal.report(Observation::plugins(states));
+                }
+            }
+        });
+        let cache = folder.path().join("cache");
+        PluginBox { published, host: Arc::new(host), cache, hal, _folder: folder }
+    }
 }
 
 /// Where a burst's datagrams toward each device's address go, among the fake OpenWrt switches
@@ -226,6 +269,40 @@ impl TestCore {
         };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core
+    }
+
+    /// Plugins come from what `plugins` published, and run on its host, as a box's do: this core's mock
+    /// HAL hands it the area and reports what it tells. Every plugin's loop runs as the program has it run,
+    /// faster ([`PLUGINS_SOON`]).
+    pub async fn takes_plugins(&mut self, plugins: &PluginBox) {
+        self.takes_plugins_as(plugins, PLUGINS_SOON).await;
+    }
+
+    /// [`TestCore::takes_plugins`], as fast as `timing` says.
+    pub async fn takes_plugins_as(&mut self, plugins: &PluginBox, timing: Timing) {
+        let from = plugins.published.folder().to_str().unwrap();
+        let source = Source::named(from, wrenway_upgrade_file::Trust::default()).unwrap();
+        self.engine.plugins_from(source, plugins.cache.clone(), timing);
+        *plugins.hal.lock().unwrap() = Some(self.mock.clone());
+        self.mock.report(Observation::plugins(plugins.host.states()));
+        let (mock, host) = (self.mock.clone(), plugins.host.clone());
+        self.tasks.push(tokio::spawn(async move {
+            let mut handed = None;
+            loop {
+                let now = mock.plugins();
+                if now != handed {
+                    host.apply(now.clone().expect("an area once handed stays")).unwrap();
+                    handed = now;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }));
+        self.tasks.push(tokio::spawn(self.engine.clone().keep_plugins()));
+    }
+
+    /// The core stops, as in a power cut: nothing of it goes on.
+    pub fn stops(&self) {
+        self.tasks.iter().for_each(|task| task.abort());
     }
 
     /// Whether the core stops to start again within a few seconds, as after a restore: the program then
@@ -894,6 +971,17 @@ fn is_heartbeat(text: &str) -> bool {
 }
 
 impl Live {
+    /// The next message that passes `check`, within a few seconds.
+    pub async fn next_where(&mut self, check: impl Fn(&Value) -> bool) -> Value {
+        let within = tokio::time::Instant::now() + Duration::from_secs(5);
+        while let Some(message) = self.next_message(within - tokio::time::Instant::now()).await {
+            if check(&message) {
+                return message;
+            }
+        }
+        panic!("no such message within five seconds");
+    }
+
     pub async fn subscribe(&mut self, topic: &str) {
         let message = json!({ "type": "subscribe", "topic": topic }).to_string();
         self.0.send(Message::text(message)).await.unwrap();
