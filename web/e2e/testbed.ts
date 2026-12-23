@@ -150,6 +150,11 @@ export class Testbed {
     return path.join(this.out, 'store.sqlite')
   }
 
+  /** Where the simulator publishes the example plugin, and the core finds it (`plugin-list`). */
+  get plugins() {
+    return path.resolve(this.out, 'plugins')
+  }
+
   /** A simulator, then a core connected to it. */
   async start() {
     await this.startSimulator()
@@ -162,7 +167,7 @@ export class Testbed {
    */
   async startSimulator(options: string[] = []) {
     const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
-    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...this.switchWebPorts, ...options]
+    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), '--plugins', this.plugins, ...this.switchWebPorts, ...options]
     await this.sockets.held?.release()
     this.simulator = this.spawn('wrenway-sim', ['--socket', this.sockets.hal, '--control', this.sockets.control, ...run], log)
     await until('the simulator', this.sockets.controlAnswers)
@@ -636,7 +641,9 @@ export class Testbed {
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
     // The simulator's switches answer SNMP on a port of the testbed's own.
     const snmp = ['--snmp-port', String(this.snmpPort), ...this.switchWebPorts]
-    const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...snmp], log)
+    // A plugin's update is on trial for a moment, not a minute.
+    const plugins = ['--plugins-from', this.plugins, '--plugin-trial', '2']
+    const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...snmp, ...plugins], log)
     core.once('exit', (code) => {
       if (code !== 4 || this.core !== core) return
       const start = () => void (this.core = this.spawnCore())
