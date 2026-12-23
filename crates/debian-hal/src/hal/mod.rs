@@ -40,6 +40,8 @@
 //! - [`watch`]: what the HAL follows on its own: each port upstream, the probe, hearing, the
 //!   leases, the neighbour table and the WAN lease's DNS servers;
 //! - [`system`]: turning the box off or restarting it, and following an install;
+//! - `plugins`: the plugins area, which a task of its own converges, without the areas' lock
+//!   ([`DebianHal::keep_plugins`]) (Linux);
 //! - `factory`: finding devices at a factory address from the probe namespace, and the core's
 //!   relays to them (Linux).
 
@@ -74,6 +76,8 @@ use crate::{
 mod areas;
 #[cfg(target_os = "linux")]
 mod factory;
+#[cfg(target_os = "linux")]
+mod plugins;
 mod read_back;
 mod system;
 #[cfg(test)]
@@ -102,7 +106,8 @@ pub const PRODUCT: &str = "wrenway-debian-hal";
 /// How often the HAL looks at what each port sees upstream.
 pub const LOOK_UPSTREAM_EVERY: Duration = Duration::from_secs(1);
 
-/// The Debian HAL. It holds no business logic and keeps nothing between boots.
+/// The Debian HAL. It holds no business logic, and keeps nothing between boots but the unpacked plugins
+/// and their data (`plugins`).
 pub struct DebianHal {
     /// The port table, fixed for the run.
     table: PortTable,
@@ -142,6 +147,16 @@ pub struct DebianHal {
     card: Option<wrenway_hal::CardProblem>,
     /// The HAL's own Unix socket, beside which its relays' sockets go; none when it listens on TCP.
     socket: Option<PathBuf>,
+    /// The plugins area as the core last handed it; none before that, and once a factory reset takes it
+    /// back.
+    #[cfg(target_os = "linux")]
+    plugins_handed: tokio::sync::watch::Sender<Option<crate::plugins::Wanted>>,
+    /// What the HAL knows of the plugins.
+    #[cfg(target_os = "linux")]
+    plugins: std::sync::Mutex<crate::plugins::Now>,
+    /// Held while the HAL stops, unpacks, erases or starts plugins.
+    #[cfg(target_os = "linux")]
+    plugins_at_work: Mutex<()>,
     /// Test-only timer overrides from the HAL's environment (never set in the shipped image).
     reachable_for_ms: Option<u32>,
     dhcp_t1_t2: Option<(u32, u32)>,
@@ -176,6 +191,12 @@ impl DebianHal {
             live: false,
             card: None,
             socket: None,
+            #[cfg(target_os = "linux")]
+            plugins_handed: Default::default(),
+            #[cfg(target_os = "linux")]
+            plugins: Default::default(),
+            #[cfg(target_os = "linux")]
+            plugins_at_work: Default::default(),
             reachable_for_ms: None,
             dhcp_t1_t2: None,
             #[cfg(target_os = "linux")]
@@ -489,8 +510,15 @@ impl Hal for DebianHal {
         self.converge_radius(&mut areas).await
     }
 
-    /// Runs no plugins yet: it takes the area and reports none (#368).
-    async fn apply_plugins(&self, _: Plugins) -> Result<(), HalError> {
+    /// Hands the area to the plugins' own task ([`DebianHal::keep_plugins`]) and answers at once: what
+    /// comes of each plugin is on the observation stream. An id or a version that isn't one, a plugin
+    /// named twice, and a file without an absolute path are refused, and the last area stands.
+    async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
+        let wanted = crate::plugins::Wanted::of(&desired).map_err(HalError::Failed)?;
+        #[cfg(target_os = "linux")]
+        self.plugins_handed.send_replace(Some(wanted));
+        #[cfg(not(target_os = "linux"))]
+        drop(wanted);
         Ok(())
     }
 
@@ -524,7 +552,11 @@ impl Hal for DebianHal {
     /// Erases the DHCP server's leases and the journal (the image's unit does), and forgets the
     /// leases it knows, so a core that connects later hears none.
     async fn factory_reset(&self) -> Result<(), HalError> {
-        tools::run("systemctl", &power::factory_reset()).await.map_err(failed)?;
+        let args = power::factory_reset();
+        let reset = tools::run("systemctl", &args);
+        #[cfg(target_os = "linux")]
+        let reset = self.without_plugins(reset);
+        reset.await.map_err(failed)?;
         self.observations.leases_in_file(vec![]);
         tracing::info!("factory reset: the leases and the journal are erased");
         Ok(())
