@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream::BoxStream};
-use wrenway_behaviour::Testbed;
+use wrenway_behaviour::{Os, Testbed};
 use wrenway_hal::{Dhcp, Hal, HalError, InstallPhase, Networks};
 
 #[tokio::test]
@@ -19,6 +19,9 @@ async fn a_box_whose_var_is_on_its_disk_doesnt_run_live() {
 
 #[tokio::test]
 async fn a_box_whose_var_is_in_memory_runs_live_and_serves_dhcp_from_an_empty_var() {
+    if Os::of_this_run() == Os::OpenWrt {
+        return; // An OpenWrt box has no install stick: its image is flashed.
+    }
     let bed = Testbed::start_live().await;
     let tablet = bed.plug_dhcp_client(2, "tablet", "02:00:00:00:00:01").await;
     let core = bed.core();
@@ -48,6 +51,9 @@ async fn a_box_whose_var_is_in_memory_runs_live_and_serves_dhcp_from_an_empty_va
 
 #[tokio::test]
 async fn a_live_box_whose_usr_is_on_no_disk_lists_no_disk_and_installs_nowhere() {
+    if Os::of_this_run() == Os::OpenWrt {
+        return; // An OpenWrt box has no install stick: its image is flashed.
+    }
     let bed = Testbed::start_live().await;
     let core = bed.core();
     core.connect().await.expect("the HAL answers");

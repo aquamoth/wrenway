@@ -164,7 +164,8 @@ impl Testbed {
                 ];
                 let own_image: &[&str] = match os {
                     Os::Debian => &["--systemd", "always", &prepared.image, debian_hal::INIT],
-                    Os::OpenWrt => &["--systemd", "false", &prepared.openwrt_box, debian_hal::INIT],
+                    // Its ports are there before it boots, as a box's are.
+                    Os::OpenWrt => &["--systemd", "false", &prepared.openwrt_box, "sh", "-c", os::ONCE_PORTS_ARE_THERE],
                 };
                 podman(&[&base_run[..], var, own_image].concat())
                     .unwrap_or_else(|e| panic!("the container didn't start: {e}"));
@@ -172,11 +173,19 @@ impl Testbed {
                     Os::Debian => container.clone(),
                     Os::OpenWrt => start_lab(&container, &label, &sockets_mount, &prepared.image),
                 };
-
-                let booted = match os.wait_booted(&container).await {
-                    Ok(()) if lab != container => Os::Debian.wait_booted(&lab).await,
-                    booted => booted,
+                let booted = async {
+                    // The tools' container first: it is the box's own on Debian.
+                    Os::Debian.wait_booted(&lab).await?;
+                    exec(&lab, &ports_unplugged()).await?;
+                    match os {
+                        Os::Debian => Ok(()),
+                        Os::OpenWrt => {
+                            exec(&container, "touch /run/ports").await?;
+                            os.wait_booted(&container).await
+                        }
+                    }
                 };
+                let booted = booted.await;
                 match booted {
                     Ok(()) => {
                         break Testbed {
@@ -207,10 +216,7 @@ impl Testbed {
         };
         // The box sends every ICMP error it makes, unthrottled: a probe the box refuses (a UDP
         // "port unreachable") is then always seen as refused, never as silence.
-        let mut script = String::from("set -e\necho 0 > /proc/sys/net/ipv4/icmp_ratelimit\nip netns add unplugged\n");
-        for n in PORTS {
-            script.push_str(&format!("ip link add wp{n} type veth peer name cable{n} netns unplugged\n"));
-        }
+        let mut script = String::from("set -e\necho 0 > /proc/sys/net/ipv4/icmp_ratelimit\n");
         // One pcap of the box's every interface, ports included: evidence, never a check.
         script.push_str(&format!(
             "mkdir -p {EVIDENCE}\n\
@@ -330,6 +336,15 @@ impl Drop for Testbed {
         }
         remove(&self.container, &self.lab);
     }
+}
+
+/// Shell lines that make the box's ports, their cables leading nowhere.
+fn ports_unplugged() -> String {
+    let mut script = String::from("set -e\nip netns add unplugged\n");
+    for n in PORTS {
+        script.push_str(&format!("ip link add wp{n} type veth peer name cable{n} netns unplugged\n"));
+    }
+    script
 }
 
 /// Removes a box's containers and its socket directory: what is in the box's network namespace first.

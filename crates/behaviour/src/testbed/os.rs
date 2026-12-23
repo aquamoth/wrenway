@@ -48,6 +48,9 @@ impl Service {
     }
 }
 
+/// What an OpenWrt box's container runs: its init, once the testbed has made its ports.
+pub(super) const ONCE_PORTS_ARE_THERE: &str = "while [ ! -e /run/ports ]; do sleep 1; done; exec /sbin/init";
+
 /// Shell lines that wait until the HAL listens on its socket, on OpenWrt, where nothing holds the
 /// socket for it. The socket of the one before is gone when they start.
 const UNTIL_THE_HAL_LISTENS: &str = "for i in $(seq 15); do [ -S /run/wrenway/hal.sock ] && break; sleep 1; done\n\
