@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use client::{CALL_TIME_LIMIT, CallError, Client, MOST_ANSWER};
-pub use server::{Plugin, run, serve};
+pub use server::{Plugin, listen, run, serve};
 pub use shown::{MOST_TEXT, MOST_URL};
 pub use wrenway_varlink::{Endpoint, Listener};
 

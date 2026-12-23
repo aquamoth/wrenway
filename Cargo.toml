@@ -18,6 +18,7 @@ members = [
     "crates/simulator",
     "crates/debian-hal",
     "crates/behaviour",
+    "plugins/example",
     "xtask",
 ]
 # `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner nor the
@@ -38,6 +39,7 @@ default-members = [
     "crates/core",
     "crates/simulator",
     "crates/debian-hal",
+    "plugins/example",
 ]
 
 [workspace.package]

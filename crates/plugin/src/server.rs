@@ -33,7 +33,7 @@ pub async fn run(plugin: impl Plugin + 'static) -> ExitCode {
     let lines = tracing_subscriber::fmt::layer().without_time().with_writer(std::io::stderr).with_ansi(false);
     // A plugin that logs its own way has set it up already.
     let _ = tracing_subscriber::registry().with(filter).with(QuietDisconnects).with(lines).try_init();
-    let done = match listener(std::env::args().skip(1)).await {
+    let done = match listen().await {
         Ok(listener) => {
             let Info { id, version } = plugin.info();
             tracing::info!("{id} {version} listens on {}", listener.endpoint());
@@ -50,12 +50,14 @@ pub async fn run(plugin: impl Plugin + 'static) -> ExitCode {
     }
 }
 
-/// The socket systemd handed this process, or else the one `arguments` name.
-async fn listener(mut arguments: impl Iterator<Item = String>) -> Result<Listener, String> {
+/// Where this program is to listen, as [`run`] takes it: the socket systemd handed it, or else the one its
+/// command line names. For a program that serves by itself ([`serve`]).
+pub async fn listen() -> Result<Listener, String> {
     #[cfg(unix)]
     if let Some(listener) = Listener::from_systemd().map_err(|e| format!("the socket systemd passed: {e}"))? {
         return Ok(listener);
     }
+    let mut arguments = std::env::args().skip(1);
     match (arguments.next().as_deref(), arguments.next(), arguments.next()) {
         (Some("--listen"), Some(endpoint), None) => {
             let endpoint: Endpoint = endpoint.parse().map_err(|e| format!("{endpoint}: {e}"))?;
