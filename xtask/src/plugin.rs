@@ -129,6 +129,9 @@ impl Wanted {
         if wanted.official && wanted.ids.iter().any(|id| id.as_str() == EXAMPLE) {
             return Err("the example is never published".into());
         }
+        if wanted.official && wanted.platform.is_some() {
+            return Err("an official build is for both platforms".into());
+        }
         if wanted.published.is_some() && !wanted.official {
             return Err("--published goes with --official".into());
         }
@@ -443,6 +446,7 @@ mod tests {
             assert!(parse(wrong).is_err(), "{wrong}");
         }
         assert!(parse("--published there").is_err());
+        assert!(parse("words --arch arm64 --official").is_err(), "the other platform would never be offered it");
 
         let example = || Plugin {
             folder: PathBuf::new(),

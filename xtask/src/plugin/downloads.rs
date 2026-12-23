@@ -130,7 +130,8 @@ impl Archive {
         let fetched = image::execute(
             Command::new("curl")
                 .args(["--fail", "--silent", "--show-error", "--location", "--proto-redir", "=https"])
-                .args(["--connect-timeout", "20", "--retry", "3", "--output"])
+                .args(["--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60"])
+                .args(["--retry", "3", "--output"])
                 .arg(&partial)
                 .arg("--")
                 .arg(&self.url),
