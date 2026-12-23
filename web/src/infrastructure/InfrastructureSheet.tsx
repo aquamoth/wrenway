@@ -5,10 +5,11 @@
 // 1. Its port panel, where it has more than one port for a cable (PortPanel, #172), so a cable
 //    followed to it shows the port it arrives on.
 // 2. What needs attention, if anything does: before Activate, that it hands out addresses on the LAN
-//    (#318); why its adoption, its ports or its Wi-Fi failed; and its anomalies (ItemAnomalies).
+//    (#318); why its adoption, its ports or its Wi-Fi failed; and its faults (ItemAnomalies).
 // 3. Its details (Details): how it is set up, where it is, and the user and the admin password it
 //    takes, once the router adopted it.
-// 4. An access point's Wi-Fi clients (WifiClients), extenders among them.
+// 4. The limitations the household may live with, each until it is accepted.
+// 5. An access point's Wi-Fi clients (WifiClients), extenders among them.
 //
 // Where it is in getting set up (`stageOf`) decides what is at its foot, and nothing there is for
 // another state:
@@ -56,7 +57,7 @@ import { Adopt, Adopting } from './Adopt'
 import { CheckSettings } from './CheckSettings'
 import { DetailList, Details } from './Details'
 import { HandSetupSheet } from './HandSetupSheet'
-import { ItemAnomalies } from './ItemAnomalies'
+import { isLimitation, isNotSetUp, ItemAnomalies } from './ItemAnomalies'
 import { ItemLinks } from './ItemLinks'
 import { hasPanel } from './ports'
 import { PortPanel } from './PortPanel'
@@ -98,8 +99,9 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
       </div>
       {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} beforeSetUp={isBeforeSetUp(stage)} />}
       <Attention item={item} />
-      <ItemAnomalies item={item} only={isBeforeSetUp(stage) ? 'others' : undefined} />
+      <ItemAnomalies item={item} show={(a) => !isLimitation(a) && !(isBeforeSetUp(stage) && isNotSetUp(a))} />
       <Details item={item} follow={follow} />
+      <ItemAnomalies item={item} show={isLimitation} />
       {item.spec.kind === 'access_point' && <WifiClients id={item.id} follow={follow} />}
       <ConfirmDialog
         open={open && unadopting && stage === 'adopted'}

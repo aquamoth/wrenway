@@ -23,7 +23,7 @@ import { Address, CopyButton } from '../ui/CopyButton'
 import type { SheetProps } from '../ui/sheets'
 import { CheckSettings, OpenSettings } from './CheckSettings'
 import { addressStep, noMacAuthentication, portSteps } from './handSetup'
-import { ItemAnomalies } from './ItemAnomalies'
+import { isNotSetUp, ItemAnomalies } from './ItemAnomalies'
 
 export function HandSetupSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const item = useLive('infrastructure')?.find((i) => i.id === id)
@@ -42,7 +42,7 @@ export function HandSetupSheet({ id, open, onClose }: SheetProps & { id: string 
     >
       <h2 className="text-xl font-bold">Hand-setup steps</h2>
       <p className="mt-1 text-slate-600">Set these on {item.spec.name}'s own settings page.</p>
-      <ItemAnomalies item={item} only="steps" />
+      <ItemAnomalies item={item} show={isNotSetUp} />
       <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
         <HandSetupSteps item={item} />
       </div>

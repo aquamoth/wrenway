@@ -42,10 +42,12 @@ const NOT_SET_UP: Schemas['AnomalyKind'][] = ['vlan_settings', 'management_vlan'
 /** Whether `anomaly` says that a device isn't set up as the plan has it, which its hand-setup steps fix. */
 export const isNotSetUp = ({ status }: Anomaly) => NOT_SET_UP.includes(status.kind)
 
-/** `only`: those its hand-setup steps fix (`steps`), or the others, of one the router is to set up, or does (`others`, #364). */
-export function ItemAnomalies({ item, only }: { item: Infrastructure; only?: 'steps' | 'others' }) {
-  const anomalies = anomaliesOf(item, useLive('anomalies') ?? [], useLive('links') ?? [])
-  return <AnomalyCards anomalies={only ? anomalies.filter((a) => isNotSetUp(a) === (only === 'steps')) : anomalies} />
+/** Whether `anomaly` is a limitation the household may live with, rather than a fault: under an item's details, not over them (#364). */
+export const isLimitation = ({ status }: Anomaly) => !!status.keep
+
+/** Those of `item` that `show` picks; all of them unless given. */
+export function ItemAnomalies({ item, show = () => true }: { item: Infrastructure; show?: (anomaly: Anomaly) => boolean }) {
+  return <AnomalyCards anomalies={anomaliesOf(item, useLive('anomalies') ?? [], useLive('links') ?? []).filter(show)} />
 }
 
 export function DeviceAnomalies({ device }: { device: Device }) {
