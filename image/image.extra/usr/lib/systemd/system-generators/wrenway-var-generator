@@ -171,8 +171,6 @@ EOF
         fi
         cat > "$normal/wrenway-factory-reset.service.d/slot.conf" <<EOF
 [Service]
-ReadWritePaths=-/var/lib/private
-CapabilityBoundingSet=CAP_DAC_OVERRIDE
 ExecStartPre=/usr/bin/rm -rf /var/lib/private/$inactive
 EOF
         # A trial boot: on x86 the boot loader sets this variable only on a counted boot; on a card
