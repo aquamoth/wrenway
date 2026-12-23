@@ -1180,13 +1180,13 @@ async fn each_ports_byte_counters_cross_the_socket_rising_with_its_traffic() {
 
 #[tokio::test]
 async fn each_devices_byte_counts_cross_the_socket_with_its_group() {
-    let counted = |group: Option<&str>| DeviceCounters {
+    let counted = |group: &str| DeviceCounters {
         hardware_address: "02:00:00:00:00:01".into(),
-        group: group.map(String::from),
+        group: group.into(),
         sent_bytes: 1_000,
         received_bytes: u64::from(u32::MAX) * 1_000,
     };
-    let devices = vec![counted(Some("home")), counted(None)];
+    let devices = vec![counted("home"), counted("visitors")];
     let mock = MockHal::new();
     mock.set_device_counters(devices.clone());
     let served = Served::start(mock.clone());

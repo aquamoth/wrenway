@@ -247,7 +247,7 @@ pub trait Hal: Send + Sync {
 
     /// Area: counters. Each device's bytes to and from the internet since the box started (#384), by
     /// hardware address and then by the access group its traffic passed as: a device that moved to
-    /// another group is there once for each. Every device that used the internet since is there, one
+    /// another group is there once for each, and a group that is gone is left out. Every device that used the internet since is there, one
     /// the core never named too. What the box routes between two groups and its own traffic with a
     /// device aren't counted. Refused until the reachability area has been handed.
     async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError>;

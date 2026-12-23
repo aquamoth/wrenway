@@ -69,7 +69,7 @@ async fn plug_laptop(bed: &Testbed) -> Client {
 
 /// What `hardware_address` sent and received in `group`; nothing when it isn't there.
 fn of(counted: &[DeviceCounters], hardware_address: &str, group: &str) -> (u64, u64) {
-    let device = counted.iter().find(|c| c.hardware_address == hardware_address && c.group.as_deref() == Some(group));
+    let device = counted.iter().find(|c| c.hardware_address == hardware_address && c.group == group);
     device.map_or((0, 0), |c| (c.sent_bytes, c.received_bytes))
 }
 

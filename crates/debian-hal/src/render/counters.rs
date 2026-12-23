@@ -24,6 +24,9 @@
 //! again keeps them, so the counts run on until the box restarts. Each chain only counts, and lets
 //! every packet pass: once a set holds [`MOST_COUNTED`], a new device goes uncounted, never cut off.
 //!
+//! The upload is counted before the WAN port's rate limit, whose drops count too (no hook after it
+//! knows the hardware address), the download after its own.
+//!
 //! The bytes are the IP packets': no Ethernet header, and packets the NIC driver merged (GRO) count
 //! one IP and TCP header for all of them.
 
@@ -104,7 +107,8 @@ fn counted(name: &str, field: &str) -> Value {
 }
 
 /// Each device's byte counts, by hardware address, then by group, from `nft -j`'s listing of each
-/// set; `groups` are the ids of the groups there are, by which a mark is read.
+/// set; `groups` are the ids of the groups there are, by which a mark is read. What a group that is
+/// gone used stays in the sets but isn't told: two such groups would look the same.
 pub fn devices<'a>(
     up: &str,
     down: &str,
@@ -114,9 +118,10 @@ pub fn devices<'a>(
     let mut devices: BTreeMap<(String, u32), DeviceCounters> = BTreeMap::new();
     for (listing, sent) in [(up, true), (down, false)] {
         for (hardware_address, mark, bytes) in elements(listing)? {
+            let Some(group) = ids.get(&mark) else { continue };
             let device = devices.entry((hardware_address.clone(), mark)).or_insert_with(|| DeviceCounters {
                 hardware_address,
-                group: ids.get(&mark).map(|id| id.to_string()),
+                group: group.to_string(),
                 ..DeviceCounters::default()
             });
             if sent {
@@ -134,6 +139,13 @@ fn elements(listing: &str) -> Result<Vec<(String, u32, u64)>, String> {
     let listed: Value = serde_json::from_str(listing).map_err(|e| format!("nft's listing of a set: {e}"))?;
     let set = listed["nftables"].as_array().into_iter().flatten().find_map(|o| o.get("set"));
     let set = set.ok_or("nft listed no set")?;
+    if set["elem"].as_array().is_some_and(|e| e.len() >= MOST_COUNTED as usize) {
+        // Once for each run of the HAL, however often the counts are read.
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::warn!("{} is full: a new device's traffic isn't counted until the box restarts", set["name"]);
+        });
+    }
     let read = |element: &Value| {
         let element = element.get("elem")?;
         let key = element["val"]["concat"].as_array()?;
@@ -225,21 +237,18 @@ mod tests {
     }
 
     #[test]
-    fn each_device_is_told_once_a_group_with_both_ways_and_no_group_when_it_is_gone() {
+    fn each_device_is_told_once_a_group_with_both_ways_and_not_in_a_group_that_is_gone() {
         let down = counted_up().replace("1105184", "99").replace("counted_up", "counted_down");
 
         let devices = devices(&counted_up(), &down, ["home", "iot"]).unwrap();
 
-        let device = |hardware_address: &str, group: Option<&str>, sent_bytes, received_bytes| DeviceCounters {
+        let device = |hardware_address: &str, group: &str, sent_bytes, received_bytes| DeviceCounters {
             hardware_address: hardware_address.into(),
-            group: group.map(String::from),
+            group: group.into(),
             sent_bytes,
             received_bytes,
         };
-        assert_eq!(
-            devices,
-            [device("02:00:00:00:00:01", Some("home"), 1105184, 99), device("02:00:00:00:00:09", None, 46, 46)]
-        );
+        assert_eq!(devices, [device("02:00:00:00:00:01", "home", 1105184, 99)]);
     }
 
     #[test]
@@ -249,8 +258,8 @@ mod tests {
         assert!(sent.iter().all(|d| d.sent_bytes > 0 && d.received_bytes == 0), "{sent:?}");
         assert_eq!(devices(EMPTY, EMPTY, ["home"]), Ok(vec![]));
         assert!(devices("{\"nftables\": []}", EMPTY, ["home"]).is_err(), "a set that isn't there");
-        let by_hand = counted_up().replace(r#", "counter": {"packets": 1, "bytes": 46}"#, "");
-        assert_eq!(devices(&by_hand, EMPTY, ["home"]).unwrap()[1].sent_bytes, 0, "one with no counter");
+        let by_hand = counted_up().replace(r#", "counter": {"packets": 24016, "bytes": 1105184}"#, "");
+        assert_eq!(devices(&by_hand, EMPTY, ["home"]).unwrap()[0].sent_bytes, 0, "one with no counter");
     }
 
     /// What the packets add is neither a difference nor deleted, and a set is only declared.
