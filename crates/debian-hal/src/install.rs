@@ -14,8 +14,8 @@
 //!    the stick's ESP (the live box's `/boot`, [`STICK_ESP`], mounted read-only), slot A copied from
 //!    the stick, an empty slot B, and `/var` from the staging tree; then unmounts `/boot`, so the
 //!    stick can go;
-//! 4. registers the disk in the firmware's boot menu ([`bootctl`]; a firmware that refuses is only
-//!    logged, since the fallback path boots the disk anyway);
+//! 4. installs systemd-boot onto the new ESP ([`bootctl`]) and leaves the firmware's boot order alone:
+//!    the disk starts through its ESP's fallback path, so a stick put in later starts first (#363);
 //! 5. syncs, says "remove the stick" on the page and the screen, locks itself in memory, and waits
 //!    for the stick to go ([`wait_until_gone`]): pulling it takes `/usr` away, so nothing may be
 //!    loaded from it after;
@@ -72,8 +72,9 @@ pub fn repart(device: &str) -> Vec<String> {
         .to_vec()
 }
 
-/// `bootctl`'s arguments: systemd-boot onto the new ESP, and a boot entry for it at the top of the
-/// firmware's boot menu. No entry directory and the machine ID as the entry token, so it
+/// `bootctl`'s arguments: systemd-boot onto the new ESP, and no boot entry in the firmware's boot menu
+/// (`--variables=no`): one at the top of it would start the disk ahead of an install stick, and a
+/// box has no keyboard for the firmware's menu (#363). No entry directory and the machine ID as the entry token, so it
 /// writes nothing to `/etc`, which is read-only (it would keep the token in `/etc/kernel/` otherwise);
 /// and the new ESP as `$BOOT` too, since the live box's `/boot` is the stick's ESP.
 pub fn bootctl() -> Vec<String> {
@@ -85,6 +86,7 @@ pub fn bootctl() -> Vec<String> {
         ESP_MOUNT,
         "--make-entry-directory=no",
         "--entry-token=machine-id",
+        "--variables=no",
         "--no-pager",
     ]
     .map(String::from)
@@ -209,6 +211,7 @@ mod tests {
                 "/run/wrenway-install/esp",
                 "--make-entry-directory=no",
                 "--entry-token=machine-id",
+                "--variables=no",
                 "--no-pager"
             ]
         );

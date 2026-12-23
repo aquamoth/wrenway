@@ -74,7 +74,7 @@ The Raspberry Pi 5's image, the second platform's, is under "The Raspberry Pi im
   2. Write it onto a USB stick of 1 GB or more: on Linux, `sudo dd if=target/image/wrenway-shipped.raw of=/dev/STICK bs=4M conv=fsync status=progress`, with the stick's name from `lsblk`; on Windows, a tool that writes a raw disk image as it is, such as Rufus in its DD image mode. Everything on the stick is lost.
   3. In the box's firmware setup: UEFI boot, Secure Boot off, and boot from the stick (the firmware's boot menu does it once).
   4. Plug in the cables. Every boot from the stick is first boot, with a new certificate.
-  5. To keep it, set it up, then Install on this box on the Settings tab (its danger zone): it erases the disk it names, copies the system onto it with the setup and the certificate, and says "Remove the USB stick to finish". Pull the stick, and the box restarts from its disk. Keep the stick out from then on: with it in, the box may take `/usr` from either.
+  5. To keep it, set it up, then Install on this box on the Settings tab (its danger zone): it erases the disk it names, copies the system onto it with the setup and the certificate, and says "Remove the USB stick to finish". Pull the stick, and the box restarts from its disk. The install leaves the firmware's boot order alone, so an install stick put in later starts ahead of the disk, with no boot menu ([#363](https://github.com/aquamoth/wrenway/issues/363)).
 
   Put the stick and the USB NIC in separate USB ports, the NIC in a rear USB 3 port, with no hub.
 
