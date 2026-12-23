@@ -113,8 +113,14 @@ impl Engine {
             let caller = caller.map(|id| store.seen_device(id)).transpose()?.flatten();
             (store.state()?, store.window()?, caller)
         };
-        let verdict =
-            rules::check(&rules::Change { before: &before, after: state, rollback, caller: caller.as_ref() })?;
+        let heard = self.ports().as_ref().map(Ports::heard).unwrap_or_default();
+        let verdict = rules::check(&rules::Change {
+            before: &before,
+            after: state,
+            rollback,
+            caller: caller.as_ref(),
+            heard: &heard,
+        })?;
         let stamp = match before.activated {
             true => Some(stamp_revision(conn, by, "nothing can be changed").await?),
             false => None,

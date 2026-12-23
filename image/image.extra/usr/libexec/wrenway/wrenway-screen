@@ -1,13 +1,14 @@
 #!/bin/sh
-# Tells the box's screen (Plymouth, with Wrenway's theme) that the box is up and what its LAN
-# address is: the LAN bridge's (`lan`, as the HAL names it), for devices that can't resolve .local
-# names; and whether it runs live, from the install stick, or its card couldn't take its /var (a
-# Raspberry Pi's, which never runs live), so nothing is kept after power off; and whether it shows
-# the Wi-Fi as a QR code, which the HAL draws into /run/wrenway-hal/screen-wifi.png while the owner
-# lets it (the theme's wifi.png links to it). It looks every 2 seconds and tells it again when the
-# address or the picture changes, or when plymouthd didn't take the last message. When it stops,
-# as at shutdown, it takes the message back, and the screen shows the pulsing dots again.
-# wrenway-screen.service runs it; wrenway.script says what the messages are.
+# Tells the box's screen (Plymouth, with Wrenway's theme) that the box is up, the version it runs
+# (IMAGE_VERSION in /usr/lib/os-release), and what its LAN address is: the LAN bridge's (`lan`, as
+# the HAL names it), for devices that can't resolve .local names; and whether it runs live, from the
+# install stick, or its card couldn't take its /var (a Raspberry Pi's, which never runs live), so
+# nothing is kept after power off; and whether it shows the Wi-Fi as a QR code, which the HAL draws
+# into /run/wrenway-hal/screen-wifi.png while the owner lets it (the theme's wifi.png links to it).
+# It looks every 2 seconds and tells it again when the address or the picture changes, or when
+# plymouthd didn't take the last message. When it stops, as at shutdown, it takes the message back,
+# and the screen shows the pulsing dots again. wrenway-screen.service runs it; wrenway.script says
+# what the messages are.
 set -uf
 
 shown=
@@ -33,6 +34,11 @@ if [ "$(stat -f -c %T /var 2>/dev/null)" = tmpfs ]; then
     fi
 fi
 
+# The version the box runs, from its image: one fact too.
+version=
+image_version=$(sed -n 's/^IMAGE_VERSION=//p' /usr/lib/os-release 2>/dev/null | tr -d \''"')
+[ -n "$image_version" ] && version="version-$image_version:"
+
 while :; do
     # The picture by its checksum, so a new one is a new message, which the theme loads afresh.
     wifi=
@@ -43,8 +49,8 @@ while :; do
 
     # `ip -o` prints an address on one line: "7: lan    inet 192.0.2.1/24 brd ... scope global lan".
     set -- $(ip -4 -o address show dev lan scope global 2>/dev/null)
-    message="wrenway:$wifi$live"
-    [ $# -ge 4 ] && message="wrenway:$wifi$live${4%/*}"
+    message="wrenway:$version$wifi$live"
+    [ $# -ge 4 ] && message="wrenway:$version$wifi$live${4%/*}"
 
     # Only while plymouthd runs: with no screen to tell, there is nothing to say.
     if [ "$message" != "$shown" ] && plymouth --ping; then

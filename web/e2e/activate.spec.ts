@@ -42,19 +42,19 @@ function routed({ home = [], visitors = [], untrusted = [] }: { home?: string[];
 }
 
 /** The Infrastructure network, as the simulator is handed it: nobody trusted a switch or an access point here, and
- *  it has the internet from Activate on. */
-const infrastructure = (internet: boolean) => ({ id: 'infrastructure', devices: [], reaches: [], internet, management: false, captive: false })
+ *  it has the internet from the start, so its switches can install their packages (#214). */
+const infrastructure = () => ({ id: 'infrastructure', devices: [], reaches: [], internet: true, management: false, captive: false })
 
 /** The reachability area before Activate, with nobody driving setup: every device in the setup group, which is
  *  captive, reaches the management and nothing else, and is the default group. Nobody is black-holed. */
 function inSetup(devices: string[]) {
   const setup = { id: 'setup', devices, reaches: [], internet: false, management: true, captive: true }
-  return { groups: [...routed({}), infrastructure(false), setup], default_group: 'setup', black_hole: [], black_hole_ports: [], paused: [] }
+  return { groups: [...routed({}), infrastructure(), setup], default_group: 'setup', black_hole: [], black_hole_ports: [], paused: [] }
 }
 
 /** The reachability area from Activate on: no setup group, and Untrusted the default group. */
 function afterActivate(groups: ReturnType<typeof routed>, black_hole: string[] = []) {
-  return { groups: [...groups, infrastructure(true)], default_group: 'untrusted', black_hole, black_hole_ports: [], paused: [] }
+  return { groups: [...groups, infrastructure()], default_group: 'untrusted', black_hole, black_hole_ports: [], paused: [] }
 }
 
 /** The rate limits as the simulator is handed them: Untrusted's throttle, with these devices in it. */

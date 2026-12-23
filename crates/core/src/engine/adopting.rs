@@ -569,7 +569,9 @@ impl Engine {
             });
         }
 
-        // Persist the new admin password and pinned identity key once every step succeeded.
+        // Keeping the password marks the device adopted. Compare from before that change so
+        // clients drop the factory VLAN warnings when the router takes over its ports.
+        let before = self.shown();
         if failed.is_none()
             && let Err(why) = self.keep_password(
                 &target.hardware_address,
@@ -606,7 +608,6 @@ impl Engine {
             }
         };
         session.close().await;
-        let before = self.shown();
         {
             let mut adoptions = self.adoptions();
             adoptions.running = None;

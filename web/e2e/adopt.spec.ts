@@ -8,7 +8,8 @@
 // address (`wrenway-sim openwrt`, #213), is found there, adopted the same way, and shows its user, root.
 // A Zyxel NWA at its factory settings (`wrenway-sim zyxel-nwa`, #251) is adopted with the password on
 // its label: one it refused is refused again at once, without asking it, and its management stays
-// on the LAN untagged (#291), as its hand-setup steps leave it (#292). A GS108T whose adoption failed halfway (#258) offers Try again, which
+// on the LAN untagged (#291), as its hand-setup steps leave it (#292). While one is adopted, another
+// waits for it, its Adopt grayed out (#354). A GS108T whose adoption failed halfway (#258) offers Try again, which
 // goes on from where it failed and adopts it. An access point plugged in behind an adopted GS1900
 // (#259) gets a trunk there from the router itself, with nothing to do by hand, and is offered Adopt.
 // On an adopted GS1900 the owner turns PoE off and on per port from its port panel (#237).
@@ -184,6 +185,50 @@ test('in a chain of fresh OpenWrt switches the one farther out says which to ado
 
   await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:32/ }).click()
   await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+})
+
+test('while one switch is adopted another on its own router port waits for it, and is offered once it is done', async ({ testbed }) => {
+  await testbed.start()
+  // One at a time (#354): each on a box port of its own, neither after the other. The GS108T's
+  // adoption waits for it on the management network until its lease is released.
+  const NETGEAR = '02:00:00:00:00:48'
+  await testbed.sim('gs108t', '127.0.3.48', NETGEAR, '--port', '2', '--hold-lease')
+  await testbed.openwrt('02:00:00:00:00:33', 3)
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  const sheet = page.getByRole('dialog')
+  const network = page.getByRole('list', { name: 'Network' })
+  const adopt = button(page, 'Adopt')
+
+  await network.getByRole('button', { name: /GS108T v1 00:48/ }).click()
+  await adopt.click()
+  await expect(sheet.getByRole('progressbar', { name: 'Adopting' })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // The other switch's Adopt is grayed out, under what to wait for.
+  await network.getByRole('button', { name: /Switch 00:33/ }).click()
+  const wait = 'Wait while the router adopts GS108T v1 00:48.'
+  await expect(sheet.getByText(wait)).toBeInViewport({ timeout: 30_000 })
+  await expect(adopt).toBeInViewport()
+  await expect(adopt).toHaveAttribute('aria-disabled', 'true')
+  await expect(adopt).toHaveAccessibleDescription(wait)
+  // Pressed while grayed out, it sends nothing (a click event, as Playwright's click waits until it is enabled).
+  const sent: string[] = []
+  page.on('request', (request) => {
+    if (request.url().endsWith('/adopt')) sent.push(request.url())
+  })
+  await adopt.dispatchEvent('click')
+  await expect(sheet.getByRole('progressbar', { name: 'Adopting' })).toHaveCount(0)
+  await expect(sheet.getByText(wait)).toBeInViewport()
+  expect(sent).toEqual([])
+
+  // Once the GS108T is adopted, this one is offered as before.
+  await testbed.sim('release-lease', NETGEAR)
+  await expect(sheet.getByText(wait)).toHaveCount(0, { timeout: 60_000 })
+  await expect(adopt).not.toHaveAttribute('aria-disabled')
+  await expect(adopt).toBeInViewport()
 })
 
 test('a GS108T sharing a router port with an unreadable switch is reachable with unknown cabling during setup and after activation', async ({ testbed }) => {

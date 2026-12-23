@@ -453,6 +453,7 @@ impl Table {
             ports,
             neighbours: self.neighbours(),
             learned: self.learned(),
+            forwarding_table: true,
             stations: Vec::new(),
             uplink: None,
             guard: Default::default(),

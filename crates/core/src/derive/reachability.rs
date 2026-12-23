@@ -30,9 +30,10 @@ use crate::{
 /// one nobody trusted yet has Untrusted's rules for its own traffic from Activate on (and is paused
 /// with it), one in the Black hole is black-holed, and one trusted is in the **Infrastructure
 /// network** ([`GroupId::infrastructure`]), before Activate too, where it reaches the appliance
-/// (DHCP, DNS, RADIUS, and the appliance reads it over SNMP) and, from Activate on, the internet, but
-/// no device, nor the management. Every access group with management access reaches it, so the
-/// owner can open its own settings page; the setup and recovery groups, which reach nothing, don't.
+/// (DHCP, DNS, RADIUS, and the appliance reads it over SNMP) and the internet, before Activate too
+/// (#214: an adopted OpenWrt gets its packages from OpenWrt's feed), but no device, nor the
+/// management. Every access group with management access reaches it, so the owner can open its own
+/// settings page; the setup and recovery groups, which reach nothing, don't.
 /// It is listed even with nobody in it, and is never paused.
 ///
 /// **What a switch or an access point in the Black hole cuts off** (`wiring`'s [`crate::wiring::CutOff`],
@@ -68,7 +69,7 @@ pub fn reachability(
     for group in groups.iter_mut().filter(|g| g.management) {
         group.reaches.push(GroupId::infrastructure().0);
     }
-    groups.push(infrastructure_network(state));
+    groups.push(infrastructure_network());
     if !state.activated {
         groups.push(setup_group());
     }
@@ -164,14 +165,14 @@ pub fn activating(mut reach: Reachability, activating: bool) -> Reachability {
     reach
 }
 
-/// The Infrastructure network's rules: the internet from Activate on, no management, reaching no
+/// The Infrastructure network's rules: the internet, before Activate too, no management, reaching no
 /// group, itself included.
-fn infrastructure_network(state: &State) -> AccessGroup {
+fn infrastructure_network() -> AccessGroup {
     AccessGroup {
         id: GroupId::infrastructure().0,
         devices: vec![],
         reaches: vec![],
-        internet: state.activated,
+        internet: true,
         management: false,
         captive: false,
     }
@@ -244,11 +245,11 @@ mod tests {
     }
 
     /// Every group before Activate: the built-in groups that route, with only Home holding anyone
-    /// (the device driving setup), the Infrastructure network, empty and with no internet, and then
+    /// (the device driving setup), the Infrastructure network, empty and with the internet, and then
     /// the setup group with these devices.
     fn before_activate(home: &[&str], setup: &[&str]) -> Vec<AccessGroup> {
         let mut all = routed(home, &[], &[]);
-        all.push(infrastructure_network(&[], false));
+        all.push(infrastructure_network(&[], true));
         all.push(AccessGroup {
             id: "setup".into(),
             devices: setup.iter().map(|d| d.to_string()).collect(),
@@ -624,14 +625,14 @@ mod tests {
     }
 
     #[test]
-    fn before_activate_a_trusted_switch_is_in_the_infrastructure_network_with_no_internet_and_every_other_in_setup() {
+    fn before_activate_a_trusted_switch_is_in_the_infrastructure_network_with_the_internet_and_every_other_in_setup() {
         let mut state = State::default();
         let switches = four_switches(&mut state);
 
         let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &switches, &Wiring::default());
 
         let mut expected = routed(&[], &[], &[]);
-        expected.push(infrastructure_network(&["02:00:00:00:00:22"], false));
+        expected.push(infrastructure_network(&["02:00:00:00:00:22"], true));
         expected.push(before_activate(&[], &[]).pop().unwrap());
         expected.last_mut().unwrap().devices =
             strings(&["02:00:00:00:00:01", "02:00:00:00:00:21", "02:00:00:00:00:23", "02:00:00:00:00:24"]);

@@ -178,6 +178,37 @@ async fn an_openwrt_switch_at_its_first_boot_is_adopted_and_a_client_behind_it_i
     assert!(matches!(read.auth, ReadAuth::Refused(_)), "adopted: root has a password: {read:?}");
 }
 
+/// Adopted, an OpenWrt with its forwarding-table reader installed (#214) is read by its forwarding
+/// table, as LuCI's Custom Commands runs `bridge -j fdb show`: the tablet on its lan1, the box on its
+/// uplink.
+#[tokio::test]
+async fn an_adopted_openwrt_with_its_reader_tells_who_is_behind_which_port_from_its_forwarding_table() {
+    let (bed, _core) = the_box().await;
+    let switch = bed.plug_openwrt_with_reader(2).await;
+    let driver = driver(&switch, Duration::from_secs(120));
+    let plan = plan_for(roles());
+    let mut session = driver.session(&Reach::direct(AT)).await;
+    adopt_up_to_management(&mut *session, &plan).await;
+    infrastructure_address(&switch, Duration::from_secs(60)).await.expect("its lease on the Infrastructure VLAN");
+    assert!(session.answers(AT, &plan).await);
+    session.run_step("save", &plan, AT).await.expect("saved");
+
+    let tablet = bed.plug_dhcp_client_into_openwrt(&switch, 1, "tablet", TABLET).await;
+    bed.ask_for_address(&tablet).await.expect("the tablet's address");
+    let adopted = Credentials { trusted: true, admin_password: Some(PASSWORD.into()), ..Credentials::default() };
+    let read = driver.read(&Reach::direct(AT), &adopted).await;
+    assert_eq!(read.auth, ReadAuth::Own);
+    let reading = read.reading.expect("its reading");
+    assert!(reading.forwarding_table, "{reading:?}");
+    let on = |port: u32| -> Vec<&str> {
+        reading.learned.iter().filter(|l| l.port == port).map(|l| l.hardware_address.as_str()).collect()
+    };
+    assert_eq!(on(1), [TABLET], "the tablet on its lan1: {reading:?}");
+    assert!(!on(OPENWRT_UPLINK).is_empty(), "the box on its uplink: {reading:?}");
+    let line = switch.setting("luci.wrenway_fdb.command").await;
+    assert_eq!(line.as_deref(), Some(wrenway_driver_openwrt::table::LINE), "kept for LuCI's Custom Commands");
+}
+
 #[tokio::test]
 async fn an_adoption_never_saved_leaves_an_openwrt_switch_at_its_first_boot_settings() {
     let (bed, _core) = the_box().await;
@@ -299,7 +330,7 @@ async fn an_adopted_openwrt_switch_is_reached_on_the_infrastructure_vlan_alone()
 #[tokio::test]
 async fn an_adopted_openwrt_switch_follows_the_plan_when_an_access_point_is_plugged_in_behind_it() {
     let (bed, _core) = the_box().await;
-    let switch = bed.plug_openwrt(2).await;
+    let switch = bed.plug_openwrt_with_reader(2).await;
     let driver = driver(&switch, Duration::from_secs(120));
     let plan = plan_for(roles());
     let mut session = driver.session(&Reach::direct(AT)).await;
@@ -343,15 +374,16 @@ async fn an_adopted_openwrt_switch_follows_the_plan_when_an_access_point_is_plug
 }
 
 #[tokio::test]
-async fn factory_ap_moves_management_retires_servers_and_carries_a_station_vlan() {
-    let (bed, _core) = a_box(&[], &[TABLET], &[OPENWRT_HARDWARE]).await;
-    let ap = bed.plug_openwrt(2).await;
+async fn factory_router_bridges_its_former_wan_and_carries_a_station_vlan() {
+    let (bed, _core) = a_box(&[ACCESS_POINT], &[TABLET], &[OPENWRT_HARDWARE]).await;
+    // With its reader and the guard's bridge filtering installed (#214).
+    let ap = bed.plug_openwrt_with_reader(2).await;
     ap.as_factory_ap().await;
     let driver = driver(&ap, Duration::from_secs(90));
     let reach = Reach::direct(AT);
     assert_eq!(driver.recognise(&reach).await.unwrap().kind, DeviceKind::AccessPoint);
     let mut session = driver.session(&reach).await;
-    let plan = plan_for(BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk)]));
+    let plan = plan_for(BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk), (2, PortRole::Untagged)]));
     adopt_up_to_management(&mut *session, &plan).await;
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
@@ -374,6 +406,25 @@ async fn factory_ap_moves_management_retires_servers_and_carries_a_station_vlan(
     ] {
         assert_eq!(ap.setting(setting).await.as_deref(), Some(expected), "{setting}");
     }
+    assert!(ap.setting("network.wan").await.is_none());
+    // The guard runs at both the physical bridge and the station's group bridge.
+    // A reply from the uplink must make it through both.
+    let reach = Reach { pin: Some(session.pinned().expect("its certificate, pinned")), ..reach };
+    let creds = Credentials { trusted: true, admin_password: Some(PASSWORD.into()), ..Credentials::default() };
+    let ports = PortsPlan {
+        vlans: plan.vlans,
+        infrastructure_vlan: INFRASTRUCTURE_VLAN,
+        port_roles: plan.port_roles,
+        uplink: OPENWRT_UPLINK,
+        poe_off: Default::default(),
+    };
+    driver.configure_ports(&reach, &creds, &ports).await.unwrap().unwrap();
+    assert_eq!(
+        driver.read(&reach, &creds).await.reading.unwrap().guard,
+        wrenway_adoption::reading::Guard::Trusted(OPENWRT_UPLINK)
+    );
+    let wired = bed.plug_dhcp_client_into_openwrt(&ap, 2, "wired", ACCESS_POINT).await;
+    assert!(in_subnet_of(&bed.ask_for_address(&wired).await.expect("lease through the former WAN"), HOME));
     ap.attach_station(VISITORS_VLAN).await;
     let tablet = bed.plug_dhcp_client_into_openwrt(&ap, 1, "tablet", TABLET).await;
     let ip = bed.ask_for_address(&tablet).await.expect("station address");
@@ -392,6 +443,7 @@ async fn factory_ap_that_never_reaches_management_recovers_its_original_settings
     adopt_up_to_management(&mut *session, &plan).await;
     assert!(session.undo(AT).await);
     assert_eq!(ap.setting("network.lan.device").await.as_deref(), Some("br-lan"));
+    assert_eq!(ap.setting("network.wan.device").await.as_deref(), Some("lan2"));
     assert_eq!(ap.setting("dhcp.@dnsmasq[0].port").await.as_deref(), Some("53"));
     assert_eq!(driver.read(&reach, &factory_creds()).await.survey.unwrap().fresh, Ok(()));
 }
@@ -399,7 +451,7 @@ async fn factory_ap_that_never_reaches_management_recovers_its_original_settings
 async fn guard_on_openwrt(vlan: Option<u16>) {
     use crate::dhcp::{the_old_routers, what_reaches_asking};
     let (bed, _core) = the_box().await;
-    let switch = bed.plug_openwrt(2).await;
+    let switch = bed.plug_openwrt_with_reader(2).await;
     let driver = driver(&switch, Duration::from_secs(120));
     let mut roles = roles();
     if vlan.is_some() {

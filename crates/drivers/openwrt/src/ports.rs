@@ -38,6 +38,9 @@ pub(crate) async fn configure(
         }
     };
     let at = reach.at;
+    // Not while it installs packages or another change applies (#214): left under way until then.
+    let changing = crate::table::changing(driver.key(at));
+    let Ok(changing) = changing.try_lock_owned() else { return Ok(None) };
     stage_plan(&mut ubus, at, plan).await?;
     let guarding = crate::guard::prepare(&mut ubus, at, plan.uplink).await?;
     let changes = ubus
@@ -49,9 +52,15 @@ pub(crate) async fn configure(
         return Ok(Some(PortsApplied { changed: false }));
     }
     let seconds = driver.rollback.as_secs().max(1);
+    // From the apply until its confirm, its rollback may be pending: nothing else changes it
+    // before that runs out, whatever becomes of this call.
+    let mut pending = Pending(Some(changing), tokio::time::Instant::now() + std::time::Duration::from_secs(seconds));
     match ubus.call(at, "uci", "apply", json!({ "rollback": true, "timeout": seconds })).await {
         Ok(_) | Err(ubus::Error::NoAnswer(_)) => {}
-        Err(e) => return Err(e.failure("it refused to apply its ports")),
+        Err(e) => {
+            pending.0.take();
+            return Err(e.failure("it refused to apply its ports"));
+        }
     }
     // Confirmed only once it answers a session of the router's own again, well before it would put
     // the change back by itself.
@@ -79,10 +88,28 @@ pub(crate) async fn configure(
     }
     match ubus.call(at, "uci", "confirm", json!({})).await {
         Ok(_) => {
+            pending.0.take();
             tracing::info!("the OpenWrt at {at} has its ports as the plan says");
             Ok(Some(PortsApplied { changed: true }))
         }
         Err(e) => Err(e.failure("it didn't keep its ports")),
+    }
+}
+
+/// The lock on a switch's changes ([`crate::table::changing`]) while an apply waits for its
+/// confirm: dropped unconfirmed, as when it fails or is given up on, it is kept until the switch's
+/// rollback has run out, at the time it holds.
+struct Pending(Option<tokio::sync::OwnedMutexGuard<()>>, tokio::time::Instant);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(changing) = self.0.take() {
+            let until = self.1;
+            tokio::spawn(async move {
+                tokio::time::sleep_until(until).await;
+                drop(changing);
+            });
+        }
     }
 }
 
@@ -111,7 +138,15 @@ async fn stage_plan(ubus: &mut Ubus, at: Ipv4Addr, plan: &PortsPlan) -> Result<(
         .filter_map(|port| read::port_number(port.split(':').next().unwrap_or_default()))
         .collect();
     numbers.extend(plan.port_roles.keys().copied());
-    let ports: Vec<String> = numbers.into_iter().map(port_name).collect();
+    let ports: Vec<String> = if bridge == "br-lan" {
+        let (_, ports) = crate::ap_ports(ubus, at).await?.ok_or_else(|| Failure::new("its LAN bridge is missing"))?;
+        if numbers.iter().any(|n| !ports.iter().any(|p| crate::number(&ports, p) == Some(*n))) {
+            return Err(Failure::new("its LAN bridge is missing a planned port"));
+        }
+        ports
+    } else {
+        numbers.into_iter().map(port_name).collect()
+    };
     for vlan in std::iter::once(LAN).chain(plan.vlans.iter().map(|(v, _)| *v).filter(|v| *v != LAN)) {
         let name = if vlan == LAN { lan_section.clone() } else { format!("wrenway_vlan{vlan}") };
         let now = vlans.get(&name);

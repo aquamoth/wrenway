@@ -19,6 +19,8 @@
 // - **Failed**: what failed and what to do, in the router's words, and Try again where it can.
 // - **Needs a factory reset**: one warning line.
 // - **Placing** and **after another** (#221): the router's one line, in place of Adopt.
+// - While the router adopts another device (#354), one at a time: Adopt or Try again is grayed out,
+//   after the router's line of what to wait for (`adoption.waits`).
 import { RadioStatus } from '../wifi/RadioStatus'
 import { portsLine } from './portsLine'
 import { useState } from 'react'
@@ -51,9 +53,11 @@ export function Adoption({ item }: { item: Infrastructure }) {
         },
       }),
     )
+  const why = hint ?? adoption.waits ?? undefined
   const lastSeen = adoption.last_seen && <p className="mt-2 text-sm text-slate-600">{adoption.last_seen}</p>
   const go = (
     <>
+      {adoption.waits && <p className="mb-3 text-sm text-slate-600">{adoption.waits}</p>}
       {adoption.asks_label_password && (
         <div className="mb-3">
           <PasswordField label="Password on its label" placeholder="Password on its label" value={label} onChange={setLabel} autoComplete="off" />
@@ -61,13 +65,13 @@ export function Adoption({ item }: { item: Infrastructure }) {
       )}
       <button
         type="button"
-        {...blocked(hint)}
+        {...blocked(why)}
         aria-busy={pending === 'adopt' || undefined}
         onClick={(e) => {
           e.currentTarget.blur()
-          if (!hint) send('adopt', adopt)
+          if (!why) send('adopt', adopt)
         }}
-        className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', hint ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
+        className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', why ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
       >
         {adoption.retry ? 'Try again' : untested ? 'Adopt anyway' : 'Adopt'}
         {pending === 'adopt' && <Spinner className="ml-2" />}

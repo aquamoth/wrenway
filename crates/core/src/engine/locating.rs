@@ -53,8 +53,14 @@ impl Engine {
             |address: &str| heard.iter().find(|h| h.hardware_address.eq_ignore_ascii_case(address)).map(|h| h.port);
         let online = self.online().clone();
         let at_factory = self.adoptions().at_factory.clone();
-        let uplinks: BTreeMap<InfrastructureId, Option<u32>> =
-            self.readings().items.iter().map(|(id, r)| (id.clone(), r.uplink)).collect();
+        // A switch whose own forwarding table was read (#214) tells who is behind it: none is watched.
+        let uplinks: BTreeMap<InfrastructureId, Option<u32>> = self
+            .readings()
+            .items
+            .iter()
+            .filter(|(_, r)| !r.forwarding_table)
+            .map(|(id, r)| (id.clone(), r.uplink))
+            .collect();
 
         // The driver-managed devices read since, by the box port they are on: only drivers that
         // support counter-burst locating return a Watch handle.

@@ -179,7 +179,7 @@ pub(super) async fn the_owner_can_make_a_port_with_no_lease_the_wan() {
     engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
     let mut live = engine.subscribe();
 
-    let wan = engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
+    let wan = engine.update_wan(&WanId::first(), &by_hand(4), None, None).await.unwrap();
 
     assert_eq!(wan_port(&mock), Some(4));
     assert_eq!(wan.spec.port, Some(4));
@@ -193,7 +193,7 @@ pub(super) async fn the_owner_can_make_a_port_with_no_lease_the_wan() {
 #[tokio::test]
 pub(super) async fn a_hand_choice_is_not_overridden_by_a_later_lease_on_another_port() {
     let (engine, mock) = connected_engine().await;
-    engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
+    engine.update_wan(&WanId::first(), &by_hand(4), None, None).await.unwrap();
 
     engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
 
@@ -205,7 +205,7 @@ pub(super) async fn a_hand_choice_is_not_overridden_by_a_later_lease_on_another_
 pub(super) async fn choosing_the_port_the_appliance_picked_keeps_it_when_another_port_reaches_the_internet() {
     let (engine, mock) = connected_engine().await;
     engine.observed(upstream(1, 0, None, false)).await.unwrap();
-    engine.update_wan(&WanId::first(), &by_hand(1), None).await.unwrap();
+    engine.update_wan(&WanId::first(), &by_hand(1), None, None).await.unwrap();
 
     engine.observed(upstream(2, 5, Some(6), true)).await.unwrap();
 
@@ -219,7 +219,7 @@ pub(super) async fn a_hand_choice_survives_a_restart_of_the_core() {
     {
         let engine = Engine::new(SqliteStore::open(&path).unwrap());
         engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
-        engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
+        engine.update_wan(&WanId::first(), &by_hand(4), None, None).await.unwrap();
     }
 
     let engine = Engine::new(SqliteStore::open(&path).unwrap());
@@ -237,7 +237,7 @@ pub(super) async fn a_port_the_box_does_not_have_is_refused_and_nothing_changes(
     mock.clear_calls();
     let mut live = engine.subscribe();
 
-    let err = engine.update_wan(&WanId::first(), &by_hand(9), None).await.unwrap_err();
+    let err = engine.update_wan(&WanId::first(), &by_hand(9), None, None).await.unwrap_err();
 
     let Error::Refused(refusal) = err else { panic!("{err:?}") };
     assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_such_port"));
@@ -250,7 +250,7 @@ pub(super) async fn a_port_the_box_does_not_have_is_refused_and_nothing_changes(
 pub(super) async fn while_no_hal_is_connected_the_wan_is_not_set_by_hand() {
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
 
-    let err = engine.update_wan(&WanId::first(), &by_hand(2), None).await.unwrap_err();
+    let err = engine.update_wan(&WanId::first(), &by_hand(2), None, None).await.unwrap_err();
 
     let Error::Refused(refusal) = err else { panic!("{err:?}") };
     assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "ports_unknown"));
@@ -260,7 +260,7 @@ pub(super) async fn while_no_hal_is_connected_the_wan_is_not_set_by_hand() {
 pub(super) async fn setting_a_wan_that_does_not_exist_is_refused() {
     let (engine, _mock) = connected_engine().await;
 
-    let err = engine.update_wan(&WanId("2".into()), &by_hand(2), None).await.unwrap_err();
+    let err = engine.update_wan(&WanId("2".into()), &by_hand(2), None, None).await.unwrap_err();
 
     let Error::Refused(refusal) = err else { panic!("{err:?}") };
     assert_eq!((refusal.kind, refusal.code()), (RefusalKind::NotFound, "no_such_wan"));
@@ -318,7 +318,7 @@ pub(super) async fn a_wan_set_by_hand_gets_no_dhcp_even_with_no_lease_and_the_mo
     listened_on_every_port(&engine).await;
     engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
 
-    engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
+    engine.update_wan(&WanId::first(), &by_hand(4), None, None).await.unwrap();
 
     assert_eq!(dhcp_ports(&mock), vec![1, 2, 3], "the modem on port 2 is another DHCP server on the LAN now");
     assert!(mock.dhcp().unwrap().quiet_untagged);
