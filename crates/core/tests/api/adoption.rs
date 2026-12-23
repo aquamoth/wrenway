@@ -421,6 +421,23 @@ async fn a_gs108t_is_managed_on_the_lan_where_it_answers_whatever_its_management
 }
 
 #[tokio::test]
+async fn a_gs108t_the_hal_reports_on_the_infrastructure_vlan_is_adopted_there() {
+    // Served from the Infrastructure subnet, a real one answers there untagged and on VLAN 99, and
+    // the HAL reports it on VLAN 99 (#358): the router took it for not there and gave up.
+    let mut core = TestCore::signed_in().await;
+    core.gs108t_reported_on(INFRASTRUCTURE_VLAN);
+    let switch = core.gs108t(NETGEAR, true, 2).await;
+    let (path, status) = adopt_netgear(&core).await;
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(switch.settings().management, 0);
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    assert_eq!(item["status"]["ip_address"], "127.0.5.49");
+    let (_, anomalies) = core.get("/api/v1/anomalies").await;
+    assert!(!anomalies.to_string().contains("management_vlan"), "{anomalies}");
+}
+
+#[tokio::test]
 async fn a_gs108t_that_saved_its_new_password_before_failure_can_still_be_managed() {
     let mut core = TestCore::signed_in().await;
     let switch = core.gs108t(NETGEAR, true, 2).await;
