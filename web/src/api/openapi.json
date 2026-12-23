@@ -3300,6 +3300,14 @@
             "description": "The user the admin password the router gives it signs in as, on its own settings page:\n`admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.",
             "example": "admin"
           },
+          "waits": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "While the router adopts another device, one at a time (#354): on one offered, or that Try\nagain picks up, what to wait for, for people. `adopt` is refused (409 `adopting`) meanwhile.",
+            "example": "Wait while the router adopts Switch 2."
+          },
           "why": {
             "type": [
               "string",

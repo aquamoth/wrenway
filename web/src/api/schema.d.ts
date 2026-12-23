@@ -1422,6 +1422,12 @@ export interface components {
              */
             user?: string | null;
             /**
+             * @description While the router adopts another device, one at a time (#354): on one offered, or that Try
+             *     again picks up, what to wait for, for people. `adopt` is refused (409 `adopting`) meanwhile.
+             * @example Wait while the router adopts Switch 2.
+             */
+            waits?: string | null;
+            /**
              * @description Why it isn't offered, or why the last adoption failed and what to do, for people; null while
              *     it is offered, under way or adopted.
              * @example It isn't at its factory settings.
