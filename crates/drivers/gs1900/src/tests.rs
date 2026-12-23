@@ -191,20 +191,37 @@ async fn a_whole_adoption_sets_it_up_in_order_and_saves_it_at_its_end() {
 }
 
 #[tokio::test]
-async fn its_web_ui_is_reached_over_https_where_it_serves_it_and_plain_http_where_not() {
-    for https in [true, false] {
-        let bench = bench(https).await;
-        let mut session = Gs1900Session {
-            at: AT,
-            snmp_port: bench.driver.snmp_port,
-            timing: bench.driver.timing,
-            ui: web::Ui { web: Web::new(bench.driver.web, bench.driver.timing.answer) },
-            password: None,
-            public_gone: false,
-        };
-        session.admin_password(PASSWORD).await.unwrap();
-        assert_eq!(session.ui.web.over_https(), Some(https));
+async fn its_certificate_is_pinned_at_first_contact() {
+    let bench = bench(true).await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    assert_eq!(session.pinned(), None);
+    session.run_step("inspect", &plan(), AT).await.unwrap();
+    assert!(session.pinned().is_some());
+    assert!(bench.driver.manifest().requires_pin, "without its pin, it is sent no password");
+}
+
+#[tokio::test]
+async fn a_switch_that_serves_no_https_is_never_reached_over_plain_http() {
+    // Its plain HTTP answers, as a real one's does beside its HTTPS.
+    let bench = bench(false).await;
+    for step in ["inspect", "password"] {
+        let mut session = bench.driver.session(&Reach::direct(AT)).await;
+        session.run_step(step, &plan(), AT).await.expect_err(step);
+        assert_eq!(session.pinned(), None);
     }
+    assert!(bench.switch.log().is_empty(), "nothing was sent: {:?}", bench.switch.log());
+    assert_eq!(bench.switch.running().password, FACTORY_PASSWORD);
+}
+
+#[tokio::test]
+async fn a_handshake_too_slow_to_finish_isnt_followed_by_plain_http() {
+    let mut bench = bench(true).await;
+    // Takes the connection and says nothing, as a busy switch does.
+    let stalled = TcpListener::bind((AT, 0)).await.unwrap();
+    bench.driver.web.https = stalled.local_addr().unwrap().port();
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    session.run_step("password", &plan(), AT).await.expect_err("it times out");
+    assert!(bench.switch.log().is_empty(), "nothing was sent: {:?}", bench.switch.log());
 }
 
 #[tokio::test]
@@ -564,7 +581,7 @@ async fn poe_the_switch_doesnt_turn_off_fails_saying_which_port_and_saves_nothin
 #[tokio::test]
 async fn poe_is_set_by_the_real_poe_pages_as_a_browser_sends_them_since_snmp_may_not_write_it() {
     let bench = adopted().await;
-    let mut ui = web::Ui { web: Web::new(bench.driver.web, bench.driver.timing.answer) };
+    let mut ui = web::Ui { web: Web::https_only(bench.driver.web, bench.driver.timing.answer) };
     assert!(ui.login(AT, PASSWORD, bench.driver.timing.read_back).await.unwrap());
     let real = |page: &str| page.replace(&web::field_value(page, "XSSID").unwrap(), "0123456789ABCDEF0123456789ABCDEF");
     let (page, _) = ui.page(AT, 773).await.unwrap();
@@ -609,7 +626,7 @@ async fn poe_is_set_by_the_real_poe_pages_as_a_browser_sends_them_since_snmp_may
 #[tokio::test]
 async fn the_fake_s_communities_add_page_is_the_real_one() {
     let bench = adopted().await;
-    let mut ui = web::Ui { web: Web::new(bench.driver.web, bench.driver.timing.answer) };
+    let mut ui = web::Ui { web: Web::https_only(bench.driver.web, bench.driver.timing.answer) };
     assert!(ui.login(AT, PASSWORD, bench.driver.timing.read_back).await.unwrap());
     let (page, _) = ui.page(AT, 2572).await.unwrap();
     let add = web::form_on(&page, 2572, 2573).unwrap();

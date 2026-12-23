@@ -1,6 +1,6 @@
 //! A GS1900's web UI, as an adoption uses it (`research/gs1900-adoption`, section 2): every page at
-//! `/cgi-bin/dispatcher.cgi` by number (`cmd`), a session in a cookie (`HTTPS_XSSID`, or
-//! `HTTP_XSSID` over plain HTTP) that its login's check sets, and an `XSSID` token on every page that
+//! `/cgi-bin/dispatcher.cgi` by number (`cmd`), a session in a cookie
+//! (`HTTPS_XSSID`) that its login's check sets, and an `XSSID` token on every page that
 //! its form sends back.
 //!
 //! **As a browser uses it** (#210): each change is the form on its page, read from the page and sent
@@ -215,8 +215,8 @@ pub fn communities(page: &str) -> Vec<String> {
 
 /// How its pages' script sends a password, at the login and the password change: 321 less its length
 /// random characters, the password reversed into every fifth (positions 5, 10, …, from 1), the tens
-/// of its length at position 123 and the units at 289. It hides nothing: over plain HTTP the
-/// password is as good as in the clear.
+/// of its length at position 123 and the units at 289. It hides nothing: only
+/// HTTPS keeps the password from who listens.
 pub fn obfuscated(password: &str, mut draw: impl FnMut(usize) -> usize) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let length = password.chars().count();
