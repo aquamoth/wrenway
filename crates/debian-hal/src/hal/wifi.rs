@@ -202,6 +202,9 @@ fn refused(log: &str) -> Option<String> {
 }
 
 pub(super) async fn radios(sys: &Path) -> Vec<Radio> {
+    if platform::openwrt() {
+        openwrt::radio::make_missing(sys).await;
+    }
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir(sys.join("class/net")) else { return found };
     for entry in entries.flatten() {

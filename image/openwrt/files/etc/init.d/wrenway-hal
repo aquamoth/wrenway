@@ -8,6 +8,7 @@ STOP=95
 
 boot() {
 	nft -f /usr/lib/wrenway/closed.nft
+	ip link set dev lo up
 	# The box's own lookups go to its resolver, Unbound, which the HAL runs.
 	echo "nameserver 127.0.0.1" >/tmp/resolv.conf
 	# The core runs as a user of its own, in the group that may call the HAL.
@@ -16,12 +17,6 @@ boot() {
 	group_exists wrenway-core || group_add wrenway-core 701
 	user_exists wrenway-core || user_add wrenway-core 701 701 wrenway-core /etc/wrenway /bin/false
 	group_add_user wrenway-hal wrenway-core
-	# OpenWrt makes no interface for a radio by itself.
-	for phy in /sys/class/ieee80211/*; do
-		[ -e "$phy" ] || continue
-		phy="${phy##*/}"
-		iw phy "$phy" interface add "wlan${phy#phy}" type managed
-	done
 	start
 }
 

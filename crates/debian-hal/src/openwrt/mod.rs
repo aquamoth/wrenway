@@ -7,6 +7,7 @@
 //!   procd's, so that a lease outlives a HAL that restarts.
 //! - [`leases`]: the DHCP server's leases, followed in its lease file: OpenWrt's dnsmasq has no D-Bus.
 //! - [`log`]: what the daemons log, from logd.
+//! - [`radio`]: an interface for each radio, which OpenWrt makes none of by itself.
 //! - [`power`]: turning the box off, restarting it, and the OS's part of a factory reset.
 
 pub mod dhcp_client;
@@ -15,3 +16,4 @@ pub mod links;
 pub mod log;
 pub mod power;
 pub mod procd;
+pub mod radio;
