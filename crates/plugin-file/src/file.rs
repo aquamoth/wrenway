@@ -13,7 +13,7 @@ use zstd::stream::{read::Decoder, write::Encoder};
 
 use crate::{
     File, ListedVersion, MANIFEST, MOST_DOCUMENT, MOST_SIGNATURE, MOST_SIGNERS, Manifest, PLUGIN_PURPOSE, Platform,
-    ROOT, Refusal, SIGNATURE, SIGNERS, Source, Version, check_signed, sign,
+    PluginId, ROOT, Refusal, SIGNATURE, SIGNERS, Source, Version, cant_read, check_signed, read_signed, write_signed,
 };
 
 /// How hard a plugin file is compressed: the hardest whose window [`MOST_WINDOW`] allows.
@@ -52,8 +52,8 @@ impl Packed {
 /// plugin file written to `to`: signed with `key` (PKCS#8), carrying the signers file `signers` (or
 /// none, an empty one). Every file in the folder goes in, in the order of their paths: a program is one
 /// that may be run (its mode; where files have none, on Windows, the one named
-/// [`PROGRAM`](crate::PROGRAM)). Fails for a folder that breaks the format's rules, so that whatever
-/// is packed unpacks.
+/// [`PROGRAM`](crate::PROGRAM)). Fails for a folder that breaks the format's rules, and for a manifest
+/// or a signers file larger than a router reads, so that whatever is packed unpacks.
 pub fn pack(
     source: &Source,
     version: &Version,
@@ -68,14 +68,10 @@ pub fn pack(
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let manifest = source.manifest(version, platform, files);
     manifest.check().map_err(io::Error::other)?;
-    let bytes = manifest.to_bytes();
-    let signature = sign(PLUGIN_PURPOSE, &bytes, key)?;
 
     let to = Hashing { to, sha256: Sha256::default(), size: 0 };
     let mut writer = Writer::new(Encoder::new(to, LEVEL)?);
-    for (name, bytes) in [(MANIFEST, &bytes[..]), (SIGNATURE, &signature), (SIGNERS, signers)] {
-        writer.member(name, bytes.len() as u64, &mut &bytes[..])?;
-    }
+    write_signed(&mut writer, [MANIFEST, SIGNATURE], PLUGIN_PURPOSE, &manifest.to_bytes(), key, signers)?;
     for file in &manifest.files {
         writer.member(&file.path, file.size, &mut fs::File::open(folder.join(&file.path))?)?;
     }
@@ -106,8 +102,7 @@ fn list(folder: &Path, within: &str, files: &mut Vec<File>) -> io::Result<()> {
 
 #[cfg(unix)]
 fn is_program(_: &str, metadata: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    metadata.permissions().mode() & 0o111 != 0
+    mode(metadata) & 0o111 != 0
 }
 
 #[cfg(not(unix))]
@@ -142,8 +137,8 @@ impl<W: Write> Write for Hashing<W> {
     }
 }
 
-/// A plugin file opened: its manifest, signed by a key the router takes and by the format's rules.
-/// Nothing of the plugin's files is read yet.
+/// A plugin file opened: its manifest, signed by a key the router takes, by the format's rules, and of
+/// what was asked for. Nothing of the plugin's files is read yet.
 pub struct Opened<R: Read> {
     manifest: Manifest,
     /// The manifest, its signature and the signers file, as the file holds them.
@@ -151,23 +146,28 @@ pub struct Opened<R: Read> {
     archive: Reader<Decoder<'static, BufReader<R>>>,
 }
 
-/// Opens a plugin file read from `from`, checking its manifest's signature with the keys `trust` gives
-/// for the signers file it carries. Whether it is the plugin that was asked for is the caller's to
-/// check ([`Manifest::is_for`]).
-pub fn open<R: Read>(from: R, trust: &Trust) -> Result<Opened<R>, Refusal> {
-    let unreadable = |e: io::Error| Refusal::Unreadable(e.to_string());
+/// Opens the plugin file of `version` of the plugin `id`, for this program's platform, read from `from`.
+/// It checks the manifest's signature with the keys `trust` gives for the signers file the file carries,
+/// and that it is the file asked for.
+pub fn open<R: Read>(from: R, id: &PluginId, version: &Version, trust: &Trust) -> Result<Opened<R>, Refusal> {
+    open_for(from, id, version, Platform::here(), trust)
+}
+
+fn open_for<R: Read>(
+    from: R,
+    id: &PluginId,
+    version: &Version,
+    platform: Platform,
+    trust: &Trust,
+) -> Result<Opened<R>, Refusal> {
+    let unreadable = |e: io::Error| cant_read(e, Refusal::Unreadable);
     let mut unpacked = Decoder::new(from).map_err(unreadable)?;
     unpacked.window_log_max(MOST_WINDOW).map_err(unreadable)?;
     let mut archive = Reader::new(unpacked);
-    let manifest = archive.small(MANIFEST, MOST_DOCUMENT).map_err(unreadable)?;
-    let signature = archive.small(SIGNATURE, MOST_SIGNATURE).map_err(unreadable)?;
-    let signers = archive.small(SIGNERS, MOST_SIGNERS).map_err(unreadable)?;
-    check_signed(PLUGIN_PURPOSE, &manifest, &signature, &signers, trust)?;
-    Ok(Opened {
-        manifest: Manifest::read(&manifest)?,
-        signed: [(MANIFEST, manifest), (SIGNATURE, signature), (SIGNERS, signers)],
-        archive,
-    })
+    let [document, signature, signers] = read_signed(&mut archive, [MANIFEST, SIGNATURE], PLUGIN_PURPOSE, trust)?;
+    let manifest = Manifest::read(&document)?;
+    manifest.is_for(id, version, platform)?;
+    Ok(Opened { manifest, signed: [(MANIFEST, document), (SIGNATURE, signature), (SIGNERS, signers)], archive })
 }
 
 impl<R: Read> Opened<R> {
@@ -198,7 +198,7 @@ impl<R: Read> Opened<R> {
         make_folder(&root)?;
         // Every folder made, for a file is on the disk only once the folder that names it is.
         let mut folders = BTreeSet::from([root.clone()]);
-        let damaged = |e: io::Error| Refusal::Damaged(e.to_string());
+        let damaged = |e: io::Error| cant_read(e, Refusal::Damaged);
         for file in &self.manifest.files {
             let member = self.archive.next_member().map_err(damaged)?;
             if !member.is_some_and(|m| m.name == file.path && m.size == file.size) {
@@ -230,7 +230,7 @@ fn write(path: &Path, file: &File, from: &mut impl Read) -> Result<(), Refusal> 
     let mut buffer = vec![0; 64 * 1024];
     // Up to the member's end, which is at the size the manifest gives.
     loop {
-        let read = from.read(&mut buffer).map_err(|e| Refusal::Damaged(e.to_string()))?;
+        let read = from.read(&mut buffer).map_err(|e| cant_read(e, Refusal::Damaged))?;
         if read == 0 {
             break;
         }
@@ -251,15 +251,24 @@ fn folders_between(root: &Path, path: &Path) -> Vec<PathBuf> {
     folders
 }
 
-/// A new folder everyone may enter: a plugin runs as a user of its own.
-fn make_folder(path: &Path) -> Result<(), Refusal> {
-    fs::create_dir(path).and_then(|()| set_mode(path, 0o755)).map_err(cant_write)
+/// The mode of an unpacked program and of a folder, which everyone may run or enter: a plugin runs as a
+/// user of its own.
+const EVERYONES: u32 = 0o755;
+
+/// The mode of an unpacked file: everyone may read it, and run it if it is a program.
+fn file_mode(program: bool) -> u32 {
+    if program { EVERYONES } else { 0o644 }
 }
 
-/// A new file everyone may read, and run if it is a program, whatever this process' umask is.
+/// A new folder, with its mode.
+fn make_folder(path: &Path) -> Result<(), Refusal> {
+    fs::create_dir(path).and_then(|()| set_mode(path, EVERYONES)).map_err(cant_write)
+}
+
+/// A new file, with its mode, whatever this process' umask is.
 fn new_file(path: &Path, program: bool) -> Result<fs::File, Refusal> {
     let file = fs::File::options().write(true).create_new(true).open(path).map_err(cant_write)?;
-    set_mode(path, if program { 0o755 } else { 0o644 }).map_err(cant_write)?;
+    set_mode(path, file_mode(program)).map_err(cant_write)?;
     Ok(file)
 }
 
@@ -267,6 +276,23 @@ fn new_file(path: &Path, program: bool) -> Result<fs::File, Refusal> {
 fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+/// Whether what `metadata` is of has `mode`: always, where files have none.
+fn has_mode(metadata: &fs::Metadata, expected: u32) -> bool {
+    #[cfg(unix)]
+    return mode(metadata) == expected;
+    #[cfg(not(unix))]
+    {
+        let _ = (metadata, expected);
+        true
+    }
+}
+
+#[cfg(unix)]
+fn mode(metadata: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o7777
 }
 
 #[cfg(not(unix))]
@@ -291,15 +317,24 @@ fn cant_write(e: io::Error) -> Refusal {
     }
 }
 
-/// The manifest of the version unpacked in `folder`, its signature checked again. Whether the files
-/// are as it says is [`verify_folder`]'s to tell.
-pub fn manifest_in(folder: &Path, trust: &Trust) -> Result<Manifest, Refusal> {
+/// The manifest of `version` of the plugin `id`, unpacked in `folder`: its signature checked again, and
+/// that it is that version's. Whether the files are as it says is [`verify_folder`]'s to tell.
+pub fn manifest_in(folder: &Path, id: &PluginId, version: &Version, trust: &Trust) -> Result<Manifest, Refusal> {
+    manifest_for(folder, id, version, Platform::here(), trust)
+}
+
+fn manifest_for(
+    folder: &Path,
+    id: &PluginId,
+    version: &Version,
+    platform: Platform,
+    trust: &Trust,
+) -> Result<Manifest, Refusal> {
     let small = |name: &str, most: u64| {
         let mut bytes = Vec::new();
-        plain_file(&folder.join(name))?
-            .take(most + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| Refusal::Unreadable(format!("{name}: {e}")))?;
+        let unreadable = |why: String| Refusal::Unreadable(format!("{name}: {why}"));
+        let mut file = plain_file(&folder.join(name), unreadable)?.take(most + 1);
+        file.read_to_end(&mut bytes).map_err(|e| cant_read(e, unreadable))?;
         match bytes.len() as u64 > most {
             true => Err(Refusal::Unreadable(format!("{name} is too large"))),
             false => Ok(bytes),
@@ -307,34 +342,46 @@ pub fn manifest_in(folder: &Path, trust: &Trust) -> Result<Manifest, Refusal> {
     };
     let manifest = small(MANIFEST, MOST_DOCUMENT)?;
     check_signed(PLUGIN_PURPOSE, &manifest, &small(SIGNATURE, MOST_SIGNATURE)?, &small(SIGNERS, MOST_SIGNERS)?, trust)?;
-    Manifest::read(&manifest)
+    let manifest = Manifest::read(&manifest)?;
+    manifest.is_for(id, version, platform)?;
+    Ok(manifest)
 }
 
-/// Checks the version unpacked in `folder` against its signed manifest: every file the manifest lists
-/// is there, a plain file reached through plain folders, with the size, the hash and the mode it was
-/// unpacked with. Anything else in the plugin's root is passed over, for systemd leaves empty files and
+/// Checks `version` of the plugin `id`, unpacked in `folder`, against its signed manifest: every file the
+/// manifest lists is there, a plain file reached through plain folders, with its size and its hash, and
+/// each file and folder with the mode it was unpacked with. Anything else in the plugin's root is passed over, for systemd leaves empty files and
 /// folders there, to mount what the plugin sees of the router on.
-pub fn verify_folder(folder: &Path, trust: &Trust) -> Result<Manifest, Refusal> {
-    let manifest = manifest_in(folder, trust)?;
+pub fn verify_folder(folder: &Path, id: &PluginId, version: &Version, trust: &Trust) -> Result<Manifest, Refusal> {
+    verify_folder_for(folder, id, version, Platform::here(), trust)
+}
+
+fn verify_folder_for(
+    folder: &Path,
+    id: &PluginId,
+    version: &Version,
+    platform: Platform,
+    trust: &Trust,
+) -> Result<Manifest, Refusal> {
+    let manifest = manifest_for(folder, id, version, platform, trust)?;
     let root = folder.join(ROOT);
     for file in &manifest.files {
         let path = root.join(&file.path);
         let damaged = |why: String| Refusal::Damaged(format!("{}: {why}", file.path));
         for above in [root.clone()].into_iter().chain(folders_between(&root, &path)) {
-            if !fs::symlink_metadata(&above).is_ok_and(|m| m.is_dir()) {
-                return Err(damaged(format!("{} is no folder", above.display())));
+            let metadata = fs::symlink_metadata(&above).map_err(|e| cant_read(e, damaged))?;
+            if !metadata.is_dir() || !has_mode(&metadata, EVERYONES) {
+                return Err(damaged(format!("{} is no folder, or its mode was changed", above.display())));
             }
         }
-        let mut opened = plain_file(&path).map_err(|e| damaged(e.to_string()))?;
-        let metadata = opened.metadata().map_err(|e| damaged(e.to_string()))?;
+        let mut opened = plain_file(&path, damaged)?;
+        let metadata = opened.metadata().map_err(|e| cant_read(e, damaged))?;
         if metadata.len() != file.size {
             return Err(damaged(format!("it has {} bytes, not {}", metadata.len(), file.size)));
         }
-        #[cfg(unix)]
-        if is_program(&file.path, &metadata) != file.program {
+        if !has_mode(&metadata, file_mode(file.program)) {
             return Err(damaged("its mode was changed".into()));
         }
-        let (_, sha256) = hash(&mut opened).map_err(|e| damaged(e.to_string()))?;
+        let (_, sha256) = hash(&mut opened).map_err(|e| cant_read(e, damaged))?;
         if sha256 != file.sha256 {
             return Err(damaged("it has another SHA-256".into()));
         }
@@ -342,13 +389,12 @@ pub fn verify_folder(folder: &Path, trust: &Trust) -> Result<Manifest, Refusal> 
     Ok(manifest)
 }
 
-/// Opens `path`, when it is a file itself and no link to one.
-fn plain_file(path: &Path) -> Result<fs::File, Refusal> {
-    let unreadable = |why: String| Refusal::Unreadable(format!("{}: {why}", path.display()));
-    if !fs::symlink_metadata(path).map_err(|e| unreadable(e.to_string()))?.is_file() {
-        return Err(unreadable("it isn't a plain file".into()));
+/// Opens `path`, when it is a file itself and no link to one; `bad` when it isn't.
+fn plain_file(path: &Path, bad: impl Fn(String) -> Refusal) -> Result<fs::File, Refusal> {
+    if !fs::symlink_metadata(path).map_err(|e| cant_read(e, &bad))?.is_file() {
+        return Err(bad("it isn't a plain file".into()));
     }
-    fs::File::open(path).map_err(|e| unreadable(e.to_string()))
+    fs::File::open(path).map_err(|e| cant_read(e, &bad))
 }
 
 #[cfg(test)]
@@ -356,12 +402,25 @@ mod tests {
     use wrenway_upgrade_file::{new_key, public_key, signers};
 
     use super::*;
-    use crate::{INDEX_PURPOSE, PROGRAM, manifest::tests::source};
+    use crate::{INDEX_PURPOSE, PROGRAM, manifest::tests::source, sign};
 
     const VERSION: &str = "1.2.0";
 
     fn version() -> Version {
         VERSION.parse().unwrap()
+    }
+
+    /// These tests' plugin is for one platform, whichever they run on: they ask for that one.
+    fn open<R: Read>(from: R, trust: &Trust) -> Result<Opened<R>, Refusal> {
+        open_for(from, &source().id, &version(), Platform::Arm64, trust)
+    }
+
+    fn manifest_in(folder: &Path, trust: &Trust) -> Result<Manifest, Refusal> {
+        manifest_for(folder, &source().id, &version(), Platform::Arm64, trust)
+    }
+
+    fn verify_folder(folder: &Path, trust: &Trust) -> Result<Manifest, Refusal> {
+        verify_folder_for(folder, &source().id, &version(), Platform::Arm64, trust)
     }
 
     fn trust(key: &[u8]) -> Trust {
@@ -386,6 +445,18 @@ mod tests {
     fn packed(key: &[u8]) -> (Packed, Vec<u8>) {
         let mut file = Vec::new();
         let packed = pack(&source(), &version(), Platform::Arm64, built().path(), key, b"", &mut file).unwrap();
+        (packed, file)
+    }
+
+    /// A plugin file that is mostly one more file of its plugin's, which doesn't compress: half of it
+    /// ends long after the signature.
+    fn packed_with_noise(key: &[u8]) -> (Packed, Vec<u8>) {
+        let build = built();
+        let noise: Vec<u8> =
+            (0..20_000u32).flat_map(|i| hash(&mut &i.to_le_bytes()[..]).unwrap().1.into_bytes()).collect();
+        fs::write(build.path().join("noise"), &noise).unwrap();
+        let mut file = Vec::new();
+        let packed = pack(&source(), &version(), Platform::Arm64, build.path(), key, b"", &mut file).unwrap();
         (packed, file)
     }
 
@@ -485,6 +556,46 @@ mod tests {
         let folder = dir.path().join(VERSION);
         open(&file[..], &trust).ok().unwrap().unpack_into(&folder).unwrap();
         assert!(verify_folder(&folder, &trust).is_ok(), "the folder keeps the signers file it came with");
+    }
+
+    #[test]
+    fn a_file_or_a_folder_of_anything_but_what_was_asked_for_is_refused() {
+        let key = new_key();
+        let trust = trust(&key);
+        let (_, file) = packed(&key);
+        let (_dir, folder) = unpacked(&key);
+        for (id, version, platform) in [
+            ("another", "1.2.0", Platform::Arm64),
+            ("example", "1.2.1", Platform::Arm64),
+            ("example", "1.2.0", Platform::X86_64),
+        ] {
+            let (id, version) = (id.parse().unwrap(), version.parse().unwrap());
+            let refusals = [
+                open_for(&file[..], &id, &version, platform, &trust).err(),
+                manifest_for(&folder, &id, &version, platform, &trust).err(),
+                verify_folder_for(&folder, &id, &version, platform, &trust).err(),
+            ];
+            for refusal in refusals {
+                let expected = matches!(refusal, Some(Refusal::AnotherPlugin(_) | Refusal::AnotherPlatform));
+                assert!(expected, "{id} {version} {platform}: {refusal:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_packed_for_this_platform_opens_and_verifies_here() {
+        if Platform::here() == Platform::Other {
+            return;
+        }
+        let (key, id) = (new_key(), source().id);
+        let mut file = Vec::new();
+        pack(&source(), &version(), Platform::here(), built().path(), &key, b"", &mut file).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(VERSION);
+        let opened = super::open(&file[..], &id, &version(), &trust(&key)).ok().unwrap();
+        opened.unpack_into(&folder).unwrap();
+        assert!(super::manifest_in(&folder, &id, &version(), &trust(&key)).is_ok());
+        assert!(super::verify_folder(&folder, &id, &version(), &trust(&key)).is_ok());
     }
 
     #[test]
@@ -601,19 +712,47 @@ mod tests {
 
     #[test]
     fn a_file_cut_short_after_its_signature_is_damaged() {
-        // Half of it: what doesn't compress is mostly the program's bytes.
         let key = new_key();
-        let build = built();
-        let noise: Vec<u8> =
-            (0..20_000u32).flat_map(|i| hash(&mut &i.to_le_bytes()[..]).unwrap().1.into_bytes()).collect();
-        fs::write(build.path().join("noise"), &noise).unwrap();
-        let mut file = Vec::new();
-        pack(&source(), &version(), Platform::Arm64, build.path(), &key, b"", &mut file).unwrap();
+        let (_, mut file) = packed_with_noise(&key);
         file.truncate(file.len() / 2);
         let dir = tempfile::tempdir().unwrap();
         let opened = open(&file[..], &trust(&key)).ok().unwrap();
         assert!(matches!(opened.unpack_into(&dir.path().join(VERSION)), Err(Refusal::Damaged(_))));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// A reader whose disk fails once `left` bytes were read.
+    struct Failing<'a> {
+        left: &'a [u8],
+    }
+
+    impl Read for Failing<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.left.read(buf)? {
+                0 => Err(io::Error::from_raw_os_error(5)),
+                read => Ok(read),
+            }
+        }
+    }
+
+    #[test]
+    fn a_disk_that_fails_is_no_fault_of_the_files() {
+        let key = new_key();
+        let (_, file) = packed_with_noise(&key);
+        for left in [&[][..], &file[..40]] {
+            let refusal = open(Failing { left }, &trust(&key)).err();
+            assert!(matches!(refusal, Some(Refusal::Failed(_))), "{refusal:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let opened = open(Failing { left: &file[..file.len() / 2] }, &trust(&key)).ok().unwrap();
+        let refusal = opened.unpack_into(&dir.path().join(VERSION));
+        assert!(matches!(refusal, Err(Refusal::Failed(_))), "{refusal:?}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        // An unpacked file that can't be read, against one that isn't there.
+        let refusal = |code| cant_read(io::Error::from_raw_os_error(code), Refusal::Damaged);
+        assert!(matches!(refusal(13), Refusal::Failed(_)));
+        assert!(matches!(refusal(2), Refusal::Damaged(_)));
     }
 
     #[test]
@@ -652,7 +791,13 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
-            damaged(&|root| set_mode(&root.join(PROGRAM), 0o644).unwrap());
+            // The plugin's own user couldn't run some of these, and could write others.
+            for mode in [0o644, 0o700, 0o500, 0o777, 0o4755] {
+                damaged(&|root| set_mode(&root.join(PROGRAM), mode).unwrap());
+            }
+            damaged(&|root| set_mode(&root.join("lib/words.txt"), 0o600).unwrap());
+            damaged(&|root| set_mode(&root.join("lib"), 0o700).unwrap());
+            damaged(&|root| set_mode(root, 0o700).unwrap());
             damaged(&|root| {
                 // The same bytes, elsewhere: a link could lead anywhere the next time.
                 let elsewhere = root.join("../elsewhere");
@@ -678,6 +823,27 @@ mod tests {
         assert!(matches!(manifest_in(&folder, &trust(&key)), Err(Refusal::Unreadable(_))));
         fs::remove_file(folder.join(MANIFEST)).unwrap();
         assert!(matches!(verify_folder(&folder, &trust(&key)), Err(Refusal::Unreadable(_))));
+    }
+
+    #[test]
+    fn a_manifest_or_a_signers_file_larger_than_a_router_reads_isnt_packed() {
+        let key = new_key();
+        let packed = |source: &Source, signers: &[u8]| {
+            pack(source, &version(), Platform::Arm64, built().path(), &key, signers, io::sink())
+        };
+        let mut wordy = source();
+        wordy.settings = (0..10_000)
+            .map(|n| crate::Setting {
+                name: format!("setting-{n}"),
+                label: "Greeting".into(),
+                kind: crate::Kind::Text,
+                default: "Hello".into(),
+            })
+            .collect();
+        assert!(packed(&wordy, b"").unwrap_err().to_string().contains("manifest.json is too large"));
+        let signers = vec![b' '; MOST_SIGNERS as usize + 1];
+        assert!(packed(&source(), &signers).unwrap_err().to_string().contains("signers.md is too large"));
+        assert!(packed(&source(), &signers[1..]).is_ok());
     }
 
     #[test]

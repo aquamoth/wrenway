@@ -82,8 +82,14 @@ struct Running {
 }
 
 impl Running {
+    /// The client of the plugin at the version it was built at.
     fn client(&self, configuration: Configuration) -> Client {
-        Client::new(self.endpoint.clone(), configuration)
+        self.client_of(env!("CARGO_PKG_VERSION"), configuration)
+    }
+
+    fn client_of(&self, version: &str, configuration: Configuration) -> Client {
+        let expected = Info { id: source().id.to_string(), version: version.into() };
+        Client::new(self.endpoint.clone(), expected, configuration)
     }
 }
 
@@ -99,18 +105,27 @@ fn source() -> Source {
     Source::read(&std::fs::read(json).unwrap()).unwrap()
 }
 
-/// What the plugin runs with when the owner set `set`: the settings its `plugin.json` declares.
+/// The access groups of the home in these tests.
+fn home() -> [Group; 2] {
+    let group = |name: &str| Group { id: name.to_lowercase(), name: name.into(), subnets: vec!["192.0.2.0/24".into()] };
+    [group("Home"), group("Visitors")]
+}
+
+/// What the plugin runs with when the owner set `set`: the settings its `plugin.json` declares, as the
+/// core puts them together.
 fn configuration(set: serde_json::Value) -> Configuration {
     let set: BTreeMap<_, _> = serde_json::from_value(set).unwrap();
-    Configuration { settings: settings::effective(&source().settings, &set), groups: BTreeMap::new() }
+    let settings::Effective { settings, groups } = settings::effective(&source().settings, &set);
+    let chosen = |ids: Vec<String>| home().into_iter().filter(|group| ids.contains(&group.id)).collect();
+    Configuration { settings, groups: groups.into_iter().map(|(name, ids)| (name, chosen(ids))).collect() }
 }
 
 #[tokio::test]
 async fn it_says_what_its_manifest_says_it_is() {
     let installed = Installed::new(&[]);
     let running = installed.start().await;
-    let info = running.client(configuration(json!({}))).info().await.unwrap();
-    assert_eq!(info, Info { id: source().id.to_string(), version: env!("CARGO_PKG_VERSION").into() });
+    // The client takes no other.
+    running.client(configuration(json!({}))).configure(configuration(json!({}))).await.unwrap();
     assert_eq!(source().interface, wrenway_plugin::INTERFACE);
 }
 
@@ -121,9 +136,10 @@ async fn it_says_hello_as_it_is_set_to() {
     let client = running.client(configuration(json!({})));
     assert_eq!(client.status().await, Ok(Status::well("Hello. Started once.")));
 
-    let mut changed = configuration(json!({ "greeting": "Good evening", "ending": "!" }));
-    let group = |name: &str| Group { id: name.to_lowercase(), name: name.into(), subnets: vec!["192.0.2.0/24".into()] };
-    changed.groups.insert("groups".into(), vec![group("Home"), group("Visitors")]);
+    let changed = json!({ "greeting": "Good evening", "ending": "!", "groups": ["home", "visitors"] });
+    let changed = configuration(changed);
+    assert_eq!(changed.groups("groups"), home());
+    assert!(!changed.settings.contains_key("groups"), "a set of groups is sent as the groups alone");
     client.configure(changed).await.unwrap();
     assert_eq!(client.status().await, Ok(Status::well("Good evening, Home and Visitors! Started once.")));
 
@@ -138,8 +154,7 @@ async fn it_keeps_its_count_from_start_to_start_and_from_version_to_version() {
     drop(installed.start().await);
     std::fs::write(installed.path("root/version"), "1.1.0\n").unwrap();
     let running = installed.start().await;
-    let client = running.client(configuration(json!({})));
-    assert_eq!(client.info().await.unwrap().version, "1.1.0");
+    let client = running.client_of("1.1.0", configuration(json!({})));
     assert_eq!(client.status().await, Ok(Status::well("Hello. Started 2 times.")));
 }
 
@@ -157,4 +172,24 @@ async fn it_misbehaves_when_told_to() {
     let flooding = Installed::new(&[("misbehave", "flood")]);
     let flooding = flooding.start().await;
     assert_eq!(flooding.client(configuration(json!({}))).status().await, Err(CallError::TooLong));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn it_stops_when_told_to_even_while_it_hangs() {
+    let hanging = Installed::new(&[("misbehave", "hang")]);
+    let mut hanging = hanging.start().await;
+    let client = hanging.client(configuration(json!({}))).with_time_limit(Duration::from_millis(300));
+    assert!(matches!(client.status().await, Err(CallError::Late(_))), "it is in the middle of a call");
+
+    let told = Command::new("kill").args(["-TERM", &hanging.child.id().to_string()]).status().unwrap();
+    assert!(told.success());
+    for _ in 0..500 {
+        if let Some(status) = hanging.child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it goes on");
 }

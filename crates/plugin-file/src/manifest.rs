@@ -4,14 +4,14 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{FORMAT, PROGRAM, Platform, PluginId, Refusal, Setting, Version, check_words, file_name, parse, settings};
+use crate::{
+    FORMAT, MOST_UNPACKED, PROGRAM, Platform, PluginId, Refusal, Setting, Version, check_sha256, check_words,
+    file_name, parse, settings,
+};
 
 /// The folders systemd makes at the root of a plugin as it starts it, to put what the plugin sees of
 /// the router in. No file of a plugin's is in one.
 const MADE_BY_SYSTEMD: [&str; 9] = ["dev", "etc", "proc", "root", "run", "sys", "tmp", "usr", "var"];
-
-/// The most a plugin's files take on the disk together.
-const MOST_UNPACKED: u64 = 1024 * 1024 * 1024;
 
 /// What a plugin file holds, as its manifest says it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,9 +71,7 @@ impl Manifest {
                 return Err(format!("it holds {path} twice"));
             }
             folders.extend(path.match_indices('/').map(|(end, _)| &path[..end]));
-            if sha256.len() != 64 || !sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                return Err(format!("{path} has no SHA-256"));
-            }
+            check_sha256(sha256).map_err(|e| format!("{path}: {e}"))?;
         }
         if let Some(both) = paths.intersection(&folders).next() {
             return Err(format!("{both} is a file and a folder"));
@@ -99,7 +97,7 @@ impl Manifest {
     }
 
     /// Whether it is the version `version` of the plugin `id`, for `platform`: what was asked for.
-    pub fn is_for(&self, id: &PluginId, version: &Version, platform: Platform) -> Result<(), Refusal> {
+    pub(crate) fn is_for(&self, id: &PluginId, version: &Version, platform: Platform) -> Result<(), Refusal> {
         if (&self.id, &self.version) != (id, version) {
             return Err(Refusal::AnotherPlugin(format!("{} {}, not {id} {version}", self.id, self.version)));
         }

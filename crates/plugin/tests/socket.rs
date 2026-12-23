@@ -16,6 +16,11 @@ use wrenway_plugin::{
     CallError, Client, Configuration, Endpoint, Group, Health, Info, MOST_ANSWER, Plugin, Status, async_trait, serve,
 };
 
+/// The example plugin at `version`, as it says itself.
+fn example(version: &str) -> Info {
+    Info { id: "example".into(), version: version.into() }
+}
+
 /// A plugin that records its calls, and says what it was last configured with.
 #[derive(Default)]
 struct Recording {
@@ -37,7 +42,7 @@ impl Recording {
 impl Plugin for Recording {
     fn info(&self) -> Info {
         self.called("info");
-        Info { id: "example".into(), version: "1.2.0".into() }
+        example("1.2.0")
     }
 
     async fn configure(&self, configuration: Configuration) -> Result<(), String> {
@@ -66,13 +71,23 @@ struct Served {
 
 impl Served {
     fn start(plugin: Arc<Recording>, endpoint: &Endpoint) -> Self {
+        let (served, start) = Self::starting(plugin, endpoint);
+        start.send(()).unwrap();
+        served
+    }
+
+    /// The same, but it serves nothing until told to start, while its socket takes connections already:
+    /// as systemd holds the socket of a plugin that is starting.
+    fn starting(plugin: Arc<Recording>, endpoint: &Endpoint) -> (Self, oneshot::Sender<()>) {
         let endpoint = endpoint.clone();
+        let (start, started) = oneshot::channel();
         let (stop, stopped) = oneshot::channel();
         let (listening, listens) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
                 let listener = endpoint.bind().await.unwrap();
                 listening.send(listener.endpoint().clone()).unwrap();
+                let _ = started.await;
                 serve(plugin, listener, async {
                     let _ = stopped.await;
                 })
@@ -80,7 +95,7 @@ impl Served {
                 .unwrap();
             });
         });
-        Served { endpoint: listens.recv().unwrap(), stop: Some(stop), thread: Some(thread) }
+        (Served { endpoint: listens.recv().unwrap(), stop: Some(stop), thread: Some(thread) }, start)
     }
 }
 
@@ -117,7 +132,7 @@ where
 {
     let (dir, endpoint) = somewhere();
     let listener = endpoint.bind().await.unwrap();
-    let client = Client::new(listener.endpoint().clone(), Configuration::default());
+    let client = Client::new(listener.endpoint().clone(), example("1.2.0"), Configuration::default());
     tokio::spawn(async move {
         while let Ok(stream) = listener.accept_stream().await {
             tokio::spawn(each(stream));
@@ -126,6 +141,9 @@ where
     (dir, client)
 }
 
+/// What a proper plugin answers to the two calls a connection starts with, `GetInfo` and `Configure`.
+const OPENING: [&[u8]; 2] = [b"{\"parameters\":{\"id\":\"example\",\"version\":\"1.2.0\"}}\0", b"{}\0"];
+
 /// A peer that answers every call with `answer`, whatever it was.
 async fn answering(answer: impl Into<Vec<u8>>) -> (tempfile::TempDir, Client) {
     let answer: Arc<Vec<u8>> = Arc::new(answer.into());
@@ -133,9 +151,11 @@ async fn answering(answer: impl Into<Vec<u8>>) -> (tempfile::TempDir, Client) {
         let answer = answer.clone();
         async move {
             let mut call = [0; 4096];
-            // The Configure is answered properly: what the test is about is the call after it.
-            let _ = stream.read(&mut call).await;
-            let _ = stream.write_all(b"{}\0").await;
+            // The connection opens properly: what the test is about is the call after that.
+            for proper in OPENING {
+                let _ = stream.read(&mut call).await;
+                let _ = stream.write_all(proper).await;
+            }
             while stream.read(&mut call).await.is_ok_and(|read| read > 0) {
                 if stream.write_all(&answer).await.is_err() {
                     break;
@@ -147,20 +167,21 @@ async fn answering(answer: impl Into<Vec<u8>>) -> (tempfile::TempDir, Client) {
 }
 
 #[tokio::test]
-async fn a_plugin_is_configured_first_and_then_says_what_it_is_and_how() {
+async fn a_plugin_says_which_it_is_then_is_configured_and_then_says_how_it_is() {
     let plugin = Arc::new(Recording::default());
     let (_dir, endpoint) = somewhere();
     let served = Served::start(plugin.clone(), &endpoint);
-    let client = Client::new(served.endpoint.clone(), greeting("Hello"));
+    let client = Client::new(served.endpoint.clone(), example("1.2.0"), greeting("Hello"));
 
-    assert_eq!(client.info().await, Ok(Info { id: "example".into(), version: "1.2.0".into() }));
     let status = client.status().await.unwrap();
     assert_eq!((status.health, status.text.as_deref()), (Health::Attention, Some("Hello")));
     assert_eq!(status.link.unwrap().host(), Some("login.example.com"));
 
     client.configure(greeting("Good evening")).await.unwrap();
-    assert_eq!(client.status().await.unwrap().text.as_deref(), Some("Good evening"));
-    assert_eq!(plugin.calls(), ["configure", "info", "status", "configure", "status"], "on one connection");
+    for _ in 0..2 {
+        assert_eq!(client.status().await.unwrap().text.as_deref(), Some("Good evening"));
+    }
+    assert_eq!(plugin.calls(), ["info", "configure", "status", "info", "configure", "status", "status"]);
 
     let configured = plugin.configured.lock().unwrap().clone().unwrap();
     assert_eq!(configured, greeting("Good evening"));
@@ -174,7 +195,7 @@ async fn a_plugin_started_again_behind_its_socket_is_configured_before_anything_
     let (_dir, endpoint) = somewhere();
     let first = Served::start(Arc::new(Recording::default()), &endpoint);
     let endpoint = first.endpoint.clone();
-    let client = Client::new(endpoint.clone(), greeting("Hello"));
+    let client = Client::new(endpoint.clone(), example("1.2.0"), greeting("Hello"));
     client.status().await.unwrap();
 
     drop(first);
@@ -183,7 +204,51 @@ async fn a_plugin_started_again_behind_its_socket_is_configured_before_anything_
     let _second = Served::start(plugin.clone(), &endpoint);
 
     assert_eq!(client.status().await.unwrap().text.as_deref(), Some("Hello"));
-    assert_eq!(plugin.calls(), ["configure", "status"]);
+    assert_eq!(plugin.calls(), ["info", "configure", "status"]);
+}
+
+#[tokio::test]
+async fn another_version_behind_the_socket_never_gets_this_ones_settings() {
+    let plugin = Arc::new(Recording::default());
+    let (_dir, endpoint) = somewhere();
+    let served = Served::start(plugin.clone(), &endpoint);
+    let another = Err(CallError::Another("example 1.2.0".into()));
+
+    let before = Client::new(served.endpoint.clone(), example("1.1.0"), greeting("Hello"));
+    assert_eq!(before.status().await, another);
+    assert_eq!(before.configure(greeting("Good evening")).await, another.map(|_| ()));
+    assert_eq!(plugin.calls(), ["info", "info"]);
+}
+
+/// What was written to a plugin that is starting stays in its socket, the calls given up included, and
+/// it takes those connections in no order.
+#[tokio::test]
+async fn settings_from_a_call_given_up_never_win_over_newer_ones() {
+    let mut tests = tokio::task::JoinSet::new();
+    for given_up in [1, 3, 5, 6, 7] {
+        tests.spawn(async move {
+            let plugin = Arc::new(Recording::default());
+            let (_dir, endpoint) = somewhere();
+            let (served, start) = Served::starting(plugin.clone(), &endpoint);
+            let client = Client::new(served.endpoint.clone(), example("1.2.0"), greeting("old"));
+            let client = client.with_time_limit(Duration::from_millis(100));
+            for _ in 0..given_up {
+                assert!(matches!(client.status().await, Err(CallError::Late(_))));
+            }
+            let client = client.with_time_limit(Duration::from_secs(10));
+            let (configured, ()) = tokio::join!(client.configure(greeting("new")), async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                start.send(()).unwrap();
+            });
+            configured.unwrap();
+            for _ in 0..given_up {
+                assert_eq!(client.status().await.unwrap().text.as_deref(), Some("new"), "{given_up} calls given up");
+            }
+            let configures = plugin.calls().iter().filter(|call| *call == "configure").count();
+            assert_eq!(configures, 1, "{given_up} calls given up");
+        });
+    }
+    tests.join_all().await;
 }
 
 #[tokio::test]
@@ -191,7 +256,7 @@ async fn a_plugin_that_restarted_between_two_calls_is_not_noticed_by_the_second(
     let (_dir, endpoint) = somewhere();
     let first = Served::start(Arc::new(Recording::default()), &endpoint);
     let endpoint = first.endpoint.clone();
-    let client = Client::new(endpoint.clone(), greeting("Hello"));
+    let client = Client::new(endpoint.clone(), example("1.2.0"), greeting("Hello"));
     client.status().await.unwrap();
 
     drop(first);
@@ -205,12 +270,16 @@ async fn settings_a_plugin_refuses_come_back_as_a_failure_and_are_sent_again_bef
     let plugin = Arc::new(Recording::default());
     let (_dir, endpoint) = somewhere();
     let served = Served::start(plugin.clone(), &endpoint);
-    let client = Client::new(served.endpoint.clone(), greeting("refuse"));
+    let client = Client::new(served.endpoint.clone(), example("1.2.0"), greeting("refuse"));
 
     let refused = CallError::Failed("org.wrenway.Plugin1.Failed: I don't like it".into());
     assert_eq!(client.status().await, Err(refused.clone()));
     assert_eq!(client.status().await, Err(refused));
-    assert_eq!(plugin.calls(), ["configure", "configure"], "never asked how it is, for it has no settings");
+    assert_eq!(
+        plugin.calls(),
+        ["info", "configure", "info", "configure"],
+        "never asked how it is, for it has no settings"
+    );
 
     client.configure(greeting("Hello")).await.unwrap();
     assert_eq!(client.status().await.unwrap().text.as_deref(), Some("Hello"));
@@ -219,7 +288,7 @@ async fn settings_a_plugin_refuses_come_back_as_a_failure_and_are_sent_again_bef
 #[tokio::test]
 async fn settings_changed_while_nothing_answers_reach_the_plugin_once_it_does() {
     let (_dir, endpoint) = somewhere();
-    let client = Client::new(endpoint.clone(), greeting("Hello"));
+    let client = Client::new(endpoint.clone(), example("1.2.0"), greeting("Hello"));
     assert!(matches!(client.configure(greeting("Good evening")).await, Err(CallError::Unreachable(_))));
 
     if cfg!(unix) {
@@ -248,13 +317,14 @@ async fn a_plugin_that_hangs_fails_the_call_after_its_ten_seconds() {
 async fn an_answer_that_comes_too_late_is_never_taken_for_the_next_calls() {
     let (_dir, client) = peer(|mut stream| async move {
         let mut call = [0; 4096];
-        for answer in [&b"{}\0"[..], b"{\"parameters\":{\"health\":\"problem\"}}\0"] {
-            if stream.read(&mut call).await.is_ok_and(|read| read > 0) {
-                // The status comes after the client has given up on it.
-                tokio::time::sleep(Duration::from_millis(if answer.len() > 3 { 200 } else { 0 })).await;
-                let _ = stream.write_all(answer).await;
-            }
+        for proper in OPENING {
+            let _ = stream.read(&mut call).await;
+            let _ = stream.write_all(proper).await;
         }
+        let _ = stream.read(&mut call).await;
+        // The status comes after the client has given up on it.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = stream.write_all(b"{\"parameters\":{\"health\":\"problem\"}}\0").await;
         std::future::pending::<()>().await;
     })
     .await;
@@ -262,7 +332,7 @@ async fn an_answer_that_comes_too_late_is_never_taken_for_the_next_calls() {
 
     assert!(matches!(client.status().await, Err(CallError::Late(_))));
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(matches!(client.info().await, Err(CallError::Late(_))), "asked on a new connection");
+    assert!(matches!(client.status().await, Err(CallError::Late(_))), "asked on a new connection");
 }
 
 #[tokio::test]
@@ -327,7 +397,7 @@ async fn a_plugin_that_closes_the_connection_is_out_of_reach() {
     let (_dir, client) = peer(|stream| async move { drop(stream) }).await;
     assert!(matches!(client.status().await, Err(CallError::Unreachable(_))));
     let (_dir, nowhere) = somewhere();
-    let nobody = Client::new(nowhere, Configuration::default());
+    let nobody = Client::new(nowhere, example("1.2.0"), Configuration::default());
     assert!(matches!(nobody.status().await, Err(CallError::Unreachable(_))));
 }
 

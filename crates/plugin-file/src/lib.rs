@@ -25,10 +25,16 @@ mod index;
 mod manifest;
 pub mod settings;
 
-use std::{cmp::Ordering, fmt, str::FromStr};
+use std::{
+    cmp::Ordering,
+    fmt,
+    io::{self, Read, Write},
+    str::FromStr,
+};
 
 use serde::{Deserialize, Serialize};
 pub use wrenway_upgrade_file::Trust;
+use wrenway_upgrade_file::{Reader, Writer};
 
 pub use file::{Opened, Packed, manifest_in, open, pack, verify_folder};
 pub use index::{Index, Listed, ListedVersion, read_index, write_index};
@@ -72,6 +78,10 @@ const INDEX_SIGNATURE: &str = "index.sig";
 const MOST_DOCUMENT: u64 = 1024 * 1024;
 const MOST_SIGNATURE: u64 = 1024;
 const MOST_SIGNERS: u64 = 768 * 1024;
+
+/// The largest plugin file an index lists, and the most a plugin's files take on the disk together.
+const MOST_FILE: u64 = 1024 * 1024 * 1024;
+const MOST_UNPACKED: u64 = 1024 * 1024 * 1024;
 
 /// A plugin's name for Wrenway, such as `tailscale`: 2 to 24 of `a-z`, `0-9` and `-`, starting with a
 /// letter. It names a folder, a systemd unit and a user (`plugin-<id>`, and a user's name ends at 31).
@@ -243,9 +253,62 @@ pub enum Refusal {
     /// The disk is full.
     #[error("doesn't fit on the disk")]
     NoSpace,
-    /// The disk or the operating system failed.
-    #[error("can't be written: {0}")]
+    /// The disk or the operating system failed, reading or writing: no fault of the file's, and trying
+    /// again may help.
+    #[error("can't be read or written: {0}")]
     Failed(String),
+}
+
+/// Writes what each archive starts with: `document` and its signature, for `purpose` with `key`, by
+/// `names`, and the signers file `signers`. Fails for one larger than [`read_signed`] takes.
+fn write_signed(
+    archive: &mut Writer<impl Write>,
+    names: [&str; 2],
+    purpose: &[u8],
+    document: &[u8],
+    key: &[u8],
+    signers: &[u8],
+) -> io::Result<()> {
+    let signature = sign(purpose, document, key)?;
+    let [name, signature_name] = names;
+    for (name, bytes, most) in [
+        (name, document, MOST_DOCUMENT),
+        (signature_name, &signature[..], MOST_SIGNATURE),
+        (SIGNERS, signers, MOST_SIGNERS),
+    ] {
+        if bytes.len() as u64 > most {
+            return Err(io::Error::other(format!("{name} is too large: {} bytes, not {most} at most", bytes.len())));
+        }
+        archive.member(name, bytes.len() as u64, &mut &bytes[..])?;
+    }
+    Ok(())
+}
+
+/// Reads what [`write_signed`] writes, the document, its signature and the signers file, and checks the
+/// signature with the keys `trust` gives.
+fn read_signed(
+    archive: &mut Reader<impl Read>,
+    names: [&str; 2],
+    purpose: &[u8],
+    trust: &Trust,
+) -> Result<[Vec<u8>; 3], Refusal> {
+    let mut small = |name, most| archive.small(name, most).map_err(|e| cant_read(e, Refusal::Unreadable));
+    let [name, signature_name] = names;
+    let document = small(name, MOST_DOCUMENT)?;
+    let signature = small(signature_name, MOST_SIGNATURE)?;
+    let signers = small(SIGNERS, MOST_SIGNERS)?;
+    check_signed(purpose, &document, &signature, &signers, trust)?;
+    Ok([document, signature, signers])
+}
+
+/// What `e`, met while reading, says of the file: `bad` when it is the file's own fault, such as one that
+/// breaks off. An error of the operating system's isn't, except that something isn't there.
+fn cant_read(e: io::Error, bad: impl FnOnce(String) -> Refusal) -> Refusal {
+    let missing = matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory);
+    match e.raw_os_error() {
+        Some(_) if !missing => Refusal::Failed(e.to_string()),
+        _ => bad(e.to_string()),
+    }
 }
 
 /// Whether `document` is signed for `purpose` by a key `trust` gives, and of a format this version
@@ -277,14 +340,20 @@ fn parse<'a, T: Deserialize<'a>>(document: &'a [u8]) -> Result<T, Refusal> {
     serde_json::from_slice(document).map_err(|e| Refusal::Invalid(e.to_string()))
 }
 
-fn sign(purpose: &[u8], document: &[u8], key: &[u8]) -> std::io::Result<Vec<u8>> {
-    wrenway_upgrade_file::sign(&[purpose, document].concat(), key).map_err(std::io::Error::other)
+fn sign(purpose: &[u8], document: &[u8], key: &[u8]) -> io::Result<Vec<u8>> {
+    wrenway_upgrade_file::sign(&[purpose, document].concat(), key).map_err(io::Error::other)
 }
 
 /// Whether `text` is one line a person can read: something, at most `most` characters, and no
 /// control character.
 fn one_line(text: &str, most: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= most && !text.chars().any(char::is_control)
+}
+
+/// Whether `text` is a SHA-256 as this format spells one.
+fn check_sha256(text: &str) -> Result<(), String> {
+    let ok = text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    ok.then_some(()).ok_or_else(|| "it has no SHA-256, 64 lowercase hex digits".into())
 }
 
 /// The rules for what a person reads of a plugin, in its manifest and in the index.

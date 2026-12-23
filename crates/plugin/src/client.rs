@@ -36,6 +36,10 @@ pub enum CallError {
     /// It answered more than [`MOST_ANSWER`].
     #[error("it answered more than {MOST_ANSWER} bytes")]
     TooLong,
+    /// Another plugin or another version answers there, as it says itself: its update, or its roll back,
+    /// that the caller hasn't heard of yet.
+    #[error("another answers there: {0}")]
+    Another(String),
     /// It answered something that isn't the interface.
     #[error("its answer isn't the interface's: {0}")]
     Garbage(String),
@@ -44,13 +48,21 @@ pub enum CallError {
     Failed(String),
 }
 
-/// A plugin on the far end of its socket.
+/// One version of a plugin on the far end of its socket. Another version gets another client, for each
+/// is sent only the settings it knows.
 ///
-/// Its calls share one connection, opened at the first and again after it broke. On every new
-/// connection the configuration goes first, so a plugin that was started again behind the same socket
-/// is never asked anything before it has its settings.
+/// Its calls share one connection, opened at the first, and again once it broke or the settings
+/// changed. A new connection starts the same way each time: the plugin says which it is, then it is
+/// configured. So a plugin that was started again behind the same socket is never asked anything before
+/// it has its settings, and another version that was started there never gets these.
+///
+/// The settings wait for that first answer for one reason more. systemd holds a socket while its plugin
+/// starts or hangs, and with it all that was written on connections given up since. The plugin takes
+/// them in any order, so settings left there could win over newer ones; now nothing but a question is
+/// left there.
 pub struct Client {
     endpoint: Endpoint,
+    expected: Info,
     time_limit: Duration,
     /// What the plugin is to run with, and how many times that has changed.
     wanted: Mutex<(u64, Configuration)>,
@@ -60,19 +72,20 @@ pub struct Client {
     kept: tokio::sync::Mutex<Option<Open>>,
 }
 
-/// An open connection.
+/// An open connection to the version expected, configured.
 struct Open {
     stream: Stream,
     /// Which configuration the plugin took over it, by the count in [`Client::wanted`].
-    configured: Option<u64>,
+    configured: u64,
 }
 
 impl Client {
-    /// The plugin at `endpoint`, which is to run with `configuration`. Nothing is sent before the first
-    /// call.
-    pub fn new(endpoint: Endpoint, configuration: Configuration) -> Self {
+    /// The plugin at `endpoint`, which is to be `expected` and run with `configuration`. Nothing is
+    /// sent before the first call.
+    pub fn new(endpoint: Endpoint, expected: Info, configuration: Configuration) -> Self {
         Client {
             endpoint,
+            expected,
             time_limit: CALL_TIME_LIMIT,
             wanted: Mutex::new((0, configuration)),
             kept: tokio::sync::Mutex::new(None),
@@ -94,11 +107,6 @@ impl Client {
         self.timed(None).await.map(|_| ())
     }
 
-    /// Which plugin answers, and which version, as it says itself: to compare, never to show.
-    pub async fn info(&self) -> Result<Info, CallError> {
-        parse(self.timed(Some("GetInfo")).await?)
-    }
-
     /// How the plugin is now, as the owner may see it ([`Status::shown`]).
     pub async fn status(&self) -> Result<Status, CallError> {
         parse(self.timed(Some("Status")).await?).map(Status::shown)
@@ -115,32 +123,38 @@ impl Client {
 
     async fn call(&self, method: Option<&str>) -> Result<Value, CallError> {
         let mut kept = self.kept.lock().await;
-        if let Some(mut open) = kept.take() {
-            let answer = self.on(&mut open, method).await;
+        let (count, configuration) = self.wanted().clone();
+        if let Some(mut open) = kept.take().filter(|open| open.configured == count) {
+            let answer = ask(&mut open, method).await;
             // A connection found broken belongs to a plugin that has stopped since: the one started in
             // its place answers on a new one.
             if !matches!(answer, Err(CallError::Unreachable(_))) {
                 return keep(&mut kept, open, answer);
             }
         }
-        let stream = self.endpoint.connect_stream().await;
-        let stream = stream.map_err(|e| CallError::Unreachable(format!("{}: {e}", self.endpoint)))?;
-        let mut open = Open { stream, configured: None };
-        let answer = self.on(&mut open, method).await;
+        let mut open = Open { stream: self.open(configuration).await?, configured: count };
+        let answer = ask(&mut open, method).await;
         keep(&mut kept, open, answer)
     }
 
-    /// Calls `method` on `open`, configuring the plugin first when it hasn't what it is to run with.
-    async fn on(&self, open: &mut Open, method: Option<&str>) -> Result<Value, CallError> {
-        let (count, configuration) = self.wanted().clone();
-        if open.configured != Some(count) {
-            exchange(&mut open.stream, "Configure", json!({ "configuration": configuration })).await?;
-            open.configured = Some(count);
+    /// A new connection to the version expected, which took `configuration` over it.
+    async fn open(&self, configuration: Configuration) -> Result<Stream, CallError> {
+        let stream = self.endpoint.connect_stream().await;
+        let mut stream = stream.map_err(|e| CallError::Unreachable(format!("{}: {e}", self.endpoint)))?;
+        let info: Info = parse(exchange(&mut stream, "GetInfo", json!({})).await?)?;
+        if info != self.expected {
+            return Err(CallError::Another(line(&format!("{} {}", info.id, info.version))));
         }
-        match method {
-            Some(method) => exchange(&mut open.stream, method, json!({})).await,
-            None => Ok(json!({})),
-        }
+        exchange(&mut stream, "Configure", json!({ "configuration": configuration })).await?;
+        Ok(stream)
+    }
+}
+
+/// Calls `method` on `open`, or nothing.
+async fn ask(open: &mut Open, method: Option<&str>) -> Result<Value, CallError> {
+    match method {
+        Some(method) => exchange(&mut open.stream, method, json!({})).await,
+        None => Ok(json!({})),
     }
 }
 

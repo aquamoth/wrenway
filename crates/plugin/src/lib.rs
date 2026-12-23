@@ -31,8 +31,7 @@
 //! - **The core** calls it through a [`Client`], which believes nothing: each call has a time limit,
 //!   each answer a size limit, and what a person will read is cleaned first.
 //!
-//! The interface has one version, [`INTERFACE`], with only additions within it: the core knows every
-//! field a plugin of that version sends, and passes over one it doesn't.
+//! The interface has one version, [`INTERFACE`], which says what may be added within it.
 //!
 //! The fields of the types that cross the socket are commented with `//`, not `///`, as in the HAL
 //! contract (`crates/hal`): zlink 0.9 puts field doc comments where `varlinkctl introspect` can't
@@ -54,6 +53,12 @@ pub use shown::{MOST_TEXT, MOST_URL};
 pub use wrenway_varlink::{Endpoint, Listener};
 
 /// The version of the interface a plugin built with this crate speaks, as its manifest says it.
+///
+/// Within a version there are only additions that an older core, or an older plugin, passes over: a new
+/// field that may be left out, in what crosses the socket or in the manifest, and a new call. Anything
+/// else raises it, for an older core could read none of what the plugin says: a new [`Health`], and in
+/// the manifest a new kind of setting. The index then keeps the plugin from a router that is too old for
+/// it, instead of the router refusing its file.
 pub const INTERFACE: u32 = 1;
 
 /// The versions of the interface this core calls: a plugin that speaks another isn't offered.
@@ -147,7 +152,7 @@ impl Status {
     }
 }
 
-/// Whether a plugin is well.
+/// Whether a plugin is well. One more here raises the interface's version ([`INTERFACE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 #[serde(rename_all = "snake_case")]
 #[zlink(rename_all = "snake_case")]

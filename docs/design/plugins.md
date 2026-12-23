@@ -69,13 +69,13 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
                    └───────────── Varlink, Plugin1 ───────────┘
 ```
 
-1. **The core** decides. It reads the index, downloads a file into its cache directory, and hands the HAL the plugins area: which plugins run, at which version, the file of a version the HAL doesn't have, and which plugins' data to erase.
+1. **The core** decides. It reads the index, downloads a file into its cache directory, and hands the HAL the plugins area: which plugins run, at which version, the file of a version the HAL doesn't have, and which plugins' data to erase. Each hand-over has a number, which the HAL's reports carry, and a plugin that was refused is tried again when the area comes with a new one.
 2. **The HAL** has a program of its own unpack and erase, `wrenway-plugins`, started through PID 1 as the upgrade's is, since the HAL can write nothing on `/var`. The program trusts nothing of the core's: it opens the file once, following no link, checks the signature first, then takes each member only if it is the manifest's next, by name and size, hashing it as it writes. It writes to a folder no plugin runs from, syncs it, and renames it into place. The store is `/var/lib/wrenway-plugins/<id>/<version>/`. Unpacking a version deletes the others, except the one that runs.
 3. **The HAL runs a version** by stopping the plugin, pointing `/run/wrenway-hal/plugins/<id>` at the version's folder, having the program check every file against the signed manifest, and starting it. The link is on `/run`, so after a boot nothing runs before the HAL has checked it.
 4. **systemd** runs `wrenway-plugin@<id>.service`, a template in the image: the plugin's folder as its root, a user of its own (`plugin-<id>`), one directory it may write, no capabilities, at most 256 MiB of memory. Of the image it sees the resolver's address and the certificate authorities, nothing else. When it stops it is started again, after a second at first and a minute at most, and never given up. systemd holds its socket meanwhile, so a call waits rather than fails.
-5. **The core talks to the plugin** over that socket, `org.wrenway.Plugin1`, on one connection it keeps, each call limited to 10 seconds and each answer to 64 KiB:
-   - `GetInfo`: its id and version;
-   - `Configure`: the settings, first on every new connection, and on every change;
+5. **The core talks to the plugin** over that socket, `org.wrenway.Plugin1`, on one connection it keeps until the settings change or it breaks, each call limited to 10 seconds and each answer to 64 KiB:
+   - `GetInfo`: its id and version, first on every new connection. Another version than the core expects, started in its place meanwhile, isn't sent this one's settings;
+   - `Configure`: the settings, once that is answered. What the core wrote to a plugin that hangs or is starting stays in its socket and is read in no order, so settings sent there could win over newer ones;
    - `Status`: whether it is well, what to show, and a link if the owner has something to do.
 
    What it says is shown to a signed-in owner, so the core takes one line of at most 100 characters, without control characters, and only `https` links, whose host the page shows.
@@ -96,7 +96,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 
 ## Versions
 
-- **The plugin interface** has one version, 1, with only additions within it. A router offers the versions it knows; the index tells which a plugin needs, and one that doesn't fit isn't offered.
+- **The plugin interface** has one version, 1. Within it there are only additions that an older router or plugin passes over: new optional fields and new calls. A new kind of setting, or a new way for a plugin to be (`Health`), raises the version, for an older router couldn't read either. A router offers the versions it knows; the index tells which a plugin needs, and one that doesn't fit isn't offered.
 - **After an upgrade of Wrenway** a plugin whose interface version is gone is fetched again in one that fits, by itself. A plugin needs nothing else of the image, so nothing else ties the two. The first Wrenway that drops an interface version must, before it is installed, fetch the versions that fit and name the plugins that have none.
 
 ## Left for later

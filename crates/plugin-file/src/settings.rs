@@ -25,7 +25,8 @@ pub struct Setting {
     pub default: Value,
 }
 
-/// What a setting is, and so what its value is in JSON.
+/// What a setting is, and so what its value is in JSON. One more kind raises the plugin interface's
+/// version (`wrenway_plugin::INTERFACE`): a router that doesn't know it can't read the manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Kind {
@@ -116,17 +117,32 @@ pub fn from_json(settings: &[Value]) -> Result<Vec<Setting>, String> {
     Ok(settings)
 }
 
-/// The settings a plugin that declares `settings` runs with, when the owner has set `stored`: each it
+/// What a plugin runs with ([`effective`]), in the two parts it is sent as.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Effective {
+    /// Each switch, text and choice by its name.
+    pub settings: BTreeMap<String, Value>,
+    /// Each set of access groups by its setting's name: the groups' ids. The plugin is sent the groups
+    /// themselves, which the core knows.
+    pub groups: BTreeMap<String, Vec<String>>,
+}
+
+/// What a plugin that declares `settings` runs with, when the owner has set `stored`: each setting it
 /// declares, at what the owner set, or at its default where they set nothing or something this
 /// version doesn't take. What another version declared is left out, and stays in `stored` untouched.
-pub fn effective(settings: &[Setting], stored: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
-    settings
-        .iter()
-        .map(|setting| {
-            let set = stored.get(&setting.name).filter(|value| setting.check(value).is_ok());
-            (setting.name.clone(), set.unwrap_or(&setting.default).clone())
-        })
-        .collect()
+pub fn effective(settings: &[Setting], stored: &BTreeMap<String, Value>) -> Effective {
+    let mut effective = Effective::default();
+    for setting in settings {
+        let set = stored.get(&setting.name).filter(|value| setting.check(value).is_ok());
+        let (name, value) = (setting.name.clone(), set.unwrap_or(&setting.default));
+        if setting.kind == Kind::Groups {
+            let ids = value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned);
+            effective.groups.insert(name, ids.collect());
+        } else {
+            effective.settings.insert(name, value.clone());
+        }
+    }
+    effective
 }
 
 #[cfg(test)]
@@ -220,7 +236,16 @@ mod tests {
     fn a_plugin_gets_what_the_owner_set_and_the_default_of_the_rest() {
         let stored = BTreeMap::from([("loud".to_owned(), json!(true)), ("end".to_owned(), json!("mark"))]);
         let effective = effective(&all(), &stored);
-        assert_eq!(json!(effective), json!({ "greeting": "Hello", "loud": true, "end": "mark", "greeted": [] }));
+        assert_eq!(json!(effective.settings), json!({ "greeting": "Hello", "loud": true, "end": "mark" }));
+        assert_eq!(json!(effective.groups), json!({ "greeted": [] }));
+    }
+
+    #[test]
+    fn a_set_of_access_groups_is_never_among_the_other_settings() {
+        let stored = BTreeMap::from([("greeted".to_owned(), json!(["home", "visitors"]))]);
+        let effective = effective(&all(), &stored);
+        assert_eq!(effective.groups["greeted"], ["home", "visitors"]);
+        assert!(!effective.settings.contains_key("greeted"));
     }
 
     #[test]
@@ -230,7 +255,7 @@ mod tests {
             ("end".to_owned(), json!("an option that is gone")),
         ]);
         let effective = effective(&all(), &stored);
-        assert!(!effective.contains_key("of_another_version"));
-        assert_eq!(effective["end"], json!("dot"));
+        assert!(!effective.settings.contains_key("of_another_version"));
+        assert_eq!(effective.settings["end"], json!("dot"));
     }
 }

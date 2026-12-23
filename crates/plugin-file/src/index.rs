@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use wrenway_upgrade_file::{Reader, Trust, Writer};
 
 use crate::{
-    FORMAT, INDEX, INDEX_PURPOSE, INDEX_SIGNATURE, MOST_DOCUMENT, MOST_SIGNATURE, MOST_SIGNERS, Platform, PluginId,
-    Refusal, SIGNERS, Version, check_signed, check_words, file_name, parse, sign,
+    FORMAT, INDEX, INDEX_PURPOSE, INDEX_SIGNATURE, MOST_FILE, MOST_UNPACKED, Platform, PluginId, Refusal, Version,
+    check_sha256, check_words, file_name, parse, read_signed, write_signed,
 };
 
 /// The plugin index.
@@ -68,12 +68,17 @@ impl Index {
             let mut files = BTreeSet::new();
             // A platform this version doesn't know has a name it doesn't know: it takes nothing of it.
             for version in plugin.versions.iter().filter(|v| v.platform != Platform::Other) {
-                let ListedVersion { version, platform, file, .. } = version;
+                let ListedVersion { version, platform, file, size, unpacked, sha256, .. } = version;
                 if *file != file_name(id, version, *platform) {
                     return Err(format!("{id} {version} for {platform} is in a file of another name, {file:?}"));
                 }
                 if !files.insert(file) {
                     return Err(format!("it lists {file} twice"));
+                }
+                check_sha256(sha256).map_err(|e| format!("{file}: {e}"))?;
+                // The router adds the two up, to compare with the room it has.
+                if *size > MOST_FILE || *unpacked > MOST_UNPACKED {
+                    return Err(format!("{file} takes more than {MOST_FILE} bytes, or {MOST_UNPACKED} unpacked"));
                 }
             }
         }
@@ -92,18 +97,15 @@ impl Listed {
 }
 
 /// The index as a file, signed with `key` (PKCS#8), carrying the signers file `signers` (or none, an
-/// empty one). An index that breaks the format's rules isn't written.
+/// empty one). An index that breaks the format's rules, or is larger than a router reads, isn't written.
 pub fn write_index(index: &Index, key: &[u8], signers: &[u8]) -> std::io::Result<Vec<u8>> {
     index.check().map_err(std::io::Error::other)?;
     if index.format != FORMAT {
         return Err(std::io::Error::other(format!("an index of format {}, not {FORMAT}", index.format)));
     }
     let bytes = serde_json::to_vec_pretty(index).expect("an index always serializes");
-    let signature = sign(INDEX_PURPOSE, &bytes, key)?;
     let mut writer = Writer::new(Vec::new());
-    for (name, bytes) in [(INDEX, &bytes[..]), (INDEX_SIGNATURE, &signature), (SIGNERS, signers)] {
-        writer.member(name, bytes.len() as u64, &mut &bytes[..])?;
-    }
+    write_signed(&mut writer, [INDEX, INDEX_SIGNATURE], INDEX_PURPOSE, &bytes, key, signers)?;
     writer.finish()
 }
 
@@ -111,12 +113,7 @@ pub fn write_index(index: &Index, key: &[u8], signers: &[u8]) -> std::io::Result
 /// and by the format's rules. That it is no older than the newest seen ([`Index::serial`]) is the
 /// caller's to check.
 pub fn read_index(from: impl Read, trust: &Trust) -> Result<Index, Refusal> {
-    let mut archive = Reader::new(from);
-    let mut small = |name, most| archive.small(name, most).map_err(|e| Refusal::Unreadable(e.to_string()));
-    let bytes = small(INDEX, MOST_DOCUMENT)?;
-    let signature = small(INDEX_SIGNATURE, MOST_SIGNATURE)?;
-    let signers = small(SIGNERS, MOST_SIGNERS)?;
-    check_signed(INDEX_PURPOSE, &bytes, &signature, &signers, trust)?;
+    let [bytes, ..] = read_signed(&mut Reader::new(from), [INDEX, INDEX_SIGNATURE], INDEX_PURPOSE, trust)?;
     let index: Index = parse(&bytes)?;
     index.check().map_err(Refusal::Invalid)?;
     Ok(index)
@@ -128,6 +125,7 @@ mod tests {
     use wrenway_upgrade_file::{new_key, public_key};
 
     use super::*;
+    use crate::{MOST_DOCUMENT, SIGNERS, sign};
 
     fn version(version: &str, platform: Platform, interface: u32) -> ListedVersion {
         let version: Version = version.parse().unwrap();
@@ -230,6 +228,16 @@ mod tests {
     }
 
     #[test]
+    fn an_index_larger_than_a_router_reads_isnt_written() {
+        let key = new_key();
+        let mut large = index();
+        large.plugins[0].versions = (0..4000).map(|n| version(&format!("1.{n}.0"), Platform::Arm64, 1)).collect();
+        assert!(write_index(&large, &key, b"").unwrap_err().to_string().contains("too large"));
+        large.plugins[0].versions.truncate(2000);
+        assert!(read_index(&write_index(&large, &key, b"").unwrap()[..], &trust(&key)).is_ok());
+    }
+
+    #[test]
     fn a_signed_index_that_breaks_the_rules_is_refused_whole() {
         let key = new_key();
         let refusal = |change: &dyn Fn(&mut Value)| {
@@ -250,6 +258,13 @@ mod tests {
         assert!(
             invalid(&|j| j["plugins"][0]["versions"][1] = j["plugins"][0]["versions"][0].clone()).contains("twice")
         );
+
+        let sized = |field: &str, value: Value| invalid(&|j| j["plugins"][0]["versions"][0][field] = value.clone());
+        assert!(sized("sha256", json!("../x")).contains("no SHA-256"));
+        assert!(sized("sha256", json!("AB".repeat(32))).contains("no SHA-256"));
+        assert!(sized("size", json!(MOST_FILE + 1)).contains("takes more"));
+        assert!(sized("unpacked", json!(MOST_UNPACKED + 1)).contains("takes more"));
+        assert!(sized("unpacked", json!(u64::MAX)).contains("takes more"));
 
         let mut two = index();
         two.plugins[1].id = "example".parse().unwrap();

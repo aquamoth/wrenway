@@ -1,6 +1,8 @@
 //! What a plugin says, as a signed-in owner may see it. A plugin that was taken over must not be able
 //! to write anything but its one line, nor lead the owner anywhere but to a site whose name they see.
 
+use std::net::Ipv4Addr;
+
 use crate::{Link, Status};
 
 /// The most characters of a plugin's text, or of its link's label, that are shown.
@@ -8,6 +10,14 @@ pub const MOST_TEXT: usize = 100;
 
 /// The longest address a link may have, in bytes.
 pub const MOST_URL: usize = 2048;
+
+/// The longest name of a site, and of each part of it between two dots: DNS's own limits.
+const MOST_HOST: usize = 253;
+const MOST_LABEL: usize = 63;
+
+/// The most marks and joiners in a row that a character of a text keeps: what writing and emoji need,
+/// and too few to stack out of the line.
+const MOST_MARKS: usize = 4;
 
 impl Status {
     /// This status as the owner may see it: the text and the link's label one line each, of at most
@@ -26,7 +36,7 @@ impl Status {
 impl Link {
     /// The site it leads to, as the page shows it beside the link; none of an address the core doesn't
     /// take: one that isn't `https`, is longer than [`MOST_URL`], has a user name in it (`https://a@b`
-    /// reads as if it led to `a`), or has a character a browser might read otherwise.
+    /// reads as if it led to `a`), or has a character or a host that a browser might read otherwise.
     pub fn host(&self) -> Option<&str> {
         let rest = self.url.strip_prefix("https://").filter(|_| self.url.len() <= MOST_URL)?;
         if !rest.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
@@ -34,22 +44,48 @@ impl Link {
         }
         let authority = rest.split(['/', '?', '#']).next()?;
         let (host, port) = authority.split_once(':').unwrap_or((authority, "443"));
-        let named = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
-        let ok = host.starts_with(|c: char| c.is_ascii_alphanumeric()) && host.bytes().all(named);
-        (ok && port.parse::<u16>().is_ok()).then_some(host)
+        // Digits alone: a u16 reads from "+443" too.
+        let port_ok = port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok();
+        (port_ok && is_host(host)).then_some(host)
     }
 }
 
+/// Whether `host` is the name of a site, or an IPv4 address, that a browser reads as it is written.
+fn is_host(host: &str) -> bool {
+    let label = |label: &str| {
+        (1..=MOST_LABEL).contains(&label.len())
+            && !label.starts_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if host.len() > MOST_HOST || !host.split('.').all(label) {
+        return false;
+    }
+    // A browser takes a host that ends in a number for an IPv4 address, in any of its old spellings:
+    // 3221225985 and 0xc0.0.2.1 are both 192.0.2.1. Only the plain one says where it leads.
+    let last = host.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let number = match last.strip_prefix("0x") {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => last.bytes().all(|b| b.is_ascii_digit()),
+    };
+    !number || host.parse::<Ipv4Addr>().is_ok()
+}
+
 /// `text` as one line of at most [`MOST_TEXT`] characters: control characters and line breaks are
-/// spaces, runs of spaces one, and what would turn the text round or hide in it is left out.
+/// spaces, runs of spaces one, and what would turn the text round or hide in it is left out. It starts
+/// with a character that shows, so a text of none is empty.
 pub(crate) fn line(text: &str) -> String {
     let mut line = String::new();
     let mut length = 0;
     let mut space = false;
+    let mut marks = 0;
     for c in text.chars() {
         if c.is_whitespace() || c.is_control() {
             space = length > 0;
         } else if !is_unseen(c) {
+            marks = if is_mark(c) { marks + 1 } else { 0 };
+            if marks > 0 && (length == 0 || marks > MOST_MARKS) {
+                continue;
+            }
             let more = 1 + usize::from(space);
             if length + more > MOST_TEXT {
                 // Its last character makes room for the mark that says there was more.
@@ -70,12 +106,24 @@ pub(crate) fn line(text: &str) -> String {
 }
 
 /// Whether `c` shows nothing itself but changes how the rest reads: Unicode's marks for the direction
-/// of text, its unseen spaces and joiners but the two that writing needs (U+200C, U+200D), and its
-/// tags.
+/// of text, its unseen spaces and joiners but the two that writing needs (U+200C, U+200D), its fillers
+/// (letters and patterns with nothing in them), its marks for music and its tags.
 fn is_unseen(c: char) -> bool {
     matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// Whether `c` only changes the character before it, and shows nothing without one: the two joiners, the
+/// variation selectors (U+FE0F makes a sign an emoji), and the marks that stack: Unicode's blocks of
+/// combining marks, and Hebrew's, Arabic's and Thai's.
+fn is_mark(c: char) -> bool {
+    matches!(c,
+        '\u{200c}' | '\u{200d}' | '\u{180b}'..='\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
+        | '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}'
+        | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}' | '\u{591}'..='\u{5bd}' | '\u{610}'..='\u{61a}'
+        | '\u{64b}'..='\u{65f}' | '\u{670}' | '\u{e31}' | '\u{e34}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}')
 }
 
 #[cfg(test)]
@@ -102,6 +150,35 @@ mod tests {
     }
 
     #[test]
+    fn a_text_that_shows_nothing_isnt_there() {
+        for c in [
+            '\u{200d}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{2800}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{34f}',
+            '\u{fe0f}',
+            '\u{e0100}',
+            '\u{180b}',
+            '\u{1d173}',
+            '\u{301}',
+        ] {
+            assert_eq!(line(&format!("{c} {c}{c}")), "", "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_character_keeps_a_few_marks_and_no_tower_of_them() {
+        assert_eq!(line(&format!("a{}b", "\u{301}".repeat(500))), format!("a{}b", "\u{301}".repeat(MOST_MARKS)));
+        for whole in ["e\u{302}\u{301}", "❤\u{fe0f}\u{200d}🔥", "1\u{fe0f}\u{20e3}", "ที่นี่", "می\u{200c}خواهم"]
+        {
+            assert_eq!(line(whole), whole);
+        }
+    }
+
+    #[test]
     fn a_long_text_is_cut_at_a_hundred_characters() {
         let whole = "å".repeat(MOST_TEXT);
         assert_eq!(line(&whole), whole);
@@ -119,6 +196,8 @@ mod tests {
             ("https://example.com", "example.com"),
             ("https://example.com:8443?x", "example.com"),
             ("https://192.0.2.1/", "192.0.2.1"),
+            ("https://1.example.com/", "1.example.com"),
+            ("https://0xc0.example/", "0xc0.example"),
         ] {
             assert_eq!(link(url).host(), Some(host), "{url}");
         }
@@ -139,6 +218,18 @@ mod tests {
             "https://.example.com",
             "https://example.com:port",
             "https://example.com:99999",
+            "https://example.com:+443/",
+            "https://example.com:/",
+            "https://example..com",
+            "https://3221225985/",
+            "https://0xc0.0.2.1/",
+            "https://192.0.2.0X1/",
+            "https://192.0.2.0x/",
+            "https://127.1:8443/",
+            "https://0300.0.2.1/",
+            "https://1.2.3.999/",
+            "https://example.1/",
+            "https://192.0.2.1./",
             "//example.com",
             "/settings",
         ] {
@@ -147,6 +238,13 @@ mod tests {
         let longest = format!("https://example.com/{}", "a".repeat(MOST_URL - 20));
         assert!(link(&longest).host().is_some());
         assert_eq!(link(&format!("{longest}a")).host(), None);
+
+        // A page that cuts a long host short would show its beginning alone.
+        let labels = |n: usize| format!("https://login.example.com.{}example.net", "a.".repeat(n));
+        assert!(link(&labels(112)).host().is_some_and(|host| host.len() <= MOST_HOST));
+        assert_eq!(link(&labels(114)).host(), None);
+        assert!(link(&format!("https://{}.example", "a".repeat(63))).host().is_some());
+        assert_eq!(link(&format!("https://{}.example", "a".repeat(64))).host(), None);
     }
 
     #[test]

@@ -1,6 +1,10 @@
 //! The plugin's end of the socket: what a plugin's program is made of.
 
-use std::{future::Future, process::ExitCode, sync::Arc};
+use std::{
+    future::{Future, pending},
+    process::ExitCode,
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
@@ -15,10 +19,10 @@ pub trait Plugin: Send + Sync {
     /// Which plugin this is, and its version: the manifest's.
     fn info(&self) -> Info;
 
-    /// The settings to run with, whole. It is the first call on every connection, so a plugin that was
-    /// started again is configured before it is asked anything, and it comes again at every change: the
-    /// same settings may come twice. What is wrong with them is [`Plugin::status`]'s to say; an error
-    /// means they weren't taken, and the core sends them again.
+    /// The settings to run with, whole. On every connection it comes right after the plugin said which
+    /// it is, so a plugin that was started again is configured before it is asked how it is, and it
+    /// comes again at every change: the same settings may come twice. What is wrong with them is
+    /// [`Plugin::status`]'s to say; an error means they weren't taken, and the core sends them again.
     async fn configure(&self, configuration: Configuration) -> Result<(), String>;
 
     /// How it is now. It is asked every few seconds.
@@ -27,7 +31,8 @@ pub trait Plugin: Send + Sync {
 
 /// Runs `plugin`, as the program systemd starts: on the socket systemd hands it, or in development on
 /// the one its command line names (`--listen unix:PATH`, or `tcp:127.0.0.1:PORT`), until it is told to
-/// stop (SIGTERM, Ctrl-C). It logs with `tracing` to its standard error, which is the journal's.
+/// stop (SIGTERM, Ctrl-C), whatever call it is in the middle of. It logs with `tracing` to its standard
+/// error, which is the journal's.
 pub async fn run(plugin: impl Plugin + 'static) -> ExitCode {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let lines = tracing_subscriber::fmt::layer().without_time().with_writer(std::io::stderr).with_ansi(false);
@@ -37,7 +42,12 @@ pub async fn run(plugin: impl Plugin + 'static) -> ExitCode {
         Ok(listener) => {
             let Info { id, version } = plugin.info();
             tracing::info!("{id} {version} listens on {}", listener.endpoint());
-            serve(Arc::new(plugin), listener, stopped()).await.map_err(|e| e.to_string())
+            // Not `stopped()` as what `serve` stops at: that waits for the call in progress, which a
+            // plugin that hangs never ends.
+            tokio::select! {
+                served = serve(Arc::new(plugin), listener, pending()) => served.map_err(|e| e.to_string()),
+                () = stopped() => Ok(()),
+            }
         }
         Err(why) => Err(why),
     };
@@ -67,7 +77,7 @@ pub async fn listen() -> Result<Listener, String> {
     }
 }
 
-/// Serves `plugin` on `listener` until `stop` completes.
+/// Serves `plugin` on `listener` until `stop` completes, and the call in progress then is answered.
 ///
 /// zlink serves every connection from one task, so this future isn't `Send`: run it on the thread that
 /// made it (`block_on`, or `main`), not with `tokio::spawn`.
@@ -93,7 +103,7 @@ async fn stopped() {
             },
             Err(e) => {
                 tracing::warn!("can't listen for SIGTERM: {e}");
-                std::future::pending::<()>().await;
+                pending::<()>().await;
             }
         }
     }
@@ -117,7 +127,7 @@ impl Plugin1 {
         Ok(self.0.info())
     }
 
-    /// The settings to run with, whole: the first call on every connection, and again at every change.
+    /// The settings to run with, whole: after `GetInfo` on every connection, and again at every change.
     async fn configure(&self, configuration: Configuration) -> Result<(), Plugin1Error> {
         self.0.configure(configuration).await.map_err(|message| Plugin1Error::Failed { message })
     }
