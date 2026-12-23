@@ -19,6 +19,7 @@ pub fn of(packed: &[Packed], serial: u64) -> Index {
                 name: manifest.name.clone(),
                 summary: manifest.summary.clone(),
                 versions: vec![packed.listed()],
+                withdrawn: vec![],
                 replaced_by: None,
             }),
         }
@@ -47,6 +48,8 @@ pub struct Merged {
     pub index: Index,
     /// The files packed that are published already, with the same bytes.
     pub already: Vec<String>,
+    /// The files packed of a version that is withdrawn, which stays so.
+    pub withdrawn: Vec<String>,
 }
 
 impl Published {
@@ -72,49 +75,48 @@ impl Published {
 
     /// The published index with the versions of `packed` added and the next serial number. A version
     /// already published is left as it is, and refused with other bytes. One whose file is gone from the
-    /// release is no longer listed.
+    /// release is withdrawn: its file is never listed again, and passed over if it is in `packed`.
     pub fn with(&self, packed: Index) -> Result<Merged, String> {
         let before = self.index.clone().unwrap_or(Index { format: FORMAT, serial: 0, plugins: Vec::new() });
-        let mut already = Vec::new();
-        for version in packed.plugins.iter().flat_map(|p| &p.versions) {
-            let published = before.plugins.iter().flat_map(|p| &p.versions).find(|v| v.file == version.file);
-            match published {
-                Some(published) if published.sha256 != version.sha256 => {
-                    return Err(format!(
-                        "{} is published with other bytes; raise the version in the plugin's Cargo.toml, or name the plugins to publish",
-                        version.file
-                    ));
-                }
-                Some(_) if self.assets.contains(&version.file) => already.push(version.file.clone()),
-                _ => {}
-            }
-        }
-
-        // Without its index's file, only the copy is there: a run broke off as it replaced the index.
-        let all_there = self.assets.contains(INDEX_FILE)
-            && already.len() == packed.plugins.iter().map(|p| p.versions.len()).sum::<usize>();
         let mut plugins = before.plugins.clone();
         for plugin in &mut plugins {
-            plugin.versions.retain(|v| self.assets.contains(&v.file));
+            let gone = plugin.versions.extract_if(.., |v| !self.assets.contains(&v.file));
+            plugin.withdrawn.extend(gone.map(|v| v.file));
         }
-        for mut new in packed.plugins {
-            match plugins.iter_mut().find(|p| p.id == new.id) {
-                Some(listed) => {
-                    new.versions.retain(|v| !already.contains(&v.file));
-                    listed.versions.append(&mut new.versions);
-                    *listed = Listed { versions: std::mem::take(&mut listed.versions), ..new };
+        let (mut already, mut withdrawn) = (Vec::new(), Vec::new());
+        for new in packed.plugins {
+            let Some(listed) = plugins.iter_mut().find(|p| p.id == new.id) else {
+                plugins.push(new);
+                continue;
+            };
+            for version in new.versions {
+                if listed.withdrawn.contains(&version.file) {
+                    withdrawn.push(version.file);
+                    continue;
                 }
-                None => plugins.push(new),
+                match listed.versions.iter().find(|v| v.file == version.file) {
+                    None => listed.versions.push(version),
+                    Some(published) if published.sha256 == version.sha256 => already.push(version.file),
+                    Some(_) => {
+                        return Err(format!(
+                            "{} is published with other bytes; raise the version in the plugin's Cargo.toml, or name the plugins to publish",
+                            version.file
+                        ));
+                    }
+                }
             }
+            (listed.name, listed.summary, listed.replaced_by) = (new.name, new.summary, new.replaced_by);
         }
         plugins.sort_by(|a, b| a.id.cmp(&b.id));
         for plugin in &mut plugins {
             plugin.versions.sort_by(|a, b| (&a.version, a.platform.name()).cmp(&(&b.version, b.platform.name())));
         }
-        if all_there && plugins == before.plugins {
-            return Err("nothing is new: raise a plugin's version in its Cargo.toml to publish it".into());
+        // Without its index's file, only the copy is there: a run broke off as it replaced the index.
+        if self.assets.contains(INDEX_FILE) && plugins == before.plugins {
+            let withdrawn: String = withdrawn.iter().map(|file| format!("; {file} was withdrawn")).collect();
+            return Err(format!("nothing is new: raise a plugin's version in its Cargo.toml to publish it{withdrawn}"));
         }
-        Ok(Merged { index: Index { format: FORMAT, serial: before.serial + 1, plugins }, already })
+        Ok(Merged { index: Index { format: FORMAT, serial: before.serial + 1, plugins }, already, withdrawn })
     }
 }
 
@@ -144,6 +146,7 @@ mod tests {
             name: id.to_string(),
             summary: "For a test".into(),
             versions: all.iter().flat_map(|(version, bytes)| versions(id, version, *bytes)).collect(),
+            withdrawn: vec![],
             replaced_by: None,
         };
         Index { format: FORMAT, serial, plugins: plugins.iter().map(listed).collect() }
@@ -202,16 +205,37 @@ mod tests {
     }
 
     #[test]
-    fn a_version_whose_file_is_gone_is_no_longer_listed() {
-        let mut published = published(index(7, &[("words", &[("1.0.0", 'a'), ("1.1.0", 'b')])]));
-        published.assets.retain(|name| !name.contains("1.0.0"));
-        let merged = published.with(index(0, &[("words", &[("1.1.0", 'b')])])).unwrap();
-        assert_eq!(merged.index, index(8, &[("words", &[("1.1.0", 'b')])]));
+    fn a_version_whose_file_is_gone_is_withdrawn_for_good() {
+        let mut release = published(index(7, &[("words", &[("1.0.0", 'a'), ("1.1.0", 'b')])]));
+        release.assets.retain(|name| !name.contains("1.1.0"));
+        let files = ["words-1.1.0-arm64.wrenway-plugin", "words-1.1.0-x86-64.wrenway-plugin"];
+        let withdrawn = |mut index: Index| {
+            index.plugins.last_mut().unwrap().withdrawn = files.map(String::from).to_vec();
+            index
+        };
 
-        // Its bytes stay the ones routers have.
-        assert!(published.with(index(0, &[("words", &[("1.0.0", 'c')])])).is_err());
-        let again = published.with(index(0, &[("words", &[("1.0.0", 'a')])])).unwrap();
-        assert!(again.already.is_empty(), "it is uploaded again");
+        // The version is still the one on main, maybe built of newer crates.
+        for bytes in ['b', 'c'] {
+            let merged = release.with(index(0, &[("words", &[("1.1.0", bytes)])])).unwrap();
+            assert_eq!(merged.index, withdrawn(index(8, &[("words", &[("1.0.0", 'a')])])));
+            assert_eq!(merged.withdrawn, files);
+            assert!(merged.already.is_empty());
+        }
+
+        // A later run knows it too, whatever it publishes.
+        let mut later = published(withdrawn(index(8, &[("words", &[("1.0.0", 'a')])])));
+        let error = later.with(index(0, &[("words", &[("1.1.0", 'c')])])).unwrap_err();
+        assert!(error.contains("nothing is new") && error.contains(files[0]), "{error}");
+        let merged = later.with(index(0, &[("words", &[("1.1.0", 'c')]), ("bells", &[("1.0.0", 'd')])])).unwrap();
+        let expected = index(9, &[("bells", &[("1.0.0", 'd')]), ("words", &[("1.0.0", 'a')])]);
+        assert_eq!(merged.index, withdrawn(expected));
+        let merged = later.with(index(0, &[("words", &[("1.1.1", 'c')])])).unwrap();
+        assert_eq!(merged.index, withdrawn(index(9, &[("words", &[("1.0.0", 'a'), ("1.1.1", 'c')])])));
+
+        // Nor does it stop the run after one that broke off as it replaced the index.
+        later.assets.remove(INDEX_FILE);
+        let merged = later.with(index(0, &[("words", &[("1.1.0", 'b')])])).unwrap();
+        assert_eq!(merged.index, withdrawn(index(9, &[("words", &[("1.0.0", 'a')])])));
     }
 
     #[test]

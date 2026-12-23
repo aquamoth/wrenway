@@ -55,7 +55,7 @@ Only the root account installs, updates and removes, once the router is activate
 3. `signers.md`: the signers file its build carried, as in an upgrade file;
 4. the files, in the manifest's order. One is the program `plugin`.
 
-**The plugin index** is `index.tar`: `index.json`, `index.sig` (the same, over `wrenway-plugin-index-v1`, a newline and the index) and `signers.md`. It lists each plugin's name, summary, versions (platform, interface, file, size, SHA-256) and, for one no longer made, its successor, and has a serial number: a router refuses an index older than the newest it has seen.
+**The plugin index** is `index.tar`: `index.json`, `index.sig` (the same, over `wrenway-plugin-index-v1`, a newline and the index) and `signers.md`. It lists each plugin's name, summary, versions (platform, interface, file, size, SHA-256), the files of versions withdrawn, whose names are never used again, and, for one no longer made, its successor, and has a serial number: a router refuses an index older than the newest it has seen.
 
 Both are assets of one permanent release in the project's repository, tagged `plugins`, and so are the plugin files. The release keys sign them ([ADR 0014](../adr/0014-upgrades-are-signed-files-tried-once-by-the-platforms-own-boot.md)); a development image takes the development key too. The router checks a plugin's own signature, so where a file came from doesn't matter. Nothing signed expires, as with upgrades: a router that has seen no newer index takes an old one.
 

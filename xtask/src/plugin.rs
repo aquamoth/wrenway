@@ -255,8 +255,10 @@ fn make(root: &Path, wanted: &Wanted) -> Result<(), String> {
         None => index::of(&packed, serial(wanted.official)?),
         Some(published) => {
             let merged = published.with(index::of(&packed, 0))?;
-            for file in &merged.already {
-                say(&format!("{file} is published already"));
+            let already = merged.already.iter().map(|file| (file, "is published already"));
+            let withdrawn = merged.withdrawn.iter().map(|file| (file, "was withdrawn, and stays so"));
+            for (file, why) in already.chain(withdrawn) {
+                say(&format!("{file} {why}"));
                 fs::remove_file(out.join(file)).map_err(|e| format!("{file}: {e}"))?;
             }
             merged.index
