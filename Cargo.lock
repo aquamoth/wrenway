@@ -4957,7 +4957,10 @@ dependencies = [
  "wrenway-driver-openwrt",
  "wrenway-fakes",
  "wrenway-hal",
+ "wrenway-plugin",
+ "wrenway-plugin-file",
  "wrenway-snmp",
+ "wrenway-upgrade-file",
 ]
 
 [[package]]
@@ -5034,10 +5037,10 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wrenway-hal",
+ "wrenway-plugin-file",
  "wrenway-upgrade-file",
  "zbus",
 ]
- "wrenway-plugin-file",
 
 [[package]]
 name = "wrenway-driver-gs108t"
@@ -5163,6 +5166,14 @@ dependencies = [
  "thiserror 2.0.21",
  "wrenway-upgrade-file",
  "zstd",
+]
+
+[[package]]
+name = "wrenway-plugin-probe"
+version = "1.0.0"
+dependencies = [
+ "tokio",
+ "wrenway-plugin",
 ]
 
 [[package]]

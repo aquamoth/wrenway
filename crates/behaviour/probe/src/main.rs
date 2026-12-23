@@ -1,0 +1,85 @@
+//! The probe: a plugin the behaviour suite installs to find out what a plugin can't do on the box. Its
+//! one setting, `try`, names one thing to try from inside its confinement, and its status says what
+//! came of it: `yes`, or why not.
+//!
+//! - `list PATH`, `read PATH`, `write PATH`: the folder's entries, the file's first line, or whether it
+//!   could be written;
+//! - `call PATH`: a connection to the Unix socket there;
+//! - `connect ADDRESS:PORT`: a TCP connection, which has two seconds;
+//! - `bind udp:PORT`, `bind tcp:PORT`: a port of its own on every address;
+//! - `whoami`: its line of `/proc/self/status` for its user, its group and its capabilities.
+
+use std::{
+    io,
+    net::{TcpListener, TcpStream, UdpSocket},
+    process::ExitCode,
+    sync::Mutex,
+    time::Duration,
+};
+
+use wrenway_plugin::{Configuration, Info, Plugin, Status, async_trait};
+
+#[derive(Default)]
+struct Probe {
+    what: Mutex<String>,
+}
+
+#[async_trait]
+impl Plugin for Probe {
+    fn info(&self) -> Info {
+        Info { id: "probe".into(), version: env!("CARGO_PKG_VERSION").into() }
+    }
+
+    async fn configure(&self, configuration: Configuration) -> Result<(), String> {
+        *self.what.lock().expect("the lock") = configuration.text("try").to_owned();
+        Ok(())
+    }
+
+    async fn status(&self) -> Status {
+        let what = self.what.lock().expect("the lock").clone();
+        match tried(&what) {
+            Ok(came) => Status::well(came),
+            Err(e) => Status::problem(e.to_string()),
+        }
+    }
+}
+
+fn tried(what: &str) -> io::Result<String> {
+    let yes = "yes".to_owned();
+    let (verb, at) = what.split_once(' ').unwrap_or((what, ""));
+    match verb {
+        "list" => {
+            let names = std::fs::read_dir(at)?.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()));
+            let mut names = names.collect::<io::Result<Vec<_>>>()?;
+            names.sort();
+            Ok(names.join(" "))
+        }
+        "read" => Ok(std::fs::read_to_string(at)?.lines().next().unwrap_or_default().to_owned()),
+        "write" => std::fs::write(at, "written by the probe\n").map(|()| yes),
+        #[cfg(unix)]
+        "call" => std::os::unix::net::UnixStream::connect(at).map(|_| yes),
+        "connect" => {
+            let at = at.parse().map_err(io::Error::other)?;
+            TcpStream::connect_timeout(&at, Duration::from_secs(2)).map(|_| yes)
+        }
+        "bind" => match at.split_once(':') {
+            Some(("udp", port)) => UdpSocket::bind(format!("0.0.0.0:{port}")).map(|_| yes),
+            Some(("tcp", port)) => TcpListener::bind(format!("0.0.0.0:{port}")).map(|_| yes),
+            _ => Err(io::Error::other("bind what?")),
+        },
+        "whoami" => {
+            let status = std::fs::read_to_string("/proc/self/status")?;
+            let of = |key: &str| {
+                let line = status.lines().find_map(|line| line.strip_prefix(key)).unwrap_or_default();
+                line.split_whitespace().next().unwrap_or_default().to_owned()
+            };
+            Ok(format!("{} {} {}", of("Uid:"), of("Gid:"), of("CapEff:")))
+        }
+        _ => Err(io::Error::other("try what?")),
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    wrenway_plugin::run(Probe::default()).await
+}
