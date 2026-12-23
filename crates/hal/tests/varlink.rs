@@ -8,8 +8,8 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer, FileRefusal,
-    Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer,
+    FileRefusal, Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
     InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PortSpeed, Presence, Radius, RadiusDevice,
     RadiusRequest, RateLimits, Reachability, Relay, Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
@@ -1176,4 +1176,21 @@ async fn each_ports_byte_counters_cross_the_socket_rising_with_its_traffic() {
     assert_eq!((counted[0].received_bytes, counted[0].sent_bytes), (0, 0), "a port that carries nothing");
     assert!(counted[1].received_bytes >= 100_000 && counted[1].sent_bytes >= 10_000, "{counted:?}");
     assert_eq!(mock.calls(), vec![Call::PortCounters]);
+}
+
+#[tokio::test]
+async fn each_devices_byte_counts_cross_the_socket_with_its_group() {
+    let counted = |group: Option<&str>| DeviceCounters {
+        hardware_address: "02:00:00:00:00:01".into(),
+        group: group.map(String::from),
+        sent_bytes: 1_000,
+        received_bytes: u64::from(u32::MAX) * 1_000,
+    };
+    let devices = vec![counted(Some("home")), counted(None)];
+    let mock = MockHal::new();
+    mock.set_device_counters(devices.clone());
+    let served = Served::start(mock.clone());
+
+    assert_eq!(served.client().device_counters().await.unwrap(), devices);
+    assert_eq!(mock.calls(), vec![Call::DeviceCounters]);
 }
