@@ -23,6 +23,10 @@
 //!     only for a group that has the internet, and back out of the LAN bridge, routed from one of
 //!     the LAN's subnets to another (the group subnets), for any group: the bridge table's `output`
 //!     decides whether it reaches its destination. Nothing is opened from outside.
+//!   - `output`: what the box itself sends passes, but a plugin's connections to management on any of the
+//!     box's own addresses, which all go over the loopback: whoever got into a plugin could guess at the
+//!     web UI's passwords there. Every plugin runs in one group of the image's ([`crate::plugins::GROUP`])
+//!     and may not leave it, and nothing else runs in it.
 //!   - `postrouting`: NAT out of the WAN port.
 //!   - `captive`, only while a group is captive (before Activate): a captive group's DNS, to any
 //!     address, is redirected to Unbound's captive listener ([`CAPTIVE_PORT`]), which answers every
@@ -522,6 +526,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         ),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
+        base("output", hook("filter", "output", 0, "accept"), vec![management_from_a_plugin()]),
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
     if !redirects.is_empty() {
@@ -715,6 +720,17 @@ fn vlan_id(id: u16) -> Value {
 }
 fn from_the_lan() -> Value {
     is(meta("iifname"), json!(BRIDGE))
+}
+
+/// Drops what a plugin sends to management on the box itself. The core and `wrenway-trial`, which asks
+/// the web UI whether it answers, run in groups of their own.
+fn management_from_a_plugin() -> Vec<Value> {
+    vec![
+        is(meta("oif"), json!("lo")),
+        is(meta("skgid"), json!(crate::plugins::GROUP)),
+        is(payload("tcp", "dport"), set(&MANAGEMENT)),
+        drop(),
+    ]
 }
 
 /// Counts the packets forwarded in from the WAN port in a connection's reply direction: traffic
@@ -912,6 +928,23 @@ pub(crate) mod tests {
             chain(inet, "postrouting").rules,
             [vec![is(meta("oifname"), json!("wp1")), json!({"masquerade": null})]]
         );
+    }
+
+    #[test]
+    fn a_plugin_never_reaches_management_and_all_else_the_box_sends_passes() {
+        for reachability in [reachability(), Reachability::default()] {
+            let ruleset = ruleset(Some("wp1"), &vlans(), &reachability).unwrap();
+            let output = chain(table(&ruleset, Family::Inet), "output");
+
+            assert_eq!(output.hook.as_ref().unwrap().policy, "accept");
+            let plugins = vec![
+                is(meta("oif"), json!("lo")),
+                is(meta("skgid"), json!("wrenway-plugins")),
+                is(payload("tcp", "dport"), json!({"set": [80, 443]})),
+                drop(),
+            ];
+            assert_eq!(output.rules, [plugins]);
+        }
     }
 
     /// Every group's mark, as the rules list them: the connections a device opened.

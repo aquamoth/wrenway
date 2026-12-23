@@ -3,6 +3,13 @@
 # users and the presets left it, moves into /usr, where verity checks it, and the kernel command
 # line binds it back over /etc, read-only (mkosi.conf).
 set -e
+
+# The ruleset that closes the box at boot names this group, and nft loads all of it or nothing.
+grep -q '^wrenway-plugins:' "$BUILDROOT/etc/group" || {
+    echo "mkosi.finalize: the image has no group wrenway-plugins, which /etc/nftables.conf names" >&2
+    exit 1
+}
+
 mkdir -p "$BUILDROOT/usr/share/factory"
 rm -rf "$BUILDROOT/usr/share/factory/etc"
 cp -a "$BUILDROOT/etc" "$BUILDROOT/usr/share/factory/etc"
