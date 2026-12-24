@@ -1,0 +1,10 @@
+{
+  "id": "tailscale",
+  "name": "Tailscale",
+  "summary": "Reach home from your own devices, wherever they are.",
+  "interface": 1,
+  "settings": [
+    { "name": "groups", "label": "Reach these from outside", "kind": "groups", "default": [] },
+    { "name": "exit_node", "label": "Use home's internet from outside", "kind": "switch", "default": false }
+  ]
+}

@@ -5165,6 +5165,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrenway-plugin-tailscale"
+version = "1.0.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "wrenway-plugin",
+ "wrenway-plugin-file",
+]
+
+[[package]]
 name = "wrenway-simulator"
 version = "0.1.0"
 dependencies = [
