@@ -18,7 +18,7 @@ This replaces the system extensions (sysext) of [Research: plugin OS components 
 - A plugin's programs are static, or bring their libraries. Ours are built for musl.
 - The files are checked against the signed manifest whenever the HAL starts the plugin, not at every read as dm-verity does. Changing them in between takes root, which could change anything on `/var`.
 - Nothing is shared between plugins, so two that need the same library both carry it.
-- A plugin uses the box's own network: it may reach the internet and the home's devices, switches included, as the box itself may, though not the web UI, and it can't take the router's own ports. Its user, folder, memory and system calls are confined; its network mostly isn't. That is fine for the project's own signed plugins, and must be closed before anyone else's.
+- A plugin uses the box's own network: it may reach the internet and the home's devices, switches included, as the box itself may, though nothing on the router itself but the resolver, and it can't take the router's own ports. Its user, folder, memory and system calls are confined; its network mostly isn't. That is fine for the project's own signed plugins, and must be closed before anyone else's.
 - A plugin that needs network powers (a TUN device, routes, a kernel WireGuard interface) can't have them yet. The way there stays the settled one: a network namespace of its own, connected by the HAL. The first plugin that needs it brings it.
 - A kernel module can't be a plugin. It belongs in the image.
 
