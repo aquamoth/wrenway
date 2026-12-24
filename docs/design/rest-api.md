@@ -40,6 +40,7 @@ Everything sits under `/api/v1`:
 | `revisions` | none | list; roll back (owner only) |
 | `changesets` | none | preview, apply, confirm; `reverted`, the revert notice of the latest window nobody confirmed, until a client dismisses it ([#131](https://github.com/aquamoth/wrenway/issues/131)) |
 | `jobs` | none | state, progress, result, who started it |
+| `floor-plans` | the home's floor plans (image, where, how wide, quarter turns) and where items are placed on the network map; one for the whole home, no part of the configuration ([#419](https://github.com/aquamoth/wrenway/issues/419), see "Floor plans" below) | the size of each image; upload an image, read it |
 | `events` | none | the WebSocket: subscribe to any resource or collection |
 | `plugins` | whether each is installed, and the settings an owner changed; one list of the installed ones and those on offer, with `offers`, whether the router has the list of those on offer | what to show of it, its version, an update, what it says of itself, its settings with their labels and values; check for what is on offer, install, update, remove ([#368](https://github.com/aquamoth/wrenway/issues/368), see "Plugins" below) |
 
@@ -95,6 +96,14 @@ Settled by [PRD: the install stick](https://github.com/aquamoth/wrenway/issues/1
 - `201` on a router with History (activated): the file's state becomes the revision "Restored a configuration", answered with the confirm window it opens or joins, as a rollback is ([#126](https://github.com/aquamoth/wrenway/issues/126)). The router keeps its History, sessions, certificate and what it observed, and goes on serving; unless a client confirms the window, it reverts as any change does.
 - `202` on a router without History yet: the core exits and starts again on the whole file, without a reboot, and keeps it at once: no confirm window, nothing pending in History, whether the file has History or not ([#132](https://github.com/aquamoth/wrenway/issues/132)). Either way the router keeps its own certificate: a file holds none, and one in a file made before that is ignored ([#130](https://github.com/aquamoth/wrenway/issues/130)). It keeps its usage too, which no file holds ([ADR 0018](../adr/0018-usage-has-a-file-of-its-own.md)).
 - **No job**: a restore takes a second of scrypt and answers; what may follow is the core starting again, which no job outlives.
+
+## Floor plans
+
+Built in [#419](https://github.com/aquamoth/wrenway/issues/419). Where they are kept, and why not in the configuration: [ADR 0020](../adr/0020-floor-plans-have-a-file-of-their-own.md).
+
+- **`GET /floor-plans`** answers the plans and the places, and the topic `floor_plans` sends them again after every change. **`PATCH /floor-plans`** takes `plans`, `places` or both, each a whole list; it makes no revision, and only the root account may.
+- **`POST /floor-plans/images`** takes a PNG, JPEG or WebP image as its body, at most 10 MB and 16 million pixels, and answers its hash (`id`) and size, which a plan then names. The appliance keeps it at most 2400 pixels a side. One that no plan names is gone after a day. **`GET /floor-plans/images/{hash}`** serves it.
+- **A place** on a plan is a part of the image's width and height, before the plan is turned; one on no plan is a point of the map. Taking a plan away takes the places on it away only if the client leaves them out too: a place on a plan there isn't is refused (`422` `invalid_floor_plans`).
 
 ## Traffic and usage
 

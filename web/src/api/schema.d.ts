@@ -400,6 +400,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/floor-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the floor plans and where items are placed. The live topic `floor_plans` goes on from it. */
+        get: operations["get_floor_plans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the floor plans, and where items are placed: each list is replaced whole. It is no revision:
+         *     it is neither in History nor in the configuration file. Only the root account may.
+         */
+        patch: operations["update_floor_plans"];
+        trace?: never;
+    };
+    "/api/v1/floor-plans/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload an image for a floor plan: a PNG, a JPEG or a WebP of at most 10 MB and 16 megapixels, as the
+         *     request's body. The router decodes it, turns it upright as its Exif says, and keeps an image of at
+         *     most 2400 pixels a side that it encoded itself. The upload alone changes nothing: a `PATCH` then
+         *     names it in a plan. One no plan names is removed a day later, at the next upload. Only the root
+         *     account may.
+         */
+        post: operations["upload_floor_plan_image"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/floor-plans/images/{hash}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A floor plan's image, by its hash. Its name is its content, so it is cached for good. */
+        get: operations["get_floor_plan_image"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/groups": {
         parameters: {
             query?: never;
@@ -2046,6 +2107,30 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_FloorPlans: {
+            items: {
+                spec: components["schemas"]["FloorPlansSpec"];
+                status: components["schemas"]["FloorPlansStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description The home's floor plans, drawn behind the network map, and where items are placed on the map (#419).
+             *     There is one, for the whole home. It is no part of the configuration: it is in no revision and in no
+             *     configuration file.
+             *
+             *     Positions are in the map's own units, x to the right and y down, with the router at 0,0 while it isn't
+             *     placed. A device's icon is 38 units across.
+             */
+            item: {
+                spec: components["schemas"]["FloorPlansSpec"];
+                status: components["schemas"]["FloorPlansStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_Group: {
             items: {
                 id: components["schemas"]["GroupId"];
@@ -2777,6 +2862,76 @@ export interface components {
          */
         FirmwareUpdate: {
             spec: components["schemas"]["FirmwareSpecPatch"];
+        };
+        /** @description A floor plan: a floor, or another building. */
+        FloorPlan: {
+            /**
+             * @description Its id, which the client picks: 1 to 64 letters, digits, `-` and `_`.
+             * @example ground-floor
+             */
+            id: string;
+            /** @description Its image: the hash that `POST /floor-plans/images` answered. */
+            image: string;
+            /**
+             * Format: int32
+             * @description How many quarter turns clockwise it is turned, 0 to 3.
+             */
+            turns: number;
+            /**
+             * Format: double
+             * @description How wide the image is drawn, before it is turned. Its height follows.
+             */
+            width: number;
+            /**
+             * Format: double
+             * @description Where its middle is.
+             */
+            x: number;
+            /** Format: double */
+            y: number;
+        };
+        /** @description An image of a floor plan, as the router keeps it: one it encoded itself, at most 2400 pixels a side. */
+        FloorPlanImage: {
+            /** Format: int32 */
+            height: number;
+            /** @description The SHA-256 of what is kept, in lowercase hex: where it is served, `GET /floor-plans/images/{hash}`. */
+            id: string;
+            /**
+             * Format: int32
+             * @description Its size in pixels.
+             */
+            width: number;
+        };
+        /**
+         * @description The home's floor plans, drawn behind the network map, and where items are placed on the map (#419).
+         *     There is one, for the whole home. It is no part of the configuration: it is in no revision and in no
+         *     configuration file.
+         *
+         *     Positions are in the map's own units, x to the right and y down, with the router at 0,0 while it isn't
+         *     placed. A device's icon is 38 units across.
+         */
+        FloorPlans: {
+            spec: components["schemas"]["FloorPlansSpec"];
+            status: components["schemas"]["FloorPlansStatus"];
+        };
+        FloorPlansSpec: {
+            /** @description Where items are placed. An item with no place here sits by what it hangs off. */
+            places: components["schemas"]["Place"][];
+            /** @description The plans, each drawn over those before it. */
+            plans: components["schemas"]["FloorPlan"][];
+        };
+        /** @description A change to the floor plans: each list as it is to be, whole. One left out stays as it is. */
+        FloorPlansSpecPatch: {
+            places?: components["schemas"]["Place"][] | null;
+            plans?: components["schemas"]["FloorPlan"][] | null;
+        };
+        FloorPlansStatus: {
+            /** @description The images the plans name. */
+            images: components["schemas"]["FloorPlanImage"][];
+        };
+        /** @description A change to the floor plans. */
+        FloorPlansUpdate: {
+            spec: components["schemas"]["FloorPlansSpecPatch"];
         };
         /**
          * @description An access group: a named set of devices that share the same network rules. Every device is in
@@ -3702,6 +3857,39 @@ export interface components {
          * @enum {string}
          */
         OverrideKind: "skip" | "delay" | "end";
+        /** @description Where an item is placed. */
+        Place: {
+            item: components["schemas"]["PlacedItem"];
+            /** @description The plan it sticks to, by id; null for a spot on the map itself. */
+            plan?: string | null;
+            /**
+             * Format: double
+             * @description On a plan, how far from its image's left edge, as a part of its width (0 to 1), before the plan is
+             *     turned. Otherwise where on the map.
+             */
+            x: number;
+            /**
+             * Format: double
+             * @description On a plan, how far from its image's top edge, as a part of its height (0 to 1), before the plan is
+             *     turned. Otherwise where on the map.
+             */
+            y: number;
+        };
+        /** @description What is placed. */
+        PlacedItem: {
+            /** @description The device's id. */
+            id: string;
+            /** @enum {string} */
+            kind: "device";
+        } | {
+            /** @description The item's id. */
+            id: string;
+            /** @enum {string} */
+            kind: "infrastructure";
+        } | {
+            /** @enum {string} */
+            kind: "internet";
+        };
         /**
          * @description A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is
          *     `status.stage`, with the fields that go with it: a client works out nothing by itself.
@@ -4405,6 +4593,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_PluginOffers"] & {
             /** @enum {string} */
             topic: "plugin_offers";
+        }) | (components["schemas"]["CollectionEvent_FloorPlans"] & {
+            /** @enum {string} */
+            topic: "floor_plans";
         }) | {
             /**
              * Format: int64
@@ -4524,7 +4715,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans";
         /**
          * @description Traffic over time, for a live chart: how much was sent and received in each slice of time, from
          *     the first the appliance counted until `now`. Slices are short lately and longer the older they
@@ -5891,6 +6082,171 @@ export interface operations {
             };
             /** @description The page that opens it is another site's (`another_site`) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_floor_plans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FloorPlans"];
+                };
+            };
+        };
+    };
+    update_floor_plans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FloorPlansUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FloorPlans"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Something can't be drawn there (`invalid_floor_plans`), or a plan names an image the router doesn't have (`no_such_image`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upload_floor_plan_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The image, as its bytes */
+        requestBody: {
+            content: {
+                "image/jpeg": components["schemas"]["Image"];
+                "image/png": components["schemas"]["Image"];
+                "image/webp": components["schemas"]["Image"];
+            };
+        };
+        responses: {
+            /** @description The image, kept */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FloorPlanImage"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The image is larger than 10 MB (`too_large`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It is no PNG, JPEG or WebP image (`not_an_image`), it doesn't decode (`unreadable_image`), or it has more than 16 megapixels (`too_many_pixels`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_floor_plan_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The image's hash */
+                hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The image */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": components["schemas"]["Image"];
+                    "image/jpeg": components["schemas"]["Image"];
+                };
+            };
+            /** @description The router has no such image (`no_such_image`) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

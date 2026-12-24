@@ -79,7 +79,7 @@ fn log_removed(removed: &[String]) {
 }
 
 /// Why an upload isn't kept, for people.
-fn refusal_of(refused: Refused) -> Refusal {
+pub(super) fn refusal_of(refused: Refused) -> Refusal {
     match refused {
         Refused::TooLarge => too_large(),
         Refused::NotAnImage => Refusal::invalid("not_an_image", "Choose a PNG, JPEG or WebP image."),

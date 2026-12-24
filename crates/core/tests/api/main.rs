@@ -13,6 +13,7 @@ mod deadline;
 mod devices;
 mod events;
 mod firmware;
+mod floor_plans;
 mod forget;
 mod groups;
 mod icons;

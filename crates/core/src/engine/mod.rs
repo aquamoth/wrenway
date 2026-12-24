@@ -90,6 +90,7 @@ mod changesets;
 mod counting;
 mod factory;
 mod firmware;
+mod floor_plans;
 mod following;
 mod hal;
 mod heard;
@@ -112,6 +113,7 @@ mod write;
 
 pub use accounts::HANDOFF_LASTS;
 pub use counting::{COUNT_EVERY, COUNT_WATCHED_EVERY};
+pub use floor_plans::floor_plan_too_large;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
@@ -165,6 +167,8 @@ pub enum Error {
     Store(#[from] StoreError),
     #[error(transparent)]
     Hal(#[from] HalError),
+    #[error("{0}")]
+    FloorPlans(String),
 }
 
 /// Something that changed, as live subscribers hear it: the resource as it is now.
@@ -217,6 +221,8 @@ pub enum Changed {
     Plugins(Vec<crate::resources::Plugin>),
     /// Whether the router has the list of the plugins on offer: it was asked for, came, or couldn't be had.
     PluginOffers(crate::plugins::Offers),
+    /// The floor plans as they are now, and where items are placed.
+    FloorPlans(crate::resources::FloorPlans),
 }
 
 pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
@@ -376,6 +382,9 @@ pub struct Engine {
     devices_changed: std::sync::atomic::AtomicUsize,
     /// The plugins (`plugins`).
     plugins: plugins::Plugins,
+    /// The floor plans (#419): kept in memory until the core says where
+    /// ([`Engine::keeps_floor_plans_in`]).
+    floor_plans: Mutex<crate::floor_plans::Kept>,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -493,6 +502,7 @@ impl Engine {
             addresses: Mutex::new(None),
             devices_changed: std::sync::atomic::AtomicUsize::new(0),
             plugins: plugins::Plugins::default(),
+            floor_plans: Mutex::default(),
         })
     }
 
