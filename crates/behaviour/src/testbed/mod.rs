@@ -65,6 +65,18 @@ pub fn socket_dir(container: &str) -> PathBuf {
     runtime.join("wrenway-behaviour").join(container)
 }
 
+/// The directory on the host that the plugins' sockets are in (`/run/wrenway-plugins`) in `container`.
+fn plugin_socket_dir(container: &str) -> PathBuf {
+    socket_dir(container).with_extension("plugins")
+}
+
+/// Removes `container`'s socket directories from the host.
+pub(crate) fn remove_sockets(container: &str) {
+    for dir in [socket_dir(container), plugin_socket_dir(container)] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// One test's box. Dropped at the end of the test, it removes its container; when the test failed,
 /// it first leaves its evidence in `test-results/behaviour/<test>/`.
 pub struct Testbed {
@@ -130,13 +142,17 @@ impl Testbed {
             loop {
                 attempt += 1;
                 let container = format!("wrenway-behaviour-{run}-{}", STARTED.fetch_add(1, Ordering::Relaxed));
-                let sockets = socket_dir(&container);
-                std::fs::create_dir_all(&sockets).unwrap_or_else(|e| panic!("{}: {e}", sockets.display()));
+                let (sockets, plugin_sockets) = (socket_dir(&container), plugin_socket_dir(&container));
+                for dir in [&sockets, &plugin_sockets] {
+                    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+                }
 
                 let label = format!("{RUN_LABEL}={run}");
                 let sockets_mount = format!("{}:/run/wrenway", sockets.display());
+                let plugin_sockets_mount = format!("{}:{}", plugin_sockets.display(), debian_hal::PLUGIN_SOCKETS);
                 let hal_mount = format!("{}:{}:ro", prepared.hal.display(), debian_hal::HAL_PROGRAM);
                 let mdns_mount = format!("{}:{}:ro", prepared.mdns.display(), debian_hal::MDNS_PROGRAM);
+                let plugins_mount = format!("{}:{}:ro", prepared.unpacker.display(), debian_hal::PLUGINS_PROGRAM);
                 #[rustfmt::skip]
                 let base_run = [
                     "run", "--detach", "--name", &container, "--label", &label, "--hostname", "router",
@@ -152,8 +168,10 @@ impl Testbed {
                     "--security-opt", "unmask=/proc/sys",
                     "--systemd", "always",
                     "--volume", &sockets_mount,
+                    "--volume", &plugin_sockets_mount,
                     "--volume", &hal_mount,
                     "--volume", &mdns_mount,
+                    "--volume", &plugins_mount,
                 ];
                 let args = [&base_run[..], var, &[&prepared.image, debian_hal::INIT]].concat();
                 podman(&args).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
@@ -173,13 +191,13 @@ impl Testbed {
                         // Systemd exits 255 when a concurrent run briefly exhausts the host's
                         // inotify instances mid-boot; clean up, wait for headroom, and retry.
                         let _ = podman(&["rm", "--force", "--time", "0", &container]);
-                        let _ = std::fs::remove_dir_all(&sockets);
+                        remove_sockets(&container);
                         tokio::time::sleep(Duration::from_secs(1)).await;
                         wait_for_inotify_headroom().await;
                     }
                     Err(e) => {
                         let _ = podman(&["rm", "--force", "--time", "0", &container]);
-                        let _ = std::fs::remove_dir_all(&sockets);
+                        remove_sockets(&container);
                         panic!("the container didn't boot within 30 s: {e}");
                     }
                 }
@@ -299,7 +317,7 @@ impl Drop for Testbed {
             return;
         }
         let _ = podman(&["rm", "--force", "--time", "0", &self.container]);
-        let _ = std::fs::remove_dir_all(socket_dir(&self.container));
+        remove_sockets(&self.container);
     }
 }
 

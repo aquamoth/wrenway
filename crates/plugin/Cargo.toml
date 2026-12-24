@@ -1,0 +1,24 @@
+[package]
+name = "wrenway-plugin"
+description = "The plugin interface, org.wrenway.Plugin1: what a plugin's program is built with, and the core's side of it. See docs/design/plugins.md."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Everything here is pure Rust, so that a plugin is one static program (musl), whatever it is built on.
+[dependencies]
+wrenway-varlink.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zlink.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# Paused time, so a test can wait out a call's ten seconds without taking them.
+tokio = { workspace = true, features = ["test-util"] }

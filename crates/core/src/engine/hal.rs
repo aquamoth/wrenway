@@ -65,6 +65,7 @@ impl Engine {
         // in, stamped by the clock just read.
         changed.extend(self.bring_in_wifi()?);
         conn.connected_since_start = true;
+        self.plugins_changed();
         self.announce_all(changed);
         let handing = self.handing()?;
         hand_over(&mut conn, handing).await?;
@@ -80,6 +81,7 @@ impl Engine {
         let mut conn = self.connection.lock().await;
         conn.hal = None;
         conn.handed = None;
+        self.plugins_hal_gone();
         if let Some(known) = self.ports().as_ref() {
             conn.heard_before = known.heard();
         }
@@ -123,6 +125,10 @@ impl Engine {
             if let (Some(before), Ok(now)) = (before, self.shown()) {
                 self.announce_all(before.changes(now));
             }
+        }
+        // What the HAL has of plugins goes to their own task, so none of them holds anything up here.
+        if let Some(plugins) = observation.plugins.take() {
+            self.plugins_told(plugins);
         }
         if observation == Observation::default() {
             return Ok(());

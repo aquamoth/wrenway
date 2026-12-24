@@ -11,6 +11,7 @@ mod icons;
 mod infrastructure;
 mod jobs;
 mod links;
+mod plugins;
 mod revisions;
 mod schedules;
 mod setup;
@@ -34,6 +35,10 @@ pub use infrastructure::{
 };
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
+pub use plugins::{
+    Plugin, PluginHealth, PluginLink, PluginOffers, PluginOption, PluginSays, PluginSetting, PluginSettingKind,
+    PluginSpec, PluginStage, PluginStatus, PluginSuccessor, PluginUndone, PluginUndoneWhy, PluginWait,
+};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};

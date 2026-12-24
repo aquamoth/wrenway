@@ -187,7 +187,7 @@ How the appliance steers a device to its setup before the owner has set it up: e
 _Avoid_: splash page, login page, hotspot portal
 
 **Platform**:
-A combination of hardware and operating system the appliance runs on, such as a two-port x86 box with a given Linux base.
+A combination of hardware and operating system the appliance runs on, such as a two-port x86 box with a given Linux base. A plugin is built for the processor alone (`x86-64` or `arm64`), and that is its platform.
 _Avoid_: target, device (ambiguous with a household's devices)
 
 **Image**:
@@ -211,11 +211,11 @@ Our system code running on the appliance: the plugin host and the hooks it offer
 _Avoid_: backend, daemon, the system (taken by system versions)
 
 **Hook**:
-A named, versioned point where the core calls out to the HAL or a plugin service, or where they call in.
+A named, versioned point where the core calls out to the HAL or a plugin, or where they call in.
 _Avoid_: callback, endpoint, extension point
 
 **HAL**:
-The hardware access layer: the part of the core that reaches the box's own hardware through its operating system, behind one interface that is the same on every platform. It runs as a process of its own and is the only privileged part of the appliance, and it holds no business logic: the core decides, and the HAL carries that out as simply as it can. Each platform has its own HAL, which drives the packages that platform already has and installs plugins' OS components when the core tells it to. Switches and access points are not reached through it.
+The hardware access layer: the part of the core that reaches the box's own hardware through its operating system, behind one interface that is the same on every platform. It runs as a process of its own and is the only privileged part of the appliance, and it holds no business logic: the core decides, and the HAL carries that out as simply as it can. Each platform has its own HAL, which drives the packages that platform already has and unpacks, starts and stops plugins as the core tells it to. Switches and access points are not reached through it.
 _Avoid_: hardware abstraction layer, platform adapter, driver, backend
 
 **Drift**:
@@ -227,7 +227,7 @@ Which interface is which port, by the numbers printed on the box. One general ru
 _Avoid_: port map, interface list, port order
 
 **Store**:
-The core's database of the appliance's state, such as revisions, plugins' settings, the wizard's place, observations and statistics. It is the only source of truth: the HAL keeps nothing between boots.
+The core's database of the appliance's state, such as revisions, plugins' settings, the wizard's place, observations and statistics. It is the only source of truth: the HAL keeps nothing between boots but the plugins it unpacked on `/var` and their data, and runs none of them until the core names it.
 _Avoid_: database, config
 
 **Web server**:
@@ -235,23 +235,23 @@ The part of the core that serves clients the web UI, the REST API and the live u
 _Avoid_: frontend server, proxy
 
 **Plugin**:
-An installable package from one developer that brings one feature, such as Tailscale or the adoption of a family of switches. It is made of up to three parts: an OS component, a plugin service and a plugin UI. A feature becomes a plugin when it brings third-party software, talks to hardware or services outside the box, or only some households want it; what the daily view and first boot need is the core's. New features start in the core and are moved out into plugins only once that pays off; adoption is the exception, kept apart from the core from the start (see **Adoption driver**). An **official plugin** is one maintained in this project.
+An installable package from one developer that brings one feature, such as Tailscale or the adoption of a family of switches. It is one **plugin file**, whose one program the HAL runs as an unprivileged, low-trust service in a root folder of its own; third-party software it needs, such as Tailscale's own programs, is among its files. It talks to the core through the **plugin interface**, never to the HAL, and brings nothing to the web UI: the core shows the settings it declares. A feature becomes a plugin when it brings third-party software, talks to hardware or services outside the box, or only some households want it; what the daily view and first boot need is the core's. New features start in the core and are moved out into plugins only once that pays off; adoption is the exception, kept apart from the core from the start (see **Adoption driver**). An **official plugin** is one maintained in this project.
 _Avoid_: package (taken by the OS's packages), extension, add-on, app, bundle
 
-**OS component**:
-The third-party software a plugin brings for the operating system, such as Tailscale's own programs and configuration, built for each platform the plugin supports. The HAL installs it in the disk's writable plugin area when the core tells it to.
-_Avoid_: package, payload, dependency
+**Plugin file**:
+One version of a plugin for one platform as one signed file, `<id>-<version>-<platform>.wrenway-plugin`: its **manifest**, which says what the plugin is, which settings it declares and which files it has, then those files.
+_Avoid_: package, bundle, payload
 
-**Plugin service**:
-A plugin's own program, running as an unprivileged, low-trust process. It drives the plugin's OS component and talks to the core through hooks, never to the HAL.
-_Avoid_: daemon (the OS component's own programs), agent (taken by AI agents), adapter, worker
+**Plugin index**:
+The signed list of the plugins on offer and each version's file, which the appliance fetches from the project's repository.
+_Avoid_: store (taken by the core's database), registry, catalog, repository
 
-**Plugin UI**:
-What a plugin adds to the web UI. A plugin whose settings the core can show by itself has none.
-_Avoid_: bundle, web part, extension
+**Plugin interface**:
+The calls by which the core asks a plugin which it is, configures it and asks how it is, `org.wrenway.Plugin1`. It has a version of its own, which decides whether a plugin fits an appliance.
+_Avoid_: API, SDK, plugin protocol
 
 **Adoption driver**:
-The code that adopts one family of switch or access point models, through their own channels (SNMP, their web UI, their CLI), kept apart from the core, which knows no model and holds only what every adoption shares. Every adoption driver is meant to be an adoption plugin; until plugins can be installed, each is built into the appliance.
+The code that adopts one family of switch or access point models, through their own channels (SNMP, their web UI, their CLI), kept apart from the core, which knows no model and holds only what every adoption shares. Every adoption driver is meant to be an adoption plugin; until plugins can adopt, each is built into the appliance.
 _Avoid_: recipe, infrastructure adapter
 
 **Confirmed model**:

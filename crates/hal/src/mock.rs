@@ -35,7 +35,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     Alarm, CONTRACT_VERSION, CardProblem, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake,
-    Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, PortCounters, Radius, RateLimits,
+    Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, Plugins, PortCounters, Radius, RateLimits,
     Reachability, Relay, UpgradeProgress,
 };
 
@@ -64,6 +64,7 @@ pub enum Call {
     PortCounters,
     ApplyInternetOff(InternetOff),
     ApplyRadius(Radius),
+    ApplyPlugins(Plugins),
     RadiusDisconnect {
         client: String,
         hardware_address: String,
@@ -442,6 +443,14 @@ impl MockHal {
         })
     }
 
+    /// The last plugins area the core handed over, if any.
+    pub fn plugins(&self) -> Option<Plugins> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyPlugins(p) => Some(p.clone()),
+            _ => None,
+        })
+    }
+
     /// The last alarm the core set, if any.
     pub fn alarm(&self) -> Option<Alarm> {
         self.lock().calls.iter().rev().find_map(|c| match c {
@@ -567,6 +576,10 @@ impl Hal for MockHal {
 
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
         self.applied(Call::ApplyRadius(desired))
+    }
+
+    async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
+        self.applied(Call::ApplyPlugins(desired))
     }
 
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {

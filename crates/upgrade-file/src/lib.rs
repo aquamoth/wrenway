@@ -22,7 +22,11 @@ pub mod signers;
 
 pub use signers::Signers;
 
-use std::io::{self, BufReader, Read, Write};
+use std::{
+    cmp::Ordering,
+    io::{self, BufReader, Read, Write},
+    path::Path,
+};
 
 use ring::{
     digest::{Context, SHA256},
@@ -234,11 +238,15 @@ pub fn check(manifest: &Manifest, running: &Running) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Whether version `a` is older than `b`, by semantic versioning's precedence: the numbers first,
+/// Whether version `a` is older than `b` ([`compare`]).
+pub fn older(a: &str, b: &str) -> bool {
+    compare(a, b) == Ordering::Less
+}
+
+/// Which of two versions is the newer, by semantic versioning's precedence: the numbers first,
 /// then a pre-release (`0.2.0-rc`) before its release, its dot-separated identifiers compared in
 /// turn (numbers by value, below words). Build metadata (`+a1b2c3d`) doesn't count.
-pub fn older(a: &str, b: &str) -> bool {
-    use std::cmp::Ordering;
+pub fn compare(a: &str, b: &str) -> Ordering {
     fn split(v: &str) -> (Vec<u64>, Option<&str>) {
         let v = v.split('+').next().unwrap_or_default();
         let (numbers, pre) = match v.split_once('-') {
@@ -259,7 +267,7 @@ pub fn older(a: &str, b: &str) -> bool {
     let width = na.len().max(nb.len()).max(3);
     na.resize(width, 0);
     nb.resize(width, 0);
-    let order = na.cmp(&nb).then_with(|| match (pa, pb) {
+    na.cmp(&nb).then_with(|| match (pa, pb) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Greater,
         (Some(_), None) => Ordering::Less,
@@ -267,8 +275,7 @@ pub fn older(a: &str, b: &str) -> bool {
             let (ia, ib): (Vec<&str>, Vec<&str>) = (pa.split('.').collect(), pb.split('.').collect());
             ia.iter().zip(&ib).map(|(a, b)| identifier(a, b)).find(|o| o.is_ne()).unwrap_or(ia.len().cmp(&ib.len()))
         }
-    });
-    order == Ordering::Less
+    })
 }
 
 /// A new signing key: Ed25519, as PKCS#8.
@@ -338,9 +345,16 @@ pub struct Opened<R: Read> {
     pub image: Image<R>,
 }
 
-/// The keys a box takes upgrade files from: the signers its image carries, and the development key
-/// a development image carries beside them (`/usr/lib/wrenway/upgrade-keys/`). An official image
-/// carries no development key.
+/// Where an image carries whom it trusts: its signers file, [`SIGNERS`], and in a development image
+/// the folder [`KEYS`].
+pub const IMAGE_TRUST: &str = "/usr/lib/wrenway";
+
+/// The folder of a development image's further keys, one per file, as hex. An official image has none.
+pub const KEYS: &str = "upgrade-keys";
+
+/// The keys a box takes upgrade files and plugins from: the signers its image carries, and the
+/// development key a development image carries beside them (`/usr/lib/wrenway/upgrade-keys/`). An
+/// official image carries no development key.
 #[derive(Debug, Clone, Default)]
 pub struct Trust {
     /// The image's own signers file, if it has one.
@@ -350,6 +364,27 @@ pub struct Trust {
 }
 
 impl Trust {
+    /// Whom the image that runs trusts ([`IMAGE_TRUST`]).
+    pub fn of_the_image() -> Trust {
+        Trust::read(Path::new(IMAGE_TRUST))
+    }
+
+    /// Whom `folder` says to trust, laid out as [`IMAGE_TRUST`] is. With nothing there it is
+    /// nobody. A signers file that doesn't read is logged, and none of its keys trusted.
+    pub fn read(folder: &Path) -> Trust {
+        let signers_file = folder.join(SIGNERS);
+        let signers = std::fs::read(&signers_file).ok().and_then(|bytes| {
+            Signers::parse(&bytes).inspect_err(|e| tracing::error!("{}: {e}", signers_file.display())).ok()
+        });
+        let keys = std::fs::read_dir(folder.join(KEYS)).into_iter().flatten().flatten();
+        let keys = keys
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty())
+            .collect();
+        Trust { signers, keys }
+    }
+
     /// The public keys a file is checked with, given the signers file it carries: the signers of
     /// the newer of the image's own signers file and the carried one, and [`Trust::keys`].
     pub fn keys_for(&self, carried: &[u8]) -> Vec<String> {
@@ -480,7 +515,7 @@ impl<R: Read> Reader<R> {
     }
 
     /// The next member, which must be `name` and at most `most` bytes, read whole.
-    fn small(&mut self, name: &str, most: u64) -> io::Result<Vec<u8>> {
+    pub fn small(&mut self, name: &str, most: u64) -> io::Result<Vec<u8>> {
         let member = self.next_member()?.ok_or_else(|| invalid("the archive ends early"))?;
         if member.name != name || member.size > most {
             return Err(invalid("an unexpected member"));
@@ -738,6 +773,24 @@ mod tests {
         assert!(open(carrying(&manifest(), &release, &signers, b"x").as_slice(), &trust).is_ok());
         assert!(open(archive(&manifest(), &development_key, b"x").as_slice(), &trust).is_ok());
         assert_eq!(open(archive(&manifest(), &new_key(), b"x").as_slice(), &trust).err(), Some(Refusal::NotSigned));
+    }
+
+    #[test]
+    fn an_images_trust_is_its_signers_file_and_a_development_images_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Trust::read(dir.path()).keys_for(b"").is_empty(), "nothing there: nobody");
+
+        let (root, release, development_key) = (new_key(), new_key(), new_key());
+        std::fs::write(dir.path().join(SIGNERS), signers_file(&root, &[&release])).unwrap();
+        assert_eq!(Trust::read(dir.path()).keys_for(b""), [public_key(&release).unwrap()], "an official image");
+
+        std::fs::create_dir(dir.path().join(KEYS)).unwrap();
+        let key = public_key(&development_key).unwrap();
+        std::fs::write(dir.path().join(KEYS).join("development.pub"), format!("{key}\n")).unwrap();
+        assert_eq!(Trust::read(dir.path()).keys_for(b""), [key.clone(), public_key(&release).unwrap()]);
+
+        std::fs::write(dir.path().join(SIGNERS), "not a signers file").unwrap();
+        assert_eq!(Trust::read(dir.path()).keys_for(b""), [key]);
     }
 
     #[test]

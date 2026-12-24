@@ -18,6 +18,9 @@ rustix = { workspace = true, features = ["fs", "process"] }
 rusqlite.workspace = true
 # The upgrade file `cargo xtask image` writes beside the image.
 wrenway-upgrade-file.workspace = true
+# The plugin files and the index `cargo xtask plugin` writes.
+wrenway-plugin-file.workspace = true
+serde.workspace = true
 # The compressed image, on every processor.
 zstd = { workspace = true, features = ["zstdmt"] }
 # The release keys `cargo xtask release keys` makes: PKCS#8, encrypted with a password (PBES2:
@@ -26,3 +29,6 @@ pkcs8 = { version = "0.11", features = ["encryption", "getrandom", "pem", "std"]
 
 [target.'cfg(unix)'.dependencies]
 rpassword = "7"
+
+[dev-dependencies]
+tempfile.workspace = true

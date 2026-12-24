@@ -201,9 +201,9 @@ fn running_upgrade(job: &Job) -> bool {
     job.status.kind == JobKind::Upgrade && job.status.state == JobState::Running
 }
 
-/// The author, when it is the root account, which alone may upgrade and go back; refused otherwise,
-/// saying `what` it may.
-fn the_root(by: Option<Author>, what: &str) -> Result<Author, Refusal> {
+/// The author, when it is the root account, which alone may upgrade, go back and install
+/// plugins; refused otherwise, saying `what` it may.
+pub(super) fn the_root(by: Option<Author>, what: &str) -> Result<Author, Refusal> {
     let by = by.ok_or_else(Refusal::not_signed_in)?;
     if by.account != AccountId::root() {
         return Err(Refusal::root_only(what));

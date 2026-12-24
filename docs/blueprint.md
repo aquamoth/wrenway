@@ -15,7 +15,7 @@ The household's daily jobs are settled in [Grilling: the household's daily jobs]
 
 ### Core
 
-- **Job:** decides everything. It holds the store, the revisions and the confirm window, computes all derived state (is a group paused, limited or free, and when is its next block), and enforces the lockout rules and first-boot policy. It hosts the REST API, the web server, the MCP server and, later, the plugin host. Feature hooks such as schedules have their base implementation here.
+- **Job:** decides everything. It holds the store, the revisions and the confirm window, computes all derived state (is a group paused, limited or free, and when is its next block), and enforces the lockout rules and first-boot policy. It hosts the REST API, the web server, the MCP server and the plugin host. Feature hooks such as schedules have their base implementation here.
 - **Boundaries:** unprivileged. It talks to the hardware only through the HAL's socket, never reads time from the OS, and runs no plugin code. Switches and access points are reached by the core and adoption code, not the HAL. Intent lives in the core; live state lives in the HAL.
 - **Contracts:** [`design/rest-api.md`](design/rest-api.md), [`design/hal.md`](design/hal.md), [`design/plugins.md`](design/plugins.md), [ADR 0002](adr/0002-only-the-hal-is-privileged.md).
 - **Open:** map 1.
@@ -54,15 +54,15 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 ### HAL
 
 - **Job:** carries out what the core decides on the box's own hardware, through the packages its platform already has. One HAL per platform, and in practice per hardware model.
-- **Boundaries:** the only privileged process. No business logic and no state between boots. One Varlink socket with one contract version. Each primitive hook takes the whole state of one area. Plugin services never talk to it.
+- **Boundaries:** the only privileged process. No business logic, and no state between boots but the plugins on its disk. One Varlink socket with one contract version. Each primitive hook takes the whole state of one area. Plugins never talk to it.
 - **Contracts:** [`design/hal.md`](design/hal.md), [ADR 0002](adr/0002-only-the-hal-is-privileged.md); its behaviour suite in [`design/testing.md`](design/testing.md).
 - **Open:** maps 3 and 6.
 
 ### Plugin hooks
 
 - **Job:** let a plugin add one feature that brings third-party software, reaches outside the box, or only some households want.
-- **Boundaries:** features start in the core and become plugins only when that pays off. There are no plugins yet, and the first one is an adoption plugin. The plugin host offers only the hooks some real plugin needs.
-- **Contracts:** [`design/plugins.md`](design/plugins.md), the OS components and plugin settings in [`design/hal.md`](design/hal.md).
+- **Boundaries:** features start in the core and become plugins only when that pays off. The plugin host is built ([#368](https://github.com/aquamoth/wrenway/issues/368)); the VPNs are its first plugins, and adoption plugins come later. It offers only the hooks some real plugin needs.
+- **Contracts:** [`design/plugins.md`](design/plugins.md), the HAL's part of plugins in [`design/hal.md`](design/hal.md).
 - **Open:** map 5.
 
 ### Appliance image
@@ -140,7 +140,7 @@ The real HAL for a two-NIC x86 box on Debian 13, with the behaviour suite in Deb
 
 Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/65), which ends in [PRD: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/80): contract v9, the HAL's packages, the image, the behaviour suite, the HAL and the core as processes, drift readback and the hands-on lab. **Done:** the first build ran on its box from a USB stick (PRD closed; follow-ups #64 and #106 to #111). What the map left out:
 
-- the systemd confinement of an OS component in its own network namespace, which comes with the plugin installer (map 5);
+- a plugin in a network namespace of its own, which comes with the first plugin that needs network powers (ADR 0017);
 - a hardware watchdog with a health check into the core, which returns with a later HAL;
 - checking the Varlink interface description against the Rust types, which isn't needed: zlink derives it from them.
 
@@ -187,11 +187,11 @@ Too small for a map, each decided when it is needed:
 
 ### 5. Adoption of the first-release hardware
 
-The first adoption plugin, with the plugin host built for it: prototype, research and experiment until the first release's switches and access points can be adopted. It starts from [`design/plugins.md`](design/plugins.md), [Grilling: what the appliance offers on each level of network hardware](https://github.com/aquamoth/wrenway/issues/21) and the research on [switch and access point status](https://github.com/aquamoth/wrenway/issues/20) and [switch ports that follow the device](https://github.com/aquamoth/wrenway/issues/23).
+Prototype, research and experiment until the first release's switches and access points can be adopted. It starts from [`design/plugins.md`](design/plugins.md), [Grilling: what the appliance offers on each level of network hardware](https://github.com/aquamoth/wrenway/issues/21) and the research on [switch and access point status](https://github.com/aquamoth/wrenway/issues/20) and [switch ports that follow the device](https://github.com/aquamoth/wrenway/issues/23).
 
 Open on this map:
 
-- everything under Left for the first plugin in [`design/plugins.md`](design/plugins.md);
+- adoption plugins, under Left for later in [`design/plugins.md`](design/plugins.md);
 - bouncing the device ports of every adopted switch when the LAN subnet changes, for example after a restore, and when a device moves to another VLAN, since devices behind a switch never see the box's own ports drop (the owner, [PRD: the install stick](https://github.com/aquamoth/wrenway/issues/117));
 - lab topologies with adopted switches and access points;
 - which models get plugins or published guides afterwards.

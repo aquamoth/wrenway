@@ -538,7 +538,7 @@ struct Place {
 /// the first time; after that, from where it was left off if the board hasn't restarted since,
 /// and the whole of the new boot if it has.
 fn journal_command(last: Option<&Place>) -> String {
-    let follow = "journalctl --follow --output=json";
+    let follow = "journalctl --namespace='*' --follow --output=json";
     match last {
         None => format!("exec {follow} --boot --lines=all"),
         Some(place) => format!(
@@ -770,12 +770,12 @@ mod tests {
 
     #[test]
     fn the_journal_is_followed_from_the_boot_then_from_where_it_was_left() {
-        assert_eq!(journal_command(None), "exec journalctl --follow --output=json --boot --lines=all");
+        assert_eq!(journal_command(None), "exec journalctl --namespace='*' --follow --output=json --boot --lines=all");
 
         let place = Place { boot: "0123abcd".into(), cursor: "s=ab;i=1f;b=0123abcd;m=9;t=5;x=c".into() };
         assert_eq!(
             journal_command(Some(&place)),
-            "if [ \"$(tr -d - < /proc/sys/kernel/random/boot_id)\" = 0123abcd ]; then exec journalctl --follow --output=json --after-cursor='s=ab;i=1f;b=0123abcd;m=9;t=5;x=c'; else exec journalctl --follow --output=json --boot --lines=all; fi"
+            "if [ \"$(tr -d - < /proc/sys/kernel/random/boot_id)\" = 0123abcd ]; then exec journalctl --namespace='*' --follow --output=json --after-cursor='s=ab;i=1f;b=0123abcd;m=9;t=5;x=c'; else exec journalctl --namespace='*' --follow --output=json --boot --lines=all; fi"
         );
     }
 

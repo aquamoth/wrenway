@@ -5,7 +5,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{
     AccessGroup, Alarm, Dhcp, DhcpGroup, Disk, Drift, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup,
-    Networks, Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability,
+    Networks, PluginActivity, PluginOnDisk, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins, Radius,
+    RadiusDevice, RadiusRequest, RateLimits, Reachability,
 };
 
 use super::snmp::Answering;
@@ -38,6 +39,8 @@ pub struct Shown {
     pub disks: Vec<Disk>,
     // The disk the box was installed on, once it restarted from it.
     pub installed_on: Option<String>,
+    // The plugins on the box, as its HAL tells them.
+    pub plugin_states: Option<PluginStates>,
 }
 
 /// The drift the simulator reported to the core.
@@ -54,7 +57,7 @@ pub struct Asked {
 
 #[zlink::interface(
     "org.wrenway.simulator.Areas",
-    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk, Disconnected, HandedWifi, RadiusRequest]
+    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk, Disconnected, HandedWifi, RadiusRequest, Plugins, PluginRun, PluginStates, PluginState, PluginOnDisk, PluginActivity, PluginRefusal]
 )]
 impl AreasInterface {
     /// The desired state the core last handed each area, and what answers SNMP.
@@ -69,6 +72,7 @@ impl AreasInterface {
             live: self.0.live(),
             disks: self.0.disks(),
             installed_on: self.0.installed_on(),
+            plugin_states: self.0.plugins().map(|plugins| plugins.host.states()),
         }
     }
 

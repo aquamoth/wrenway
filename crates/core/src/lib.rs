@@ -26,6 +26,7 @@
 //!   each device's attachment point and separation (pure).
 //! - [`plan`]: what each reported switch and access point must be set to (each port's role and the
 //!   hand-setup steps), and where the network doesn't carry that out, the anomalies (pure).
+//! - [`plugins`]: what the core knows of plugins, where they come from, and what the HAL is to run.
 //! - [`moves`]: what follows when a device moves to another access group: the bounce that has it ask
 //!   for an address at once where its attachment point allows one, and how long leases last (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
@@ -71,6 +72,7 @@ pub mod locating;
 pub mod moves;
 pub mod observations;
 pub mod plan;
+pub mod plugins;
 pub mod radius;
 pub mod random;
 pub mod readings;

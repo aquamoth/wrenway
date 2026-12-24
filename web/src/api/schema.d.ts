@@ -689,6 +689,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the plugins: the installed ones, then those on offer. It lists what the router knows and fetches
+         *     nothing; `POST /plugins/check` does.
+         */
+        get: operations["list_plugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fetch the list of what is on offer, as a page does when it opens. It answers with every plugin once
+         *     the list came, or couldn't be had (`offers: unreachable`), or after five seconds with what the router
+         *     has by then (`offers: checking`), and a subscriber to `plugins` and `plugin_offers` hears the rest.
+         */
+        post: operations["check_plugins"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one plugin, installed or on offer. */
+        get: operations["get_plugin"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove a plugin. It stops at once, and its data is erased, once no confirm window is open and Wrenway
+         *     itself isn't on trial; its settings stay in the history. Installed again before that, or brought back by
+         *     a rollback, it has its data still.
+         */
+        delete: operations["remove_plugin"];
+        options?: never;
+        head?: never;
+        /** Change settings of a plugin. It is sent them at once. */
+        patch: operations["configure_plugin"];
+        trace?: never;
+    };
+    "/api/v1/plugins/{id}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install a plugin, in the newest version that fits. It is a change like any other, in the history; the
+         *     router then fetches, unpacks and starts it by itself, and `status.stage` says how far it is, which a
+         *     subscriber to `plugins` hears. One that is installed already stays so, and
+         *     what couldn't be fetched or used (`refused`) is tried again.
+         */
+        post: operations["install_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/{id}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update a plugin to the version `status.update` offers. It is fetched, and then on trial for a minute:
+         *     if it doesn't start, stops or doesn't answer, the version before runs again, `status.failed` names the
+         *     one that failed, and only a newer one is offered from then on. An update that ends before its version
+         *     ran (its file was damaged on the way, or the router failed at it) is still offered, and `status.failed`
+         *     says nothing of it. It is no change of the configuration, so it isn't in the history. While an update is
+         *     under way, nothing changes.
+         */
+        post: operations["update_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/revisions": {
         parameters: {
             query?: never;
@@ -1841,6 +1951,45 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_Plugin: {
+            items: {
+                /** @example example */
+                id: string;
+                spec: components["schemas"]["PluginSpec"];
+                status: components["schemas"]["PluginStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is
+             *     `status.stage`, with the fields that go with it: a client works out nothing by itself.
+             */
+            item: {
+                /** @example example */
+                id: string;
+                spec: components["schemas"]["PluginSpec"];
+                status: components["schemas"]["PluginStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_PluginOffers: {
+            items: {
+                offers: components["schemas"]["Offers"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /** @description Whether the router has the list of the plugins on offer. */
+            item: {
+                offers: components["schemas"]["Offers"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_RevertNotice: {
             items: {
                 status: components["schemas"]["RevertNoticeStatus"];
@@ -2242,6 +2391,12 @@ export interface components {
             id: string;
             /** @enum {string} */
             resource: "anomalies";
+        } | {
+            after?: components["schemas"]["Plugin"] | null;
+            before?: components["schemas"]["Plugin"] | null;
+            id: string;
+            /** @enum {string} */
+            resource: "plugins";
         };
         /** @description The admin password, typed again for the configuration file, which is encrypted with it. */
         Download: {
@@ -3043,6 +3198,11 @@ export interface components {
             spec: components["schemas"]["ScheduleSpec"];
         };
         /**
+         * @description Whether the core has the plugin index.
+         * @enum {string}
+         */
+        Offers: "unasked" | "checking" | "known" | "unreachable" | "unusable" | "needs_newer_wrenway";
+        /**
          * @description The router's old address, as the request asking sees it (#320): whether it came to the address the
          *     appliance holds in another DHCP server's range once that server is silenced, and how long that
          *     address lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has
@@ -3164,6 +3324,22 @@ export interface components {
             /** @enum {string} */
             op: "update_anomaly";
             spec: components["schemas"]["AnomalySpecPatch"];
+        } | {
+            /** @example example */
+            id: string;
+            /** @enum {string} */
+            op: "install_plugin";
+        } | {
+            /** @example example */
+            id: string;
+            /** @enum {string} */
+            op: "update_plugin";
+            spec: components["schemas"]["PluginSpecPatch"];
+        } | {
+            /** @example example */
+            id: string;
+            /** @enum {string} */
+            op: "remove_plugin";
         };
         /** @description The other slot: the version it holds and what it is to the box. */
         OtherSlot: {
@@ -3184,6 +3360,190 @@ export interface components {
          * @enum {string}
          */
         OverrideKind: "skip" | "delay" | "end";
+        /**
+         * @description A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is
+         *     `status.stage`, with the fields that go with it: a client works out nothing by itself.
+         */
+        Plugin: {
+            /** @example example */
+            id: string;
+            spec: components["schemas"]["PluginSpec"];
+            status: components["schemas"]["PluginStatus"];
+        };
+        /** @enum {string} */
+        PluginHealth: "well" | "attention" | "problem";
+        /** @description A link a plugin gives, always `https`. Show `host` beside it: where it leads is the plugin's word. */
+        PluginLink: {
+            /** @example example.com */
+            host: string;
+            /** @example Sign in */
+            label: string;
+            /** @example https://example.com/sign-in */
+            url: string;
+        };
+        /** @description Every plugin. */
+        PluginList: {
+            /** @description The installed ones by name, then those on offer by name. */
+            items: components["schemas"]["Plugin"][];
+            /** @description Whether the router has the list of those on offer. */
+            offers: components["schemas"]["Offers"];
+        };
+        /** @description One option of a choice. */
+        PluginOption: {
+            label: string;
+            value: string;
+        };
+        /** @description What a plugin says of itself. */
+        PluginSays: {
+            health: components["schemas"]["PluginHealth"];
+            link: components["schemas"]["PluginLink"] | null;
+            /**
+             * @description In a few words: one line of at most 100 characters, the plugin's own. Text, never markup.
+             * @example Connected
+             */
+            text: string | null;
+        };
+        /** @description One setting of a plugin, as its version here declares it, with its value now. */
+        PluginSetting: {
+            /** @description Its value until an owner changes it: of its kind, as `value` is. */
+            default: unknown;
+            kind: components["schemas"]["PluginSettingKind"];
+            /** @example Greeting */
+            label: string;
+            /** @example greeting */
+            name: string;
+            /** @description What a `choice` is one of; empty for every other kind. */
+            options: components["schemas"]["PluginOption"][];
+            /**
+             * @description Its value now: what an owner set, or the default. Of a set of access groups, those there still
+             *     are.
+             */
+            value: unknown;
+        };
+        /** @enum {string} */
+        PluginSettingKind: "switch" | "text" | "choice" | "groups";
+        /** @description What owners set of a plugin. */
+        PluginSpec: {
+            /**
+             * @description Whether it is installed: `POST /plugins/{id}/install` installs it, and `DELETE /plugins/{id}`
+             *     removes it.
+             */
+            installed: boolean;
+            /**
+             * @description The settings an owner changed, by name, as given; `status.settings` has them all.
+             * @example {
+             *       "greeting": "Hello"
+             *     }
+             */
+            settings: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description The settings of a plugin to change; any left out stay as they are. */
+        PluginSpecPatch: {
+            /**
+             * @description Each setting by its name, with its new value, of the kind `status.settings` says: true or false
+             *     (`switch`), a text (`text`), one option's `value` (`choice`), or a list of access groups' ids
+             *     (`groups`). Null puts it back at its default.
+             * @example {
+             *       "greeting": "Hello",
+             *       "sign_in": null
+             *     }
+             */
+            settings?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * @description How a plugin is, for the owner.
+         * @enum {string}
+         */
+        PluginStage: "on_offer" | "installing" | "updating" | "starting" | "running" | "not_working" | "waiting" | "withdrawn" | "needs_newer_wrenway" | "refused" | "disk_full";
+        /** @description What the appliance knows of a plugin. Only the appliance writes it. */
+        PluginStatus: {
+            /** @description The version whose update didn't work, so that `version` runs again: until a newer one has. */
+            failed: string | null;
+            /**
+             * @description Its name, as people read it: its id while the router knows no other.
+             * @example Example
+             */
+            name: string;
+            /**
+             * Format: int32
+             * @description How far installing or updating has come, 0 to 100, its trial included. Null at every other stage.
+             */
+            percent: number | null;
+            /**
+             * @description Why the plugin can't be installed or updated just now, in the words it would be refused with; null
+             *     while it can, or there is nothing to install or update to.
+             * @example There isn't enough room on the router's disk.
+             */
+            ruled_out: string | null;
+            says: components["schemas"]["PluginSays"] | null;
+            /**
+             * @description Every setting of the version here, in the order to show them: none while the router has no
+             *     version of it.
+             */
+            settings: components["schemas"]["PluginSetting"][];
+            stage: components["schemas"]["PluginStage"];
+            successor: components["schemas"]["PluginSuccessor"] | null;
+            /**
+             * @description What it does, in one line; empty while the router doesn't know.
+             * @example Says hello, and counts how many times it has started.
+             */
+            summary: string;
+            /**
+             * @description The version on its way: being installed, or updated to and on trial. Of one on offer, the version
+             *     that installing it brings. Null otherwise.
+             */
+            to: string | null;
+            undone: components["schemas"]["PluginUndone"] | null;
+            /**
+             * @description The newer version `POST /plugins/{id}/update` brings, for the button; null when there is none.
+             * @example 1.2.0
+             */
+            update: string | null;
+            /**
+             * @description The version that runs, or that will once it can; null while the router has none.
+             * @example 1.1.0
+             */
+            version: string | null;
+            /**
+             * @description Whether the version here was taken back by its makers: a newer one, once there is one, takes its
+             *     place. Told only from an index the router reached since it started.
+             */
+            version_withdrawn: boolean;
+            waits_for: components["schemas"]["PluginWait"] | null;
+            /**
+             * @description Whether it is installed and no longer on offer: it runs on, but is no longer updated. Told only
+             *     from an index the router reached since it started.
+             */
+            withdrawn: boolean;
+        };
+        PluginSuccessor: {
+            id: string;
+            name: string;
+        };
+        /** @description An update that ended before its version ever ran. */
+        PluginUndone: {
+            /** @example 1.2.0 */
+            version: string;
+            why: components["schemas"]["PluginUndoneWhy"];
+        };
+        /**
+         * @description Why an update ended before its version ever ran.
+         * @enum {string}
+         */
+        PluginUndoneWhy: "not_fetched" | "no_room" | "not_usable";
+        /** @description A change to a plugin: the settings to change. Settings left out stay as they are. */
+        PluginUpdate: {
+            spec: components["schemas"]["PluginSpecPatch"];
+        };
+        /**
+         * @description What a plugin waits for.
+         * @enum {string}
+         */
+        PluginWait: "internet" | "room" | "wrenway_trial" | "hardware";
         /**
          * @description What a port's PoE is doing.
          * @enum {string}
@@ -3284,7 +3644,7 @@ export interface components {
         };
         PreviewStatus: {
             /**
-             * @description Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, and every link,
+             * @description Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, every link and plugin,
              *     that it would change, as clients would see it before and after: what people set, and what the
              *     appliance works out from it, such as an access group's next block once a schedule covers it.
              */
@@ -3622,6 +3982,12 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_RevertNotice"] & {
             /** @enum {string} */
             topic: "revert_notice";
+        }) | (components["schemas"]["CollectionEvent_Plugin"] & {
+            /** @enum {string} */
+            topic: "plugins";
+        }) | (components["schemas"]["CollectionEvent_PluginOffers"] & {
+            /** @enum {string} */
+            topic: "plugin_offers";
         }) | {
             /**
              * Format: int64
@@ -3735,7 +4101,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "plugins" | "plugin_offers";
         /** @description Warning for an untested model or firmware offered with an explicit go-ahead. */
         UntestedAdoption: {
             kind: components["schemas"]["UntestedKind"];
@@ -5421,6 +5787,282 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_plugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginList"];
+                };
+            };
+        };
+    };
+    check_plugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginList"];
+                };
+            };
+            /** @description The router takes no plugins: it isn't set up (`not_activated`), or runs from the install stick (`live`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    remove_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Only the root account may remove plugins (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't installed (`not_installed`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    configure_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PluginUpdate"];
+            };
+        };
+        responses: {
+            /** @description The plugin, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't installed (`not_installed`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It has no such setting (`no_such_setting`), the value isn't of its kind (`invalid_setting`), or there is no such access group (`no_such_group`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    install_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plugin, being installed */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            /** @description Only the root account may install plugins (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't on offer (`no_such_plugin`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be installed now: the router isn't set up (`not_activated`), runs from the install stick (`live`), or has Wrenway itself on trial (`on_trial`); the list of what is on offer didn't come yet (`no_list`); no version fits this Wrenway (`needs_newer_wrenway`); or the disk has no room (`no_room`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plugin, being updated */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            /** @description Only the root account may update plugins (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be updated: it isn't installed (`not_installed`), there is no newer version (`no_update`), Wrenway itself is on trial (`on_trial`), or the disk has no room (`no_room`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

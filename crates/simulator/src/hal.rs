@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
+    UpgradeProgress,
 };
 
 use crate::world::{Power, Radio, World};
@@ -127,6 +128,12 @@ impl Hal for SimHal {
         println!("core handed RADIUS: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_radius(desired);
         Ok(())
+    }
+
+    /// The box's host does the rest ([`World::takes_plugins`]); without one it runs none.
+    async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
+        println!("core handed plugins: {}", serde_json::to_string(&desired).unwrap_or_default());
+        self.world.handed_plugins(desired).map_err(HalError::Failed)
     }
 
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
@@ -281,6 +288,31 @@ mod tests {
 
         assert_eq!(handshake.ports, [1, 2, 3, 4]);
         assert_eq!((handshake.radio, handshake.setup_radio), (false, false));
+    }
+
+    #[tokio::test]
+    async fn it_runs_a_plugin_and_a_core_that_connects_later_hears_of_it() {
+        use wrenway_hal::{PluginActivity, PluginRun};
+        let folder = tempfile::tempdir().unwrap();
+        let hal = hal();
+        hal.world.takes_plugins(folder.path()).unwrap();
+        let file = std::fs::read_dir(folder.path()).unwrap().flatten().map(|entry| entry.path());
+        let file = file.filter(|path| path.display().to_string().contains("example-1.0.0-")).last().unwrap();
+        let run = PluginRun { id: "example".into(), version: "1.0.0".into(), file: Some(file.display().to_string()) };
+        let mut heard = hal.observe().await.unwrap();
+
+        hal.apply_plugins(Plugins { serial: 1, run: vec![run], erase: vec![] }).await.unwrap();
+
+        let running = |o: &Observation| {
+            o.plugins.as_ref().is_some_and(|p| p.plugins.iter().any(|p| p.state == PluginActivity::Running))
+        };
+        while !running(&heard.next().await.unwrap()) {}
+        let mut later = hal.observe().await.unwrap();
+        while !running(&later.next().await.unwrap()) {}
+
+        hal.world.booted();
+        assert_eq!(hal.world.areas().plugins, None);
+        while running(&heard.next().await.unwrap()) {}
     }
 
     #[tokio::test]

@@ -1,8 +1,8 @@
 //! The observation stream: what the HAL knows now, for a core that starts observing, and each new
 //! thing it sees, for every core observing. So far: what each port sees upstream, the leases the
 //! DHCP server hands out, which hardware addresses are on the LAN, every hardware address heard on
-//! the ports, what each port runs at, each drift the HAL finds, and the tagged frames the box drops
-//! on its served ports.
+//! the ports, what each port runs at, each drift the HAL finds, the tagged frames the box drops on its
+//! served ports, and what each plugin is doing.
 
 use std::{
     collections::BTreeMap,
@@ -13,8 +13,8 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{
-    ClockReading, DhcpClient, Drift, DroppedVlans, Heard, HeldAddresses, Lease, LldpNeighbours, Observation, PortSpeed,
-    Presence, RadiusRequest, Time, Upstream, VlanServer, VlanServers, live_until_behind,
+    ClockReading, DhcpClient, Drift, DroppedVlans, Heard, HeldAddresses, Lease, LldpNeighbours, Observation,
+    PluginStates, PortSpeed, Presence, RadiusRequest, Time, Upstream, VlanServer, VlanServers, live_until_behind,
 };
 
 use crate::leases::{self, Held};
@@ -77,6 +77,8 @@ struct Known {
     held: Option<HeldAddresses>,
     /// The DHCP servers heard on a VLAN the box uses, as last reported (#319).
     vlan_servers: Option<VlanServers>,
+    /// The plugins, as last reported, once the HAL has looked at its store.
+    plugins: Option<PluginStates>,
 }
 
 impl Known {
@@ -364,6 +366,20 @@ impl Observations {
         known.vlan_servers = Some(servers);
     }
 
+    /// The plugins now, whole: sent to every observing core when they changed.
+    pub fn plugins(&self, states: PluginStates) {
+        let mut known = self.lock();
+        if known.plugins.as_ref() != Some(&states) {
+            let _ = self.live.send(Observation::plugins(states.clone()));
+            known.plugins = Some(states);
+        }
+    }
+
+    /// The plugins as last reported.
+    pub fn plugins_told(&self) -> Option<PluginStates> {
+        self.lock().plugins.clone()
+    }
+
     /// The HAL found an area no longer as the core handed it, and converged it back (or tried to):
     /// sent to every observing core, and logged. It is about its moment, so nothing is kept.
     pub fn drift(&self, drift: Drift) {
@@ -392,7 +408,7 @@ impl Observations {
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
     /// lease, each hardware address on the LAN, each port with a lease upstream or listened on, what
     /// it heard on the ports, once it listens, what each port runs at, the tagged frames it
-    /// drops, and the neighbours it hears by LLDP), then each new thing it sees, and each reading of the clock from `clock` (subscribed by
+    /// drops, the neighbours it hears by LLDP, and the plugins), then each new thing it sees, and each reading of the clock from `clock` (subscribed by
     /// the caller, so a reading is heard only by those observing then). It ends when the core falls behind either: it then observes again.
     pub async fn observe(&self, clock: broadcast::Receiver<ClockReading>) -> BoxStream<'static, Observation> {
         let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
@@ -415,6 +431,7 @@ impl Observations {
         let lldp = known.lldp.clone().map(Observation::lldp);
         let held = known.held.clone().map(Observation::held);
         let vlan_servers = known.vlan_servers.clone().map(Observation::vlan_servers);
+        let plugins = known.plugins.clone().map(Observation::plugins);
         let first: Vec<Observation> = leases
             .chain(online)
             .chain(upstream)
@@ -424,6 +441,7 @@ impl Observations {
             .chain(lldp)
             .chain(held)
             .chain(vlan_servers)
+            .chain(plugins)
             .collect();
         let known_then_live = futures_util::stream::iter(first).chain(live_until_behind(self.live.subscribe()));
         drop(known);

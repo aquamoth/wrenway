@@ -9,7 +9,7 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::{image::Recipe, podman::podman};
+use crate::{image::Recipe, plugin_files::Programs, podman::podman};
 
 /// What every test of this run uses.
 #[derive(Debug)]
@@ -26,6 +26,10 @@ pub struct Prepared {
     pub hal: PathBuf,
     /// The HAL's mDNS responder, built with it.
     pub mdns: PathBuf,
+    /// The HAL's program for the plugins, built with it.
+    pub unpacker: PathBuf,
+    /// The plugins' own programs.
+    pub plugins: Programs,
     /// `test-results/behaviour/`: where a failing test leaves its evidence.
     pub results: PathBuf,
     /// How many containers may run at once (see [`containers_at_once`]).
@@ -116,7 +120,8 @@ fn prepare() -> Result<Prepared, String> {
     if let Some(counted) = std::env::var_os("WRENWAY_BEHAVIOUR_COUNTED") {
         std::fs::write(&counted, "").map_err(|e| format!("{}: {e}", Path::new(&counted).display()))?;
     }
-    let (hal, mdns) = build_hal(&root)?;
+    let [hal, mdns, unpacker] = build_hal(&root)?;
+    let plugins = build_plugins(&root)?;
     let recipe = Recipe::read(&root)?;
     let image = recipe.tag();
     recipe.build(&image)?;
@@ -128,7 +133,19 @@ fn prepare() -> Result<Prepared, String> {
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
-    Ok(Prepared { image, openwrt, openwrt_router, openwrt_reader, hal, mdns, results, containers, reserve })
+    Ok(Prepared {
+        image,
+        openwrt,
+        openwrt_router,
+        openwrt_reader,
+        hal,
+        mdns,
+        unpacker,
+        plugins,
+        results,
+        containers,
+        reserve,
+    })
 }
 
 /// How many containers may run at once on this host now, and once a reserve is given back,
@@ -226,13 +243,35 @@ fn remove_left_behind() {
         let Some((name, pid)) = line.split_once(' ') else { continue };
         if !Path::new("/proc").join(pid).exists() {
             let _ = podman(&["rm", "--force", "--time", "0", name]);
-            let _ = std::fs::remove_dir_all(crate::testbed::socket_dir(name));
+            crate::testbed::remove_sockets(name);
         }
     }
 }
 
-/// Builds the HAL's programs for this run, the HAL and its mDNS responder, and gives their paths.
-fn build_hal(root: &Path) -> Result<(PathBuf, PathBuf), String> {
+/// Builds the HAL's programs for this run, the HAL, its mDNS responder and its program for the
+/// plugins, and gives their paths.
+fn build_hal(root: &Path) -> Result<[PathBuf; 3], String> {
+    let programs = ["wrenway-debian-hal", "wrenway-mdns", "wrenway-plugins"];
+    build(root, &["-p", "wrenway-debian-hal"], programs)
+}
+
+/// Builds the plugins' programs, static as every plugin's is: a plugin's root folder has no libraries.
+fn build_plugins(root: &Path) -> Result<Programs, String> {
+    let target = format!("{}-unknown-linux-musl", std::env::consts::ARCH);
+    let std = output("rustc", &["--print", "target-libdir", "--target", &target]).unwrap_or_default();
+    if !Path::new(&std).is_dir() {
+        return Err(format!(
+            "Rust can't build the plugins the suite installs, which are static: add the target once, \
+             rustup target add {target}"
+        ));
+    }
+    let args = ["-p", "wrenway-plugin-example", "-p", "wrenway-plugin-probe", "--target", &target];
+    let [example, probe] = build(root, &args, ["wrenway-plugin-example", "wrenway-plugin-probe"])?;
+    Ok(Programs { example, probe })
+}
+
+/// Builds `programs` with `cargo build ARGS`, and gives their paths.
+fn build<const N: usize>(root: &Path, args: &[&str], programs: [&str; N]) -> Result<[PathBuf; N], String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = Command::new(cargo);
     // Strip per-package env vars inherited from `cargo test -p wrenway-behaviour` so child `cargo`
@@ -250,7 +289,9 @@ fn build_hal(root: &Path) -> Result<(PathBuf, PathBuf), String> {
         }
     }
     let out = cmd
-        .args(["build", "-p", "wrenway-debian-hal", "--bin", "wrenway-debian-hal", "--bin", "wrenway-mdns"])
+        .arg("build")
+        .args(args)
+        .args(programs.iter().flat_map(|program| ["--bin", program]))
         .args(["--message-format", "json-render-diagnostics"])
         .current_dir(root)
         .stdin(Stdio::null())
@@ -258,7 +299,7 @@ fn build_hal(root: &Path) -> Result<(PathBuf, PathBuf), String> {
         .output()
         .map_err(|e| format!("can't run cargo: {e}"))?;
     if !out.status.success() {
-        return Err("building the HAL failed (cargo build -p wrenway-debian-hal)".into());
+        return Err(format!("cargo build {} failed", args.join(" ")));
     }
     let built: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -271,7 +312,8 @@ fn build_hal(root: &Path) -> Result<(PathBuf, PathBuf), String> {
             .and_then(|m| m["executable"].as_str().map(PathBuf::from))
             .ok_or_else(|| format!("cargo built no {name} program"))
     };
-    Ok((program("wrenway-debian-hal")?, program("wrenway-mdns")?))
+    let paths = programs.into_iter().map(program).collect::<Result<Vec<_>, _>>()?;
+    Ok(paths.try_into().expect("a path for each program"))
 }
 
 /// Writes the versions of the shipped packages in the image, and the host's kernel, straight to
