@@ -11,7 +11,7 @@ Research for [#414](https://github.com/aquamoth/wrenway/issues/414), and for [#3
 - **Only a server at home really needs an open port:** a game server the household hosts, a web server, a NAS or media server reached without a relay, a WireGuard server. Calls, cameras with a cloud, and games on a relay need none.
 - **Consoles work without one, with limits.** On plain NAT we expect the middle type (Moderate, Type 2, B): most matches work, hosting and strict opponents may not [I]. A console gets better by itself only with UPnP. A forward by hand does the same for one console.
 - **Manual forwards and UPnP solve different problems.** A forward is a choice the owner makes once, for a server. UPnP is a permission: devices then open what they like, when they like.
-- **Public advice is to have UPnP off** (NSA, CISA, UK NCSC, Canada's Cyber Centre). Half of the routers looked at ship it on all the same.
+- **Public advice is to have UPnP off** (NSA, CISA, UK NCSC, Canada's Cyber Centre). eero, Nest Wifi, Netgear, ASUS and Linksys ship it on all the same.
 - **With today's safeguards** (LAN only, own address only, ports from 1024, leases that end) the old attacks from outside are gone. What stays: a hacked device at home can make itself reachable.
 - **The ready-made package, miniupnpd, doesn't fit our HAL as it is.** It writes nftables itself, with a privilege that can't be limited to its own chain. NAT-PMP and PCP are small enough to write ourselves; UPnP's IGD is larger, and is the one consoles speak.
 - **Without a public address nothing of this works,** and the router can tell from its own WAN address in the usual cases.
@@ -67,7 +67,7 @@ Research for [#414](https://github.com/aquamoth/wrenway/issues/414), and for [#3
 | Says what it is for | Free text, chosen by the device | No | No |
 | Proof of who asks | None in practice | The sender's address | The sender's address |
 
-**One is limited to the asker's address, not to its needs.** None lets the router know which app asked, or whether a person wanted it.
+**None lets the router know which app asked, or whether a person wanted it.**
 
 ### Known abuse
 
@@ -114,7 +114,7 @@ No product was found to show since when a port is open.
 
 ### Official advice
 
-- **UPnP off:** [NSA](https://media.defense.gov/2023/Feb/22/2003165170/-1/-1/0/CSI_BEST_PRACTICES_FOR_SECURING_YOUR_HOME_NETWORK.PDF); [CISA](https://www.cisa.gov/news-events/news/home-network-security), unless there is a specific need; [UK NCSC](https://www.ncsc.gov.uk/sites/default/files/pdfs/publication/smart-security-cameras-using-them-safely-in-your-home.pdf), which notes that games may break; [Canada's Cyber Centre](https://www.cyber.gc.ca/en/guidance/universal-plug-play-itsap00008).
+- **UPnP off:** [NSA](https://web.archive.org/web/2023/https://media.defense.gov/2023/Feb/22/2003165170/-1/-1/0/CSI_BEST_PRACTICES_FOR_SECURING_YOUR_HOME_NETWORK.PDF); [CISA](https://www.cisa.gov/news-events/news/home-network-security), unless there is a specific need; [UK NCSC](https://www.ncsc.gov.uk/sites/default/files/pdfs/publication/smart-security-cameras-using-them-safely-in-your-home.pdf), which notes that games may break; [Canada's Cyber Centre](https://www.cyber.gc.ca/en/guidance/universal-plug-play-itsap00008).
 - **Germany's rules for home routers** ([BSI TR-03148](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03148/TR03148.pdf?__blob=publicationFile&v=4)) say no forwards from the start, and that the router must show the ones the user set. They don't name UPnP.
 - **The other side:** [pfSense's docs](https://docs.netgate.com/pfsense/en/latest/services/upnp.html) call these services insecure by nature, but also say that forwards made by hand tend to be too wide and are always open, where a device's may go when it is done.
 
