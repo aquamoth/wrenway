@@ -92,9 +92,9 @@ export function UsageCards({ of, name = 'in all', colour = DOWNLOAD }: { of: Usa
             </>
           ))}
         </p>
+        <p className="min-h-5 text-sm text-slate-500">{usage && highest(usage, way, unit)}</p>
         {/* A line of its own that is always there, so the bars stay where they are. */}
-        <p className="min-h-5 text-sm text-slate-500 tabular-nums">{!failed && compared}</p>
-        <p className="mb-2 min-h-5 text-sm text-slate-500">{usage && highest(usage, way, unit)}</p>
+        <p className="mb-2 min-h-5 text-sm text-slate-500 tabular-nums">{!failed && compared}</p>
         <UsageBars period={usage?.period ?? asked.period} bars={bars} parts={parts} label={usage ? `Usage in ${periodName(usage.period, usage.from)}` : 'Usage'} onOpen={(date) => setAsked({ ...asked, period: usage?.period === 'year' ? 'month' : 'day', date })} />
       </div>
       <div className="mt-3 rounded-2xl bg-white p-4 shadow-sm">
