@@ -4,10 +4,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Every plugin the HAL has on its disk or was handed, as it is now (contract version 50). The HAL
-/// sends a report whenever it changes, and again once the plugins' disk has gained or lost some space;
-/// a new report replaces the one before, and a core that starts observing hears the latest first. A
-/// HAL that never sends one runs no plugins.
+/// Every plugin the HAL has on its disk, its files or only what it kept, or was handed, as it is now
+/// (contract version 50). The HAL sends a report whenever it changes, and again once the plugins' disk
+/// has gained or lost some space; a new report replaces the one before, and a core that starts observing
+/// hears the latest first. A HAL that never sends one runs no plugins.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct PluginStates {
     // The `serial` of the area this is about, the last the core handed; none before the first since the

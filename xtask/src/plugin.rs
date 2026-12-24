@@ -32,7 +32,9 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use wrenway_plugin_file::{INDEX_FILE, Index, PROGRAM, Packed, Platform, PluginId, Source, Trust, Version};
+use wrenway_plugin_file::{
+    FAST, HARDEST, INDEX_FILE, Index, PROGRAM, Packed, Platform, PluginId, Source, Trust, Version,
+};
 use wrenway_upgrade_file as upgrade;
 
 use crate::{image, notices, upgrade_file};
@@ -67,7 +69,7 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository");
-    match make(root, &wanted) {
+    match make(root, &wanted, &folder(root)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xtask: plugin: {e}");
@@ -187,22 +189,17 @@ fn plugins(root: &Path) -> Result<Vec<Plugin>, String> {
     Ok(plugins)
 }
 
-/// The plugins of `all` that are packed: those named, or every one, but the example in an official build.
+/// The plugins of `all` that are packed: those named, or every one, but the example in an official build:
+/// none, while the example is the only one, whose index lists nothing.
 fn chosen(all: Vec<Plugin>, wanted: &Wanted) -> Result<Vec<Plugin>, String> {
     if let Some(missing) = wanted.ids.iter().find(|id| !all.iter().any(|p| p.source.id == **id)) {
         return Err(format!("there is no plugin plugins/{missing}"));
     }
-    let chosen: Vec<Plugin> = all
-        .into_iter()
-        .filter(|p| match wanted.ids.is_empty() {
-            true => !(wanted.official && p.source.id.as_str() == EXAMPLE),
-            false => wanted.ids.contains(&p.source.id),
-        })
-        .collect();
-    if chosen.is_empty() {
-        return Err("there is no plugin to publish: the example never is".into());
-    }
-    Ok(chosen)
+    let is_packed = |p: &Plugin| match wanted.ids.is_empty() {
+        true => !(wanted.official && p.source.id.as_str() == EXAMPLE),
+        false => wanted.ids.contains(&p.source.id),
+    };
+    Ok(all.into_iter().filter(is_packed).collect())
 }
 
 /// What signs the files, and whom a router that takes them trusts.
@@ -231,7 +228,15 @@ impl Signing {
     }
 }
 
-fn make(root: &Path, wanted: &Wanted) -> Result<(), String> {
+/// Packs the example for the Raspberry Pi into `folder`, with an index that lists it, for the Pi smoke suite:
+/// what is in `target/plugins/` stays.
+pub(crate) fn example_for_the_pi(root: &Path, folder: &Path) -> Result<(), String> {
+    let ids = vec![EXAMPLE.parse()?];
+    make(root, &Wanted { ids, platform: Some(Platform::Arm64), ..Wanted::default() }, folder)
+}
+
+/// Builds and packs what is `wanted` into `folder`, in place of what it held.
+fn make(root: &Path, wanted: &Wanted, folder: &Path) -> Result<(), String> {
     let began = Instant::now();
     let chosen = chosen(plugins(root)?, wanted)?;
     let signing = Signing::new(root, wanted.official)?;
@@ -241,7 +246,7 @@ fn make(root: &Path, wanted: &Wanted) -> Result<(), String> {
     let cache = image::cache_dir()?;
 
     // Beside the last run's, which stays until this one has made it all.
-    let out = folder(root).with_extension("new");
+    let out = folder.with_extension("new");
     image::remove(&out)?;
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut packed = Vec::new();
@@ -269,9 +274,8 @@ fn make(root: &Path, wanted: &Wanted) -> Result<(), String> {
     };
     write_index(&out.join(INDEX_FILE), &index, &signing)?;
 
-    let folder = folder(root);
-    image::remove(&folder)?;
-    fs::rename(&out, &folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    image::remove(folder)?;
+    fs::rename(&out, folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     say(&format!("{}, in {} s", folder.display(), began.elapsed().as_secs()));
     Ok(())
 }
@@ -330,8 +334,9 @@ fn pack(
     let file = out.join(wrenway_plugin_file::file_name(&plugin.source.id, version, platform));
     let failed = |e: String| format!("{}: {e}", file.display());
     let to = File::create(&file).map_err(|e| failed(e.to_string()))?;
+    let level = if wanted.official { HARDEST } else { FAST };
     let packed =
-        wrenway_plugin_file::pack(&plugin.source, version, platform, &files, &signing.key, &signing.signers, to)
+        wrenway_plugin_file::pack(&plugin.source, version, platform, &files, &signing.key, &signing.signers, level, to)
             .map_err(|e| failed(e.to_string()))?;
     check(&file, &packed, &signing.trust, &staging.join("checked")).map_err(failed)?;
     say(&format!(
@@ -457,7 +462,7 @@ mod tests {
             downloads: vec![],
         };
         assert_eq!(chosen(vec![example()], &parse("").unwrap()).unwrap().len(), 1);
-        assert!(chosen(vec![example()], &parse("--official").unwrap()).unwrap_err().contains("never is"));
+        assert!(chosen(vec![example()], &parse("--official").unwrap()).unwrap().is_empty());
         assert!(chosen(vec![example()], &parse("words").unwrap()).unwrap_err().contains("plugins/words"));
     }
 
@@ -506,7 +511,7 @@ mod tests {
         let source = br#"{ "id": "words", "name": "Words", "summary": "For a test", "interface": 1 }"#;
         let (source, version) = (Source::read(source).unwrap(), "1.0.0".parse().unwrap());
         let (key, to) = (upgrade::new_key(), File::create(&file).unwrap());
-        let packed = wrenway_plugin_file::pack(&source, &version, platform, &files, &key, b"", to).unwrap();
+        let packed = wrenway_plugin_file::pack(&source, &version, platform, &files, &key, b"", FAST, to).unwrap();
         check(&file, &packed, &trust(&key), &dir.path().join("checked"))
     }
 

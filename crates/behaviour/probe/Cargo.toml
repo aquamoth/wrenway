@@ -1,0 +1,11 @@
+[package]
+name = "wrenway-plugin-probe"
+description = "A plugin for the behaviour suite alone: it tries what a plugin may not do, and says what came of it."
+version = "1.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+wrenway-plugin.workspace = true
+tokio.workspace = true

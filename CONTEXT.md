@@ -251,7 +251,7 @@ The calls by which the core asks a plugin which it is, configures it and asks ho
 _Avoid_: API, SDK, plugin protocol
 
 **Adoption driver**:
-The code that adopts one family of switch or access point models, through their own channels (SNMP, their web UI, their CLI), kept apart from the core, which knows no model and holds only what every adoption shares. Every adoption driver is meant to be an adoption plugin; until plugins can be installed, each is built into the appliance.
+The code that adopts one family of switch or access point models, through their own channels (SNMP, their web UI, their CLI), kept apart from the core, which knows no model and holds only what every adoption shares. Every adoption driver is meant to be an adoption plugin; until plugins can adopt, each is built into the appliance.
 _Avoid_: recipe, infrastructure adapter
 
 **Confirmed model**:

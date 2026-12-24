@@ -11,14 +11,29 @@
 
 use std::time::{Duration, Instant};
 
-use super::{EVIDENCE, PORTS, Testbed};
-use crate::podman::exec;
+use wrenway_hal::{PluginState, varlink::Endpoint};
+use wrenway_plugin::{Client, Configuration, Info};
+
+use super::{EVIDENCE, PORTS, Testbed, plugin_socket_dir};
+use crate::podman::{exec, podman};
 
 /// Where the HAL's program goes in the box, as the image installs it, which its unit starts.
 pub(super) const HAL_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-debian-hal";
 
 /// Where its mDNS responder goes, as the image installs it, which the responder's unit starts.
 pub(super) const MDNS_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-mdns";
+
+/// Where its program for the plugins goes, as the image installs it.
+pub(super) const PLUGINS_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-plugins";
+
+/// The folder [`Testbed::hold_on_to_plugins`] holds.
+const HELD: &str = "/var/lib/wrenway-plugins/held";
+
+/// Where the plugins' sockets are.
+pub(super) const PLUGIN_SOCKETS: &str = "/run/wrenway-plugins";
+
+/// Where the core keeps what it downloads: its own user's alone.
+const DOWNLOADS: &str = "/var/cache/wrenway";
 
 /// The box's init, which the container runs: systemd, as on the appliance.
 pub(super) const INIT: &str = "/sbin/init";
@@ -62,7 +77,7 @@ impl Testbed {
         let ports = PORTS.map(|n| format!("wp{n}")).join(" ");
         format!(
             "cd {EVIDENCE}\n\
-             journalctl -b --no-pager -o short-precise > journal.txt 2>&1\n\
+             journalctl --namespace='*' -b --no-pager -o short-precise > journal.txt 2>&1\n\
              systemctl list-units --all --no-pager > units.txt 2>&1\n\
              nft -j list ruleset > box.nft.json 2>&1\n\
              tc -j -s qdisc show > box.tc-qdisc.json 2>&1\n\
@@ -76,8 +91,76 @@ impl Testbed {
              unbound-control -c /run/wrenway-hal/unbound.conf list_local_data > unbound-local-data.txt 2>&1\n\
              unbound-control -c /run/wrenway-hal/unbound.conf view_list_local_data captive > unbound-captive.txt 2>&1\n\
              cp /var/lib/misc/dnsmasq.leases . 2>/dev/null || true\n\
-             cp -r /run/wrenway-hal hal-run 2>/dev/null || true\n"
+             cp -r /run/wrenway-hal hal-run 2>/dev/null || true\n\
+             ls -lR /var/lib/wrenway-plugins /var/lib/private > plugins.txt 2>&1 || true\n"
         )
+    }
+
+    /// The core's download `file`, as it leaves one for the HAL: in a directory that only the core's
+    /// own user may look into. Gives the path the core names it by.
+    pub async fn download(&self, name: &str, file: &[u8]) -> String {
+        let here = tempfile::NamedTempFile::new().expect("a file for the download");
+        std::fs::write(here.path(), file).expect("the download");
+        let to = format!("{DOWNLOADS}/{name}.wrenway-plugin");
+        self.run(&format!("install -d -m 0700 -o 4242 -g 4242 {DOWNLOADS}")).await;
+        podman(&["cp", &here.path().to_string_lossy(), &format!("{}:{to}", self.container)]).expect("podman cp");
+        self.run(&format!("chown 4242:4242 {to} && chmod 0600 {to}")).await;
+        to
+    }
+
+    /// The core's end of a plugin the HAL told of, run with `configuration`.
+    pub fn plugin(&self, state: &PluginState, configuration: Configuration) -> Client {
+        let version = state.running.clone().expect("a version runs");
+        let endpoint: Endpoint = state.endpoint.as_deref().expect("it has a socket").parse().expect("an endpoint");
+        let Endpoint::Unix(path) = endpoint else { panic!("{endpoint} is no Unix socket") };
+        let here = plugin_socket_dir(&self.container).join(path.strip_prefix(PLUGIN_SOCKETS).expect("in its place"));
+        Client::new(Endpoint::Unix(here), Info { id: state.id.clone(), version }, configuration)
+    }
+
+    /// Kills the plugin `id`, as a crash would.
+    pub async fn crash_plugin(&self, id: &str) {
+        self.run(&format!("systemctl kill --signal=KILL wrenway-plugin@{id}.service")).await;
+    }
+
+    /// Something writes over `version` of the plugin `id` on the box's disk, behind the HAL's back.
+    pub async fn damage_plugin(&self, id: &str, version: &str) {
+        self.run(&format!("printf 'something else' > /var/lib/wrenway-plugins/{id}/{version}/root/version")).await;
+    }
+
+    /// Makes a folder in the plugins' store that can't be deleted, until [`Testbed::let_go_of_plugins`]:
+    /// something is mounted there.
+    pub async fn hold_on_to_plugins(&self) {
+        self.run(&format!("mkdir -p {HELD} && mount -t tmpfs held {HELD}")).await;
+    }
+
+    pub async fn let_go_of_plugins(&self) {
+        self.run(&format!("umount {HELD}")).await;
+    }
+
+    /// Unpacking a plugin, checking or erasing one takes 20 seconds more from now on, as on a slow disk.
+    pub async fn takes_long_over_plugins(&self) {
+        self.run(
+            "mkdir -p /run/systemd/system/wrenway-plugins.service.d\n\
+             printf '[Service]\\nExecStartPre=/usr/bin/sleep 20\\n' \
+               > /run/systemd/system/wrenway-plugins.service.d/slow.conf\n\
+             systemctl daemon-reload\n",
+        )
+        .await;
+    }
+
+    /// Whether anything of the plugin `id` is left on the box: its files, or what it kept.
+    pub async fn keeps_plugin(&self, id: &str) -> bool {
+        let places =
+            ["wrenway-plugins/", "wrenway-plugin-", "private/wrenway-plugin-"].map(|at| format!("/var/lib/{at}{id}"));
+        !self.run(&format!("ls -d {} 2>/dev/null || true", places.join(" "))).await.is_empty()
+    }
+
+    /// Whether anything of any plugin is.
+    pub async fn keeps_plugins(&self) -> bool {
+        !self
+            .run("ls -d /var/lib/wrenway-plugin* /var/lib/private/wrenway-plugin* 2>/dev/null || true")
+            .await
+            .is_empty()
     }
     /// Writes a systemd drop-in setting `vars` on `wrenway-hal.service` before the core's first
     /// connection starts the HAL.
@@ -224,7 +307,21 @@ impl Testbed {
 
     /// Whether the box's logs still hold `line` ([`Testbed::log_on_the_box`]).
     pub async fn logs_hold(&self, line: &str) -> bool {
-        let found = self.run("journalctl --no-pager --quiet --output=cat --identifier=wrenway-behaviour || true").await;
+        self.journal_holds("", line).await
+    }
+
+    /// Whether the plugins' own journal holds `line`, logged there as [`Testbed::log_on_the_box`] does.
+    pub async fn plugins_logs_hold(&self, line: &str) -> bool {
+        self.journal_holds("--namespace=wrenway-plugins", line).await
+    }
+
+    async fn journal_holds(&self, which: &str, line: &str) -> bool {
+        let found = self
+            .run(&format!(
+                "journalctl {which} --sync || true\n\
+                 journalctl {which} --no-pager --quiet --output=cat --identifier=wrenway-behaviour || true"
+            ))
+            .await;
         found.lines().any(|l| l == line)
     }
 

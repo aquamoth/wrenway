@@ -6,6 +6,7 @@ Description=Wrenway code deployed by the lab
 ConditionPathExists=/var/lib/wrenway-deployed/verified
 RequiresMountsFor=/var/lib/wrenway-deployed
 Before=wrenway-hal.service wrenway-core.service wrenway-mdns.service wrenway-install.service
+Before=wrenway-plugins.service
 Before=wrenway-upgrade-boot.service wrenway-upgrade-scan.service wrenway-upgrade.service wrenway-trial.service
 
 [Service]

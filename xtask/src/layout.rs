@@ -181,7 +181,8 @@ pub const CARD_LABELS: [&str; 3] = ["wrenway-select", "wrenway-boot-a", "wrenway
 /// missing or wrong if it doesn't: `files`, every file on it (`overlays/vc4-kms-v3d.dtbo`), and
 /// `cmdline`, its `cmdline.txt`. The command line is one line, and carries the verity root hash of
 /// slot A (`usrhash=`), from which the initrd finds `/usr` and its hashes by their partition UUIDs:
-/// the hash's first half is the data's, its second the hashes'.
+/// the hash's first half is the data's, its second the hashes'. It also turns the kernel's memory
+/// controller on, without which nothing holds a plugin to its memory.
 pub fn check_boot(partitions: &[Partition], files: &[String], cmdline: &str) -> Result<(), String> {
     let missing: Vec<&str> = BOOT_FILES.iter().copied().filter(|f| !files.iter().any(|have| have == f)).collect();
     if !missing.is_empty() {
@@ -200,6 +201,9 @@ pub fn check_boot(partitions: &[Partition], files: &[String], cmdline: &str) -> 
     if !hex || uuid(Kind::Usr).as_deref() != Some(&hash[..32]) || uuid(Kind::UsrVerity).as_deref() != Some(&hash[32..])
     {
         return Err(format!("cmdline.txt's root hash {hash} isn't slot A's"));
+    }
+    if !line.split(' ').any(|word| word == "cgroup_enable=memory") {
+        return Err("cmdline.txt doesn't turn the memory controller on (cgroup_enable=memory)".into());
     }
     Ok(())
 }
@@ -486,9 +490,20 @@ mod tests {
     #[test]
     fn a_boot_partition_with_the_files_and_slot_as_root_hash_passes() {
         let partitions = read(&disk(&card()), Arch::Arm64).unwrap();
-        let cmdline = format!("usrhash={} root=tmpfs console=serial0,115200 quiet\n", CARD_HASH);
+        let cmdline = format!("usrhash={CARD_HASH} root=tmpfs console=serial0,115200 quiet cgroup_enable=memory\n");
 
         assert_eq!(check_boot(&partitions, &boot_files(), &cmdline), Ok(()));
+    }
+
+    #[test]
+    fn a_command_line_that_leaves_the_memory_controller_off_fails() {
+        let partitions = read(&disk(&card()), Arch::Arm64).unwrap();
+        let cmdline = format!("usrhash={CARD_HASH} root=tmpfs\n");
+
+        assert_eq!(
+            check_boot(&partitions, &boot_files(), &cmdline),
+            Err("cmdline.txt doesn't turn the memory controller on (cgroup_enable=memory)".into())
+        );
     }
 
     #[test]

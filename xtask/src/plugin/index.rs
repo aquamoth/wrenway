@@ -168,6 +168,14 @@ mod tests {
     }
 
     #[test]
+    fn an_index_of_no_plugins_is_published_once() {
+        let nothing = Published { index: None, assets: BTreeSet::new() };
+        assert_eq!(nothing.with(index(0, &[])).unwrap().index, index(1, &[]));
+        let error = published(index(1, &[])).with(index(0, &[])).unwrap_err();
+        assert!(error.contains("nothing is new"), "{error}");
+    }
+
+    #[test]
     fn a_new_version_and_a_new_plugin_join_the_ones_published() {
         let published = published(index(7, &[("words", &[("1.0.0", 'a'), ("1.1.0", 'b')])]));
         let mut packed = index(0, &[("words", &[("1.10.0", 'c')]), ("bells", &[("1.0.0", 'd')])]);

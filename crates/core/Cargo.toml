@@ -30,7 +30,11 @@ wrenway-driver-gs1900 = { workspace = true, optional = true }
 wrenway-driver-openwrt = { workspace = true, optional = true }
 wrenway-driver-zyxel-nwa = { workspace = true, optional = true }
 wrenway-hal.workspace = true
+wrenway-plugin.workspace = true
+wrenway-plugin-file.workspace = true
 wrenway-snmp.workspace = true
+wrenway-upgrade-file.workspace = true
+wrenway-varlink.workspace = true
 age.workspace = true
 anyhow.workspace = true
 argon2.workspace = true
@@ -42,10 +46,13 @@ futures-util.workspace = true
 image.workspace = true
 jiff.workspace = true
 rcgen.workspace = true
+# Plugins and their index, fetched over HTTPS (plugins/source.rs).
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
 ring.workspace = true
 # serialize: the store as one image, for the configuration file.
 rusqlite = { workspace = true, features = ["serialize"] }
 rustls.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true
