@@ -1,6 +1,6 @@
 # Plugins
 
-What a plugin is, how an owner gets one, and how it runs. First settled by [Grilling: the plugin architecture](https://github.com/aquamoth/wrenway/issues/31); this version is the proposal of [Grilling: the first version of the plugin host](https://github.com/aquamoth/wrenway/issues/375), built so that it can be tried and argued with. Why a plugin runs the way it does is in [ADR 0017](../adr/0017-a-plugin-runs-in-a-root-folder-of-its-own.md). What others do, and what it taught, is in the research on [#374](https://github.com/aquamoth/wrenway/issues/374). Vocabulary is in [`CONTEXT.md`](../../CONTEXT.md).
+What a plugin is, how an owner gets one, and how it runs. First settled by [Grilling: the plugin architecture](https://github.com/aquamoth/wrenway/issues/31); [Grilling: the first version of the plugin host](https://github.com/aquamoth/wrenway/issues/375) proposed this version, which [#368](https://github.com/aquamoth/wrenway/issues/368) built. Why a plugin runs the way it does is in [ADR 0017](../adr/0017-a-plugin-runs-in-a-root-folder-of-its-own.md). What others do, and what it taught, is in the research on [#374](https://github.com/aquamoth/wrenway/issues/374). Vocabulary is in [`CONTEXT.md`](../../CONTEXT.md).
 
 ## Principles
 
@@ -12,7 +12,7 @@ What a plugin is, how an owner gets one, and how it runs. First settled by [Gril
 
 ## The owner's view
 
-**Plugins**, on the Settings tab, opens the list: the installed ones first, then the ones on offer, or "The list couldn't be fetched". A plugin's sheet has one main button.
+**Plugins**, on the Settings tab, opens the list: the installed ones first, then the ones on offer. While there are none it says why: "The list couldn't be fetched", "The list couldn't be used" (what came isn't an index the router takes), "Needs a newer Wrenway" (it is of a later format) or "No plugins on offer.". A plugin's sheet has one main button.
 
 | State | The value shown | Button |
 | --- | --- | --- |
@@ -21,13 +21,15 @@ What a plugin is, how an owner gets one, and how it runs. First settled by [Gril
 | Running | what the plugin says of itself, such as "Connected" | |
 | Something to do | what the plugin asks for, such as "Waiting for you to sign in" | its link, such as **Sign in · example.com** |
 | A newer version | | **Update to 1.2.0**, a text button beside such a link |
-| Installed, but its files aren't here (after a restore) | "Waiting for the internet" | |
+| Installed, but its files aren't here (after a restore) | "Waiting to be fetched" | |
+| The same, while Wrenway itself is on trial | "Waiting for Wrenway's trial to end" | |
 | It keeps failing | "Not working", red | |
 | No version fits this Wrenway | "Needs a newer Wrenway" | |
 | Its file was refused | "The file couldn't be used", red | **Try again** |
-| Under 64 MiB left on the disk | "The disk is full", red | |
+| Under 64 MiB left on the disk, or no room for the plugin | "The disk is full", red | |
 | An update didn't work | "1.2.0 didn't work. 1.1.0 runs." | |
-| An update never ran: it couldn't be fetched, had no room, or its file was refused | "1.2.0 couldn't be fetched. 1.1.0 runs." | **Update to 1.2.0** |
+| An update never ran | "1.2.0 couldn't be fetched. 1.1.0 runs.", "There was no room for 1.2.0. 1.1.0 runs." or "1.2.0 couldn't be used. 1.1.0 runs." | **Update to 1.2.0** |
+| The version it runs was withdrawn | "1.1.0 was withdrawn" | **Update to 1.2.0**, once there is one |
 | No longer on offer | "No longer updated", and its successor if it has one | |
 
 Its settings are under that, and **Remove**, confirmed by "Its data is erased." (its settings stay in History).
@@ -71,10 +73,9 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 ```
 
 1. **The core** decides. It reads the index, downloads a file into its cache directory, and hands the HAL the plugins area: which plugins run, at which version, the file of a version the HAL doesn't have, and which plugins' data to erase. Each hand-over has a number, which the HAL's reports carry, and a plugin that was refused is tried again when the area comes with a new one.
-2. **The HAL** has a program of its own unpack and erase, `wrenway-plugins`, started through PID 1 as the upgrade's is, since the HAL can write nothing on `/var`. The program trusts nothing of the core's: it opens the file once, following no link, checks the signature first, then takes each member only if it is the manifest's next, by name and size, hashing it as it writes. It writes to a folder no plugin runs from, syncs it, and renames it into place. The store is `/var/lib/wrenway-plugins/<id>/<version>/`. Unpacking a version deletes the others, except the one that runs.
-3. **The HAL runs a version** by having the program check every file against the signed manifest, then stopping the plugin, pointing `/run/wrenway-hal/plugins/<id>` at the version's folder, and starting it. So a version that turns out damaged never takes down the one that runs. The link is on `/run`, so after a boot nothing runs before the HAL has checked it.
-4. **systemd** runs `wrenway-plugin@<id>.service`, a template in the image: the plugin's folder as its root, a user of its own (`plugin-<id>`), one directory it may write, no capabilities, at most 256 MiB of memory. Of the image it sees the resolver's address and the certificate authorities, nothing else. When it stops it is started again, after a second at first and a minute at most, and never given up. systemd holds its socket meanwhile, so a call waits rather than fails.
-5. **The core talks to the plugin** over that socket, `org.wrenway.Plugin1`, on one connection it keeps until the settings change or it breaks, each call limited to 10 seconds and each answer to 64 KiB:
+2. **The HAL** unpacks a version, checks every file of it against the signed manifest each time before it runs, starts, stops and erases, and trusts nothing of the core's: the signature is its own to check. A version that turns out damaged never takes down the one that runs. How the Debian HAL does it is in [`hal.md`](hal.md#plugins).
+3. **systemd** runs each as a service from a template in the image: the plugin's folder as its root, a user of its own (`plugin-<id>`), one directory it may write, no capabilities, at most 256 MiB of memory. Of the image it sees the resolver's address and the certificate authorities, nothing else. When it stops it is started again, and never given up. systemd holds its socket meanwhile, so a call waits rather than fails.
+4. **The core talks to the plugin** over that socket, `org.wrenway.Plugin1`, on one connection it keeps until the settings change or it breaks, each call limited to 10 seconds and each answer to 64 KiB:
    - `GetInfo`: its id and version, first on every new connection. Another version than the core expects, started in its place meanwhile, isn't sent this one's settings;
    - `Configure`: the settings, once that is answered. What the core wrote to a plugin that hangs or is starting stays in its socket and is read in no order, so settings sent there could win over newer ones;
    - `Status`: whether it is well, what to show, and a link if the owner has something to do.
@@ -87,6 +88,8 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 
 - **The disk:** 5% of `/var` is kept for the core and root (`tune2fs -m 5 -g wrenway-hal`), since a core that can't open its store restarts the router. Under 64 MiB free, plugins are stopped. ext4 keeps no inodes that way, so the HAL tells the core there is no room at all once fewer than 5% of them are left. It looks every 2 seconds, and a plugin that does nothing but make empty files can take the last ones before it is stopped; closing that takes a quota for each plugin (below). A download starts only when the file and what it unpacks to fit.
 - **The memory:** the Raspberry Pi's firmware turns the kernel's memory limits off; its image turns them on again.
+- **The connections:** all plugins together have at most 4096 open through the firewall, so none fills the table that the whole home's connections are in. A rule of the firewall's own drops the rest.
+- **The log:** they write to a journal of their own, of 8 MiB, so none pushes out the router's.
 - **The router's own services:** a plugin can't take the ports of RADIUS, mDNS or the resolver (`SocketBindDeny=`), and it reaches no address of the router's own, loopback included, but the resolver's (a rule of the firewall's own, below).
 
 **The rule on the router's own addresses.** A plugin that lets devices outside in, as Tailscale's does, makes their connections itself, so to the router they come from the router. tailscaled hands what comes to its own address in the owner's network on to `127.0.0.1`, and has no setting against it, and the router has an address in every chosen subnet. So without a rule every service here is open to them: the web UI, RADIUS, and what listens on loopback because only the box itself should reach it. The rule is by the plugins' group and by what the kernel holds for its own:
@@ -94,6 +97,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 ```
 chain output {
 	type filter hook output priority filter; policy accept;
+	meta skgid wrenway-plugins ct state new ct count over 4096 drop
 	meta skgid wrenway-plugins fib daddr type { local, broadcast } jump from_a_plugin
 }
 chain from_a_plugin {
@@ -110,7 +114,7 @@ chain from_a_plugin {
 
 ## Settings and the web UI
 
-**The plugin declares its settings and the core does the rest:** draws them, checks them, keeps them, and offers them over the REST API and, later, the MCP server. A setting has a name, a label, a kind (a switch, a text, a choice, or a set of access groups) and a default. The core stores what the owner changed, as given. A plugin is sent only the settings its version knows, and the default of any the owner never changed, so going back to the version before finds everything as it was. A set of access groups is sent as those groups' names and subnets: a plugin never sees the rest of the home's.
+**The plugin declares its settings and the core does the rest:** draws them, checks them, keeps them, and offers them over the REST API and, later, the MCP server. A setting has a name, a label, a kind (a switch, a text, a choice, or a set of access groups) and a default. The core stores what the owner changed, as given. A plugin is sent only the settings its version knows, and the default of any the owner never changed, so going back to the version before finds everything as it was. A set of access groups is sent as those groups' names and subnets, and the core tells a plugin nothing of the others. It could still find their subnets by itself, in the router's own routes, until its network is confined (below).
 
 **No plugin's code runs in the browser.** A script from the router's own address would act with the owner's session. A plugin whose settings don't fit in such a list needs a page of its own, which is decided with the first one that does.
 

@@ -106,7 +106,7 @@ impl Configuration {
     }
 }
 
-/// An access group the owner chose for a plugin: all it is told of the home.
+/// An access group the owner chose for a plugin: the core tells it of no other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Group {
     // The group's id, the same however it is renamed: `home`.

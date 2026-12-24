@@ -80,6 +80,8 @@ cargo xtask plugin example --as 1.2.0 --misbehave crash     # deploy: the update
 
 `--misbehave` takes `crash` (it stops as it starts), `hang` (it answers nothing) or `flood` (it answers without end). An update is on trial for a minute.
 
+**What it logs** is in a journal of the plugins' own: on the box, `journalctl --namespace=wrenway-plugins -u wrenway-plugin@example`. That systemd started or stopped it is in the box's own journal, without `--namespace`.
+
 **What needs a new image.** A deploy carries programs, the web UI and plugins, never the image's own files. So these need `cargo xtask image --debug` and `cargo xtask lab reset`, or a new image written to the board:
 
 - a change to a systemd unit, such as how `wrenway-plugin@.service` confines a plugin, to a user or group, or to the firewall at boot;
