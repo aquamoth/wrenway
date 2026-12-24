@@ -50,7 +50,8 @@ pub struct PluginStatus {
     /// The version that runs, or that will once it can; null while the router has none.
     #[schema(required = true, example = "1.1.0")]
     pub version: Option<String>,
-    /// The version on its way: being installed, or updated to and on trial. Null otherwise.
+    /// The version on its way: being installed, or updated to and on trial. Of one on offer, the version
+    /// that installing it brings. Null otherwise.
     #[schema(required = true)]
     pub to: Option<String>,
     /// How far installing or updating has come, 0 to 100, its trial included. Null at every other stage.

@@ -48,7 +48,11 @@ impl Plugin for Example {
             return Status::attention("Waiting for you to sign in").with_link("Sign in", "https://example.com/sign-in");
         }
         let greeted: Vec<&str> = configuration.groups("groups").iter().map(|g| g.name.as_str()).collect();
-        let greeted = if greeted.is_empty() { String::new() } else { format!(", {}", greeted.join(" and ")) };
+        let greeted = match greeted.split_last() {
+            None => String::new(),
+            Some((one, [])) => format!(", {one}"),
+            Some((last, others)) => format!(", {} and {last}", others.join(", ")),
+        };
         let (greeting, ending) = (configuration.text("greeting"), configuration.text("ending"));
         let times = if self.starts == 1 { "once".into() } else { format!("{} times", self.starts) };
         Status::well(format!("{greeting}{greeted}{ending} Started {times}."))

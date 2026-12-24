@@ -21,7 +21,7 @@ export function PluginRow({ plugin }: { plugin: Plugin }) {
       >
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{plugin.status.name}</span>
-          <span className={cx('block truncate text-sm', tone === 'plain' ? 'text-slate-500' : COLOUR[tone])}>{text}</span>
+          <span className={cx('line-clamp-2 text-sm [overflow-wrap:anywhere]', tone === 'plain' ? 'text-slate-500' : COLOUR[tone])}>{text}</span>
         </span>
         <span className="text-xl text-slate-300" aria-hidden="true">›</span>
       </button>

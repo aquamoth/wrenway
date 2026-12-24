@@ -73,10 +73,17 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
     let to = match (update, offer) {
         (Some(update), _) => Some(update.version.clone()),
         (None, Offer::Version(listed)) if stage == PluginStage::Installing => Some(listed.version.clone()),
+        // What Install brings: the version here, if it left one.
+        (None, Offer::Version(listed)) if stage == PluginStage::OnOffer => {
+            Some(here.cloned().unwrap_or_else(|| listed.version.clone()))
+        }
         _ => None,
     };
     let percent = underway.then(|| {
-        let fetched = live.fetches.get(id).map_or(0, |fetch| fetch.percent);
+        // Once the box has it, its fetch is over.
+        let has = |to: &PluginVersion| live.on_disk(id).iter().any(|(version, _)| version == to);
+        let over = if to.as_ref().is_some_and(has) { 100 } else { 0 };
+        let fetched = live.fetches.get(id).map_or(over, |fetch| fetch.percent);
         match update {
             // A trial is as much of an update as its download is.
             Some(update) => match update.since.is_some() {
@@ -431,6 +438,7 @@ mod tests {
         assert_eq!(shown(&live), Some(20));
         live.fetches.clear();
         live.hears(told(&["1.0.0", "1.1.0"], Some("1.1.0"), PluginActivity::Running));
+        assert_eq!(shown(&live), Some(50), "the box has it, and it is about to run");
         let since = Some(tokio::time::Instant::now());
         live.updates.insert(example.clone(), Update { since, tried: 30, ..Update::to(version("1.1.0")) });
         assert_eq!(shown(&live), Some(65));

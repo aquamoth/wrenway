@@ -3492,7 +3492,10 @@ export interface components {
              * @example Says hello, and counts how many times it has started.
              */
             summary: string;
-            /** @description The version on its way: being installed, or updated to and on trial. Null otherwise. */
+            /**
+             * @description The version on its way: being installed, or updated to and on trial. Of one on offer, the version
+             *     that installing it brings. Null otherwise.
+             */
             to: string | null;
             undone: components["schemas"]["PluginUndone"] | null;
             /**

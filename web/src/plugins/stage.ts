@@ -62,10 +62,10 @@ const UNDONE: Record<Schemas['PluginUndoneWhy'], (version: string) => string> = 
 /** The makers took back the version here: the update, once there is one, is the way off it. */
 const withdrawn = (version: string): Line => ({ tone: 'attention', text: `${version} was withdrawn` })
 
-/** The version here, and what is wrong with it: the value of its Version row. */
+/** The version here, and what is wrong with it, or the one that installing it brings: the value of its Version row. */
 export function versionLine({ status }: Plugin): Line {
   const { version, failed, undone } = status
-  if (!version) return { tone: 'plain', text: '—' }
+  if (!version) return { tone: 'plain', text: status.to ?? '—' }
   if (status.withdrawn) return { tone: 'attention', text: `${version}, no longer updated` }
   if (undone && status.stage === 'running') return { tone: 'attention', text: `${UNDONE[undone.why](undone.version)} ${version} runs.` }
   if (failed && status.stage === 'running') return { tone: 'attention', text: `${failed} didn't work. ${version} runs.` }
@@ -75,7 +75,7 @@ export function versionLine({ status }: Plugin): Line {
 
 /**
  * Its status line in the list: how it is; of one that is well, whether it is no longer updated, its version
- * was withdrawn or it has an update; and of one that isn't installed, what it does.
+ * was withdrawn, it has an update or its last one didn't work; and of one that isn't installed, what it does.
  */
 export function rowLine(plugin: Plugin): Line {
   const { status } = plugin
@@ -86,6 +86,7 @@ export function rowLine(plugin: Plugin): Line {
   if (status.withdrawn) return { tone: 'attention', text: 'No longer updated' }
   if (status.version_withdrawn && status.version) return withdrawn(status.version)
   if (status.update) return { tone: 'plain', text: 'Update available' }
+  if (status.failed) return { tone: 'plain', text: `${status.failed} didn't work` }
   return state
 }
 

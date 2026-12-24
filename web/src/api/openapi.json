@@ -8172,7 +8172,7 @@
               "string",
               "null"
             ],
-            "description": "The version on its way: being installed, or updated to and on trial. Null otherwise."
+            "description": "The version on its way: being installed, or updated to and on trial. Of one on offer, the version\nthat installing it brings. Null otherwise."
           },
           "undone": {
             "oneOf": [

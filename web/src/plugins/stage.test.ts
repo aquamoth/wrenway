@@ -63,6 +63,7 @@ describe('stateLine', () => {
 
 describe('versionLine', () => {
   it('is the version here, with what is wrong with it', () => {
+    expect(versionLine(onOffer({ to: '1.1.0' })), 'what Install brings').toEqual({ tone: 'plain', text: '1.1.0' })
     expect(versionLine(onOffer()).text).toBe('—')
     expect(versionLine(plugin())).toEqual({ tone: 'plain', text: '1.1.0' })
     expect(versionLine(plugin({ failed: '1.2.0' }))).toEqual({ tone: 'attention', text: "1.2.0 didn't work. 1.1.0 runs." })
@@ -96,6 +97,8 @@ describe('rowLine', () => {
     expect(rowLine(plugin({ update: '1.2.0' })).text).toBe('Update available')
     expect(rowLine(plugin({ update: '1.2.0', version_withdrawn: true })).text).toBe('1.1.0 was withdrawn')
     expect(rowLine(plugin({ withdrawn: true })).text).toBe('No longer updated')
+    expect(rowLine(plugin({ failed: '1.2.0' }))).toEqual({ tone: 'plain', text: "1.2.0 didn't work" })
+    expect(rowLine(plugin({ failed: '1.2.0', update: '1.2.1' })).text).toBe('Update available')
     expect(rowLine(says('well', 'Connected')).text).toBe('Connected')
   })
 })
