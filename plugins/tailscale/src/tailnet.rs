@@ -19,12 +19,11 @@ const INTERNET: [&str; 2] = ["0.0.0.0/0", "::/0"];
 /// Tailscale's admin console, at the list of machines.
 const ADMIN_CONSOLE: &str = "https://login.tailscale.com/admin/machines";
 
-/// How long a link to sign in with is shown. Tailscale takes it for 7 days, and tailscaled gives the same
-/// one until an hour before.
-const LINK_LASTS: Duration = Duration::from_secs((7 * 24 - 1) * 3600 + 60);
-
 /// How long to wait for a link before asking again.
 const LINK_COMES_WITHIN: Duration = Duration::from_secs(60);
+
+/// How often to ask while there is a link. tailscaled keeps the one it has until it is about to be too old.
+const LINK_ASKED_EVERY: Duration = Duration::from_secs(3600);
 
 /// How long it may take to reach Tailscale before that is a problem.
 const REACHED_WITHIN: Duration = Duration::from_secs(30);
@@ -94,9 +93,9 @@ fn routes(list: &Value) -> BTreeSet<&str> {
     list.as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
-/// What tailscaled says of itself (`ipnstate.Status`): what of it is used here.
+/// What tailscaled says of itself (`ipnstate.Status`): what of it is used here. What it always says must
+/// be there, so that a version that says it otherwise is found out.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
 pub struct Seen {
     /// `NeedsLogin`, `NeedsMachineAuth`, `Starting`, `Running` or `Stopped`; `NoState` at first.
     #[serde(rename = "BackendState")]
@@ -105,7 +104,7 @@ pub struct Seen {
     #[serde(rename = "AuthURL")]
     sign_in: String,
     /// Whether it signed in once.
-    #[serde(rename = "HaveNodeKey")]
+    #[serde(rename = "HaveNodeKey", default)]
     has_signed_in: bool,
     #[serde(rename = "Self")]
     own: Option<Own>,
@@ -116,21 +115,31 @@ pub struct Seen {
 
 /// What it says of this machine.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
 struct Own {
     /// Whether Tailscale's service is reached.
     #[serde(rename = "Online")]
     online: bool,
-    /// Its own addresses, and the routes that were approved.
+    /// Its own addresses, and the routes Tailscale sends here. One that isn't approved isn't among them,
+    /// and nor may be one that is approved while another machine serves it.
     #[serde(rename = "AllowedIPs")]
-    allowed: Option<BTreeSet<String>>,
+    sent: Option<BTreeSet<String>>,
+}
+
+impl Seen {
+    /// Whether it is signed in, and Tailscale is reached.
+    fn is_connected(&self) -> bool {
+        self.state == "Running" && self.own.as_ref().is_some_and(|own| own.online)
+    }
+
+    /// Whether Tailscale sends `route` here.
+    fn is_sent(&self, route: &str) -> bool {
+        self.own.iter().flat_map(|own| &own.sent).any(|sent| sent.contains(route))
+    }
 }
 
 /// What is remembered from look to look.
 #[derive(Debug, Default)]
 pub struct Watch {
-    /// The link to sign in with, and since when.
-    link: Option<(String, Instant)>,
     /// When a link was last asked for.
     asked: Option<Instant>,
     /// Since when Tailscale isn't reached.
@@ -138,18 +147,15 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Whether tailscaled is to be asked for a link to sign in with: there is none, or it is too old.
+    /// Whether tailscaled is to be asked for a link to sign in with. It knows itself when the one it has is
+    /// too old, so it is asked now and then while there is one too.
     pub fn asks_for_a_link(&mut self, seen: &Seen, now: Instant) -> bool {
         if seen.state != "NeedsLogin" {
             *self = Watch { unreached: self.unreached, ..Watch::default() };
             return false;
         }
-        if self.link.as_ref().is_none_or(|(link, _)| *link != seen.sign_in) {
-            self.link = Some((seen.sign_in.clone(), now));
-        }
-        let old = self.link.as_ref().is_some_and(|(_, since)| now.duration_since(*since) > LINK_LASTS);
-        let lately = self.asked.is_some_and(|asked| now.duration_since(asked) < LINK_COMES_WITHIN);
-        let asks = (seen.sign_in.is_empty() || old) && !lately;
+        let every = if seen.sign_in.is_empty() { LINK_COMES_WITHIN } else { LINK_ASKED_EVERY };
+        let asks = self.asked.is_none_or(|asked| now.duration_since(asked) >= every);
         if asks {
             self.asked = Some(now);
         }
@@ -171,33 +177,38 @@ impl Watch {
     }
 }
 
+/// Opens Tailscale's admin console, where the owner does what `text` says.
+fn in_tailscale(text: &str) -> Status {
+    Status::attention(text).with_link("Open Tailscale", ADMIN_CONSOLE)
+}
+
 /// How it is, unless it is on its way to Tailscale.
 fn settled(seen: &Seen, wanted: &Wanted) -> Option<Status> {
-    let is_online = seen.own.as_ref().is_some_and(|own| own.online);
-    let approve = |text: &str| Status::attention(text).with_link("Open Tailscale", ADMIN_CONSOLE);
     match seen.state.as_str() {
         "NeedsLogin" if !seen.sign_in.is_empty() => {
             let text = if seen.has_signed_in { "Signed out" } else { "Not signed in" };
             Some(Status::attention(text).with_link("Sign in", seen.sign_in.as_str()))
         }
-        "NeedsMachineAuth" => Some(approve("Approve the router in Tailscale")),
-        "Running" if is_online => Some(if seen.troubles.iter().flatten().any(|text| text.contains("locked out")) {
-            approve("Sign the router for the tailnet lock")
-        } else {
-            let approved = seen.own.as_ref().and_then(|own| own.allowed.as_ref());
-            let waits = |route: &str| !approved.is_some_and(|approved| approved.contains(route));
-            let subnets = wanted.subnets.iter().any(|subnet| waits(subnet));
-            let internet = wanted.exit_node && INTERNET.iter().any(|route| waits(route));
-            match (subnets, internet) {
-                (true, true) => approve("Approve the router's subnets and exit node in Tailscale"),
-                (true, false) => approve("Approve the router's subnets in Tailscale"),
-                (false, true) => approve("Approve the router as exit node in Tailscale"),
-                (false, false) if wanted.nothing() => Status::well("Connected. Choose what to reach."),
-                (false, false) => Status::well("Connected"),
-            }
-        }),
+        "NeedsMachineAuth" => Some(in_tailscale("Approve the router in Tailscale")),
+        "Running" if seen.is_connected() => Some(connected(seen, wanted)),
         _ => None,
     }
+}
+
+/// How it is once it is signed in and Tailscale is reached: the first thing the owner has to do, if any.
+fn connected(seen: &Seen, wanted: &Wanted) -> Status {
+    if seen.troubles.iter().flatten().any(|text| text.contains("locked out")) {
+        return in_tailscale("Sign the router for the tailnet lock");
+    }
+    let subnets = wanted.subnets.iter().any(|subnet| !seen.is_sent(subnet));
+    let internet = wanted.exit_node && INTERNET.iter().any(|route| !seen.is_sent(route));
+    match (subnets, internet) {
+        (true, true) => return in_tailscale("Approve the router's subnets and exit node in Tailscale"),
+        (true, false) => return in_tailscale("Approve the router's subnets in Tailscale"),
+        (false, true) => return in_tailscale("Approve the router as exit node in Tailscale"),
+        (false, false) => {}
+    }
+    Status::well(if wanted.nothing() { "Connected. Choose what to reach." } else { "Connected" })
 }
 
 #[cfg(test)]
@@ -206,7 +217,7 @@ mod tests {
 
     use super::*;
 
-    const HOUR: Duration = Duration::from_secs(3600);
+    const HOUR: Duration = LINK_ASKED_EVERY;
 
     fn wanted(subnets: &[&str], exit_node: bool) -> Wanted {
         let group = |subnet: &&str| Group { id: "g".into(), name: "G".into(), subnets: vec![subnet.to_string()] };
@@ -223,7 +234,7 @@ mod tests {
     /// Signed in and online, with the routes `approved`.
     fn running(approved: &[&str]) -> Seen {
         let own = json!({ "Online": true, "AllowedIPs": approved });
-        seen(json!({ "BackendState": "Running", "HaveNodeKey": true, "Self": own, "Health": null }))
+        seen(json!({ "BackendState": "Running", "AuthURL": "", "HaveNodeKey": true, "Self": own, "Health": null }))
     }
 
     fn waiting_to_sign_in(link: &str) -> Seen {
@@ -239,13 +250,23 @@ mod tests {
     }
 
     #[test]
-    fn nothing_comes_in_until_something_is_chosen() {
-        let prefs = wanted(&[], false).prefs();
-        assert_eq!((&prefs["AdvertiseRoutes"], &prefs["ShieldsUp"]), (&json!([]), &json!(true)));
-        let prefs = wanted(&["192.0.2.0/24"], false).prefs();
-        assert_eq!((&prefs["AdvertiseRoutes"], &prefs["ShieldsUp"]), (&json!(["192.0.2.0/24"]), &json!(false)));
-        let prefs = wanted(&[], true).prefs();
-        assert_eq!((&prefs["AdvertiseRoutes"], &prefs["ShieldsUp"]), (&json!(["0.0.0.0/0", "::/0"]), &json!(false)));
+    fn tailscaled_is_set_to_what_was_chosen_and_nothing_comes_in_before() {
+        for (chosen, routes, shields_up) in [
+            (wanted(&[], false), json!([]), true),
+            (wanted(&["192.0.2.0/24"], false), json!(["192.0.2.0/24"]), false),
+            (wanted(&[], true), json!(["0.0.0.0/0", "::/0"]), false),
+        ] {
+            let prefs = json!({
+                "WantRunning": true,
+                "Hostname": "wrenway",
+                "AdvertiseRoutes": routes,
+                "ShieldsUp": shields_up,
+                "CorpDNS": false,
+                "RouteAll": false,
+                "AutoUpdate": { "Check": false, "Apply": false },
+            });
+            assert_eq!(Value::Object(chosen.prefs()), prefs);
+        }
     }
 
     #[test]
@@ -286,7 +307,7 @@ mod tests {
         assert_eq!(shown(&sign_in, &home), attention("Not signed in", "Sign in"));
         sign_in.has_signed_in = true;
         assert_eq!(shown(&sign_in, &home), attention("Signed out", "Sign in"));
-        let machine = seen(json!({ "BackendState": "NeedsMachineAuth" }));
+        let machine = seen(json!({ "BackendState": "NeedsMachineAuth", "AuthURL": "" }));
         assert_eq!(shown(&machine, &home), approve("Approve the router in Tailscale"));
 
         let own = "100.64.0.1/32";
@@ -305,13 +326,26 @@ mod tests {
     }
 
     #[test]
+    fn a_status_that_says_it_otherwise_is_found_out() {
+        for status in [
+            json!({}),
+            json!({ "State": "Running", "AuthURL": "" }),
+            json!({ "BackendState": "NeedsLogin", "SignInURL": "https://example.com/a/1" }),
+            json!({ "BackendState": "Running", "AuthURL": "", "Self": { "Connected": true } }),
+        ] {
+            assert!(serde_json::from_value::<Seen>(status.clone()).is_err(), "{status}");
+        }
+    }
+
+    #[test]
     fn not_reaching_tailscale_is_a_problem_after_a_while() {
         let (mut watch, start) = (Watch::default(), Instant::now());
         let home = wanted(&["192.0.2.0/24"], false);
         let mut offline = running(&["192.0.2.0/24"]);
         offline.own.as_mut().unwrap().online = false;
         // Nor is there a link to sign in with, then.
-        for seen in [offline, waiting_to_sign_in(""), seen(json!({ "BackendState": "Starting" })), Seen::default()] {
+        let starting = seen(json!({ "BackendState": "Starting", "AuthURL": "" }));
+        for seen in [offline, waiting_to_sign_in(""), starting] {
             assert_eq!(watch.status(&seen, &home, start), Status::well("Connecting"), "{seen:?}");
             let later = watch.status(&seen, &home, start + REACHED_WITHIN);
             assert_eq!(later, Status::problem("Can't reach Tailscale"), "{seen:?}");
@@ -321,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_is_asked_for_when_there_is_none_or_it_is_old() {
+    fn a_link_is_asked_for_until_it_comes_and_now_and_then_after_that() {
         let (mut watch, start) = (Watch::default(), Instant::now());
         assert!(!watch.asks_for_a_link(&running(&[]), start));
         assert!(watch.asks_for_a_link(&waiting_to_sign_in(""), start));
@@ -329,11 +363,8 @@ mod tests {
         assert!(watch.asks_for_a_link(&waiting_to_sign_in(""), start + LINK_COMES_WITHIN), "it never came");
 
         let first = waiting_to_sign_in("https://example.com/a/1");
-        assert!(!watch.asks_for_a_link(&first, start + HOUR));
-        assert!(!watch.asks_for_a_link(&first, start + 6 * 24 * HOUR));
-        assert!(watch.asks_for_a_link(&first, start + 8 * 24 * HOUR), "Tailscale takes it no longer");
-        let second = waiting_to_sign_in("https://example.com/a/2");
-        assert!(!watch.asks_for_a_link(&second, start + 9 * 24 * HOUR));
-        assert!(!watch.asks_for_a_link(&second, start + 10 * 24 * HOUR));
+        assert!(!watch.asks_for_a_link(&first, start + HOUR), "it came");
+        assert!(watch.asks_for_a_link(&first, start + 2 * HOUR), "tailscaled knows whether it is too old");
+        assert!(!watch.asks_for_a_link(&first, start + 2 * HOUR + LINK_COMES_WITHIN));
     }
 }

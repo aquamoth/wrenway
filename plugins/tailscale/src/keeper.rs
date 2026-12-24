@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::{sync::Notify, time::Instant};
 use wrenway_plugin::{Configuration, Info, Plugin, Status, async_trait};
@@ -63,7 +64,7 @@ impl Keeper {
                                 *lock(&self.shown) = Status::problem("Tailscale doesn't answer");
                             }
                             ApiError::NoAnswer(_) => {}
-                            ApiError::Refused(_) => {
+                            ApiError::Refused(_) | ApiError::Strange(_) => {
                                 answered = Instant::now();
                                 *lock(&self.shown) = Status::problem("Tailscale can't be set up");
                             }
@@ -87,18 +88,23 @@ impl Keeper {
             return Ok(Status::well("Connecting"));
         }
         if let Some(change) = wanted.change(&prefs) {
-            self.tailscaled.tell("PATCH", "prefs", Some(&change)).await?;
+            let prefs = self.tailscaled.tell("PATCH", "prefs", Some(&change)).await?;
+            // It passes over a preference it doesn't know, and still says that all is well.
+            if let Some(left) = wanted.change(&prefs) {
+                return Err(ApiError::Strange(format!("it doesn't take {left}")));
+            }
         }
-        let seen = self.tailscaled.get("status?peers=false").await?;
-        let seen: Seen = serde_json::from_value(seen).unwrap_or_else(|e| {
-            tracing::warn!("tailscaled's status can't be read: {e}");
-            Seen::default()
-        });
+        let seen: Seen = self.status("status?peers=false").await?;
         let now = Instant::now().into_std();
         if watch.asks_for_a_link(&seen, now) {
             self.tailscaled.tell("POST", "login-interactive", None).await?;
         }
         Ok(watch.status(&seen, wanted, now))
+    }
+
+    async fn status<T: DeserializeOwned>(&self, what: &str) -> Result<T, ApiError> {
+        let status = self.tailscaled.get(what).await?;
+        serde_json::from_value(status).map_err(|e| ApiError::Strange(format!("its status: {e}")))
     }
 
     /// Starts tailscaled's side of it again with the control server `control`, the one preference it

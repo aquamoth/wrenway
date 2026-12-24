@@ -94,7 +94,7 @@ cargo xtask plugin example --as 1.2.0 --misbehave crash     # deploy: the update
 
 1. In `downloads.json`, change the version, and the SHA-256 of both archives (`https://pkgs.tailscale.com/stable/<archive>.sha256`). Raise the plugin's own version.
 2. Write the licences again: `plugins/tailscale/licences/render-licences path/to/tailscaled`.
-3. Read what changed in tailscaled's flags, in `feature/` (what `src/daemon.rs` leaves out by name), and in what `wgengine/netstack` does with a connection to the router's own address.
+3. Read what changed in tailscaled's flags, in `feature/` (what `src/daemon.rs` leaves out by name), in the preferences and the status fields `src/tailnet.rs` names (`ipn/prefs.go`, and `Status` and `PeerStatus` in `ipn/ipnstate`), and in what `wgengine/netstack` does with a connection to the router's own address. A preference it no longer knows, or a status without what it always said, shows as "Tailscale can't be set up".
 4. Try it as below: the new version, then the old, on the same data.
 
 **Try it without an account,** with [headscale](https://github.com/juanfont/headscale), a control server of one's own, in a throwaway network. `WRENWAY_TAILSCALE_CONTROL`, which nothing sets on a router, names it:

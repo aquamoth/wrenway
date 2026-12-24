@@ -28,6 +28,8 @@ pub enum ApiError {
     NoAnswer(io::Error),
     /// It refused, saying why.
     Refused(String),
+    /// It answered, but not as the version this plugin is written for does.
+    Strange(String),
 }
 
 impl fmt::Display for ApiError {
@@ -35,6 +37,7 @@ impl fmt::Display for ApiError {
         match self {
             ApiError::NoAnswer(e) => write!(f, "tailscaled doesn't answer: {e}"),
             ApiError::Refused(why) => write!(f, "tailscaled refused: {why}"),
+            ApiError::Strange(what) => write!(f, "tailscaled isn't as expected: {what}"),
         }
     }
 }
