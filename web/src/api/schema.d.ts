@@ -5260,6 +5260,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     device_usage: {
@@ -5300,6 +5309,15 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5502,7 +5520,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The group's id */
+                /** @description The group's id, or `infrastructure` */
                 id: string;
             };
             cookie?: never;
@@ -5525,6 +5543,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     group_usage: {
@@ -5540,7 +5567,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description The group's id */
+                /** @description The group's id, or `infrastructure` */
                 id: string;
             };
             cookie?: never;
@@ -5565,6 +5592,15 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5911,6 +5947,15 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7023,6 +7068,15 @@ export interface operations {
                     "application/json": components["schemas"]["TrafficHistory"];
                 };
             };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     watch_traffic: {
@@ -7070,6 +7124,15 @@ export interface operations {
             };
             /** @description No such period or date */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

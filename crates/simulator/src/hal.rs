@@ -118,9 +118,9 @@ impl Hal for SimHal {
         Ok(self.world.port_counters())
     }
 
-    /// None: the simulator's devices send nothing to the internet yet (#386).
     async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
-        Ok(vec![])
+        let counters = self.world.device_counters();
+        counters.ok_or_else(|| HalError::Failed("the reachability area hasn't been handed yet".into()))
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

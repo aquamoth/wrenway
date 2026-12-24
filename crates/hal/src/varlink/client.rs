@@ -119,13 +119,15 @@ impl Hal for VarlinkHal {
             now: String,
             #[serde(default)]
             since_boot_ms: u64,
+            #[serde(default)]
+            boot: String,
         }
         let reading: Reading = self.call(&format!("{}.Now", names::CLOCK), json!({})).await?;
         let now = reading
             .now
             .parse()
             .map_err(|e| HalError::Failed(format!("the HAL's clock said {:?}: {e}", reading.now)))?;
-        Ok(ClockReading { now: Time(now), since_boot_ms: reading.since_boot_ms })
+        Ok(ClockReading { now: Time(now), since_boot_ms: reading.since_boot_ms, boot: reading.boot })
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {

@@ -30,7 +30,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
 }
 
 /// Read the whole home's traffic to and from the internet over time, by access group.
-#[utoipa::path(get, path = "/traffic", tag = "traffic", responses((status = 200, body = TrafficHistory)))]
+#[utoipa::path(get, path = "/traffic", tag = "traffic", responses((status = 200, body = TrafficHistory), (status = 422, description = "Nobody can tell the time yet", body = ApiError)))]
 async fn home_traffic(State(engine): State<Arc<Engine>>) -> Result<Json<TrafficHistory>, Rejection> {
     Ok(Json(engine.traffic(&Of::Home)?))
 }
@@ -55,7 +55,7 @@ async fn watch_traffic(State(engine): State<Arc<Engine>>) -> StatusCode {
     path = "/devices/{id}/traffic",
     tag = "devices",
     params(("id" = String, Path, description = "The device's id")),
-    responses((status = 200, body = TrafficHistory), (status = 404, body = ApiError))
+    responses((status = 200, body = TrafficHistory), (status = 404, body = ApiError), (status = 422, description = "Nobody can tell the time yet", body = ApiError))
 )]
 async fn device_traffic(
     State(engine): State<Arc<Engine>>,
@@ -70,8 +70,8 @@ async fn device_traffic(
     get,
     path = "/groups/{id}/traffic",
     tag = "groups",
-    params(("id" = String, Path, description = "The group's id")),
-    responses((status = 200, body = TrafficHistory), (status = 404, body = ApiError))
+    params(("id" = String, Path, description = "The group's id, or `infrastructure`")),
+    responses((status = 200, body = TrafficHistory), (status = 404, body = ApiError), (status = 422, description = "Nobody can tell the time yet", body = ApiError))
 )]
 async fn group_traffic(
     State(engine): State<Arc<Engine>>,
@@ -91,7 +91,7 @@ async fn group_traffic(
         ("id" = String, Path, description = "The switch's, access point's or appliance's id"),
         ("port" = u32, Path, description = "The port's number")
     ),
-    responses((status = 200, body = TrafficHistory), (status = 404, body = ApiError))
+    responses((status = 200, body = TrafficHistory), (status = 404, body = ApiError), (status = 422, description = "Nobody can tell the time yet", body = ApiError))
 )]
 async fn port_traffic(
     State(engine): State<Arc<Engine>>,
@@ -119,7 +119,7 @@ pub struct UsageQuery {
     path = "/usage",
     tag = "traffic",
     params(UsageQuery),
-    responses((status = 200, body = Usage), (status = 400, description = "No such period or date", body = ApiError))
+    responses((status = 200, body = Usage), (status = 400, description = "No such period or date", body = ApiError), (status = 422, description = "Nobody can tell the time yet", body = ApiError))
 )]
 async fn home_usage(
     State(engine): State<Arc<Engine>>,
@@ -137,7 +137,8 @@ async fn home_usage(
     responses(
         (status = 200, body = Usage),
         (status = 400, description = "No such period or date", body = ApiError),
-        (status = 404, body = ApiError)
+        (status = 404, body = ApiError),
+        (status = 422, description = "Nobody can tell the time yet", body = ApiError)
     )
 )]
 async fn device_usage(
@@ -154,11 +155,12 @@ async fn device_usage(
     get,
     path = "/groups/{id}/usage",
     tag = "groups",
-    params(("id" = String, Path, description = "The group's id"), UsageQuery),
+    params(("id" = String, Path, description = "The group's id, or `infrastructure`"), UsageQuery),
     responses(
         (status = 200, body = Usage),
         (status = 400, description = "No such period or date", body = ApiError),
-        (status = 404, body = ApiError)
+        (status = 404, body = ApiError),
+        (status = 422, description = "Nobody can tell the time yet", body = ApiError)
     )
 )]
 async fn group_usage(

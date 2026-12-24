@@ -145,11 +145,12 @@ async fn the_clock_is_the_hals_and_tells_the_moment_and_how_long_ago_the_box_boo
     let then: jiff::Timestamp = "2031-02-03T04:05:06Z".parse().unwrap();
     mock.set_time(then);
     mock.set_since_boot(jiff::SignedDuration::from_millis(95_250));
+    mock.set_boot("the second");
     let served = Served::start(mock);
 
     let reading = served.client().now().await.unwrap();
 
-    assert_eq!(reading, ClockReading { now: Time(then), since_boot_ms: 95_250 });
+    assert_eq!(reading, ClockReading { now: Time(then), since_boot_ms: 95_250, boot: "the second".into() });
     assert_eq!(reading.since_boot(), jiff::SignedDuration::from_millis(95_250));
 }
 
@@ -193,7 +194,7 @@ async fn a_clock_that_jumps_says_so_on_the_observation_stream_and_only_to_those_
     let then: jiff::Timestamp = "2030-03-31T00:59:59Z".parse().unwrap();
     mock.jump_to(then);
 
-    let reading = ClockReading::new(then, jiff::SignedDuration::from_hours(1));
+    let reading = ClockReading::new(then, jiff::SignedDuration::from_hours(1)).in_boot("the first");
     assert_eq!(stream.next().await, Some(Observation::clock(reading.clone())));
     assert_eq!(served.client().now().await.unwrap(), reading, "the clock stays where it jumped to");
     // A reading is about its moment: a core that starts observing later doesn't hear it.

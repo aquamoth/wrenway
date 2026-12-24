@@ -53,7 +53,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 | RADIUS | the VLAN for each hardware address (the Infrastructure network's for a trusted switch or access point, none, on the LAN untagged, for one not trusted yet), and one for any other address; the switches and access points allowed to ask, by address, and the secret they share with the appliance. One call besides: send one of them a RADIUS Disconnect for one hardware address |
 | Counters | traffic per device and per access group |
 | WAN | the DHCPv4 lease, internet reachability, the speed test |
-| Clock | the time now, in UTC (the box has no time zone), and how long ago the box booted; an event when it jumps, and timers that wake the core at a time or after a duration |
+| Clock | the time now, in UTC (the box has no time zone), how long ago the box booted and which boot it is; an event when it jumps, and timers that wake the core at a time or after a duration |
 | Plugin installer | install, remove and mark broken a plugin's OS component; start and stop its daemons; give it a network namespace |
 | Observations | a stream of what the HAL sees: new hardware addresses, leases, every hardware address heard on the ports and where, what each port runs at, drift, each RADIUS request it answered, the tagged frames it drops on a port that doesn't carry their VLAN |
 | System | the OS's part of a factory reset (erase the DHCP server's leases and the logs), power off, reboot |

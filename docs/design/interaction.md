@@ -169,6 +169,7 @@ The wizard follows the same rules: every move (Next, Back, Forward) is saved wit
 - The **revert notice** is solid red, with white words and a white OK: an alert that stays until dismissed, never a button that erases.
 - The page's own **expected revert** ("Not confirmed within 90 seconds. …") is orange (Tailwind's amber, as the confirm window's banner): it needs attention, but it is what the page expects, not what the router said, so it is never red.
 - The one exception is the **pause button** of an access group or a device, as on `prototype/daily-phone-ui` (variant A): filled green while access runs and red while it is paused. Its colour is its state, its label names what a tap does (Pause, Resume), and it keeps its size whichever it says. It is neither a primary nor a text button, so several can share a screen, one on each group's card.
+- **Charts** (#386, #387) have colours of their own, none orange, red or green: download blue and upload pink, and by access group one of seven by the group's place in the appliance's order, never by how much it uses, so a group keeps its colour from chart to chart. What is in no group is grey. A colour never says it alone: its name is beside the chart, and in the tip under the finger. A bar that opens a period of its own needs no chevron.
 
 ## Sharing
 

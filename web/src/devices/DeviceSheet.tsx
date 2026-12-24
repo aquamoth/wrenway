@@ -2,7 +2,8 @@
 // its head (its icon, which opens the icon picker, and its name as an inline field), its own pause button, the access group it is in, as
 // one choice per group, which moves it at once (promoting it, out of Untrusted), a word on what that
 // group means for it where that matters, an anomaly on its own cable (a slow one, which clears once fixed), a
-// warning when it didn't take its new address after a move (#197, ./moving.ts), and what the appliance
+// warning when it didn't take its new address after a move (#197, ./moving.ts), a row with its traffic
+// now, which opens its traffic (#386), and what the appliance
 // knows about it, where "Right now" says it is moving to its group while it is, and its address is
 // marked old. Before Activate, one that hands out addresses on the LAN says to turn that off, under
 // its head (#318), and one still on an old IP says to reconnect it, there too, before Activate
@@ -47,6 +48,7 @@ import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
 import type { Follow } from '../infrastructure/follow'
 import { FollowLink } from '../infrastructure/FollowLink'
 import { Address } from '../ui/CopyButton'
+import { TrafficRow } from '../traffic/TrafficRow'
 
 export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: SheetProps & { id: string; firstBoot?: boolean; follow?: Follow }) {
   const device = useLive('devices')?.find((d) => d.id === id)
@@ -91,6 +93,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
       <DeviceNotice group={device.spec.group} />
       <DeviceAnomalies device={device} />
       <DeviceOverdue device={device} />
+      <TrafficRow of={{ kind: 'device', id }} />
       <DeviceDetails device={device} follow={follow} />
       <HardwareAddresses device={device} />
       <ForgetDialog id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />

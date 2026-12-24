@@ -1,0 +1,156 @@
+// The live chart's geometry (#386): now at the right, and time on a logarithmic scale to the left of
+// it, so the last seconds and the last year are on one chart; speeds on a square-root scale, so small
+// ones show beside large ones. Plain logic, no React.
+//
+// Its points are tied to slices of time that are always cut at the same moments, each 2^k seconds long
+// (`Recording.slice`). A slice opens into its two halves once it is wide enough, which grow out of its
+// own point as it widens. So a point only glides along as it ages, and nothing bounces.
+import type { Recording, Speeds } from './recording'
+
+/** How many seconds from now the time scale turns from even to logarithmic. */
+const TAU = 5
+/** How wide a slice is, in pixels, when it opens into its halves. */
+const SPLIT = 3
+/** How much longer than a slice the readings in it may be: those of a second are a little over one. */
+const OVER = 1.5
+/** The longest slices, 2^25 seconds: a year and a bit. */
+const LONGEST = 25
+
+const HOUR = 3600
+const DAY = 24 * HOUR
+
+/** How far back the chart goes. */
+export const RANGES = { Hour: HOUR, Day: DAY, Year: 365 * DAY } as const
+export type Range = keyof typeof RANGES
+
+/** Where the plot is in the drawing, in pixels. */
+export const EDGE = { left: 34, right: 6, top: 10, bottom: 22 }
+
+/** One point of the chart: where it is, how long ago, each lane's speeds as drawn, and as they are. */
+export type Point = { x: number; age: number; drawn: Speeds[]; own: Speeds[] }
+
+/** Where something `age` seconds ago is, in a drawing `width` wide that goes `max` seconds back. */
+export function timeScale(width: number, max: number): (age: number) => number {
+  const plot = width - EDGE.left - EDGE.right
+  const whole = Math.log(1 + max / TAU)
+  // A little after now too: the line goes on past the right edge.
+  return (age) => EDGE.left + plot * (1 - Math.log(1 + Math.max(age, -3) / TAU) / whole)
+}
+
+/** The points of a chart whose right edge is `now`, oldest first. */
+export function points(recording: Recording, now: number, x: (age: number) => number, max: number): Point[] {
+  const out: Point[] = []
+  const first = recording.start
+  if (first === undefined) return out
+  const oldest = Math.max(now - max * 1.1, first)
+  const walk = (k: number, i: number, from: Point | null, grown: number) => {
+    const z = 2 ** k
+    const start = i * z
+    if (start > now + 2 || start + z <= oldest) return
+    const own = recording.slice(k, i, now)
+    const middle = start + z / 2
+    const at = x(now - middle)
+    const drawn = from ? own.map((s, lane) => between(from.drawn[lane], s, grown)) : own
+    const point = { x: from ? mix(from.x, at, grown) : at, age: Math.max(now - middle, 0), drawn, own }
+    const wide = x(Math.max(now - start - z, -2)) - x(now - start)
+    // What is known is finer the later it is, so its end says whether its halves have anything to add.
+    if (k > 0 && wide >= SPLIT && recording.length(Math.min(start + z, now) - 1e-3) <= (z / 2) * OVER) {
+      const open = Math.min(1, (wide - SPLIT) / SPLIT)
+      walk(k - 1, 2 * i, point, open)
+      walk(k - 1, 2 * i + 1, point, open)
+    } else out.push(point)
+  }
+  const z = 2 ** LONGEST
+  for (let i = Math.floor(oldest / z); i * z < now + 2; i++) walk(LONGEST, i, null, 1)
+  return out
+}
+
+const mix = (a: number, b: number, part: number) => a + (b - a) * part
+const between = (a: Speeds, b: Speeds, part: number): Speeds => ({
+  received: mix(a.received, b.received, part),
+  sent: mix(a.sent, b.sent, part),
+  highest: mix(a.highest, b.highest, part),
+})
+
+const TICKS: [number, string][] = [
+  [0, 'now'],
+  [10, '10 s'],
+  [60, '1 min'],
+  [600, '10 min'],
+  [HOUR, '1 h'],
+  [6 * HOUR, '6 h'],
+  [DAY, '1 day'],
+  [7 * DAY, '1 week'],
+  [30 * DAY, '1 month'],
+  [365 * DAY, '1 year'],
+]
+
+/** The lines of the time axis, and the label of each that has room for it (at `labelAt`). */
+export function timeTicks(width: number, max: number): { x: number; label?: string; labelAt: number }[] {
+  const x = timeScale(width, max)
+  let free = Infinity
+  return TICKS.filter(([age]) => age <= max).map(([age, label]) => {
+    const half = label.length * 3.2
+    const labelAt = Math.max(Math.min(x(age), width - EDGE.right - half), EDGE.left + half - 10)
+    if (labelAt + half >= free - 6) return { x: x(age), labelAt }
+    free = labelAt - half
+    return { x: x(age), label, labelAt }
+  })
+}
+
+const STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000, 25_000]
+
+/** The top of the speed axis, in its unit, for a highest speed of `top`; never below `least`. */
+export const topOf = (top: number, least: number): number => STEPS.find((s) => s >= Math.max(top, least)) ?? top
+
+/** Where a speed is in a drawing `height` high whose top is `top`: a square-root scale. */
+export function speedScale(height: number, top: number): (speed: number) => number {
+  const plot = height - EDGE.top - EDGE.bottom
+  return (speed) => EDGE.top + plot * (1 - Math.sqrt(Math.max(speed, 0) / top))
+}
+
+/** The speeds the axis has a line for, `top` first, those that would crowd left out. */
+export function speedTicks(height: number, top: number): number[] {
+  const y = speedScale(height, top)
+  const kept = [top]
+  for (const s of STEPS.filter((s) => s < top).reverse()) if (y(s) - y(kept[kept.length - 1]) >= 24 && y(0) - y(s) >= 16) kept.push(s)
+  return [...kept, 0]
+}
+
+const xy = (x: number, y: number) => `${x.toFixed(2)} ${y.toFixed(2)}`
+
+/** A line through the points, each at the speed `of` gives, as an SVG path; empty with no points. */
+export function linePath(points: Point[], y: (speed: number) => number, of: (p: Point) => number): string {
+  return points.length ? `M${points.map((p) => xy(p.x, y(of(p)))).join('L')}` : ''
+}
+
+/** The area under such a line. */
+export function areaPath(points: Point[], y: (speed: number) => number, of: (p: Point) => number): string {
+  if (!points.length) return ''
+  return `${linePath(points, y, of)}L${xy(points[points.length - 1].x, y(0))}L${xy(points[0].x, y(0))}Z`
+}
+
+/**
+ * An area for each layer, on top of one another, the first at the bottom: the top edge is where the
+ * whole is on the scale, and each layer has its share of the height under it.
+ */
+export function stackPaths(points: Point[], y: (speed: number) => number, layers: ((p: Point) => number)[]): string[] {
+  if (!points.length) return layers.map(() => '')
+  const parts = points.map((p) => layers.map((of) => of(p)))
+  const whole = parts.map((row) => row.reduce((a, b) => a + b, 0))
+  const under = points.map(() => 0)
+  const edge = () => points.map((p, n) => xy(p.x, y(0) - (y(0) - y(whole[n])) * (whole[n] ? under[n] / whole[n] : 0)))
+  return layers.map((_, layer) => {
+    const low = edge().reverse()
+    parts.forEach((row, n) => (under[n] += row[layer]))
+    return `M${edge().join('L')}L${low.join('L')}Z`
+  })
+}
+
+/** How long ago, in a few words. */
+export function ago(age: number): string {
+  if (age < 90) return `${Math.round(age)} s ago`
+  if (age < 1.5 * HOUR) return `${Math.round(age / 60)} min ago`
+  if (age < 2 * DAY) return `${Math.round(age / HOUR)} h ago`
+  return `${Math.round(age / DAY)} days ago`
+}

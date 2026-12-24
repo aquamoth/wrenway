@@ -1,4 +1,21 @@
-//! What everything sent and received, kept over time.
+//! What everything sent and received, kept over time (#386, #387).
+//!
+//! [`Tally`] turns the HAL's rising byte counters into amounts and keeps them: in slots of 5 minutes for
+//! 3 days and of an hour for ever, in a file of its own beside the store (`file`, ADR 0017), and the
+//! latest readings in memory (`recent`). `history` tells them slice by slice for a live chart, and
+//! `report` by the day, month and year.
+
+mod file;
+mod history;
+mod recent;
+mod report;
+mod slots;
+mod tally;
+#[cfg(test)]
+mod tests;
+
+pub use file::{Clock, FILE, UNREADABLE, files};
+pub use tally::{Carried, Tally, Whose};
 
 use crate::state::{DeviceId, GroupId, InfrastructureId};
 

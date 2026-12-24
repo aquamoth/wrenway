@@ -58,7 +58,8 @@
 //!   and taken off the Wi-Fi.
 //! - **Each port says what it runs at** ([`PortSpeed`]): its speed, and the speeds it and the far
 //!   end advertise where the NIC tells.
-//! - **The clock tells how long ago the box booted** ([`ClockReading`]), by a clock no jump moves.
+//! - **The clock tells how long ago the box booted** ([`ClockReading`]), by a clock no jump moves, and
+//!   which boot it is.
 //! - **Each hardware model has a port table**, which numbers its ports as printed on its case; the
 //!   handshake names every port in it, plugged in or not. A USB NIC unplugged stays its port.
 //! - **No more is observed than the contract carries**: a port's link shows only as its speed, and

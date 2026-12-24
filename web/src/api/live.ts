@@ -21,6 +21,8 @@
 // shows again, or a browser that has a network again, tries again at once: the phone may have joined
 // another Wi-Fi.
 //
+// `onLive(topic, heard)` calls `heard` for every message on a topic, for what adds them up (#386).
+//
 // Each heartbeat also says what the core's clock reads: the page keeps the difference to its own, so
 // it can give each write a deadline in the core's time (`coreClock()`, api/client.ts).
 import { useCallback, useSyncExternalStore } from 'react'
@@ -29,8 +31,8 @@ import type { Schemas } from './client'
 export type Topic = Schemas['Topic']
 type Message = Schemas['ServerMessage']
 type ItemOf<T extends Topic> = Extract<Message, { topic: T; kind: 'snapshot' }>['items'][number]
-// An item of a topic. Every topic's items have an `id`, but for `setup`'s one, which has none and is
-// only ever sent whole, in a `snapshot`.
+// An item of a topic. Every topic's items have an `id`, but for those of `setup`, `revert_notice` and
+// `traffic`, one at most, which have none and are only ever sent whole, in a `snapshot`.
 type Item = object
 const idOf = (item: Item) => (item as { id?: string }).id
 
@@ -279,6 +281,18 @@ export function useLive<T extends Topic>(topic: T): ItemOf<T>[] | undefined {
   // snapshot renders them all again, without end.
   const subscribe = useCallback((listener: () => void) => live.subscribe(topic, listener), [topic])
   return useSyncExternalStore(subscribe, () => live.get(topic) as ItemOf<T>[] | undefined)
+}
+
+/**
+ * Calls `heard` with a topic's items for every message on it, one by one: for what adds up from each
+ * reading, such as a live chart, where React's state would skip some. It isn't called with what the
+ * page already has. Gives the call that stops it.
+ */
+export function onLive<T extends Topic>(topic: T, heard: (items: ItemOf<T>[]) => void): () => void {
+  return live.subscribe(topic, () => {
+    const items = live.get(topic) as ItemOf<T>[] | undefined
+    if (items) heard(items)
+  })
 }
 
 /**

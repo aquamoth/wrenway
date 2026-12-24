@@ -98,7 +98,15 @@ _Avoid_: rule change, editing the schedule
 
 **Time online**:
 How long an access group's devices had internet activity above a threshold, per day, week and month. Shown, never enforced.
-_Avoid_: screen time, usage
+_Avoid_: screen time, usage (usage is an amount of data, not of time)
+
+**Traffic**:
+What is sent and received as it goes by: the bytes the whole home, an access group or a device receives from and sends to the internet, or a port of the appliance's, a switch's or an access point's receives and sends to wherever its cable leads. Shown as a speed over time, up to now. Traffic between two devices at home never counts as a device's.
+_Avoid_: bandwidth (what a link could carry), load
+
+**Usage**:
+How much the whole home, an access group or a device received from and sent to the internet in a day, a month or a year, added up, and what a usual week there is. Counted by the hour from the appliance's first start, and kept until a factory reset; what a device used in a group stays that group's when the device moves or is forgotten. It is in no configuration file. Shown, never enforced.
+_Avoid_: consumption, data plan, quota, statistics, time online (that is hours, not bytes)
 
 **Family view**:
 The page where a person sees access groups and their schedules, pauses groups, uses overrides and sees time online. Every access group with schedules appears the same way; nothing is tied to particular people.

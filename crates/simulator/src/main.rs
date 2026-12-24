@@ -378,6 +378,17 @@ enum Command {
         /// Bits per second it sends.
         out_bps: u64,
     },
+    /// A device uses the internet (#386): its byte counters rise by as much from now on, in the access
+    /// group the core has it in, and the core tells the rate at its next readings. It prints the
+    /// device as JSON.
+    DeviceTraffic {
+        /// The device, by its hardware address.
+        hardware_address: String,
+        /// Bits per second it receives from the internet: its download. 0 stops it.
+        received_bps: u64,
+        /// Bits per second it sends to the internet: its upload.
+        sent_bps: u64,
+    },
     /// A switch the box can't reach is plugged into a port, as one still set up for someone else's
     /// network: it has no address on the LAN, and the box hears it only by its LLDP and its frames
     /// tagged with a VLAN the port doesn't carry. It prints what the box heard as JSON.
@@ -909,6 +920,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&carrying).expect("JSON"));
+            Ok(())
+        }
+        Command::DeviceTraffic { hardware_address, received_bps, sent_bps } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let using = conn
+                .device_traffic(&hardware_address, received_bps, sent_bps)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&using).expect("JSON"));
             Ok(())
         }
         Command::Unreachable { hardware_address, port, vlan, name, no_lldp } => {

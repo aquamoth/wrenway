@@ -36,6 +36,7 @@ import { useOpenSheet } from '../../ui/sheets'
 import { REFUSED, useFirmware } from '../../system/firmware'
 import { useSystem } from '../../system/install'
 import { cx } from '../../ui/cx'
+import { Segmented } from '../../ui/Segmented'
 import { setTrafficUnit, TRAFFIC_UNITS, useTrafficUnit } from '../../ui/trafficUnit'
 import { CountrySheet, DownloadSheet, FactoryResetSheet, GoBackSheet, ICON, InstallSheet, RestartSheet, RestoreSheet, UpgradeSheet } from './SettingsSheets'
 
@@ -120,13 +121,7 @@ function TrafficUnitRow() {
       <span id={label} className="min-w-0 flex-1 font-medium">
         Traffic in
       </span>
-      <div role="group" aria-labelledby={label} className="flex rounded-xl bg-slate-200 p-1">
-        {TRAFFIC_UNITS.map((u) => (
-          <button key={u} type="button" aria-pressed={unit === u} onClick={() => setTrafficUnit(u)} className={cx('min-h-10 rounded-lg px-3 text-sm font-semibold', unit === u ? 'bg-white shadow-sm' : 'text-slate-600')}>
-            {u}
-          </button>
-        ))}
-      </div>
+      <Segmented aria-labelledby={label} options={TRAFFIC_UNITS} value={unit} onChange={setTrafficUnit} />
     </li>
   )
 }

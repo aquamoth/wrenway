@@ -11,12 +11,14 @@
 // set so (ui/trafficUnit.ts). The panel opens on a port (`firstPort`, or the one a followed cable arrives on),
 // so the line is always there and nothing moves when another port is tapped. The name of what is at
 // the other end follows the cable there (FollowLink.tsx). A port with PoE has a second line, its PoE,
-// with a switch that turns it on or off where the router sets it (PoeLine.tsx, #237).
+// with a switch that turns it on or off where the router sets it (PoeLine.tsx, #237). Under them is the
+// port's traffic, live, where the item tells any (#386, traffic/LiveChart.tsx).
 import { useState, type ReactNode } from 'react'
 import type { Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
 import { faceOf } from '../pages/network/models'
 import { ATTENTION } from '../pages/network/shapes'
+import { INTERNET, LiveChart, PORT } from '../traffic/LiveChart'
 import { cx } from '../ui/cx'
 import { useTrafficUnit } from '../ui/trafficUnit'
 import { plural } from '../ui/plural'
@@ -76,7 +78,20 @@ export function PortPanel({ item, initial, follow, beforeSetUp = false }: { item
       </div>
       <PortLine port={selected} numbered={ports.length > 1} follow={follow} />
       {ports.some((p) => p.poe) && <PoeLine item={item} port={selected.port} poe={selected.poe} />}
+      {ports.some((p) => p.traffic) && <PortChart item={item} port={selected} />}
     </section>
+  )
+}
+
+/**
+ * The selected port's traffic, live (#386): in and out, but download and upload for the Internet's. The
+ * router's go back as far as it counted, a switch's or an access point's an hour.
+ */
+function PortChart({ item, port }: { item: Infrastructure; port: PortView }) {
+  return (
+    <div className="mt-3">
+      <LiveChart key={port.port} of={{ kind: 'port', item: item.id, port: port.port }} names={port.wan ? INTERNET : PORT} ranges={item.spec.kind === 'appliance' ? undefined : ['Hour']} range="Hour" height={170} />
+    </div>
   )
 }
 

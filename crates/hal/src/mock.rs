@@ -151,6 +151,8 @@ struct Inner {
     now: jiff::Timestamp,
     /// How long ago the box booted, as its clock readings say.
     since_boot: jiff::SignedDuration,
+    /// Which boot it is, likewise.
+    boot: String,
     calls: Vec<Call>,
     /// Whether every `apply_*` call fails.
     failing: bool,
@@ -187,6 +189,7 @@ impl MockHal {
                 firmware: Firmware::default(),
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 since_boot: jiff::SignedDuration::from_hours(1),
+                boot: "the first".into(),
                 calls: Vec::new(),
                 failing: false,
                 panicking: false,
@@ -292,13 +295,18 @@ impl MockHal {
         self.lock().since_boot = since_boot;
     }
 
+    /// Which boot it is, as every clock reading from now on says, set as quietly.
+    pub fn set_boot(&self, boot: &str) {
+        self.lock().boot = boot.into();
+    }
+
     /// The clock moves to `now` and the mock says so on the observation stream, as a HAL does when
     /// its clock jumps or reaches the alarm the core set. Only the observers open now hear it: a
     /// reading is about its moment, so a later observer doesn't.
     pub fn jump_to(&self, now: jiff::Timestamp) {
         let mut inner = self.lock();
         inner.now = now;
-        let reading = ClockReading::new(now, inner.since_boot);
+        let reading = ClockReading::new(now, inner.since_boot).in_boot(&inner.boot);
         let _ = self.live.send(Observation::clock(reading));
     }
 
@@ -501,7 +509,7 @@ impl Hal for MockHal {
     async fn now(&self) -> Result<ClockReading, HalError> {
         let mut inner = self.lock();
         inner.calls.push(Call::Now);
-        Ok(ClockReading::new(inner.now, inner.since_boot))
+        Ok(ClockReading::new(inner.now, inner.since_boot).in_boot(&inner.boot))
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {

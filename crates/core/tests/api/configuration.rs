@@ -224,8 +224,17 @@ async fn before_activate_a_restore_brings_back_the_whole_store_and_history_keepi
     left.sort();
     assert_eq!(
         left,
-        ["certificate.pem", "private-key.pem", "store.sqlite", "store.sqlite-shm", "store.sqlite-wal"],
-        "nothing of what it had is kept: the restored store, and the log it keeps as it runs"
+        [
+            "certificate.pem",
+            "private-key.pem",
+            "store.sqlite",
+            "store.sqlite-shm",
+            "store.sqlite-wal",
+            "traffic.sqlite",
+            "traffic.sqlite-shm",
+            "traffic.sqlite-wal"
+        ],
+        "nothing of what it had is kept: the restored store, and the box's own usage"
     );
 }
 
