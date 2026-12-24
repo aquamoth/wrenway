@@ -1,6 +1,6 @@
 # Plugins
 
-What a plugin is, how an owner gets one, and how it runs. First settled by [Grilling: the plugin architecture](https://github.com/aquamoth/wrenway/issues/31); [Grilling: the first version of the plugin host](https://github.com/aquamoth/wrenway/issues/375) proposed this version, which [#368](https://github.com/aquamoth/wrenway/issues/368) built. Why a plugin runs the way it does is in [ADR 0017](../adr/0017-a-plugin-runs-in-a-root-folder-of-its-own.md). What others do, and what it taught, is in the research on [#374](https://github.com/aquamoth/wrenway/issues/374). Vocabulary is in [`CONTEXT.md`](../../CONTEXT.md).
+What a plugin is, how an owner gets one, and how it runs. First settled by [Grilling: the plugin architecture](https://github.com/aquamoth/wrenway/issues/31); [Grilling: the first version of the plugin host](https://github.com/aquamoth/wrenway/issues/375) settled this version, which [#368](https://github.com/aquamoth/wrenway/issues/368) built. Why a plugin runs the way it does is in [ADR 0017](../adr/0017-a-plugin-runs-in-a-root-folder-of-its-own.md). What others do, and what it taught, is in the research on [#374](https://github.com/aquamoth/wrenway/issues/374). Vocabulary is in [`CONTEXT.md`](../../CONTEXT.md).
 
 ## Principles
 
@@ -40,7 +40,7 @@ Only the root account installs, updates and removes, once the router is activate
 
 - **The configuration says which plugins there are, and their settings.** Installing, removing and changing a setting are changes like any other: in History, in a rollback, in the configuration file. So a restored router fetches its plugins again by itself, one by one, and keeps trying until it has them.
 - **The version is not in the configuration,** as Wrenway's own isn't. A rollback never changes a plugin's version.
-- **The newest version that fits is installed,** but for one whose trial failed on this router, while there is another: so a restored router doesn't fetch what didn't work. Updates are the owner's, by the button.
+- **The newest version that fits is installed,** but for one whose trial failed on this router, while there is another: so a restored router doesn't fetch what didn't work. Updates are the owner's, by the button, until [#399](https://github.com/aquamoth/wrenway/issues/399).
 - **An update is on trial for a minute.** If the plugin doesn't start, stops, or doesn't answer in that time, the version before is started again, and the update is offered again only when there is a newer one. A version that never ran, since it couldn't be fetched, its file was damaged on the way or the box couldn't run it in five minutes, hasn't failed: the update ends, the version before runs, and the update stays on offer for the owner to try again. The version on trial is remembered nowhere: a restart in that minute returns to the version before.
 - **A plugin the configuration doesn't name is stopped, and nothing of it is erased.** So a rollback past its installation, or a window that reverts, costs nothing: when it is back, it runs at once.
 - **A plugin's own data** (such as the identity it signed in with) is erased by **Remove** and by a factory reset alone. Remove erases once no confirm window is open, so a Remove that is reverted loses nothing, and a plugin installed again before that has its data still. The data isn't in the configuration file: after a restore onto another router, or an install from the stick, the owner signs in again. A router that isn't activated yet has no owner, so it erases every plugin it finds: one that a factory reset couldn't erase, or that of an older Wrenway didn't know of.
@@ -132,4 +132,5 @@ chain from_a_plugin {
 - **The devices outside in the web UI.** What comes in through Tailscale is the router's own traffic, in no access group.
 - **What later plugins need from the firewall:** ways in from the internet with a port registry ([#377](https://github.com/aquamoth/wrenway/issues/377)), runtime sets, an inspect hook, block lists as DNS data, a certificate store.
 - **Third-party plugins**, and the owner approving their keys. A plugin's network must be confined first.
-- **Updating by itself**, and installing from a file.
+- **Updating by itself**, together with the router ([#399](https://github.com/aquamoth/wrenway/issues/399)), and installing from a file.
+- **A plugin's data in a backup** of everything ([#400](https://github.com/aquamoth/wrenway/issues/400)).
