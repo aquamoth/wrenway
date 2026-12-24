@@ -27,7 +27,7 @@ const daily = (page: Page) => page.getByRole('navigation', { name: 'Tabs' })
 /** What the simulator says the core last handed each area (without what answers SNMP, how many times the box restarted, the ports it bounced, the RADIUS Disconnects it sent, the devices it took off its own Wi-Fi, and the install stick and disks, which `show` lists too). */
 async function areas(testbed: Testbed) {
   const shown = JSON.parse(await testbed.sim('show'))
-  for (const key of ['snmp', 'reboots', 'bounced', 'disconnected', 'dropped_from_wifi', 'live', 'disks', 'installed_on']) delete shown[key]
+  for (const key of ['snmp', 'reboots', 'bounced', 'disconnected', 'dropped_from_wifi', 'live', 'disks', 'installed_on', 'plugin_states']) delete shown[key]
   return shown
 }
 
@@ -234,6 +234,8 @@ test('after a restart of the core the appliance is still activated, and the simu
     radius: radiusArea({ untrusted: ['02:00:00:00:00:01'] }),
     wifi: null,
     alarm: { wake_at: null },
+    // Handed once there is a plugin to run or erase (e2e/plugins.spec.ts).
+    plugins: null,
   }
   await expect.poll(() => areas(testbed)).toEqual(activated)
   const page = await testbed.phone({ signedIn: true })
@@ -260,5 +262,6 @@ test('after a restart of the core the appliance is still activated, and the simu
     radius: radiusArea({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
     wifi: null,
     alarm: { wake_at: null },
+    plugins: null,
   })
 })
