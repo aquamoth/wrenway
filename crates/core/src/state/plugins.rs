@@ -24,7 +24,7 @@ pub struct PluginSpecPatch {
     /// (`switch`), a text (`text`), one option's `value` (`choice`), or a list of access groups' ids
     /// (`groups`). Null puts it back at its default.
     #[serde(default)]
-    #[schema(value_type = Object, example = json!({ "greeting": "Hello", "sign_in": null }))]
+    #[schema(example = json!({ "greeting": "Hello", "sign_in": null }))]
     pub settings: BTreeMap<String, Option<Value>>,
 }
 

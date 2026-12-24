@@ -29,7 +29,7 @@ pub struct PluginSpec {
     /// removes it.
     pub installed: bool,
     /// The settings an owner changed, by name, as given; `status.settings` has them all.
-    #[schema(value_type = Object, example = json!({ "greeting": "Hello" }))]
+    #[schema(example = json!({ "greeting": "Hello" }))]
     pub settings: BTreeMap<String, Value>,
 }
 

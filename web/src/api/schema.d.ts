@@ -3428,8 +3428,15 @@ export interface components {
              *     removes it.
              */
             installed: boolean;
-            /** @description The settings an owner changed, by name, as given; `status.settings` has them all. */
-            settings: Record<string, never>;
+            /**
+             * @description The settings an owner changed, by name, as given; `status.settings` has them all.
+             * @example {
+             *       "greeting": "Hello"
+             *     }
+             */
+            settings: {
+                [key: string]: unknown;
+            };
         };
         /** @description The settings of a plugin to change; any left out stay as they are. */
         PluginSpecPatch: {
@@ -3437,8 +3444,14 @@ export interface components {
              * @description Each setting by its name, with its new value, of the kind `status.settings` says: true or false
              *     (`switch`), a text (`text`), one option's `value` (`choice`), or a list of access groups' ids
              *     (`groups`). Null puts it back at its default.
+             * @example {
+             *       "greeting": "Hello",
+             *       "sign_in": null
+             *     }
              */
-            settings?: Record<string, never>;
+            settings?: {
+                [key: string]: unknown;
+            };
         };
         /**
          * @description How a plugin is, for the owner.

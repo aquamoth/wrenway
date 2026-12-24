@@ -8030,7 +8030,14 @@
           },
           "settings": {
             "type": "object",
-            "description": "The settings an owner changed, by name, as given; `status.settings` has them all."
+            "description": "The settings an owner changed, by name, as given; `status.settings` has them all.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "greeting": "Hello"
+            }
           }
         }
       },
@@ -8040,7 +8047,15 @@
         "properties": {
           "settings": {
             "type": "object",
-            "description": "Each setting by its name, with its new value, of the kind `status.settings` says: true or false\n(`switch`), a text (`text`), one option's `value` (`choice`), or a list of access groups' ids\n(`groups`). Null puts it back at its default."
+            "description": "Each setting by its name, with its new value, of the kind `status.settings` says: true or false\n(`switch`), a text (`text`), one option's `value` (`choice`), or a list of access groups' ids\n(`groups`). Null puts it back at its default.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "greeting": "Hello",
+              "sign_in": null
+            }
           }
         },
         "additionalProperties": false
