@@ -271,9 +271,14 @@ async fn a_hal_that_starts_again_leaves_the_plugins_running_and_tells_of_them() 
         }
         core.connect().await.unwrap();
 
-        let heard = core.heard(since, SOON_ENOUGH, |o| o.plugins.is_some()).await.unwrap().plugins.unwrap();
+        // No area was handed yet. The HAL before may have told of its last one since.
+        let heard = core
+            .heard(since, SOON_ENOUGH, |o| o.plugins.as_ref().is_some_and(|p| p.serial.is_none()))
+            .await
+            .unwrap()
+            .plugins
+            .unwrap();
         let told = example(&heard);
-        assert_eq!(heard.serial, None, "no area was handed yet");
         assert_eq!((told.state, told.running.as_deref()), (PluginActivity::Running, Some("1.0.0")));
         assert_eq!(versions(told), ["1.0.0"]);
         let serial = if crash { 3 } else { 2 };
