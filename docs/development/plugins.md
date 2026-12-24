@@ -85,3 +85,27 @@ cargo xtask plugin example --as 1.2.0 --misbehave crash     # deploy: the update
 - a change to a systemd unit, such as how `wrenway-plugin@.service` confines a plugin, to a user or group, or to the firewall at boot;
 - a new program of the HAL's or the core's, since a deployed program goes over one the image has;
 - a box whose image is from before plugins: it takes the deploy, and has nothing to run a plugin with.
+
+## Tailscale
+
+`plugins/tailscale` brings tailscaled alone, and talks to it on its socket as Tailscale's own command does (`ipn/localapi` in its source, `src/local_api.rs` here). Its tests answer on that socket in tailscaled's place.
+
+**A new version of tailscaled:**
+
+1. In `downloads.json`, change the version, and the SHA-256 of both archives (`https://pkgs.tailscale.com/stable/<archive>.sha256`). Raise the plugin's own version.
+2. Write the licences again: `plugins/tailscale/licences/render-licences path/to/tailscaled`.
+3. Read what changed in tailscaled's flags, in `feature/` (what `src/daemon.rs` leaves out by name), and in what `wgengine/netstack` does with a connection to the router's own address.
+4. Try it as below: the new version, then the old, on the same data.
+
+**Try it without an account,** with [headscale](https://github.com/juanfont/headscale), a control server of one's own, in a throwaway network. `WRENWAY_TAILSCALE_CONTROL`, which nothing sets on a router, names it:
+
+```sh
+WRENWAY_TAILSCALE_CONTROL=https://control.example.net STATE_DIRECTORY=/tmp/state ./plugin --listen unix:/tmp/tailscale.sock
+varlinkctl call unix:/tmp/tailscale.sock org.wrenway.Plugin1.Configure '{"configuration":{"settings":{"exit_node":false},
+  "groups":{"groups":[{"id":"home","name":"Home","subnets":["192.0.2.0/24"]}]}}}'
+varlinkctl call unix:/tmp/tailscale.sock org.wrenway.Plugin1.Status '{}'    # the link to sign in with
+headscale auth register --user owner --auth-id <the link's last part>
+headscale nodes approve-routes -i 1 -r 192.0.2.0/24
+```
+
+`plugin` needs `tailscaled` beside it, as in the packed plugin's folder, headscale needs a certificate the plugin's computer trusts, and the device outside runs Tailscale's own command with `--login-server` and `--accept-routes`. What a device outside must not reach is worth trying on a box or in the behaviour suite's container, where the firewall's rule is: the router's address at home, its address in the tailnet, and a group that wasn't chosen.
