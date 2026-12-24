@@ -107,6 +107,10 @@ enum Command {
         /// and unpacked in: the simulator's own, made anew as it starts.
         #[arg(long, value_name = "DIR", default_value_os_t = default_plugins())]
         plugins: PathBuf,
+        /// Run as a box too small for plugins, whatever --plugins says: it takes none. The handshake
+        /// says so.
+        #[arg(long)]
+        no_plugins: bool,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -707,6 +711,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         radio: RadioKind::None,
         firmware: env!("CARGO_PKG_VERSION").into(),
         plugins: default_plugins(),
+        no_plugins: false,
     };
     match cli.command.unwrap_or(run) {
         Command::Run {
@@ -724,6 +729,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             radio,
             firmware,
             plugins,
+            no_plugins,
         } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
@@ -738,7 +744,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 ports: box_ports,
                 radio: radio.into(),
                 firmware,
-                plugins,
+                plugins: (!no_plugins).then_some(plugins),
             };
             let ports = Ports {
                 snmp: snmp_port,
@@ -1159,8 +1165,9 @@ struct Says {
     radio: world::Radio,
     /// The version it runs (`run --firmware`).
     firmware: String,
-    /// Where its plugins are published (`run --plugins`).
-    plugins: PathBuf,
+    /// Where its plugins are published (`run --plugins`); `None` on a box that takes none
+    /// (`run --no-plugins`).
+    plugins: Option<PathBuf>,
 }
 
 /// The ports its switches answer on: SNMP, and their web UIs over HTTPS and HTTP.
@@ -1192,17 +1199,27 @@ async fn serve(
     world.set_ports(box_ports);
     world.set_radio(radio);
     // The core is told the folder itself.
-    std::fs::create_dir_all(&plugins).map_err(|e| format!("--plugins {}: {e}", plugins.display()))?;
-    let plugins = std::path::absolute(&plugins).map_err(|e| format!("--plugins {}: {e}", plugins.display()))?;
-    world.takes_plugins(&plugins).map_err(|e| format!("--plugins {}: {e}", plugins.display()))?;
-    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, card });
+    let plugins = plugins
+        .map(|plugins| {
+            let failed = |e: std::io::Error| format!("--plugins {}: {e}", plugins.display());
+            std::fs::create_dir_all(&plugins).map_err(failed)?;
+            let plugins = std::path::absolute(&plugins).map_err(failed)?;
+            world.takes_plugins(&plugins).map_err(failed)?;
+            Ok::<_, String>(plugins)
+        })
+        .transpose()?;
+    let hal: Arc<dyn Hal> =
+        Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, card, plugins: plugins.is_some() });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
     // Where it listens, with the port it took for a TCP port 0: a restarted box listens there again.
     let socket = hal_server.endpoint().clone();
     let control_listener = control.bind().await.map_err(|e| format!("{control}: {e}"))?;
     println!("HAL socket: {socket}");
     println!("control socket: {}", control_listener.endpoint());
-    println!("plugins: start the core with --plugins-from {}", plugins.display());
+    match plugins {
+        Some(plugins) => println!("plugins: start the core with --plugins-from {}", plugins.display()),
+        None => println!("plugins: the box takes none"),
+    }
     let control_server = zlink::Server::new(control_listener, control::Control::new(world.clone()));
 
     // The box: its HAL serves until the core asks it to turn off. A restart closes the HAL's socket,

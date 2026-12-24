@@ -106,7 +106,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 51;
+pub const CONTRACT_VERSION: u32 = 52;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -159,6 +159,10 @@ pub struct Handshake {
     // boot, so nothing it keeps outlives a power off. None when it could, and on every other box.
     #[serde(default)]
     pub card: Option<CardProblem>,
+    // Whether the box runs plugins. False on a small one (a home router's own hardware, #373): the
+    // core then offers none, and never hands it the plugins area.
+    #[serde(default)]
+    pub plugins: bool,
 }
 
 /// Why the card a box runs from couldn't take its `/var` and its second slot at this boot. Nothing
@@ -278,7 +282,8 @@ pub trait Hal: Send + Sync {
     /// observation stream ([`PluginStates`]). No plugin holds up the HAL: one that can't be unpacked,
     /// checked or started is only told as refused or restarting, and one that was refused is tried again
     /// when the area comes with another number ([`Plugins::serial`]). Refused whole for an id or a version
-    /// that isn't one, and for a plugin that is named twice.
+    /// that isn't one, for a plugin that is named twice, and by a box that runs none
+    /// ([`Handshake::plugins`]).
     async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError>;
 
     /// Sends a RADIUS Disconnect-Request (RFC 5176) to the switch or access point at `client`, one of

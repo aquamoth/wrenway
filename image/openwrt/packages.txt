@@ -8,12 +8,14 @@ tc-full
 nftables-json
 ca-bundle
 
-# The firewall's bridge and netdev tables, NAT, the rate limits, and the probe namespace's veth.
+# The firewall's bridge and netdev tables, NAT, its count of open connections, the rate limits, and the
+# probe namespace's veth.
 kmod-nft-core
 kmod-nft-nat
 kmod-nft-bridge
 kmod-nft-fib
 kmod-nft-netdev
+kmod-nft-connlimit
 kmod-sched-core
 kmod-sched
 kmod-veth

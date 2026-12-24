@@ -34,7 +34,7 @@ mod linux {
     use wrenway_debian_hal::{
         box_id, drift,
         hal::DebianHal,
-        interfaces, internet, live, openwrt, platform,
+        interfaces, internet, live, openwrt, platform, plugins,
         ports::{Nic, Port, PortTable},
         presence, render, systemd,
         timerfd::Timerfd,
@@ -182,7 +182,7 @@ mod linux {
             () = restarting("the dropped VLANs", || hal.hear_dropped_vlans()) => Ok(()),
             () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),
             () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),
-            () = restarting("the plugins", || hal.keep_plugins()) => Ok(()),
+            () = restarting("the plugins", || hal.keep_plugins()), if plugins::run_here() => Ok(()),
             () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
         }
     }

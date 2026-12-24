@@ -45,6 +45,17 @@ test('one page that scrolls as a whole: the everyday rows first, the danger zone
   await screenshot(page, 'settings-bottom')
 })
 
+test('a router too small for plugins has no Plugins row', async ({ testbed }) => {
+  await testbed.startSimulator(['--no-plugins'])
+  await testbed.startCore()
+  await testbed.activate()
+  const page = await settingsTab(testbed)
+
+  const rows = page.getByRole('main').getByRole('button')
+  await expect(rows).toHaveText([/Download configuration/, /Restart/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
+  await screenshot(page, 'settings-no-plugins')
+})
+
 test('traffic is in Mbit/s until this device is set to MB/s, which it keeps (#341)', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()

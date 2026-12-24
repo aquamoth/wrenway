@@ -2112,7 +2112,7 @@
             }
           },
           "409": {
-            "description": "The router takes no plugins: it isn't set up (`not_activated`), or runs from the install stick (`live`)",
+            "description": "The router takes no plugins: it isn't set up (`not_activated`), runs from the install stick (`live`), or is a small box (`no_plugins`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2335,7 +2335,7 @@
             }
           },
           "409": {
-            "description": "It can't be installed now: the router isn't set up (`not_activated`), runs from the install stick (`live`), or has Wrenway itself on trial (`on_trial`); the list of what is on offer didn't come yet (`no_list`); no version fits this Wrenway (`needs_newer_wrenway`); or the disk has no room (`no_room`)",
+            "description": "It can't be installed now: the router isn't set up (`not_activated`), runs from the install stick (`live`), is a small box (`no_plugins`), or has Wrenway itself on trial (`on_trial`); the list of what is on offer didn't come yet (`no_list`); no version fits this Wrenway (`needs_newer_wrenway`); or the disk has no room (`no_room`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10384,7 +10384,8 @@
         "required": [
           "version",
           "live",
-          "disks"
+          "disks",
+          "plugins"
         ],
         "properties": {
           "card": {
@@ -10408,6 +10409,10 @@
           "live": {
             "type": "boolean",
             "description": "Whether the box runs live: from the install stick, its state in memory, so nothing is kept\nafter power off. As the box decided at boot; `false` until the appliance has reached its\nhardware since it started."
+          },
+          "plugins": {
+            "type": "boolean",
+            "description": "Whether the router takes plugins (`/plugins`): not while it runs live, nor on a small box, such\nas a home router's own hardware. `true` until the appliance has reached its hardware since it\nstarted."
           },
           "version": {
             "type": "string",

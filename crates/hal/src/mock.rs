@@ -8,7 +8,7 @@
 //! `heard` reported is what [`Hal::heard_now`] answers),
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
 //! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_traffic`] has one of them carry
-//! traffic, which its byte counters ([`Hal::port_counters`]) rise by, [`MockHal::set_device_counters`] says what each device's byte counts are, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_disks`] gives it disks to list then,
+//! traffic, which its byte counters ([`Hal::port_counters`]) rise by, [`MockHal::set_device_counters`] says what each device's byte counts are, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_plugins`] whether it runs plugins, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
 //! [`MockHal::set_firmware`] says what the box runs and what its sticks hold, which an upgrade and
@@ -146,6 +146,8 @@ struct Inner {
     live: bool,
     /// Why the card the box runs from couldn't take its layout, as the handshake says.
     card: Option<CardProblem>,
+    /// Whether the handshake says the box runs plugins.
+    plugins: bool,
     disks: Vec<Disk>,
     /// What the box runs and what its sticks hold ([`MockHal::set_firmware`]).
     firmware: Firmware,
@@ -186,6 +188,7 @@ impl MockHal {
                 model: MOCK_MODEL.into(),
                 live: false,
                 card: None,
+                plugins: true,
                 disks: Vec::new(),
                 firmware: Firmware::default(),
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
@@ -243,6 +246,11 @@ impl MockHal {
     /// in memory.
     pub fn set_live(&self, live: bool) {
         self.lock().live = live;
+    }
+
+    /// Whether the box runs plugins, as the handshake says from now on: it does unless told.
+    pub fn set_plugins(&self, plugins: bool) {
+        self.lock().plugins = plugins;
     }
 
     /// Why the card the box runs from couldn't take its `/var` and its second slot, as the
@@ -512,6 +520,7 @@ impl Hal for MockHal {
             model: inner.model.clone(),
             live: inner.live,
             card: inner.card,
+            plugins: inner.plugins,
         })
     }
 

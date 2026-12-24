@@ -299,6 +299,9 @@ pub struct Engine {
     /// Why the card the box runs from couldn't take its layout at this boot, as the HAL said at its
     /// last handshake. None until a HAL has connected, and on a box that runs from no card.
     card: Mutex<Option<crate::resources::CardProblem>>,
+    /// Whether the box runs plugins, as the HAL said at its last handshake. True until a HAL has
+    /// connected.
+    runs_plugins: std::sync::atomic::AtomicBool,
     /// The box's own radio, as the HAL told at its last handshake: what it can do. None until a HAL
     /// has connected, and on a box without one. It serves the setup Wi-Fi until Activate, so Activate
     /// opens the confirm window on a box with one.
@@ -458,6 +461,7 @@ impl Engine {
             on_box: Mutex::new(None),
             runs_live: std::sync::atomic::AtomicBool::new(false),
             card: Mutex::new(None),
+            runs_plugins: std::sync::atomic::AtomicBool::new(true),
             built_in: Mutex::new(None),
             wifi_refused: Mutex::new(None),
             installing: std::sync::atomic::AtomicBool::new(false),
@@ -552,6 +556,21 @@ impl Engine {
     /// handshake.
     pub fn card_problem(&self) -> Option<crate::resources::CardProblem> {
         *self.card.lock().expect("never poisoned")
+    }
+
+    /// What the HAL said at its handshake: whether the box runs plugins.
+    pub fn handshake_says_plugins(&self, plugins: bool) {
+        self.runs_plugins.store(plugins, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Why this router takes no plugins at all, as the HAL said at its last handshake; `None` on one
+    /// that does.
+    pub fn no_plugins(&self) -> Option<crate::plugins::NoPlugins> {
+        use crate::plugins::NoPlugins;
+        if self.runs_live() {
+            return Some(NoPlugins::Live);
+        }
+        (!self.runs_plugins.load(std::sync::atomic::Ordering::Relaxed)).then_some(NoPlugins::SmallBox)
     }
 
     /// Names the core's files that a factory reset erases. Only the first naming counts.

@@ -114,12 +114,12 @@ impl Engine {
 
     /// The appliance itself, as `GET /system` answers it: the version it runs, as the HAL tells it
     /// ([`Engine::running_version`]), whether the box runs live, and then the
-    /// disks it may be installed onto, named ([`crate::disks`]), as the HAL lists them now. None
-    /// while no HAL is connected, or while it can't list them.
+    /// disks it may be installed onto, named ([`crate::disks`]), as the HAL lists them now: none
+    /// while no HAL is connected, or while it can't list them. And whether it takes plugins.
     pub async fn system(&self) -> System {
         let live = self.runs_live();
         let disks = if live { self.install_disks().await.unwrap_or_default() } else { vec![] };
-        System::now(self.running_version().await, live, disks, self.card_problem())
+        System::now(self.running_version().await, live, disks, self.card_problem(), self.no_plugins().is_none())
     }
 
     /// The disks an install may use, named, as the HAL lists them now.

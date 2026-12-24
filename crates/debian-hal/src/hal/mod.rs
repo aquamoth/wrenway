@@ -349,6 +349,7 @@ impl Hal for DebianHal {
             model: self.model.clone(),
             live: self.live,
             card: self.card,
+            plugins: crate::plugins::run_here(),
         })
     }
 
@@ -534,6 +535,9 @@ impl Hal for DebianHal {
     /// comes of each plugin is on the observation stream. An id or a version that isn't one, a plugin
     /// named twice, and a file without an absolute path are refused, and the last area stands.
     async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
+        if !crate::plugins::run_here() {
+            return Err(HalError::Failed("no_plugins: this box runs no plugins".into()));
+        }
         let wanted = crate::plugins::Wanted::of(&desired).map_err(HalError::Failed)?;
         #[cfg(target_os = "linux")]
         self.plugins_handed.send_replace(Some(wanted));

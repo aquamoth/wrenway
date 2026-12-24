@@ -60,7 +60,7 @@ async fn list_plugins(State(engine): State<Arc<Engine>>) -> Result<Json<PluginLi
     tag = "plugins",
     responses(
         (status = 200, body = PluginList),
-        (status = 409, description = "The router takes no plugins: it isn't set up (`not_activated`), or runs from the install stick (`live`)", body = ApiError)
+        (status = 409, description = "The router takes no plugins: it isn't set up (`not_activated`), runs from the install stick (`live`), or is a small box (`no_plugins`)", body = ApiError)
     )
 )]
 async fn check_plugins(State(engine): State<Arc<Engine>>) -> Result<Json<PluginList>, Rejection> {
@@ -94,7 +94,7 @@ async fn get_plugin(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -
         (status = 403, description = "Only the root account may install plugins (`root_only`)", body = ApiError),
         (status = 404, description = "It isn't on offer (`no_such_plugin`)", body = ApiError),
         (status = 409, description = "It can't be installed now: the router isn't set up (`not_activated`), \
-            runs from the install stick (`live`), or has Wrenway itself on trial (`on_trial`); the list of \
+            runs from the install stick (`live`), is a small box (`no_plugins`), or has Wrenway itself on trial (`on_trial`); the list of \
             what is on offer didn't come yet (`no_list`); no version fits this Wrenway \
             (`needs_newer_wrenway`); or the disk has no room (`no_room`)", body = ApiError)
     )

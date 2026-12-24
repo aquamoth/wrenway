@@ -29,6 +29,10 @@ pub struct SystemStatus {
     /// so nothing is kept after power off: on a box that runs from the card it was flashed to (a
     /// Raspberry Pi), which never runs live. `null` when it could, and on every other box.
     pub card: Option<CardProblem>,
+    /// Whether the router takes plugins (`/plugins`): not while it runs live, nor on a small box, such
+    /// as a home router's own hardware. `true` until the appliance has reached its hardware since it
+    /// started.
+    pub plugins: bool,
 }
 
 /// Why the card the box runs from couldn't take its `/var` and its second slot at this boot.
@@ -67,11 +71,17 @@ pub struct InstallDisk {
 
 impl System {
     /// The appliance as it runs now: the version it runs (the core's own when `version` is none),
-    /// live from the install stick or not, the disks it may be installed onto, and why its card
-    /// couldn't take its layout.
-    pub fn now(version: Option<String>, live: bool, disks: Vec<InstallDisk>, card: Option<CardProblem>) -> Self {
+    /// live from the install stick or not, the disks it may be installed onto, why its card couldn't
+    /// take its layout, and whether it takes plugins.
+    pub fn now(
+        version: Option<String>,
+        live: bool,
+        disks: Vec<InstallDisk>,
+        card: Option<CardProblem>,
+        plugins: bool,
+    ) -> Self {
         let version = version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
-        Self { status: SystemStatus { version, live, disks, card } }
+        Self { status: SystemStatus { version, live, disks, card, plugins } }
     }
 }
 

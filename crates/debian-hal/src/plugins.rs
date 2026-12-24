@@ -38,6 +38,12 @@ pub const UNIT: &str = "wrenway-plugins.service";
 /// connections by it ([`crate::render::nftables`]).
 pub const GROUP: &str = "wrenway-plugins";
 
+/// Whether the box runs plugins, as the handshake says: not under OpenWrt, which has no systemd to run
+/// them, on a home router's own hardware, too small for them (#373).
+pub fn run_here() -> bool {
+    !crate::platform::openwrt()
+}
+
 /// The unit that runs the plugin `id`.
 pub fn service(id: &PluginId) -> String {
     format!("wrenway-plugin@{id}.service")

@@ -130,6 +130,18 @@ async fn the_handshake_says_whether_the_box_runs_live() {
     assert!(live.live);
 }
 
+#[tokio::test]
+async fn the_handshake_says_whether_the_box_runs_plugins() {
+    let mock = MockHal::new();
+    let most = Served::start(mock.clone()).client().handshake().await.unwrap();
+    mock.set_plugins(false);
+
+    let small = Served::start(mock).client().handshake().await.unwrap();
+
+    assert!(most.plugins);
+    assert!(!small.plugins);
+}
+
 #[test]
 fn the_handshake_of_a_hal_from_before_live_still_reads_so_it_can_be_refused_by_its_version() {
     let older = serde_json::json!({ "contract_version": 12, "product": "an older HAL", "ports": [1, 2] });

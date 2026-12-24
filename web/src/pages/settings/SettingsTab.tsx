@@ -14,7 +14,7 @@
 //   (system/UpgradePage.tsx). Home says the same in its firmware cards (pages/home/FirmwareCards.tsx).
 // - **The everyday rows** next: Download configuration, Restart, Wi-Fi country on a box with a
 //   radio of its own (#274), Plugins, which opens the list of them (#368, plugins/PluginsSheet.tsx; not on
-//   the stick, which takes none), and Traffic in, Mbit/s or MB/s, which this device alone keeps (#341,
+//   a router that takes none: one on the stick, or a small box), and Traffic in, Mbit/s or MB/s, which this device alone keeps (#341,
 //   ui/trafficUnit.ts).
 // - **The danger zone** last, a card outlined red that says what installing, restoring and a factory
 //   reset erase or replace before anything is tapped, with a red row for each: Install on this box
@@ -135,6 +135,7 @@ export function SettingsTab() {
   const system = useSystem()
   const live = system?.live ?? false
   const disks = system?.disks ?? []
+  const plugins = system?.plugins ?? true
   const installable = live && disks.length > 0
   const radio = !!useLive('wifi')?.[0]?.status.built_in
 
@@ -146,7 +147,7 @@ export function SettingsTab() {
         <ActionRow icon={ICON.download} label="Download configuration" onOpen={() => openSheet((sheet) => <DownloadSheet {...sheet} />)} />
         <ActionRow icon={ICON.restart} label="Restart" onOpen={() => openSheet((sheet) => <RestartSheet live={live} {...sheet} />)} />
         {radio && <ActionRow icon={ICON.country} label="Wi-Fi country" onOpen={() => openSheet((sheet) => <CountrySheet {...sheet} />)} />}
-        {!live && <ActionRow icon={PLUGIN_ICON} label="Plugins" onOpen={() => openSheet((sheet) => <PluginsSheet {...sheet} />)} />}
+        {plugins && <ActionRow icon={PLUGIN_ICON} label="Plugins" onOpen={() => openSheet((sheet) => <PluginsSheet {...sheet} />)} />}
         <TrafficUnitRow />
       </Rows>
       <section aria-labelledby={heading} className="mt-8 rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500">
