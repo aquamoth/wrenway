@@ -43,7 +43,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
                 .routes(routes!(install))
                 .routes(routes!(restore))
                 .routes(routes!(restore_alone))
-                .layer(DefaultBodyLimit::max(MOST_UPLOADED))
+                .layer(DefaultBodyLimit::max(most_uploaded()))
                 .layer(axum::middleware::from_fn(one_upload_at_a_time)),
         )
 }
@@ -52,8 +52,14 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
 /// and few enough bytes that one upload can't fill the box's memory.
 const MOST_UPLOADED: usize = 256 * 1024 * 1024;
 
+/// The largest one this box takes: [`MOST_UPLOADED`], or a quarter of its memory where that is less.
+fn most_uploaded() -> usize {
+    let quarter = crate::configuration::memory().map_or(u64::MAX, |memory| memory / 4);
+    usize::try_from(quarter).unwrap_or(usize::MAX).min(MOST_UPLOADED)
+}
+
 /// Lets one upload (a restore's or an install's form) be read at a time; any other waits its turn,
-/// its bytes left unread. Each is read whole into memory, up to [`MOST_UPLOADED`], so without this a
+/// its bytes left unread. Each is read whole into memory, up to [`most_uploaded`], so without this a
 /// few sent at once could run the box out of memory, the recovery's restore, which answers before
 /// sign-in, among them. They are rare, and each is over in seconds, so waiting costs nobody.
 async fn one_upload_at_a_time(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -430,7 +436,7 @@ impl Form {
         (status = 202, description = "The router had no History: the core starts again on the restored configuration"),
         (status = 401, description = "Incorrect admin password (`wrong_password`), or file password (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
         (status = 409, description = "The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same", body = ApiError),
-        (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+        (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
     )
 )]
 async fn restore(
@@ -470,7 +476,7 @@ fn answered(restored: Restored) -> Response {
         (status = 202, description = "The router had no History: the core starts again on the restored configuration"),
         (status = 401, description = "Incorrect file password (`wrong_password`)", body = ApiError),
         (status = 409, description = "The file was made on another box (`another_box`), as `POST /system/restore` says", body = ApiError),
-        (status = 422, description = "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+        (status = 422, description = "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), opening it takes more memory than the box has to spare (`too_heavy`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
     )
 )]
 async fn restore_alone(
@@ -527,7 +533,7 @@ pub struct Install {
         (status = 202, description = "The install, running", body = Job),
         (status = 401, description = "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
         (status = 409, description = "The router doesn't run from the USB stick (`not_live`), an install runs already (`installing`), or the file was made on another box (`another_box`)", body = ApiError),
-        (status = 422, description = "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`)", body = ApiError)
+        (status = 422, description = "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`)", body = ApiError)
     )
 )]
 async fn install(

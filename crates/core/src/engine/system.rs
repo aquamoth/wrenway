@@ -484,13 +484,17 @@ impl Engine {
                     "too_new",
                     "This file was made by a newer version of Wrenway: update this router first.",
                 ),
+                configuration::Refused::TooHeavy => Refusal::invalid(
+                    "too_heavy",
+                    "This file was made on a router with more memory: this router can't open it.",
+                ),
             }
             .into()
         })
     }
 
     /// `work`, which runs scrypt, on a thread of its own and one at a time: scrypt takes a second
-    /// and 256 MiB on purpose, and a restore before sign-in needs no session, so without a limit
+    /// and up to 256 MiB on purpose, and a restore before sign-in needs no session, so without a limit
     /// anyone on the network could run the router out of memory.
     pub(super) async fn with_scrypt<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> T {
         let _turn = self.scrypt.acquire().await.expect("the semaphore is never closed");
