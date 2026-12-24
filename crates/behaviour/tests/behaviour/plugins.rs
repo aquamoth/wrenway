@@ -343,7 +343,7 @@ async fn tries(probe: &Client, what: impl Into<String>) -> String {
 }
 
 #[tokio::test]
-async fn a_plugin_reaches_neither_the_box_nor_another_plugin_but_the_resolver_and_the_household() {
+async fn a_plugin_reaches_the_web_ui_the_resolver_and_the_household_but_no_other_plugin_nor_the_box_s_files() {
     let bed = Testbed::start().await;
     bed.serve_as_core().await;
     let core = bed.core();
@@ -382,15 +382,11 @@ async fn a_plugin_reaches_neither_the_box_nor_another_plugin_but_the_resolver_an
         assert_ne!(tries(&probe, format!("call {path}")).await, "yes", "{path}");
     }
 
-    // Nothing on the box answers it, on any of its addresses, but the resolver at the plugins' own: the
-    // web UI, and the resolver where the box and the household ask. Those answer the household.
-    for to in [format!("{LAN}:80"), format!("{LAN}:443"), "127.0.0.1:443".into(), "127.0.0.1:53".into()] {
-        assert!(tries(&probe, format!("connect {to}")).await.contains("refused"), "{to}");
+    // The web UI and the resolver answer it, on the LAN address and on loopback: a VPN's plugin lets the
+    // owner manage the box from afar.
+    for to in [format!("{LAN}:443"), "127.0.0.1:443".into(), format!("{LAN}:53"), "127.0.0.1:53".into()] {
+        assert_eq!(tries(&probe, format!("connect {to}")).await, "yes", "{to}");
     }
-    for to in [format!("{LAN}:53"), "127.0.0.1:53".into(), format!("{}:9", at(255))] {
-        assert!(tries(&probe, format!("send {to}")).await.contains("not permitted"), "{to}");
-    }
-    assert_eq!(tries(&probe, "connect 127.0.0.2:53").await, "yes");
     assert_eq!(tries(&probe, "resolve router.home.arpa").await, LAN);
     let refused = tries(&probe, format!("connect {}:80", at(10))).await;
     assert!(refused.contains("refused"), "the tablet answers it: {refused}");
@@ -408,7 +404,11 @@ async fn a_plugin_reaches_neither_the_box_nor_another_plugin_but_the_resolver_an
         assert!(tries(&probe, format!("bind {port}")).await.contains("ermission denied"), "{port}");
     }
 
-    // However many connections it opens, the box has room for the household's.
+    // However many connections it opens, to the web UI or to a device, the box has room for the household's.
+    let opened: u32 = tries(&probe, format!("hold {LAN}")).await.parse().unwrap();
+    assert!((250..=256).contains(&opened), "{opened} of 1000 to the box");
+    let mut ui = bed.connect(&tablet, &format!("{LAN}:443")).await;
+    assert_eq!(ui.exchange("hello").await.as_deref(), Ok("hello"));
     let opened: u32 = tries(&probe, format!("flood {}", at(10))).await.parse().unwrap();
     assert!((3000..=4096).contains(&opened), "{opened} of 10000");
     let mut ui = bed.connect(&tablet, &format!("{LAN}:443")).await;

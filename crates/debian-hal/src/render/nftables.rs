@@ -24,12 +24,9 @@
 //!     the LAN's subnets to another (the group subnets), for any group: the bridge table's `output`
 //!     decides whether it reaches its destination. Nothing is opened from outside.
 //!   - `output`: what the box itself sends passes, but the plugins may have only so many connections
-//!     open ([`MOST_FROM_PLUGINS`]), and what one sends to any of the box's own
-//!     addresses, the loopback's included, goes to `from_a_plugin`: it gets to the resolver's listener
-//!     for plugins ([`FOR_PLUGINS`]), and is refused by everything else. A plugin may make connections
-//!     for somebody outside, as a VPN's does, and nothing of the box's own is theirs to reach. Every
-//!     plugin runs in one group of the image's ([`crate::plugins::GROUP`]) and may not leave it, and
-//!     nothing else runs in it.
+//!     open ([`MOST_FROM_PLUGINS`]), and fewer to the box itself ([`MOST_TO_THE_BOX`]), so that one that
+//!     goes wrong takes neither the household's internet nor the web UI. Every plugin runs in one group of
+//!     the image's ([`crate::plugins::GROUP`]) and may not leave it, and nothing else runs in it.
 //!   - `postrouting`: NAT out of the WAN port.
 //!   - `captive`, only while a group is captive (before Activate): a captive group's DNS, to any
 //!     address, is redirected to Unbound's captive listener ([`CAPTIVE_PORT`]), which answers every
@@ -75,11 +72,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use wrenway_hal::Reachability;
 
-use super::{
-    BRIDGE, counters,
-    networkd::vlan_interface,
-    unbound::{CAPTIVE_PORT, FOR_PLUGINS},
-};
+use super::{BRIDGE, counters, networkd::vlan_interface, unbound::CAPTIVE_PORT};
 use crate::drift::Area;
 
 /// The name of each of the HAL's tables.
@@ -96,8 +89,10 @@ pub const DNS: u16 = 53;
 /// kernel tracks 262,144 for the whole box, the household's included, and one that fills that table alone
 /// would take the internet from everyone; a VPN for a whole household has some hundreds.
 const MOST_FROM_PLUGINS: u32 = 4096;
-/// The chain of what a plugin sends to the box itself.
-const FROM_A_PLUGIN: &str = "from_a_plugin";
+/// How many TCP connections the plugins may have open together to the box itself, such as to the web UI
+/// for the owner's devices outside, which come in through a VPN's plugin. The core may have 1024 files
+/// open.
+const MOST_TO_THE_BOX: u32 = 256;
 pub const DHCP_SERVER: u16 = 67;
 pub const MDNS: u16 = 5353;
 pub const DHCP_CLIENT: u16 = 68;
@@ -555,8 +550,11 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         ),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
-        base("output", hook("filter", "output", 0, "accept"), vec![many_from_plugins(), to_the_box_from_a_plugin()]),
-        Chain { name: FROM_A_PLUGIN.into(), hook: None, rules: from_a_plugin() },
+        base(
+            "output",
+            hook("filter", "output", 0, "accept"),
+            vec![many_from_plugins(), many_to_the_box_from_plugins()],
+        ),
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
     if !redirects.is_empty() {
@@ -766,29 +764,15 @@ fn many_from_plugins() -> Vec<Value> {
     ]
 }
 
-/// What a plugin sends to the box itself, on any of its addresses, and to a whole subnet at once. The core
-/// and `wrenway-trial`, which asks the web UI whether it answers, run in groups of their own.
-fn to_the_box_from_a_plugin() -> Vec<Value> {
+/// The same for the connections the plugins open to the box itself, beyond [`MOST_TO_THE_BOX`].
+fn many_to_the_box_from_plugins() -> Vec<Value> {
     vec![
         is(meta("skgid"), json!(crate::plugins::GROUP)),
-        is(json!({"fib": {"result": "type", "flags": ["daddr"]}}), json!({"set": ["local", "broadcast"]})),
-        jump(FROM_A_PLUGIN),
-    ]
-}
-
-/// The resolver, and nothing else: refused at once, not dropped, so that a plugin with a wrong address
-/// doesn't wait for it.
-fn from_a_plugin() -> Vec<Vec<Value>> {
-    let refuse = |how: Value| json!({"reject": how});
-    let dns = |protocol: &str| {
-        let resolver = is(payload("ip", "daddr"), json!(FOR_PLUGINS));
-        vec![resolver, is(payload(protocol, "dport"), json!(DNS)), accept()]
-    };
-    vec![
-        dns("udp"),
-        dns("tcp"),
-        vec![is(meta("l4proto"), json!("tcp")), refuse(json!({"type": "tcp reset"}))],
-        vec![refuse(json!({"type": "icmpx", "expr": "admin-prohibited"}))],
+        is(json!({"fib": {"result": "type", "flags": ["daddr"]}}), json!("local")),
+        is(meta("l4proto"), json!("tcp")),
+        json!({"match": {"op": "in", "left": ct("state"), "right": "new"}}),
+        json!({"ct count": {"val": MOST_TO_THE_BOX, "inv": true}}),
+        drop(),
     ]
 }
 
@@ -996,32 +980,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_plugin_reaches_only_the_resolver_on_the_box_and_all_else_the_box_sends_passes() {
+    fn the_plugins_have_only_so_many_connections_open_and_all_else_the_box_sends_passes() {
         for reachability in [reachability(), Reachability::default()] {
             let ruleset = ruleset(Some("wp1"), &vlans(), &reachability).unwrap();
             let output = chain(table(&ruleset, Family::Inet), "output");
 
             assert_eq!(output.hook.as_ref().unwrap().policy, "accept");
             let own = json!({"fib": {"result": "type", "flags": ["daddr"]}});
-            let plugins = vec![
-                is(meta("skgid"), json!("wrenway-plugins")),
-                is(own, json!({"set": ["local", "broadcast"]})),
-                jump("from_a_plugin"),
-            ];
-            assert_eq!(output.rules[1..], [plugins]);
-            let many = &output.rules[0];
-            assert_eq!(many[0], is(meta("skgid"), json!("wrenway-plugins")));
-            assert_eq!(many[2..], [json!({"ct count": {"val": 4096, "inv": true}}), drop()], "before any is let pass");
-            let rules = &chain(table(&ruleset, Family::Inet), "from_a_plugin").rules;
-            let passed: Vec<_> = rules.iter().filter(|rule| rule.contains(&accept())).collect();
-            for (rule, protocol) in passed.iter().zip(["udp", "tcp"]) {
-                assert_eq!(rule[0], is(payload("ip", "daddr"), json!("127.0.0.2")));
-                assert_eq!(rule[1], is(payload(protocol, "dport"), json!(53)));
-            }
-            assert_eq!(passed.len(), 2);
-            let last = rules.last().unwrap();
-            assert_eq!(last.len(), 1, "whatever is left is refused: {last:?}");
-            assert!(last[0].get("reject").is_some());
+            let new = json!({"match": {"op": "in", "left": ct("state"), "right": "new"}});
+            let over = |most: u32| json!({"ct count": {"val": most, "inv": true}});
+            let plugins = is(meta("skgid"), json!("wrenway-plugins"));
+            let tcp = is(meta("l4proto"), json!("tcp"));
+            let all = vec![plugins.clone(), new.clone(), over(4096), drop()];
+            let to_the_box = vec![plugins, is(own, json!("local")), tcp, new, over(256), drop()];
+            assert_eq!(output.rules, [all, to_the_box]);
         }
     }
 
