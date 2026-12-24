@@ -2,6 +2,8 @@
 // plugin the simulator publishes, the simulator runs it, and the core asks it how it is over its own socket.
 // Then the same from the owner's side, at phone width: Plugins on the Settings tab, the list, and the
 // plugin's sheet in each of its states.
+import { readdir, rename } from 'node:fs/promises'
+import path from 'node:path'
 import type { Page, WebSocketRoute } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -152,6 +154,7 @@ test('a plugin is found on the Settings tab, installed from its sheet, and set a
   // Its settings are saved as they are made, and it says so itself.
   const greeting = sheet(page).getByRole('textbox', { name: 'Greeting' })
   await greeting.fill('Good evening')
+  await greeting.press('Enter')
   await expect(value(page, 'State')).toHaveText('Good evening. Started once.')
   await sheet(page).getByRole('combobox', { name: 'Ends with' }).selectOption({ label: 'An exclamation mark' })
   await expect(value(page, 'State')).toHaveText('Good evening! Started once.')
@@ -168,6 +171,9 @@ test('a plugin is found on the Settings tab, installed from its sheet, and set a
   await greeting.press('Enter')
   await expect(value(page, 'State')).toHaveText(', Visitors! Started once.')
   await expect(greeting).toHaveValue('')
+  await greeting.fill('  ')
+  await greeting.press('Enter')
+  await expect(greeting, 'as it is saved').toHaveValue('')
 
   await page.keyboard.press('Escape')
   await expect(list(page).getByRole('region')).toHaveCount(1)
@@ -199,6 +205,61 @@ test('an update is on trial, and kept; one that stops is not, and the version be
   await expect(value(page, 'Version')).toHaveText("1.2.0 didn't work. 1.1.0 runs.")
   await expect(foot(page), 'it is offered again only once there is a newer one').toHaveText(['Remove'])
   await screenshot(page, 'update-failed')
+})
+
+test('an update that never runs says why, and is still there to try again', async ({ testbed }) => {
+  const page = await installed(testbed)
+  await lists(testbed, page, '1.1.0')
+  await row(page).click()
+  await testbed.sim('plugin', 'refused')
+  await foot(page).getByText('Update to 1.1.0').click()
+  await expect(value(page, 'Version')).toHaveText("1.1.0 couldn't be used. 1.0.0 runs.")
+  await expect(value(page, 'State')).toHaveText('Hello. Started once.')
+  await expect(foot(page)).toHaveText(['Update to 1.1.0', 'Remove'])
+  await screenshot(page, 'update-refused')
+  await testbed.sim('plugin', 'as-packed')
+
+  // Listed, but not to be fetched: the plugin runs on, and shows how it is.
+  const name = (await readdir(testbed.plugins)).find((file) => file.includes('1.1.0'))!
+  const [file, aside] = [path.join(testbed.plugins, name), path.join(testbed.plugins, 'aside')]
+  await rename(file, aside)
+  await foot(page).getByText('Update to 1.1.0').click()
+  await expect(value(page, 'Version')).toHaveText("1.1.0 couldn't be fetched. 1.0.0 runs.")
+  await expect(value(page, 'State'), 'the simulator started it again as the file was mended').toHaveText('Hello. Started 2 times.')
+  await expect(foot(page)).toHaveText(['Update to 1.1.0', 'Remove'])
+  await screenshot(page, 'update-not-fetched')
+  await rename(aside, file)
+
+  await foot(page).getByText('Update to 1.1.0').click()
+  await expect(value(page, 'Version')).toHaveText('1.1.0')
+})
+
+test('a text is saved whole, once the owner is done with it, and shows what the router has', async ({ testbed }) => {
+  const page = await installed(testbed)
+  const greeting = sheet(page).getByRole('textbox', { name: 'Greeting' })
+  const patches: unknown[] = []
+  page.on('request', (request) => request.method() === 'PATCH' && patches.push(request.postDataJSON()))
+  await greeting.fill('')
+  // Slower than a field that saves as one types.
+  await greeting.pressSequentially('Hey', { delay: 600 })
+  await page.waitForTimeout(600)
+  expect(patches).toEqual([])
+  await greeting.press('Enter')
+  await expect(value(page, 'State')).toHaveText('Hey. Started once.')
+  expect(patches).toEqual([{ spec: { settings: { greeting: 'Hey' } } }])
+
+  // Set elsewhere while it has the focus: it shows that once it is left.
+  await greeting.focus()
+  await testbed.request('PATCH', '/api/v1/plugins/example', { spec: { settings: { greeting: 'Other' } } })
+  await expect(value(page, 'State')).toHaveText('Other. Started once.')
+  await greeting.blur()
+  await expect(greeting).toHaveValue('Other')
+
+  // Dismissing the sheet saves it too.
+  await greeting.fill('Bye')
+  await page.mouse.click(200, 10)
+  await expect(sheet(page)).toHaveCount(0)
+  await expect(row(page)).toContainText('Bye. Started once.')
 })
 
 test('a plugin that asks for the owner has a link to go on with, in a tab of its own', async ({ testbed }) => {
@@ -236,6 +297,21 @@ test('a plugin that stops says so, and one that says what it should not is shown
   await testbed.sim('plugin-room', '10')
   await expect(value(page, 'State')).toHaveText('The disk is full')
   await screenshot(page, 'disk-full')
+
+  // What the router would refuse is ruled out, not offered.
+  await lists(testbed, page, '1.1.0')
+  await row(page).click()
+  const update = foot(page).getByText('Update to 1.1.0')
+  await expect(update).toHaveAttribute('aria-disabled', 'true')
+  await expect(update).toHaveAttribute('title', "There isn't enough room on the router's disk.")
+  await foot(page).getByText('Remove').click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await expect(foot(page)).toHaveText(['Install'])
+  await expect(foot(page).getByText('Install')).toHaveAttribute('aria-disabled', 'true')
+  await expect(sheet(page).getByText("There isn't enough room on the router's disk."), 'where a phone shows it').toBeVisible()
+  await screenshot(page, 'ruled-out')
+  await testbed.sim('plugin-room', '1024')
+  await expect(foot(page).getByText('Install')).not.toHaveAttribute('aria-disabled')
 })
 
 test('Remove asks first, erases its data, and leaves it on offer', async ({ testbed }) => {
@@ -259,6 +335,15 @@ test('Remove asks first, erases its data, and leaves it on offer', async ({ test
   await expect.poll(async () => (JSON.parse(await testbed.sim('show')) as States).plugin_states.plugins.every((p) => p.state === 'erased')).toBe(true)
   await foot(page).getByText('Install').click()
   await expect(value(page, 'State')).toHaveText('Hello. Started once.')
+
+  // Removed elsewhere while this page asks: installed again, it isn't asked about.
+  await foot(page).getByText('Remove').click()
+  await expect(dialog).toBeVisible()
+  await testbed.request('DELETE', '/api/v1/plugins/example')
+  await expect(dialog).toHaveCount(0)
+  await foot(page).getByText('Install').click()
+  await expect(value(page, 'State')).toContainText('Hello.')
+  await expect(dialog).toHaveCount(0)
 })
 
 test('what only the root account may do says so, and changes nothing', async ({ testbed }) => {
@@ -300,6 +385,26 @@ test('without the internet the list waits, and comes by itself; and so does an i
   await expect(value(page, 'State')).toHaveText('Hello. Started once.', { timeout: 15_000 })
 })
 
+test('the list comes by itself after the core restarted under it, or was away as it opened', async ({ testbed }) => {
+  const page = await plugins(testbed)
+  await expect(row(page)).toBeVisible()
+  // The core keeps the list in memory alone, and never asks for it by itself without a plugin: only the
+  // page does.
+  const offers = async () => ((await testbed.get('/api/v1/plugins')).body as { offers: string }).offers
+  await testbed.restartCore()
+  await expect.poll(offers, { timeout: 15_000 }).toBe('known')
+  await expect(row(page)).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(list(page)).toHaveCount(0)
+  await testbed.stopCore()
+  await settings(page).click()
+  await expect(list(page)).toBeVisible()
+  await testbed.startCore()
+  await expect.poll(offers, { timeout: 15_000 }).toBe('known')
+  await expect(row(page)).toBeVisible()
+})
+
 test('one that needs a newer Wrenway, one whose file is damaged, and one no longer made say so', async ({ testbed }) => {
   const page = await plugins(testbed)
   await lists(testbed, page, 'newer-wrenway')
@@ -315,17 +420,20 @@ test('one that needs a newer Wrenway, one whose file is damaged, and one no long
   await row(page).click()
   await foot(page).getByText('Install').click()
   await expect(value(page, 'State')).toHaveText("The file couldn't be used")
+  await expect(foot(page)).toHaveText(['Try again', 'Remove'])
   await screenshot(page, 'refused')
+  await foot(page).getByText('Try again').click()
+  await expect(value(page, 'State')).toHaveText("The file couldn't be used")
 
   await testbed.sim('plugin', 'as-packed')
-  await lists(testbed, page, '1.1.0')
-  await row(page).click()
+  await foot(page).getByText('Try again').click()
   await expect(value(page, 'State')).toHaveText('Hello. Started once.')
+  await expect(value(page, 'Version')).toHaveText('1.0.0')
   await lists(testbed, page, 'withdrawn')
   await expect(row(page)).toContainText('No longer updated')
   await screenshot(page, 'list-withdrawn')
   await row(page).click()
-  await expect(value(page, 'Version')).toHaveText('1.1.0, no longer updated')
+  await expect(value(page, 'Version')).toHaveText('1.0.0, no longer updated')
   await screenshot(page, 'withdrawn')
   await sheet(page).getByRole('button', { name: 'Example Two' }).click()
   await expect(page.getByRole('dialog', { name: 'Example Two' }).getByRole('button', { name: 'Install' })).toBeVisible()

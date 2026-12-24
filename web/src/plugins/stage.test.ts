@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Plugin } from '../api/client'
-import { mainAction, noOffers, rowLine, sections, stateLine, versionLine } from './stage'
+import { mainAction, noOffers, rowLine, ruledOutLine, sections, stateLine, versionLine } from './stage'
 
 type Status = Plugin['status']
 
@@ -54,7 +54,6 @@ describe('stateLine', () => {
   it('says what it waits for in place of what it is at', () => {
     const waits = (waits_for: Status['waits_for'], stage: Status['stage'] = 'waiting') => stateLine(plugin({ stage, waits_for }))
     expect(waits('internet')).toEqual({ tone: 'attention', text: 'Waiting for the internet' })
-    expect(waits('internet', 'updating').text).toBe('Waiting for the internet')
     expect(waits('room', 'updating')).toEqual({ tone: 'bad', text: 'The disk is full' })
     expect(waits('wrenway_trial').text).toBe("Waiting for Wrenway's trial to end")
     expect(waits('hardware', 'starting').text, 'the box itself is only starting').toBe('Starting…')
@@ -69,6 +68,13 @@ describe('versionLine', () => {
     expect(versionLine(plugin({ failed: '1.2.0', stage: 'not_working' })).text, 'it doesn’t run').toBe('1.1.0')
     expect(versionLine(plugin({ withdrawn: true }))).toEqual({ tone: 'attention', text: '1.1.0, no longer updated' })
   })
+
+  it('says why the last update never ran', () => {
+    const line = (why: 'not_fetched' | 'no_room' | 'not_usable') => versionLine(plugin({ update: '1.2.0', undone: { version: '1.2.0', why } }))
+    expect(line('not_fetched')).toEqual({ tone: 'attention', text: "1.2.0 couldn't be fetched. 1.1.0 runs." })
+    expect(line('no_room').text).toBe('There was no room for 1.2.0. 1.1.0 runs.')
+    expect(line('not_usable').text).toBe("1.2.0 couldn't be used. 1.1.0 runs.")
+  })
 })
 
 describe('rowLine', () => {
@@ -80,7 +86,7 @@ describe('rowLine', () => {
   it('says how far the router is with it', () => {
     expect(rowLine(plugin({ stage: 'installing', percent: 40 })).text).toBe('Installing 40%')
     expect(rowLine(plugin({ stage: 'updating', to: '1.2.0', percent: 65 })).text).toBe('Updating 65%')
-    expect(rowLine(plugin({ stage: 'updating', to: '1.2.0', percent: 0, waits_for: 'internet' })).text).toBe('Waiting for the internet')
+    expect(rowLine(plugin({ stage: 'updating', to: '1.2.0', percent: 0, waits_for: 'room' })).text).toBe('The disk is full')
   })
 
   it('has trouble win over an update, and both over what a plugin that is well says', () => {
@@ -98,6 +104,16 @@ describe('mainAction', () => {
     expect(mainAction(plugin({ update: '1.2.0' }))).toEqual({ kind: 'update', label: 'Update to 1.2.0' })
     expect(mainAction(plugin())).toBeNull()
   })
+
+  it('tries a file that couldn’t be used again', () => {
+    expect(mainAction(plugin({ stage: 'refused', version: null }))).toEqual({ kind: 'install', label: 'Try again' })
+  })
+
+  it('says why it is ruled out, unless the state says so', () => {
+    expect(ruledOutLine(onOffer({ ruled_out: 'Not now.' }))).toBe('Not now.')
+    expect(ruledOutLine(plugin({ stage: 'disk_full', update: '1.2.0', ruled_out: 'Not now.' }))).toBeNull()
+    expect(ruledOutLine(plugin())).toBeNull()
+  })
 })
 
 describe('the list', () => {
@@ -110,10 +126,12 @@ describe('the list', () => {
 
   it('says why none is on offer, the same while the router tries again', () => {
     expect(noOffers(undefined, false, false)?.text).toBe('Fetching the list…')
-    expect(noOffers('checking', false, true)?.text).toBe('Fetching the list…')
+    expect(noOffers('checking', false, false)?.text).toBe('Fetching the list…')
     expect(noOffers('unreachable', true, false)?.text).toBe('Waiting for the internet')
     expect(noOffers('checking', true, false)?.text).toBe('Waiting for the internet')
     expect(noOffers('known', false, false)?.text).toBe('No plugins on offer.')
+    expect(noOffers('unreachable', true, true)?.text).toBe('Waiting for the internet')
     expect(noOffers('known', false, true), 'the installed ones are all there is').toBeNull()
+    expect(noOffers('checking', false, true), 'they may be, and nothing moves').toBeNull()
   })
 })

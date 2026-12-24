@@ -3,8 +3,9 @@
 // foot its one main button, with Remove under it once it is installed.
 //
 // The main button is what it asks the owner for, a link such as Sign in, which opens in a new tab and says
-// where it leads; or else Install, or Update to 1.2.0, which is a text button beside such a link. While the
-// router installs or updates it, a ring of how far that is takes the button's place.
+// where it leads; or else Install, Try again for a file that couldn't be used, or Update to 1.2.0, which is
+// a text button beside such a link. While the router installs or updates it, a ring of how far that is
+// takes the button's place. One the router would refuse now is ruled out, with why above it.
 //
 // It reads the plugin live by id. One that goes from the list altogether, removed once it was no longer on
 // offer, takes its sheet along.
@@ -19,7 +20,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { ProgressRing } from '../ui/ProgressRing'
 import { useOpenSheet, type SheetProps } from '../ui/sheets'
 import { PluginSettings } from './PluginSettings'
-import { mainAction, PLUGIN_ICON, stateLine, UNDERWAY, versionLine } from './stage'
+import { mainAction, PLUGIN_ICON, ruledOutLine, stateLine, UNDERWAY, versionLine } from './stage'
 import { StatusText } from './StatusText'
 
 export function PluginSheet({ id, open, onClose }: SheetProps & { id: string }) {
@@ -31,9 +32,13 @@ export function PluginSheet({ id, open, onClose }: SheetProps & { id: string }) 
     if (gone) onClose()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as it goes: `onClose` is new at every render
   }, [gone])
+  // A plugin removed elsewhere, while this asks, isn't asked about again once it is installed anew.
+  const installed = !!plugin?.spec.installed
+  if (removing && !installed) setRemoving(false)
   if (!plugin) return null
-  const { status, spec } = plugin
+  const { status } = plugin
   const underway = UNDERWAY[status.stage]
+  const why = ruledOutLine(plugin)
   const actions = foot(plugin, () => setRemoving(true))
   return (
     <BottomSheet
@@ -49,9 +54,10 @@ export function PluginSheet({ id, open, onClose }: SheetProps & { id: string }) 
       </div>
       {status.summary && <p className="mt-3 px-1 text-slate-700">{status.summary}</p>}
       <PluginDetails plugin={plugin} />
+      {why && <p className="mt-4 px-1 text-sm text-slate-600">{why}</p>}
       <PluginSettings plugin={plugin} />
       <ConfirmDialog
-        open={open && removing && spec.installed}
+        open={open && removing}
         title={`Remove ${status.name}?`}
         action="Remove"
         onConfirm={async () => {
@@ -75,7 +81,7 @@ function foot(plugin: Plugin, remove: () => void): Action[] {
   const main = mainAction(plugin)
   if (main) {
     const act = () => (main.kind === 'install' ? write(api.POST('/api/v1/plugins/{id}/install', params)) : write(api.POST('/api/v1/plugins/{id}/update', params)))
-    actions.push({ label: main.label, primary: !link, onClick: act })
+    actions.push({ label: main.label, primary: !link, ruledOut: plugin.status.ruled_out ?? undefined, onClick: act })
   }
   if (plugin.spec.installed) actions.push({ label: 'Remove', local: true, onClick: remove })
   return actions

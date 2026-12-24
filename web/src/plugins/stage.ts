@@ -51,11 +51,19 @@ export function stateLine({ status }: Plugin): Line {
   }
 }
 
+/** Why an update ended before its version ever ran. */
+const UNDONE: Record<Schemas['PluginUndoneWhy'], (version: string) => string> = {
+  not_fetched: (version) => `${version} couldn't be fetched.`,
+  no_room: (version) => `There was no room for ${version}.`,
+  not_usable: (version) => `${version} couldn't be used.`,
+}
+
 /** The version here, and what is wrong with it: the value of its Version row. */
 export function versionLine({ status }: Plugin): Line {
-  const { version, failed } = status
+  const { version, failed, undone } = status
   if (!version) return { tone: 'plain', text: '—' }
   if (status.withdrawn) return { tone: 'attention', text: `${version}, no longer updated` }
+  if (undone && status.stage === 'running') return { tone: 'attention', text: `${UNDONE[undone.why](undone.version)} ${version} runs.` }
   if (failed && status.stage === 'running') return { tone: 'attention', text: `${failed} didn't work. ${version} runs.` }
   return { tone: 'plain', text: version }
 }
@@ -83,7 +91,13 @@ export type Main = { kind: 'install' | 'update'; label: string }
 /** What its sheet's main button does, if it has one. */
 export function mainAction({ spec, status }: Plugin): Main | null {
   if (!spec.installed) return status.stage === 'on_offer' ? { kind: 'install', label: 'Install' } : null
+  if (status.stage === 'refused') return { kind: 'install', label: 'Try again' }
   return status.update ? { kind: 'update', label: `Update to ${status.update}` } : null
+}
+
+/** Why its main button is ruled out, for a phone, which has no tooltip; nothing when its state says so already. */
+export function ruledOutLine({ status }: Plugin): string | null {
+  return status.stage === 'disk_full' ? null : status.ruled_out
 }
 
 /** The installed ones and those on offer, each by name: a live change reaches the page in no order. */
@@ -92,9 +106,12 @@ export function sections(plugins: Plugin[]): { installed: Plugin[]; onOffer: Plu
   return { installed: byName.filter((p) => p.spec.installed), onOffer: byName.filter((p) => !p.spec.installed) }
 }
 
-/** The line in place of the ones on offer, while there are none; nothing once the installed ones are all there is. */
+/**
+ * The line in place of the ones on offer, while there are none. Beside installed ones only a list that
+ * can't be fetched has one: they may be all there is, and a line that comes and goes would move them.
+ */
 export function noOffers(offers: Schemas['Offers'] | undefined, wasUnreachable: boolean, anyInstalled: boolean): Line | null {
   if (offers === 'known') return anyInstalled ? null : { tone: 'plain', text: 'No plugins on offer.' }
   if (offers === 'unreachable' || wasUnreachable) return WAITS.internet
-  return { tone: 'busy', text: 'Fetching the list…' }
+  return anyInstalled ? null : { tone: 'busy', text: 'Fetching the list…' }
 }

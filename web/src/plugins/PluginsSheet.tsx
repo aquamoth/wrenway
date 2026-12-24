@@ -1,11 +1,12 @@
 // The plugins, in a bottom sheet the Settings tab opens (docs/design/plugins.md): the installed ones
 // first, then those on offer, each opening its own sheet over this one.
 //
-// The router asks for the list of what is on offer when this opens, and again every few seconds while it
-// can't reach it: a router without plugins never asks by itself. What it already knows shows meanwhile.
+// The router asks for the list of what is on offer when this opens, whenever the page has the router back,
+// which may have restarted without it, and again every few seconds while it can't reach it: a router without
+// plugins never asks by itself. What it already knows shows meanwhile.
 import { useEffect, useState } from 'react'
 import { api, type Plugin } from '../api/client'
-import { useLive } from '../api/live'
+import { useLive, useReachable } from '../api/live'
 import { SILENT, write } from '../api/write'
 import { BottomSheet } from '../ui/BottomSheet'
 import { Section } from '../ui/Section'
@@ -22,10 +23,13 @@ const check = () => void write(api.POST('/api/v1/plugins/check'), SILENT)
 /** Has the router fetch the list, and says how that goes: `unreachable` until it has come, also while it is tried again. */
 function useOffers() {
   const offers = useLive('plugin_offers')?.[0]?.offers
+  const reachable = useReachable()
   const [unreachable, setUnreachable] = useState(false)
   if (offers === 'unreachable' && !unreachable) setUnreachable(true)
   if (offers === 'known' && unreachable) setUnreachable(false)
-  useEffect(check, [])
+  useEffect(() => {
+    if (reachable) check()
+  }, [reachable])
   useEffect(() => {
     if (!unreachable) return
     const again = setInterval(check, ASK_AGAIN)
