@@ -603,9 +603,20 @@ test('a switch moved to the Black hole stays on the map with its group under its
 /** Where `control` sits on the page, once it is in view and nothing slides any more. */
 const place = async (control: ReturnType<Page['locator']>) => {
   await expect(control).toBeInViewport()
-  await control.page().waitForFunction(() => document.getAnimations().length === 0)
-  const box = await control.boundingBox()
-  return box && { x: Math.round(box.x), y: Math.round(box.y) }
+  const now = async () => {
+    await control.page().waitForFunction(() => document.getAnimations().length === 0)
+    const box = await control.boundingBox()
+    return box && { x: Math.round(box.x), y: Math.round(box.y) }
+  }
+  // Nothing slides before the sheet starts to, either: it is there once it stays there.
+  let at = await now()
+  await expect(async () => {
+    const before = at
+    await control.page().waitForTimeout(100)
+    at = await now()
+    expect(at).toEqual(before)
+  }).toPass()
+  return at
 }
 
 /** The box's ports the simulator was last handed as trunks: a reported switch or access point behind each. */
