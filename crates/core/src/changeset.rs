@@ -6,7 +6,8 @@
 //!
 //! The writes people make every day are each an [`Operation`]: a change to a device, an access group
 //! created, changed or deleted, a change to the WAN, a schedule created, changed or deleted, an
-//! override of one of its blocks, and a change to a switch, an access point or the Wi-Fi. A single
+//! override of one of its blocks, a change to a switch, an access point or the Wi-Fi, and a plugin
+//! installed, changed or removed. A single
 //! write (such as `PATCH /devices/{id}`) is a changeset with one operation, and it is worked out by
 //! the same [`Operation::apply`]; a changeset (`POST /changesets`) makes several in order, all
 //! or none ([`apply_all`]), and they are saved as one revision. So there is one definition of what
@@ -29,8 +30,9 @@ use crate::{
     resources::{AnomalySpecPatch, Difference, RevisionId, Wan, WanId},
     state::{
         AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId,
-        InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, ScheduleId, ScheduleSpec,
-        ScheduleSpecPatch, State, WanSpecPatch, WifiSpec, WifiSpecPatch,
+        InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, Plugin, PluginId,
+        PluginSpecPatch, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch, WifiSpec, WifiSpecPatch,
+        no_plugin,
     },
 };
 
@@ -133,6 +135,23 @@ pub enum Operation {
         id: String,
         spec: AnomalySpecPatch,
     },
+    /// Install a plugin on offer, as `POST /plugins/{id}/install` does: only the root account may.
+    InstallPlugin {
+        #[schema(value_type = String, example = "example")]
+        id: PluginId,
+    },
+    /// Change a plugin's settings, as `PATCH /plugins/{id}` does.
+    UpdatePlugin {
+        #[schema(value_type = String, example = "example")]
+        id: PluginId,
+        spec: PluginSpecPatch,
+    },
+    /// Remove a plugin, as `DELETE /plugins/{id}` does: its data is erased once no confirm window is
+    /// open. Only the root account may.
+    RemovePlugin {
+        #[schema(value_type = String, example = "example")]
+        id: PluginId,
+    },
 }
 
 /// What an operation reads besides the state: what the appliance observes, and the time.
@@ -162,6 +181,8 @@ pub struct Context<'a> {
     pub icons: Option<&'a std::collections::BTreeSet<String>>,
     /// The registered adoption drivers' model catalog, for model-specific hand-setup and LLDP facts.
     pub catalog: Option<&'a crate::adoption::Catalog>,
+    /// What is on offer and on the disk of plugins; `None`: nothing.
+    pub plugins: Option<&'a crate::plugins::Known>,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -509,6 +530,32 @@ impl Operation {
                     _ => return Ok(None),
                 }
             }
+            Operation::InstallPlugin { id } => {
+                if state.plugins.contains_key(id) {
+                    return Ok(None);
+                }
+                let known = context.plugins.ok_or_else(|| no_plugin(id.as_str()))?;
+                known.may_install(state, id)?;
+                after.plugins.insert(id.clone(), Plugin::default());
+                format!("Installed plugin \"{}\"", plugin_name(state, context, id))
+            }
+            Operation::UpdatePlugin { id, spec: patch } => {
+                let current = state.plugins.get(id).ok_or_else(|| not_installed(state, context, id))?;
+                let known = derive_plugin(state, context, id).ok_or_else(|| no_plugin(id.as_str()))?;
+                let (plugin, changed) = crate::plugins::with_settings(state, current, &known, patch)?;
+                if plugin == *current {
+                    return Ok(None);
+                }
+                after.plugins.insert(id.clone(), plugin);
+                let labels: Vec<String> = changed.iter().map(|label| format!("\"{label}\"")).collect();
+                format!("Changed {} of plugin \"{}\"", listed(&labels), known.status.name)
+            }
+            Operation::RemovePlugin { id } => {
+                if after.plugins.remove(id).is_none() {
+                    return Err(not_installed(state, context, id));
+                }
+                format!("Removed plugin \"{}\"", plugin_name(state, context, id))
+            }
         };
         // Whichever operation names an uploaded image, the store must keep it.
         crate::state::icons::check_kept(state, &after, context.icons)?;
@@ -537,7 +584,7 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// anomaly, that differs from `before` to `after`, as clients would see it then: what people set, and what the
 /// appliance works out from it at `context.now`, with what it observes (`online`) as it is now. In the
 /// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
-/// Wi-Fi, the links, the anomalies.
+/// Wi-Fi, the links, the anomalies, the plugins.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
     let Context { seen, ports, now, infrastructure, checks, readings, handed_over, catalog, .. } = *context;
     let empty = crate::adoption::Catalog::empty();
@@ -589,6 +636,12 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     let anomalies =
         come_and_go(anomalies(before, &wiring_before), anomalies(after, &wiring_after), |anomaly| &anomaly.id);
     diff.extend(anomalies.map(|(id, before, after)| Difference::Anomalies { id, before, after }));
+    // A plugin comes and goes, but for one on offer, which is listed either way.
+    if let Some(known) = context.plugins {
+        let plugins = |state| derive::plugins(state, &known.kept, &known.live);
+        let plugins = come_and_go(plugins(before), plugins(after), |plugin| &plugin.id);
+        diff.extend(plugins.map(|(id, before, after)| Difference::Plugins { id, before, after }));
+    }
     diff
 }
 
@@ -674,6 +727,7 @@ enum Touched {
     Wifi,
     /// The anomalies the owner accepted.
     Anomalies,
+    Plugin(PluginId),
 }
 
 impl Operation {
@@ -695,6 +749,9 @@ impl Operation {
             Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
             Operation::UpdateWifi { .. } => Touched::Wifi,
             Operation::UpdateAnomaly { .. } => Touched::Anomalies,
+            Operation::InstallPlugin { id } | Operation::UpdatePlugin { id, .. } | Operation::RemovePlugin { id } => {
+                Touched::Plugin(id.clone())
+            }
         };
         vec![touched]
     }
@@ -724,6 +781,7 @@ impl Touched {
             }
             Touched::Wifi => a.wifi == b.wifi,
             Touched::Anomalies => a.accepted_anomalies == b.accepted_anomalies,
+            Touched::Plugin(id) => a.plugins.get(id) == b.plugins.get(id),
         }
     }
 
@@ -739,6 +797,7 @@ impl Touched {
             Touched::Infrastructure(id) => format!("switch or access point {id}"),
             Touched::Wifi => "the Wi-Fi".into(),
             Touched::Anomalies => "the anomalies".into(),
+            Touched::Plugin(id) => format!("plugin {id}"),
         }
     }
 }
@@ -905,6 +964,26 @@ fn end_name(state: &State, context: &Context, end: &ItemPort) -> String {
     match end.port {
         Some(port) => format!("port {port} of {item}"),
         None => item,
+    }
+}
+
+/// Plugin `id` as clients see it in `state`; `None` when it is neither installed nor on offer.
+fn derive_plugin(state: &State, context: &Context, id: &PluginId) -> Option<crate::resources::Plugin> {
+    let known = context.plugins?;
+    derive::plugin(state, &known.kept, &known.live, id)
+}
+
+/// A plugin's name, as a summary names it: its id while the router knows no other.
+fn plugin_name(state: &State, context: &Context, id: &PluginId) -> String {
+    derive_plugin(state, context, id).map_or_else(|| id.to_string(), |plugin| plugin.status.name)
+}
+
+/// Refused, for a plugin that isn't installed: with 409 `not_installed` when it is on offer, and with 404
+/// when there is none such.
+fn not_installed(state: &State, context: &Context, id: &PluginId) -> Refusal {
+    match derive_plugin(state, context, id) {
+        Some(plugin) => Refusal::conflict("not_installed", format!("\"{}\" isn't installed.", plugin.status.name)),
+        None => no_plugin(id.as_str()),
     }
 }
 

@@ -1,7 +1,7 @@
 // An inline field (docs/design/interaction.md): a value in a borderless input inside a white card,
 // edited where it stands. There is no edit mode and no Save: it saves as you type, a moment after
-// the last key, and at once when you leave the field. While you type, it shows your text, not the
-// appliance's. When saving fails, the card outlines red; the state is in the control.
+// the last key, and at once when you leave the field; one that is `whole` saves only then, for a value
+// that would do harm half typed. While you type, it shows your text, not the appliance's. When saving fails, the card outlines red; the state is in the control.
 //
 // A `secret` (the Wi-Fi password) is a value the owner reads and shares, not one to sign in with:
 // it is shown at first, with a show/hide icon button inside the card, kept exactly as typed (a
@@ -16,15 +16,19 @@ import { useFitText } from './fitText'
 import { Eye } from './PasswordField'
 import { blocked, useSend } from './send'
 
-export function InlineField({ label, value, save, maxLength, className, secret = false, inputMode }: {
+export function InlineField({ label, value, save, maxLength, className, secret = false, optional = false, whole = false, inputMode }: {
   label: string
   /** The appliance's value. */
   value: string
-  /** Saves a new, non-empty value; resolves `false` when the appliance refused it. */
+  /** Saves a new value, never an empty one unless `optional`; resolves `false` when the appliance refused it. */
   save: (value: string) => Promise<boolean>
   maxLength?: number
   className?: string
   secret?: boolean
+  /** Empty is a value too, and is saved. */
+  optional?: boolean
+  /** Saved only once the owner leaves the field, presses Enter or dismisses the sheet, never while they type. */
+  whole?: boolean
   /** The keyboard a phone shows for it, such as `numeric` for a number. */
   inputMode?: 'numeric' | 'decimal'
 }) {
@@ -35,23 +39,36 @@ export function InlineField({ label, value, save, maxLength, className, secret =
   const editing = useRef(false)
   const input = useRef<HTMLInputElement>(null)
   useFitText(secret ? input : NO_FIELD, draft, shown)
+  /** Typed, and not sent yet. */
   const pending = useRef<string | null>(null)
+  /** Sent as it is saved, and not accepted yet, or refused; `null` once nothing is. */
+  const sent = useRef<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const latest = useRef({ value, save, secret })
-  latest.current = { value, save, secret }
+  const latest = useRef({ value, save, secret, optional })
+  latest.current = { value, save, secret, optional }
 
   // Follow the appliance's value, unless the person is typing.
   useEffect(() => {
-    if (!editing.current) setDraft(value)
+    if (editing.current) return
+    sent.current = null
+    setDraft(value)
   }, [value])
 
   const flush = useCallback(() => {
     clearTimeout(timer.current)
     const typed = pending.current
-    const next = latest.current.secret ? typed : typed?.trim()
+    if (typed === null) return
     pending.current = null
-    if (!next?.trim() || next === latest.current.value) return
-    latest.current.save(next).then((ok) => setFailed(!ok), () => setFailed(true))
+    const { value, save, secret, optional } = latest.current
+    const next = secret ? typed : typed.trim()
+    const saves = next !== value && (next.trim() !== '' || optional)
+    sent.current = saves ? next : null
+    if (!saves) return
+    const answered = (ok: boolean) => {
+      setFailed(!ok)
+      if (ok && sent.current === next) sent.current = null
+    }
+    save(next).then(answered, () => answered(false))
   }, [])
 
   // A sheet dismissed in the middle of typing still saves.
@@ -79,13 +96,14 @@ export function InlineField({ label, value, save, maxLength, className, secret =
           setFailed(false)
           pending.current = e.target.value
           clearTimeout(timer.current)
-          timer.current = setTimeout(flush, 400)
+          if (!whole) timer.current = setTimeout(flush, 400)
         }}
         onBlur={() => {
           editing.current = false
           flush()
-          // An empty field isn't a value: show the appliance's again.
-          if (!draft.trim()) setDraft(latest.current.value)
+          // As it is saved, or was refused; else the appliance's, which may be another since, also in
+          // place of an empty field, which isn't a value.
+          setDraft(sent.current ?? latest.current.value)
         }}
         onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
         className={cx('min-h-12 w-full min-w-0 bg-transparent text-xl font-semibold outline-none', secret && 'font-mono', hint && 'cursor-not-allowed text-slate-400')}

@@ -10,6 +10,7 @@ pub mod clock;
 pub mod devices;
 pub mod firmware;
 pub mod install;
+pub mod plugins;
 pub mod ports;
 pub mod snmp;
 
@@ -29,6 +30,7 @@ pub struct Control {
     snmp: snmp::SnmpInterface,
     install: install::InstallInterface,
     firmware: firmware::FirmwareInterface,
+    plugins: plugins::PluginsInterface,
 }
 
 impl Control {
@@ -40,7 +42,8 @@ impl Control {
             clock: clock::ClockInterface(world.clone()),
             snmp: snmp::SnmpInterface(world.clone()),
             install: install::InstallInterface(world.clone()),
-            firmware: firmware::FirmwareInterface(world),
+            firmware: firmware::FirmwareInterface(world.clone()),
+            plugins: plugins::PluginsInterface(world),
         }
     }
 }

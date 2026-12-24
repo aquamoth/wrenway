@@ -35,6 +35,7 @@ mod icons;
 mod infrastructure;
 mod jobs;
 mod links;
+mod plugins;
 mod revisions;
 mod schedules;
 mod session;
@@ -119,6 +120,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(links::routes())
         .merge(anomalies::routes())
         .merge(jobs::routes())
+        .merge(plugins::routes())
         .merge(wifi::routes())
         .merge(events::routes())
 }

@@ -8,14 +8,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{control::snmp::Answering, slots::Slots};
+use crate::{control::snmp::Answering, plugins::SimPlugins, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, FileRefusal,
     Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour, LldpNeighbours,
-    Networks, Observation, PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay,
-    Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
+    Networks, Observation, Plugins, PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability,
+    Relay, Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -163,6 +163,8 @@ pub struct World {
     rearm: Notify,
     /// What the core asked of the box's power last: nothing yet, a restart, or off.
     power: watch::Sender<Power>,
+    /// The plugins it publishes and runs (`run --plugins`).
+    plugins: std::sync::OnceLock<SimPlugins>,
 }
 
 #[derive(Debug)]
@@ -348,6 +350,8 @@ pub struct Areas {
     pub radius: Option<Radius>,
     // The Wi-Fi the core last handed the box's own radio: null until it handed one.
     pub wifi: Option<HandedWifi>,
+    // The plugins area the core last handed.
+    pub plugins: Option<Plugins>,
     // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
     pub alarm: Option<Alarm>,
 }
@@ -390,7 +394,32 @@ impl World {
             live: broadcast::channel(256).0,
             rearm: Notify::new(),
             power: watch::channel(Power::On).0,
+            plugins: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The box runs plugins from now on, and the example's are published in `folder`, which is the
+    /// simulator's own.
+    pub fn takes_plugins(&self, folder: &std::path::Path) -> std::io::Result<()> {
+        let live = self.live.clone();
+        // Nobody may be observing.
+        let plugins = SimPlugins::in_folder(folder, move |states| drop(live.send(Observation::plugins(states))))?;
+        let _ = self.plugins.set(plugins);
+        Ok(())
+    }
+
+    /// Its plugins; `None` on a box that takes none.
+    pub fn plugins(&self) -> Option<&SimPlugins> {
+        self.plugins.get()
+    }
+
+    /// The core handed over the plugins area.
+    pub fn handed_plugins(&self, desired: Plugins) -> Result<(), String> {
+        if let Some(plugins) = self.plugins() {
+            plugins.host.apply(desired.clone())?;
+        }
+        self.lock().areas.plugins = Some(desired);
+        Ok(())
     }
 
     /// A device asked for an address and got a lease: an address on the computer's loopback, one per
@@ -1156,6 +1185,9 @@ impl World {
     /// What a core that starts observing now hears first, and the live feed after it.
     pub fn observe(&self) -> (Vec<Observation>, broadcast::Receiver<Observation>) {
         let inner = self.lock();
+        // The plugins' host has a thread of its own, so what it tells meanwhile is heard twice, not missed.
+        let live = self.live.subscribe();
+        let plugins = self.plugins().map(|plugins| Observation::plugins(plugins.host.states()));
         let leases = inner.leases.iter().cloned().map(Observation::lease);
         // A GS108T at its fallback address never appeared in the LAN neighbour table.
         let relayed = inner.factory.get(GS108T_FALLBACK_ADDRESS);
@@ -1180,7 +1212,7 @@ impl World {
         let on_vlans = Observation::vlan_servers(VlanServers { servers: inner.vlan_servers.clone() });
         let first =
             leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped, held, on_vlans]);
-        (first.collect(), self.live.subscribe())
+        (first.chain(plugins).collect(), live)
     }
 
     /// A switch the box can't reach is on box port `port` (#207): its management `hardware_address`
@@ -1652,9 +1684,13 @@ impl World {
     // ---- the box's power ----
 
     /// The OS's part of a factory reset: the box's DHCP server forgets every lease it handed out, so
-    /// a core that connects later hears none. The devices stay on the network.
+    /// a core that connects later hears none, and every plugin is erased. The devices stay on the
+    /// network.
     pub fn factory_reset(&self) {
         self.lock().leases.clear();
+        if let Some(plugins) = self.plugins() {
+            plugins.host.is_erased();
+        }
     }
 
     /// The core asked the box to restart (`Power::Reboot`) or to turn off (`Power::Off`): the
@@ -1685,6 +1721,9 @@ impl World {
     pub fn booted(&self) {
         let mut inner = self.lock();
         inner.areas = Areas::default();
+        if let Some(plugins) = self.plugins() {
+            plugins.host.boots();
+        }
         // Into a version on trial, or back from one (`docs/design/upgrades.md`).
         inner.slots.boot();
         inner.since_boot = (SignedDuration::ZERO, Instant::now());

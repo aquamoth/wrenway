@@ -19,14 +19,15 @@ What a plugin is, how an owner gets one, and how it runs. First settled by [Gril
 | On offer | | **Install** |
 | Installing or updating | the percent | |
 | Running | what the plugin says of itself, such as "Connected" | |
-| Something to do | what the plugin asks for, such as **Sign in**, a link | |
-| A newer version | | **Update to 1.2.0** |
+| Something to do | what the plugin asks for, such as "Waiting for you to sign in" | its link, such as **Sign in · example.com** |
+| A newer version | | **Update to 1.2.0**, a text button beside such a link |
 | Installed, but its files aren't here (after a restore) | "Waiting for the internet" | |
 | It keeps failing | "Not working", red | |
 | No version fits this Wrenway | "Needs a newer Wrenway" | |
-| Its file was refused | "The file couldn't be used", red | |
+| Its file was refused | "The file couldn't be used", red | **Try again** |
 | Under 64 MiB left on the disk | "The disk is full", red | |
 | An update didn't work | "1.2.0 didn't work. 1.1.0 runs." | |
+| An update never ran: it couldn't be fetched, had no room, or its file was refused | "1.2.0 couldn't be fetched. 1.1.0 runs." | **Update to 1.2.0** |
 | No longer on offer | "No longer updated", and its successor if it has one | |
 
 Its settings are under that, and **Remove**, confirmed by "Its data is erased." (its settings stay in History).
@@ -38,12 +39,12 @@ Only the root account installs, updates and removes, once the router is activate
 - **The configuration says which plugins there are, and their settings.** Installing, removing and changing a setting are changes like any other: in History, in a rollback, in the configuration file. So a restored router fetches its plugins again by itself, one by one, and keeps trying until it has them.
 - **The version is not in the configuration,** as Wrenway's own isn't. A rollback never changes a plugin's version.
 - **The newest version that fits is installed.** Updates are the owner's, by the button.
-- **An update is on trial for a minute.** If the plugin doesn't start, stops, or doesn't answer in that time, the version before is started again, and the update is offered again only when there is a newer one. The version on trial is remembered nowhere: a restart in that minute returns to the version before.
+- **An update is on trial for a minute.** If the plugin doesn't start, stops, or doesn't answer in that time, the version before is started again, and the update is offered again only when there is a newer one. A version that never ran, since it couldn't be fetched, its file was damaged on the way or the box couldn't run it in five minutes, hasn't failed: the update ends, the version before runs, and the update stays on offer for the owner to try again. The version on trial is remembered nowhere: a restart in that minute returns to the version before.
 - **A plugin the configuration doesn't name is stopped, and nothing of it is erased.** So a rollback past its installation, or a window that reverts, costs nothing: when it is back, it runs at once.
-- **A plugin's own data** (such as the identity it signed in with) is erased by **Remove** and by a factory reset alone. Remove erases once no confirm window is open, so a Remove that is reverted loses nothing. The data isn't in the configuration file: after a restore onto another router, or an install from the stick, the owner signs in again.
+- **A plugin's own data** (such as the identity it signed in with) is erased by **Remove** and by a factory reset alone. Remove erases once no confirm window is open, so a Remove that is reverted loses nothing, and a plugin installed again before that has its data still. The data isn't in the configuration file: after a restore onto another router, or an install from the stick, the owner signs in again.
 - **A version leaves its data readable to the versions before it,** since a trial, or Wrenway going back, may return to one. Each plugin's tests run the new version, then the old, on the same data.
 - **Nothing about plugins changes while Wrenway itself is on trial:** none is fetched, updated or erased.
-- **Without internet** installed plugins run on; only the list and new files wait.
+- **Without internet** installed plugins run on; only the list, and the files of a plugin that has none here, wait.
 - **The router asks for the list** when the owner opens Plugins, and once a day while any plugin is installed. A router without plugins never asks on its own.
 
 ## The plugin file

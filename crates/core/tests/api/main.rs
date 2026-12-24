@@ -24,6 +24,7 @@ mod links;
 mod merge;
 mod openapi;
 mod openwrt;
+mod plugins;
 mod recovery;
 mod revisions;
 mod schedules;
