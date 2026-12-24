@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+# The debug image's own, for a box with no console: it keeps the log of the last boots on the flash, and
+# opens the box for SSH if Wrenway doesn't answer.
+
+USE_PROCD=1
+START=99
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /usr/libexec/wrenway/wrenway-rescue
+	procd_close_instance
+}

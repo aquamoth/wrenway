@@ -202,7 +202,7 @@ Open on this map:
 - One-port boxes, which probably start offline with a first basic configuration.
 - On-board Wi-Fi, with lab topologies using `mac80211_hwsim` and `vwifi`.
 - FreeBSD as a possible base for a wired-only platform ([Research: what router systems run on, and FreeBSD as a base](https://github.com/aquamoth/wrenway/issues/24)).
-- Dedicated router hardware on ARM: eventually, any box OpenWrt runs on, with a firmware image and a HAL of its own (the owner's call, overriding the earlier "out of scope").
+- Home routers' own hardware: eventually, any box OpenWrt runs on, with a firmware image (the owner's call, overriding the earlier "out of scope"). The first is the Linksys EA7500 v2 ([#373](https://github.com/aquamoth/wrenway/issues/373), [ADR 0019](adr/0019-a-home-routers-own-hardware-runs-openwrt-underneath.md)): OpenWrt underneath and the same HAL. Its image builds and runs in emulators; the box itself hasn't run it yet.
 
 ## Out of scope
 

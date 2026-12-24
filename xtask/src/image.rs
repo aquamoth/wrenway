@@ -1,6 +1,7 @@
 //! `cargo xtask image [--pi] [--debug | --official]`: builds an image, the shipped profile or the
 //! debug one, without root: the first platform's into `target/image/wrenway-<profile>.raw`, or, with
-//! `--pi`, the Raspberry Pi's into `target/image/wrenway-pi-<profile>.raw`.
+//! `--pi`, the Raspberry Pi's into `target/image/wrenway-pi-<profile>.raw`. With `--ea7500` it is
+//! OpenWrt's image builder that builds one (`openwrt.rs`).
 //!
 //! Its version is a dev build's, from the repository's tags (`version.rs`), unless
 //! `WRENWAY_VERSION` names one, as the release pipeline does. `--official` builds the shipped
@@ -34,7 +35,7 @@ use crate::{
     PNPM,
     fat::Fat,
     layout::{self, Arch},
-    notices, upgrade_file,
+    notices, openwrt, upgrade_file,
 };
 
 /// mkosi's release, and the commit its tag names, checked after cloning.
@@ -63,7 +64,7 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 ";
 
 /// The container the Rust programs are built in: Rust on Debian 13, pinned by digest.
-const RUST_IMAGE: &str =
+pub(crate) const RUST_IMAGE: &str =
     "docker.io/library/rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7";
 
 /// The container the Rust programs are built in for arm64: [`RUST_IMAGE`] with Debian 13's cross
@@ -137,10 +138,12 @@ pub(crate) const PROGRAMS: [&str; 6] =
 
 pub fn run(args: &[String]) -> ExitCode {
     let flags: Vec<&str> = args.iter().map(String::as_str).collect();
-    let known = flags.iter().all(|f| ["--pi", "--debug", "--official"].contains(f));
+    let known = flags.iter().all(|f| ["--pi", "--ea7500", "--debug", "--official"].contains(f));
     let has = |flag: &str| flags.contains(&flag);
-    if !known || flags.len() > 2 || (has("--debug") && has("--official")) {
-        eprintln!("usage: cargo xtask image [--pi] [--debug | --official]");
+    let one_of = |a: &str, b: &str| !(has(a) && has(b));
+    let fits = one_of("--debug", "--official") && one_of("--pi", "--ea7500") && one_of("--ea7500", "--official");
+    if !known || flags.len() > 2 || !fits {
+        eprintln!("usage: cargo xtask image [--pi | --ea7500] [--debug | --official]");
         return ExitCode::from(2);
     }
     let platform = if has("--pi") { Platform::Pi } else { Platform::X86_64 };
@@ -148,7 +151,9 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("xtask: image: the image is built on Linux only");
         return ExitCode::from(2);
     }
-    let built = if has("--official") {
+    let built = if has("--ea7500") {
+        openwrt::build(&repository(), has("--debug"))
+    } else if has("--official") {
         crate::release::release_key().and_then(|key| build_with(platform, false, None, Some(&key)))
     } else {
         build(platform, has("--debug"))
@@ -163,6 +168,10 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf()
 }
 
 pub(crate) fn build(platform: Platform, debug: bool) -> Result<PathBuf, String> {
@@ -189,7 +198,7 @@ fn build_with(
     variant: Option<Variant>,
     release: Option<&[u8]>,
 ) -> Result<PathBuf, String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
+    let root = repository();
     let version = crate::version::image_version(&root)?;
     let version = version.as_str();
     step(&format!("version {version}"));
@@ -232,7 +241,7 @@ fn build_with(
         }
     };
     programs(&root, &cache, &tree, platform)?;
-    web_ui(&root, &tree, platform == Platform::Pi)?;
+    web_ui(&root, &tree, notices::target(platform == Platform::Pi))?;
 
     let mkosi = mkosi(&cache)?;
     let tools = tools_tree(&cache, &mkosi)?;
@@ -477,7 +486,7 @@ fn programs(root: &Path, cache: &Path, tree: &Path, platform: Platform) -> Resul
 /// link against the image's glibc, into [`programs_dir`]. `lab deploy` builds them with it too, so
 /// its programs are the image's.
 pub(crate) fn programs_build(root: &Path, cache: &Path) -> Result<Command, String> {
-    let mut command = rust_build(root, cache, &root.join("target/trixie"), RUST_IMAGE)?;
+    let mut command = rust_build(root, cache, &root.join("target/trixie"), RUST_IMAGE, |_| ())?;
     for package in PACKAGES {
         command.args(["-p", package]);
     }
@@ -490,7 +499,7 @@ pub(crate) fn programs_build(root: &Path, cache: &Path) -> Result<Command, Strin
 /// the lab's Raspberry Pi box.
 pub(crate) fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command, String> {
     let image = container(root, "rust-arm64", CROSS_CONTAINERFILE, "cross-compiles for arm64")?;
-    let mut command = rust_build(root, cache, &root.join("target/trixie-arm64"), &image)?;
+    let mut command = rust_build(root, cache, &root.join("target/trixie-arm64"), &image, |_| ())?;
     command.args(["--target", "aarch64-unknown-linux-gnu"]);
     for package in PACKAGES {
         command.args(["-p", package]);
@@ -504,7 +513,7 @@ pub(crate) fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command,
 /// were built with it.
 pub(crate) fn plugin_build(root: &Path, cache: &Path, package: &str, targets: &[&str]) -> Result<Command, String> {
     let image = container(root, "rust-musl", PLUGIN_CONTAINERFILE, "builds plugins")?;
-    let mut command = rust_build(root, cache, &root.join("target/musl"), &image)?;
+    let mut command = rust_build(root, cache, &root.join("target/musl"), &image, |_| ())?;
     command.args(["-p", package]);
     for target in targets {
         command.args(["--target", target]);
@@ -519,7 +528,7 @@ pub(crate) fn plugin_program(root: &Path, package: &str, target: &str) -> PathBu
 
 /// The container image `localhost/wrenway-<name>`, built from `containerfile` if it isn't there yet,
 /// and named by a hash of that text too, so a change builds it again. Gives its name.
-fn container(root: &Path, name: &str, containerfile: &str, does: &str) -> Result<String, String> {
+pub(crate) fn container(root: &Path, name: &str, containerfile: &str, does: &str) -> Result<String, String> {
     let digest = ring::digest::digest(&ring::digest::SHA256, containerfile.as_bytes());
     let hash: String = digest.as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect();
     let image = format!("localhost/wrenway-{name}:{hash}");
@@ -536,8 +545,14 @@ fn container(root: &Path, name: &str, containerfile: &str, does: &str) -> Result
 }
 
 /// `cargo build --release` of the checkout in the container image `image`, into `target`, with the
-/// crates kept in the cache: which packages follow.
-fn rust_build(root: &Path, cache: &Path, target: &Path, image: &str) -> Result<Command, String> {
+/// crates kept in the cache, and what else `with` gives the container: which packages follow.
+pub(crate) fn rust_build(
+    root: &Path,
+    cache: &Path,
+    target: &Path,
+    image: &str,
+    with: impl FnOnce(&mut Command),
+) -> Result<Command, String> {
     let registry = cache.join("cargo-registry");
     for dir in [target, &registry] {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -551,8 +566,9 @@ fn rust_build(root: &Path, cache: &Path, target: &Path, image: &str) -> Result<C
         .arg(format!("{}:/target", target.display()))
         .arg("--volume")
         .arg(format!("{}:/usr/local/cargo/registry", registry.display()))
-        .args(["--env", "CARGO_PROFILE_RELEASE_STRIP=debuginfo", image])
-        .args(["cargo", "build", "--release", "--locked", "--target-dir", "/target"]);
+        .args(["--env", "CARGO_PROFILE_RELEASE_STRIP=debuginfo"]);
+    with(&mut command);
+    command.arg(image).args(["cargo", "build", "--release", "--locked", "--target-dir", "/target"]);
     Ok(command)
 }
 
@@ -576,9 +592,9 @@ pub(crate) fn programs_dir_arm64(root: &Path) -> PathBuf {
     root.join("target/trixie-arm64/aarch64-unknown-linux-gnu/release")
 }
 
-/// The web UI, built into static files, into the tree at /usr/share/wrenway/web, with the Rust
-/// programs' notices added to its own (`notices.rs`).
-fn web_ui(root: &Path, tree: &Path, arm64: bool) -> Result<(), String> {
+/// The web UI, built into static files, into the tree at /usr/share/wrenway/web, with the notices of the
+/// Rust programs, built for `target`, added to its own (`notices.rs`).
+pub(crate) fn web_ui(root: &Path, tree: &Path, target: &str) -> Result<(), String> {
     step("building the web UI");
     for mut command in web_ui_build(root) {
         execute(&mut command)?;
@@ -586,7 +602,7 @@ fn web_ui(root: &Path, tree: &Path, arm64: bool) -> Result<(), String> {
     let web = tree.join("usr/share/wrenway/web");
     copy_dir(&root.join("web/dist"), &web)?;
     step("adding the Rust programs' third-party notices");
-    notices::add_to(root, &web, arm64)
+    notices::add_to(root, &web, target)
 }
 
 /// The commands that build the web UI into static files, in `web/dist`, one after the other.
@@ -598,10 +614,17 @@ pub(crate) fn web_ui_build(root: &Path) -> [Command; 2] {
     [install, build]
 }
 
-/// The public SSH keys the debug image's sshd takes for root, and no others: the hands-on lab's,
+/// Puts [`debug_keys`] where the debug image's sshd reads them.
+fn authorized_keys(tree: &Path) -> Result<(), String> {
+    let dir = tree.join("etc/ssh/authorized_keys.d");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(dir.join("root"), debug_keys()?).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// The public SSH keys a debug image lets in as root, and no others: the hands-on lab's,
 /// which its client holds ([`lab_key`]), and the developer's, when there is one: `WRENWAY_SSH_KEY`
 /// names its file, or the first of `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`.
-fn authorized_keys(tree: &Path) -> Result<(), String> {
+pub(crate) fn debug_keys() -> Result<String, String> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME isn't set")?);
     let developer = match std::env::var_os("WRENWAY_SSH_KEY") {
         Some(path) => Some(PathBuf::from(path)),
@@ -618,9 +641,7 @@ fn authorized_keys(tree: &Path) -> Result<(), String> {
         text.push('\n');
         step(&format!("the debug image lets {} in as root", key.display()));
     }
-    let dir = tree.join("etc/ssh/authorized_keys.d");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    std::fs::write(dir.join("root"), text).map_err(|e| format!("{}: {e}", dir.display()))
+    Ok(text)
 }
 
 /// The hands-on lab's own SSH key (its private half), made the first time, in
@@ -817,7 +838,7 @@ pub(crate) fn cache_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn step(what: &str) {
+pub(crate) fn step(what: &str) {
     println!("xtask: image: {what}");
 }
 

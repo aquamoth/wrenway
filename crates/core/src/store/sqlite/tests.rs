@@ -1,6 +1,8 @@
 //! The SQLite store's tests: the state, devices and what answered over SNMP, the wizard's place,
 //! revisions and the confirm window, and sessions, each on a database in memory or in a file.
 
+use wrenway_hal::DhcpClient;
+
 use super::*;
 use crate::{
     resources::{RevisionStatus, Via},
@@ -1114,20 +1116,91 @@ fn a_revision_answered_as_saved_is_there_after_the_power_is_cut() {
 }
 
 #[test]
-fn lease_renewals_alone_cause_no_synced_write_each() {
+fn lease_renewals_with_nothing_new_write_once_an_hour_and_sync_nothing() {
     let disk = Disk::new();
     let mut store = on_a_card(&disk);
-    let synced = disk.syncs();
+    let mut renewed = lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet"));
+    renewed.client = Some(DhcpClient { vendor_class: None, parameter_request_list: vec![1, 3, 6] });
+    store.record_lease(&renewed, at("2030-01-01T11:00:00Z")).unwrap();
+    let (synced, written) = (disk.syncs(), disk.writes());
 
-    for minute in 0..60 {
-        let renewed = lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet"));
-        store.record_lease(&renewed, at("2030-01-01T11:00:00Z") + jiff::SignedDuration::from_mins(minute)).unwrap();
+    let minutes = |from: i64, until: i64| (from..until).map(jiff::SignedDuration::from_mins);
+    for later in minutes(1, 60) {
+        store.record_lease(&renewed, at("2030-01-01T11:00:00Z") + later).unwrap();
     }
 
-    assert_eq!(disk.syncs(), synced, "an hour of renewals synced nothing");
-    assert_eq!(store.seen_devices().unwrap()[0].last_seen, at("2030-01-01T11:59:00Z"), "each was kept");
+    assert_eq!(disk.writes(), written, "an hour of renewals wrote nothing");
+    assert_eq!(store.seen_devices().unwrap()[0].last_seen, at("2030-01-01T11:59:00Z"), "each is told");
+    assert_eq!(store.seen_device_at("192.0.2.10").unwrap().unwrap().last_seen, at("2030-01-01T11:59:00Z"));
+    store.record_lease(&renewed, at("2030-01-01T12:00:00Z")).unwrap();
+    let hourly = disk.writes();
+    assert!(hourly > written, "the time is written an hour later");
+    for later in minutes(61, 120) {
+        store.record_lease(&renewed, at("2030-01-01T11:00:00Z") + later).unwrap();
+    }
+    assert_eq!(disk.writes(), hourly);
+    assert_eq!(disk.syncs(), synced, "two hours of renewals synced nothing");
     let after = SqliteStore::open_on(&disk.after_power_cut(), "store.sqlite").unwrap();
     assert_eq!(after.revisions().unwrap().len(), 1, "a power cut after them leaves the store whole");
+}
+
+#[test]
+fn a_lease_that_says_anything_new_is_written_at_once() {
+    let told = |vendor_class: &str| {
+        Some(DhcpClient { vendor_class: Some(vendor_class.into()), parameter_request_list: vec![1, 3] })
+    };
+    let tablet = |ip: &str, hostname: &str, client: Option<DhcpClient>| Lease {
+        client,
+        ..lease("02:00:00:00:00:01", ip, Some(hostname))
+    };
+    let disk = Disk::new();
+    let mut store = on_a_card(&disk);
+    let renewed = [
+        tablet("192.0.2.11", "tablet", None),
+        tablet("192.0.2.11", "new-tablet", None),
+        tablet("192.0.2.11", "new-tablet", told("android-dhcp-14")),
+        tablet("192.0.2.11", "new-tablet", told("android-dhcp-15")),
+    ];
+
+    for (minute, renewed) in (1..).zip(renewed) {
+        let written = disk.writes();
+        let at = at("2030-01-01T09:00:00Z") + jiff::SignedDuration::from_mins(minute);
+        let seen = store.record_lease(&renewed, at).unwrap();
+        assert!(disk.writes() > written, "{renewed:?}");
+        assert_eq!(seen.last_seen, at);
+        assert_eq!(seen.hostname, renewed.hostname);
+    }
+    // Nor does a clock that was set back leave the later time.
+    let earlier = at("2030-01-01T08:00:00Z");
+    let seen = store.record_lease(&tablet("192.0.2.11", "new-tablet", None), earlier).unwrap();
+    assert_eq!(seen.last_seen, earlier);
+    assert_eq!(seen.told.vendor_class.as_deref(), Some("android-dhcp-15"));
+}
+
+#[test]
+fn what_a_switch_does_again_and_again_is_written_once() {
+    let disk = Disk::new();
+    let mut store = on_a_card(&disk);
+    let at = at("2030-01-01T10:00:00Z");
+    let item = found("02:00:00:00:00:21", "192.0.2.21", Some("hall-switch"), Some("Example GS-8"));
+    let switch = store.record_infrastructure(&item, InfrastructureKind::Switch, at).unwrap();
+    let heard = |store: &mut SqliteStore, minute: i64| {
+        let at = at + jiff::SignedDuration::from_mins(minute);
+        let item = HeardItem { ip_address: Some("192.0.2.21"), name: Some("hall-switch"), model: None };
+        store.record_heard_infrastructure("02:00:00:00:00:21", InfrastructureKind::Switch, &item, at).unwrap();
+        store.record_radius_request("192.0.2.21", at).unwrap();
+        store.record_connected_unasked(&switch.id, at).unwrap();
+        store.record_over_wifi(&switch.id).unwrap();
+        disk.writes()
+    };
+
+    let once = heard(&mut store, 1);
+    let again = heard(&mut store, 2);
+
+    assert_eq!(again, once);
+    let kept = store.seen_infrastructure_item(&switch.id).unwrap().unwrap();
+    let first = Some(at + jiff::SignedDuration::from_mins(1));
+    assert_eq!((kept.radius_asked, kept.connected_unasked, kept.over_wifi), (first, first, true));
 }
 
 #[test]

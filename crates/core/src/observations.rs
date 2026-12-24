@@ -78,7 +78,7 @@ pub struct SeenInfrastructure {
     pub first_seen: jiff::Timestamp,
     /// When it last answered, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
-    /// When it last asked the appliance's RADIUS server, by the HAL's clock: one that has does
+    /// When it first asked the appliance's RADIUS server, by the HAL's clock: one that has does
     /// RADIUS. `None` while it never has.
     pub radius_asked: Option<jiff::Timestamp>,
     /// When a device first connected on it (a new lease, or it came online) while it was reported and

@@ -41,7 +41,8 @@ const ALLOWED: [&str; 11] = [
 const STANDARD: [(&str, &str); 2] =
     [("MIT", include_str!("../licences/MIT.txt")), ("Apache-2.0", include_str!("../licences/Apache-2.0.txt"))];
 
-/// The licence of musl, which is part of every plugin's program: its `COPYRIGHT`.
+/// The licence of musl, which is part of every plugin's program and of the OpenWrt image's: its
+/// `COPYRIGHT`.
 const MUSL: &str = include_str!("../licences/musl.txt");
 
 /// Words a licence file's name has after `LICENSE`, and the licences they name. A file whose name
@@ -58,23 +59,26 @@ const NAMED: [(&str, &[&str]); 9] = [
     ("gpl", &[]),
 ];
 
-/// The target the image's programs are built for.
+/// The target a Debian image's programs are built for.
 pub(crate) fn target(arm64: bool) -> &'static str {
     if arm64 { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" }
 }
 
-/// Adds the Rust programs' notices to the web UI's notices file in `web`, a built web UI's folder.
-pub(crate) fn add_to(root: &Path, web: &Path, arm64: bool) -> Result<(), String> {
+/// Adds the notices of the Rust programs, built for `target`, to the web UI's notices file in `web`, a
+/// built web UI's folder.
+pub(crate) fn add_to(root: &Path, web: &Path, target: &str) -> Result<(), String> {
     let file = web.join(FILE);
-    let ours = notices(root, target(arm64))?;
+    let ours = notices(root, target)?;
     let theirs = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     std::fs::write(&file, format!("{theirs}\n{}\n\n{ours}", "=".repeat(72)))
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// The notices of every crate the image's programs are built from, for `target`.
+/// The notices of every crate the image's programs are built from, for `target`, and of musl where it is
+/// linked into them.
 fn notices(root: &Path, target: &str) -> Result<String, String> {
-    let crates = crates(root, target, &crate::image::PACKAGES)?;
+    let mut crates = crates(root, target, &crate::image::PACKAGES)?;
+    crates.extend(target.ends_with("-musl").then(musl));
     Ok(document("Third-party software in the Wrenway router's programs, and its licences.", crates))
 }
 
@@ -89,7 +93,7 @@ pub(crate) fn of_plugin(
     brought: &[(String, String)],
 ) -> Result<String, String> {
     let mut parts = crates(root, target, &[package])?;
-    parts.push(format!("musl (MIT)\n\n{}", MUSL.trim_end()));
+    parts.push(musl());
     parts.extend(brought.iter().map(|(name, licence)| format!("{name}\n\n{}", licence.trim_end())));
     Ok(document(&format!("Third-party software in the {name} plugin for Wrenway, and its licences."), parts))
 }
@@ -97,6 +101,10 @@ pub(crate) fn of_plugin(
 /// The entry of every crate `packages` are built from, for `target`.
 fn crates(root: &Path, target: &str, packages: &[&str]) -> Result<Vec<String>, String> {
     shipped(root, target, packages)?.iter().map(Crate::notice).collect()
+}
+
+fn musl() -> String {
+    format!("musl (MIT)\n\n{}", MUSL.trim_end())
 }
 
 fn document(heading: &str, parts: Vec<String>) -> String {
@@ -411,16 +419,17 @@ mod tests {
         assert!(Kind::of("LICENSE-APACHE").unwrap().carried(&["Apache-2.0"]));
     }
 
-    /// Over the workspace as it is: every crate the images ship, on both platforms, is under an
+    /// Over the workspace as it is: every crate the images ship, on every platform, is under an
     /// allowed licence and has its text.
     #[test]
     fn every_crate_the_images_ship_is_under_an_allowed_licence_with_its_text() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        for arm64 in [false, true] {
-            let notices = notices(root, target(arm64)).unwrap();
+        for target in [target(false), target(true), "mipsel-unknown-linux-musl"] {
+            let notices = notices(root, target).unwrap();
             for name in ["tokio", "axum", "ring", "rusqlite"] {
-                assert!(notices.contains(&format!("\n{name} ")), "{name} is missing for {}", target(arm64));
+                assert!(notices.contains(&format!("\n{name} ")), "{name} is missing for {target}");
             }
+            assert_eq!(notices.contains("\nmusl (MIT)\n"), target.ends_with("-musl"));
             assert!(!notices.contains("wrenway-core"), "Wrenway's own crates aren't third-party");
         }
     }

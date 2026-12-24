@@ -97,7 +97,7 @@ impl Archive {
     }
 
     fn take(&self, cache: &Path, beside: &Path, root: &Path) -> Result<(), String> {
-        let file = self.fetch(&cache.join("plugin-downloads"))?;
+        let file = fetch(&self.url, &self.sha256, &cache.join("plugin-downloads"))?;
         image::remove(beside)?;
         fs::create_dir_all(beside).map_err(|e| format!("{}: {e}", beside.display()))?;
         let mut tar = Command::new("tar");
@@ -117,34 +117,33 @@ impl Archive {
         }
         image::remove(beside)
     }
+}
 
-    /// The archive, in the folder `kept`, where it is named by its hash, which is checked every time.
-    fn fetch(&self, kept: &Path) -> Result<std::path::PathBuf, String> {
-        let file = kept.join(&self.sha256);
-        if file.exists() && hash(&file)?.1 == self.sha256 {
-            return Ok(file);
-        }
-        println!("xtask: plugin: fetching {}", self.url);
-        fs::create_dir_all(kept).map_err(|e| format!("{}: {e}", kept.display()))?;
-        let partial = kept.join(format!("{}.{}.partial", self.sha256, std::process::id()));
-        let fetched = image::execute(
-            Command::new("curl")
-                .args(["--fail", "--silent", "--show-error", "--location", "--proto-redir", "=https"])
-                .args(["--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60"])
-                .args(["--retry", "3", "--output"])
-                .arg(&partial)
-                .arg("--")
-                .arg(&self.url),
-        )
-        .and_then(|()| match hash(&partial)?.1 {
-            sha256 if sha256 == self.sha256 => {
-                fs::rename(&partial, &file).map_err(|e| format!("{}: {e}", file.display()))
-            }
-            sha256 => Err(format!("{} has SHA-256 {sha256}, not {}", self.url, self.sha256)),
-        });
-        let _ = fs::remove_file(&partial);
-        fetched.map(|()| file)
+/// The file at `url`, whose SHA-256 is `sha256` (lowercase hex), in the folder `kept`, where it is named by
+/// its hash, which is checked every time.
+pub fn fetch(url: &str, sha256: &str, kept: &Path) -> Result<std::path::PathBuf, String> {
+    let file = kept.join(sha256);
+    if file.exists() && hash(&file)?.1 == sha256 {
+        return Ok(file);
     }
+    println!("xtask: fetching {url}");
+    fs::create_dir_all(kept).map_err(|e| format!("{}: {e}", kept.display()))?;
+    let partial = kept.join(format!("{sha256}.{}.partial", std::process::id()));
+    let fetched = image::execute(
+        Command::new("curl")
+            .args(["--fail", "--silent", "--show-error", "--location", "--proto-redir", "=https"])
+            .args(["--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60"])
+            .args(["--retry", "3", "--output"])
+            .arg(&partial)
+            .arg("--")
+            .arg(url),
+    )
+    .and_then(|()| match hash(&partial)?.1 {
+        found if found == sha256 => fs::rename(&partial, &file).map_err(|e| format!("{}: {e}", file.display())),
+        found => Err(format!("{url} has SHA-256 {found}, not {sha256}")),
+    });
+    let _ = fs::remove_file(&partial);
+    fetched.map(|()| file)
 }
 
 /// The size of `file` in bytes, and its SHA-256 as lowercase hex.
@@ -221,7 +220,7 @@ mod tests {
         let (upstream, dir) = (upstream(), tempfile::tempdir().unwrap());
         let mut other = archive(upstream.path(), &[("tool-1.0/tool", "tool")]);
         other.sha256 = "0".repeat(64);
-        assert!(other.fetch(dir.path()).unwrap_err().contains("has SHA-256"));
+        assert!(fetch(&other.url, &other.sha256, dir.path()).unwrap_err().contains("has SHA-256"));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 

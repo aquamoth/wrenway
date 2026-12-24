@@ -33,6 +33,7 @@ struct Files {
     files: HashMap<String, File>,
     shm: HashMap<String, Vec<Box<[u8]>>>,
     syncs: usize,
+    writes: usize,
 }
 
 #[derive(Default, Clone)]
@@ -92,6 +93,11 @@ impl Disk {
     /// How many syncs SQLite asked of it so far.
     pub fn syncs(&self) -> usize {
         self.inner.lock().unwrap().syncs
+    }
+
+    /// How many writes SQLite asked of it so far.
+    pub fn writes(&self) -> usize {
+        self.inner.lock().unwrap().writes
     }
 
     /// The disk as a power cut leaves it, now: a new disk with only what was synced. This one is as
@@ -273,6 +279,7 @@ unsafe extern "C" fn read(file: *mut ffi::sqlite3_file, buffer: *mut c_void, amo
 unsafe extern "C" fn write(file: *mut ffi::sqlite3_file, buffer: *const c_void, amount: c_int, offset: i64) -> c_int {
     let (disk, name, _) = unsafe { opened(file) };
     let mut files = disk.inner.lock().unwrap();
+    files.writes += 1;
     let written = &mut files.files.entry(name.to_owned()).or_default().written;
     let data = unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), amount as usize) };
     let end = offset as usize + data.len();

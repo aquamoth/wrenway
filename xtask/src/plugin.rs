@@ -22,7 +22,7 @@
 //! `cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood]` packs the example as another
 //! version, or a broken one, to try updates with.
 
-mod downloads;
+pub(crate) mod downloads;
 mod index;
 
 use std::{

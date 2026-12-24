@@ -9,7 +9,8 @@ The appliance counts what every device, access group and port of its own sent an
 - **The configuration file stays small and carries no usage.** A restore, here or on another box, leaves the usage the box has as it is, and so an install from the live stick begins with none.
 - **Reading a year of it never holds the store's lock**, so no change and no page waits for a chart.
 - **An upgrade keeps it**: the state's whole directory is copied to the other slot before the trial boot. **Going back** to the previous version goes back to that slot's own usage, as to its configuration: what was counted since the upgrade isn't in it.
-- **A small disk keeps a year of it**, and never more than half of the disk ([#373](https://github.com/aquamoth/wrenway/issues/373)): a home router's own flash has room for no more.
+- **A small disk keeps a year of it**, and never more than half of the disk ([#373](https://github.com/aquamoth/wrenway/issues/373)).
+- **On a home router's own flash it isn't kept there at all**, since flash takes only so many writes: `--usage-in` names a directory in memory, and it starts over when the box restarts.
 - **A factory reset erases it**, with SQLite's files beside it and one set aside.
 - **It never keeps the core from starting or working.** A file that is damaged, found as it is opened, written or read, or that a newer core wrote, is set aside as `traffic.sqlite.unreadable` (the one before goes), and a new one begun. One that can't be opened for another reason, such as a full disk, is left alone: it is counted in memory until the file opens, and then goes on from the counters in it. A write that fails is logged and made again with the next.
 - **A power cut may lose the last few minutes**, never the file: it is written every 5 minutes, what was counted and the counters it was counted by in one transaction.
