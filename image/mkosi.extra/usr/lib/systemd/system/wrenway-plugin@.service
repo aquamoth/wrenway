@@ -24,7 +24,9 @@ Restart=always
 RestartSec=1s
 RestartSteps=5
 RestartMaxDelaySec=60s
-TimeoutStopSec=10s
+# One that ignores SIGTERM is killed well within the 10 seconds the core waits for a factory reset, which
+# stops every plugin first.
+TimeoutStopSec=5s
 
 # A user for each: without User=, every plugin would run as one, named after the template. An id has
 # at most 24 characters, since a user's name has at most 31. The group is one for all of them, by which

@@ -7,7 +7,9 @@
 use std::time::{Duration, Instant};
 
 use wrenway_behaviour::{Core, INTERNET, Testbed, everyone_at_home, plugin_files};
-use wrenway_hal::{Dhcp, Hal, Networks, PluginActivity, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins};
+use wrenway_hal::{
+    Dhcp, Hal, HalError, Networks, PluginActivity, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins,
+};
 use wrenway_plugin::{Client, Configuration, Group, Status};
 
 use super::{
@@ -300,8 +302,6 @@ async fn a_version_damaged_on_the_disk_isnt_started_and_is_unpacked_again_from_a
     assert_eq!(example_says(&bed, &states).await, "Hello! Started 2 times.");
 }
 
-/// What came of `what`, tried by the probe.
-async fn tries(probe: &Client, what: impl Into<String>) -> String {
 #[tokio::test]
 async fn an_update_damaged_on_the_disk_leaves_the_version_that_runs_alone() {
     let bed = Testbed::start().await;
@@ -330,6 +330,8 @@ async fn an_update_damaged_on_the_disk_leaves_the_version_that_runs_alone() {
     assert_eq!(example_says(&bed, &states).await, "Hello! Started 4 times.");
 }
 
+/// What came of `what`, tried by the probe.
+async fn tries(probe: &Client, what: impl Into<String>) -> String {
     let settings = [("try".to_string(), what.into().into())];
     probe.configure(Configuration { settings: settings.into(), ..Configuration::default() }).await.expect("it is told");
     says(probe).await
@@ -438,7 +440,13 @@ async fn a_factory_reset_erases_every_plugin_and_what_it_kept() {
     let example_file = bed.download("example", &plugin_files::example("1.0.0")).await;
     let probe = bed.download("probe", &plugin_files::probe()).await;
     let both = vec![run("example", "1.0.0", Some(&example_file)), run("probe", "1.0.0", Some(&probe))];
-    hand(&core, 1, both, PluginActivity::Running).await;
+    let states = hand(&core, 1, both, PluginActivity::Running).await;
+    // One that makes it hard: it keeps a file in a sticky folder, which only its own user may delete, and
+    // doesn't stop when it is told to.
+    let probe = bed.plugin(plugin(&states, "probe").unwrap(), Configuration::default());
+    assert_eq!(tries(&probe, "keep /var/lib/wrenway-plugin-probe/tmp").await, "yes");
+    assert_eq!(tries(&probe, "freeze").await, "yes");
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let kept = bed.keeps_plugins().await;
     let since = core.heard_so_far();
 
@@ -451,4 +459,25 @@ async fn a_factory_reset_erases_every_plugin_and_what_it_kept() {
     // The box goes down after it. Should it not, plugins run again once the core hands them.
     let states = hand(&core, 2, vec![run("example", "1.0.0", Some(&example_file))], PluginActivity::Running).await;
     assert_eq!(example_says(&bed, &states).await, "Hello! Started once.");
+}
+
+#[tokio::test]
+async fn a_factory_reset_that_cant_delete_everything_deletes_the_rest_with_the_logs_and_says_so() {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    let file = bed.download("example", &plugin_files::example("1.0.0")).await;
+    hand(&core, 1, vec![run("example", "1.0.0", Some(&file))], PluginActivity::Running).await;
+    bed.log_on_the_box("the tablet asked for an address").await;
+    bed.hold_on_to_plugins().await;
+
+    let reset = core.factory_reset().await;
+
+    assert!(matches!(reset, Err(HalError::Failed(_))), "{reset:?}");
+    assert!(!bed.keeps_plugin("example").await, "neither its files nor what it kept");
+    assert!(!bed.logs_hold("the tablet asked for an address").await, "the logs are erased all the same");
+
+    bed.let_go_of_plugins().await;
+    core.factory_reset().await.expect("the factory reset, once more");
+    assert!(!bed.keeps_plugins().await);
 }

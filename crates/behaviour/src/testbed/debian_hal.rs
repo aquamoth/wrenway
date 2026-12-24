@@ -26,6 +26,9 @@ pub(super) const MDNS_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-mdns";
 /// Where its program for the plugins goes, as the image installs it.
 pub(super) const PLUGINS_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-plugins";
 
+/// The folder [`Testbed::hold_on_to_plugins`] holds.
+const HELD: &str = "/var/lib/wrenway-plugins/held";
+
 /// Where the plugins' sockets are.
 pub(super) const PLUGIN_SOCKETS: &str = "/run/wrenway-plugins";
 
@@ -122,6 +125,16 @@ impl Testbed {
     /// Something writes over `version` of the plugin `id` on the box's disk, behind the HAL's back.
     pub async fn damage_plugin(&self, id: &str, version: &str) {
         self.run(&format!("printf 'something else' > /var/lib/wrenway-plugins/{id}/{version}/root/version")).await;
+    }
+
+    /// Makes a folder in the plugins' store that can't be deleted, until [`Testbed::let_go_of_plugins`]:
+    /// something is mounted there.
+    pub async fn hold_on_to_plugins(&self) {
+        self.run(&format!("mkdir -p {HELD} && mount -t tmpfs held {HELD}")).await;
+    }
+
+    pub async fn let_go_of_plugins(&self) {
+        self.run(&format!("umount {HELD}")).await;
     }
 
     /// Whether anything of the plugin `id` is left on the box: its files, or what it kept.

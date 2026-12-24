@@ -7,6 +7,8 @@
 //! - `call PATH`: a connection to the Unix socket there;
 //! - `connect ADDRESS:PORT`: a TCP connection, which has two seconds;
 //! - `bind udp:PORT`, `bind tcp:PORT`: a port of its own on every address;
+//! - `keep PATH`: a file in a new folder there that is sticky, as `/tmp` is;
+//! - `freeze`: it answers this, and from then on nothing, SIGTERM included;
 //! - `whoami`: its line of `/proc/self/status` for its user, its group and its capabilities.
 
 use std::{
@@ -56,6 +58,23 @@ fn tried(what: &str) -> io::Result<String> {
         }
         "read" => Ok(std::fs::read_to_string(at)?.lines().next().unwrap_or_default().to_owned()),
         "write" => std::fs::write(at, "written by the probe\n").map(|()| yes),
+        #[cfg(unix)]
+        "keep" => {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir(at)?;
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o1777))?;
+            std::fs::write(format!("{at}/identity"), "written by the probe\n").map(|()| yes)
+        }
+        "freeze" => {
+            // The one thread there is.
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                loop {
+                    std::thread::park();
+                }
+            });
+            Ok(yes)
+        }
         #[cfg(unix)]
         "call" => std::os::unix::net::UnixStream::connect(at).map(|_| yes),
         "connect" => {
