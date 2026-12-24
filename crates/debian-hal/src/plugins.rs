@@ -24,6 +24,9 @@ use wrenway_plugin_file::{PluginId, ROOT, Refusal, Version};
 
 /// The unpacked plugins, on `/var`: `wrenway-plugins.service`'s state directory.
 pub const STORE: &str = "/var/lib/wrenway-plugins";
+/// What each plugin keeps is in a folder beside the store, of this name and its id: the state directory of
+/// `wrenway-plugin@.service`.
+pub const DATA: &str = "wrenway-plugin-";
 /// The links to the versions that run, in the HAL's runtime directory: `wrenway-plugin@.service` has its
 /// root folder there.
 pub const LINKS: &str = "/run/wrenway-hal/plugins";
@@ -200,6 +203,8 @@ pub struct Now {
     pub wanted: Option<Wanted>,
     /// The versions in the store whose signature stands.
     pub on_disk: BTreeMap<PluginId, Vec<PluginOnDisk>>,
+    /// The plugins that kept something.
+    pub with_data: BTreeSet<PluginId>,
     /// The versions found to be other than their manifest says, until they are unpacked again.
     pub damaged: BTreeSet<(PluginId, Version)>,
     /// The version each link names.
@@ -260,7 +265,7 @@ impl Now {
     /// Every plugin the HAL has or was handed.
     pub fn ids(&self) -> BTreeSet<PluginId> {
         let wanted = self.wanted.iter().flat_map(|wanted| wanted.run.keys().chain(&wanted.erase));
-        self.on_disk.keys().chain(self.links.keys()).chain(wanted).cloned().collect()
+        self.on_disk.keys().chain(&self.with_data).chain(self.links.keys()).chain(wanted).cloned().collect()
     }
 
     /// What the core is told, after `before`: room that changed by less than [`ROOM_STEP`] is no news.
@@ -478,6 +483,9 @@ mod tests {
 
         now.take(&Wanted::of(&area(4, &[], &[])).unwrap());
         assert_eq!(now.states(None).plugins, []);
+
+        now.with_data.insert(id("example"));
+        assert_eq!(example(&now), (PluginActivity::Stopped, None), "what it kept is there without its files");
     }
 
     #[test]

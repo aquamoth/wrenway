@@ -651,3 +651,20 @@ async fn a_version_that_failed_isnt_what_a_box_without_the_files_fetches() {
     let back = core.get_until(EXAMPLE, |p| p["status"]["stage"] == "running").await["status"].clone();
     assert_eq!((&back["version"], &back["failed"]), (&json!("1.1.0"), &json!("1.2.0")));
 }
+
+#[tokio::test]
+async fn what_a_former_owners_plugins_left_is_erased_before_the_router_has_another() {
+    let plugins = PluginBox::new();
+    installed(&plugins).await.stops();
+    assert_eq!(plugins.host.states().plugins.len(), 1);
+
+    // A new store on the same box: the factory reset didn't get at the plugins.
+    let mut core = TestCore::signed_in().await;
+    core.takes_plugins(&plugins).await;
+    core.get_until(LIST, |_| plugins.host.states().plugins.is_empty()).await;
+
+    core.post("/api/v1/setup/activate", json!({})).await;
+    core.post(CHECK, json!({})).await;
+    core.post(INSTALL, json!({})).await;
+    assert_eq!(runs(&core, "1.0.0").await["says"]["text"], "Hello. Started once.");
+}

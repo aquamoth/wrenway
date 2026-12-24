@@ -8,7 +8,7 @@
 //! leaves the whole version or none; what it leaves beside is cleared the next time.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -16,7 +16,7 @@ use std::{
 use wrenway_hal::PluginOnDisk;
 use wrenway_plugin_file::{Manifest, PluginId, Refusal, Trust, Version, manifest_in, open, verify_folder};
 
-use crate::plugins::{Request, folder};
+use crate::plugins::{DATA, Request, folder};
 
 /// Where a version is unpacked, in its plugin's folder.
 const UNPACKING: &str = ".new";
@@ -131,6 +131,12 @@ pub fn on_disk(store: &Path, trust: &Trust) -> BTreeMap<PluginId, Vec<PluginOnDi
         }
     }
     plugins
+}
+
+/// The plugins that keep something in the folder `states`, whether or not a version of theirs is there.
+pub fn with_data(states: &Path) -> BTreeSet<PluginId> {
+    let entries = fs::read_dir(states).into_iter().flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().to_str()?.strip_prefix(DATA)?.parse().ok()).collect()
 }
 
 /// Each entry of `folder` whose name reads as a `T`, with its path.
@@ -318,6 +324,15 @@ mod tests {
         }
         let refused = bench.unpack_from(bench.dir.path().join("none"), "example", "1.0.0", None);
         assert!(matches!(refused, Err(Refusal::Failed(_))), "{refused:?}");
+    }
+
+    #[test]
+    fn a_plugin_that_kept_something_is_known_by_its_folder_alone() {
+        let states = tempfile::tempdir().unwrap();
+        for name in ["wrenway-plugin-example", "wrenway-plugins", "wrenway-plugin-.x", "misc"] {
+            fs::create_dir(states.path().join(name)).unwrap();
+        }
+        assert_eq!(with_data(states.path()), [id("example")].into());
     }
 
     #[test]

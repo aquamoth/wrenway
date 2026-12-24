@@ -402,7 +402,15 @@ impl Engine {
             .collect();
         used.iter().for_each(|id| drop(live.fetches.remove(id)));
 
-        let kept = store.kept_plugins()?;
+        let mut kept = store.kept_plugins()?;
+        if !state.activated {
+            // This router has no owner yet, so what is here is a former one's: the factory reset couldn't
+            // erase it, or was of a Wrenway that knew no plugins.
+            let here = live.told.iter().flat_map(|told| &told.plugins);
+            let here = here.filter(|plugin| plugin.state != PluginActivity::Erased);
+            here.filter_map(|plugin| plugin.id.parse().ok())
+                .for_each(|id: PluginId| kept.entry(id).or_default().erase = true);
+        }
         let Plan { run, erase, keep, forget, .. } = reconcile::plan(&installed, &kept, &live, settled);
         for (id, kept) in &keep {
             store.keep_plugin(id, kept)?;

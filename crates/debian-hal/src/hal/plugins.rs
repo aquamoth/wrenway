@@ -30,7 +30,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// How soon the HAL goes over the area again, for what failed at the box, or was stopped behind its back.
 const AGAIN_AFTER: Duration = Duration::from_secs(30);
 
-/// Where the store's disk is, before the first plugin makes the store.
+/// Where the store and what the plugins keep are, there before the first plugin makes either.
 const DISK: &str = "/var/lib";
 
 impl DebianHal {
@@ -206,13 +206,17 @@ impl DebianHal {
         Ok(())
     }
 
-    /// Reads which versions the store has, and that their signatures stand, with the room they leave: the
-    /// core must not take a version for unpacked and the room for what it was before.
+    /// Reads which versions the store has, and that their signatures stand, and which plugins kept
+    /// something, with the room they leave: the core must not take a version for unpacked and the room for
+    /// what it was before.
     async fn list_plugins(&self) {
-        let listed = tokio::task::spawn_blocking(|| plugin_store::on_disk(Path::new(STORE), &Trust::of_the_image()));
-        if let Ok(on_disk) = listed.await {
+        let listed = tokio::task::spawn_blocking(|| {
+            let on_disk = plugin_store::on_disk(Path::new(STORE), &Trust::of_the_image());
+            (on_disk, plugin_store::with_data(Path::new(DISK)))
+        });
+        if let Ok((on_disk, with_data)) = listed.await {
             let mut now = self.plugins();
-            now.on_disk = on_disk;
+            (now.on_disk, now.with_data) = (on_disk, with_data);
             now.free_bytes = plugin_store::free_bytes(Path::new(DISK));
         }
     }
