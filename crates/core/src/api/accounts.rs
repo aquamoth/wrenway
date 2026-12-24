@@ -1,20 +1,25 @@
 //! `/api/v1/accounts`: who signs in. This build has only the root account, which saving the admin
 //! password creates.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use axum::{
     Extension,
     extract::State,
     http::{HeaderMap, StatusCode, header::SET_COOKIE},
+    middleware,
 };
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
+use utoipa_axum::{
+    router::{OpenApiRouter, UtoipaMethodRouterExt},
+    routes,
+};
 
 use super::{
     caller::Caller,
     error::{ApiError, Json, Path, Rejection},
     session,
+    sign_ins::{SignIns, small_and_soon},
 };
 use crate::{
     engine::{Engine, HANDOFF_LASTS},
@@ -27,7 +32,9 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
     OpenApiRouter::new()
         .routes(routes!(list_accounts, create_account))
         .routes(routes!(update_account))
-        .routes(routes!(sign_in))
+        .routes(
+            routes!(sign_in).layer(Extension(Arc::new(SignIns::default()))).layer(middleware::from_fn(small_and_soon)),
+        )
         .routes(routes!(hand_off))
 }
 
@@ -122,19 +129,28 @@ pub struct SignIn {
         (status = 204, description = "Signed in; the session cookie is set"),
         (status = 401, description = "Incorrect admin password (`wrong_password`), or a sign-in handed over that can't be used (`handoff_refused`): used already, run out, or handed to another device", body = ApiError),
         (status = 404, description = "There is no such account, such as before the admin password is saved", body = ApiError),
-        (status = 422, description = "Neither the password nor a handoff, or both (`password_or_handoff`)", body = ApiError)
+        (status = 408, description = "The request took too long to arrive (`too_slow`)", body = ApiError),
+        (status = 413, description = "The request is too large for a sign-in (`too_large`)", body = ApiError),
+        (status = 422, description = "Neither the password nor a handoff, or both (`password_or_handoff`)", body = ApiError),
+        (status = 429, description = "Too many wrong passwords came from this address (`too_many_passwords`): the message says for how many seconds none is looked at", body = ApiError)
     )
 )]
 async fn sign_in(
     State(engine): State<Arc<Engine>>,
     Extension(caller): Extension<Caller>,
+    Extension(sign_ins): Extension<Arc<SignIns>>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Json(sign_in): Json<SignIn>,
 ) -> Result<(StatusCode, [(axum::http::HeaderName, String); 1]), Rejection> {
     let id = AccountId(id);
     let token = match (&sign_in.password, &sign_in.handoff) {
-        (Some(password), None) => engine.sign_in(&id, password, caller.device.as_ref()).await?,
+        (Some(password), None) => {
+            sign_ins.try_from(caller.address, Instant::now())?;
+            let token = engine.sign_in(&id, password, caller.device.as_ref()).await?;
+            sign_ins.right_from(caller.address);
+            token
+        }
         (None, Some(handoff)) => engine.sign_in_handed(&id, handoff, caller.device.as_ref())?,
         _ => {
             return Err(
@@ -216,7 +232,8 @@ pub struct AccountSpecPatch {
     pub password: Option<String>,
 }
 
-/// Change what people set for an account: its password. Every session stays signed in.
+/// Change what people set for an account: its password. Every other session of the account ends; the
+/// one that changes it stays signed in.
 #[utoipa::path(
     patch,
     path = "/accounts/{id}",
@@ -233,11 +250,15 @@ async fn update_account(
     State(engine): State<Arc<Engine>>,
     Path(id): Path<String>,
     by: Option<Extension<Author>>,
+    headers: HeaderMap,
     Json(update): Json<AccountUpdate>,
 ) -> Result<Json<Account>, Rejection> {
     let id = AccountId(id);
     match &update.spec.password {
-        Some(password) => Ok(Json(engine.change_password(&id, password, by.map(|Extension(author)| author)).await?)),
+        Some(password) => {
+            let by = by.map(|Extension(author)| author);
+            Ok(Json(engine.change_password(&id, password, by, session::token(&headers)).await?))
+        }
         None => Ok(Json(engine.account(&id)?)),
     }
 }

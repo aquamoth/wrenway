@@ -42,7 +42,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Change what people set for an account: its password. Every session stays signed in. */
+        /**
+         * Change what people set for an account: its password. Every other session of the account ends; the
+         *     one that changes it stays signed in.
+         */
         patch: operations["update_account"];
         trace?: never;
     };
@@ -5019,8 +5022,35 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description The request took too long to arrive (`too_slow`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The request is too large for a sign-in (`too_large`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Neither the password nor a handoff, or both (`password_or_handoff`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`): the message says for how many seconds none is looked at */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5708,6 +5738,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The page that opens it is another site's (`another_site`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

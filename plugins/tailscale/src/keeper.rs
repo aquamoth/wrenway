@@ -88,12 +88,15 @@ impl Keeper {
             self.use_control(control, prefs).await?;
             return Ok(Status::well("Connecting"));
         }
-        if let Some(change) = wanted.change(&prefs) {
-            let prefs = self.tailscaled.tell("PATCH", "prefs", Some(&change)).await?;
-            // It passes over a preference it doesn't know, and still says that all is well.
-            if let Some(left) = wanted.change(&prefs) {
-                return Err(ApiError::Strange(format!("it doesn't take {left}")));
+        if let Some(change) = wanted.change(&prefs)
+            && let Err(e) = self.change(wanted, &change).await
+        {
+            // Else it went on with what was chosen before, such as a group that no longer is.
+            if !matches!(e, ApiError::NoAnswer(_)) {
+                let stop = json!({ "WantRunning": false, "WantRunningSet": true });
+                self.tailscaled.tell("PATCH", "prefs", Some(&stop)).await?;
             }
+            return Err(e);
         }
         let mut seen: Seen = self.status("status?peers=false").await?;
         if wanted.waits_for_a_subnet(&seen) {
@@ -106,6 +109,15 @@ impl Keeper {
             self.tailscaled.tell("POST", "login-interactive", None).await?;
         }
         Ok(watch.status(&seen, wanted, now, Timestamp::now()))
+    }
+
+    async fn change(&self, wanted: &Wanted, change: &Value) -> Result<(), ApiError> {
+        let prefs = self.tailscaled.tell("PATCH", "prefs", Some(change)).await?;
+        // It passes over a preference it doesn't know, and still says that all is well.
+        match wanted.change(&prefs) {
+            Some(left) => Err(ApiError::Strange(format!("it doesn't take {left}"))),
+            None => Ok(()),
+        }
     }
 
     async fn status<T: DeserializeOwned>(&self, what: &str) -> Result<T, ApiError> {

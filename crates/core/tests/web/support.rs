@@ -150,9 +150,16 @@ impl TestWeb {
     /// A plain-HTTP client that doesn't follow redirects, so a test sees them. (reqwest is built
     /// with TLS, so it needs a TLS configuration even here.)
     pub fn http_client(&self) -> reqwest::Client {
+        self.http_client_from([127, 0, 0, 1].into())
+    }
+
+    /// The same, whose connections come from `address`, a loopback address of this computer. From the
+    /// one the server listens on they are the box's own; from any other, a device's.
+    pub fn http_client_from(&self, address: IpAddr) -> reqwest::Client {
         reqwest::Client::builder()
             .use_preconfigured_tls(trusting(&self.certificate))
             .redirect(reqwest::redirect::Policy::none())
+            .local_address(address)
             .build()
             .unwrap()
     }

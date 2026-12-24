@@ -21,11 +21,25 @@ impl Engine {
         Ok(self.store().state()?.accounts.iter().map(|(id, account)| derive::account(id, account)).collect())
     }
 
-    /// Gives an account a new password. Every session stays signed in.
-    pub async fn change_password(&self, id: &AccountId, password: &str, by: Option<Author>) -> Result<Account, Error> {
+    /// Gives an account a new password, and ends every session of it but the one that changes it
+    /// (`session`, its token), with the sign-ins handed over: a password is changed to shut out whoever
+    /// has the old one.
+    pub async fn change_password(
+        &self,
+        id: &AccountId,
+        password: &str,
+        by: Option<Author>,
+        session: Option<&str>,
+    ) -> Result<Account, Error> {
         state::check_password(password)?;
         let account = self.set_password(id, password, format!("Changed the password of {id}"), by).await?;
+        match session {
+            Some(token) => self.store().end_other_sessions_of(id, &credentials::token_hash(token))?,
+            None => self.store().end_sessions_of(id)?,
+        }
+        self.handoffs().retain(|_, handoff| handoff.account != *id);
         self.keep_readable(id, password);
+        tracing::info!("the password of account {id} was changed: its other sessions ended");
         Ok(account)
     }
 
@@ -73,8 +87,7 @@ impl Engine {
     ///   kept, and the answer says so.
     /// - **Reset** gives the root account a new random password, as the owner changing it would: a
     ///   revision from Activate on, by root on the command line, refused while no HAL is connected
-    ///   then, as any change is. Unlike a change the owner makes, every session of root ends, and so
-    ///   does every sign-in handed over: whoever forgot the password signs in again with the new one.
+    ///   then, as any change is. Every session of root ends, and so does every sign-in handed over: whoever forgot the password signs in again with the new one.
     ///   The copy is the new password.
     ///
     /// Either is refused before the admin password is saved.

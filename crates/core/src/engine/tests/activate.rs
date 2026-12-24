@@ -161,7 +161,7 @@ pub(super) async fn nothing_saved_before_activate_is_a_revision() {
     engine.update_setup(&SetupSpecPatch { step: Some(Step::Ready) }).unwrap();
     engine.update_device(&id, &rename("Kitchen tablet"), None, None).await.unwrap();
     engine.update_wan(&WanId::first(), &by_hand(3), None, None).await.unwrap();
-    engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", None).await.unwrap();
+    engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", None, None).await.unwrap();
     assert_eq!(engine.revisions().unwrap(), vec![]);
 
     engine.activate(root_on_the_web()).await.unwrap();
@@ -218,7 +218,10 @@ pub(super) async fn after_activate_a_move_the_wan_and_a_new_password_are_revisio
     engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web(), None).await.unwrap();
     // The WAN is a risky change: it is confirmed before the next change is made.
     engine.confirm(RevisionId(4), RevisionId(4), root_on_the_web()).await.unwrap();
-    engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", root_on_the_web()).await.unwrap();
+    engine
+        .change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", root_on_the_web(), None)
+        .await
+        .unwrap();
 
     assert_eq!(
         summaries(&engine),

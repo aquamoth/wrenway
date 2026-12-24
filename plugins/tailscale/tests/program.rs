@@ -234,7 +234,7 @@ fn configuration(set: Value) -> Configuration {
 /// The status of a tailscaled that is signed in, with the routes `approved`.
 fn signed_in(approved: &[&str]) -> Value {
     let own = json!({ "Online": true, "AllowedIPs": approved, "DNSName": "wrenway.example.ts.net." });
-    let tailnet = json!({ "MagicDNSEnabled": true });
+    let tailnet = json!({ "Name": "example.com", "MagicDNSEnabled": true });
     json!({ "BackendState": "Running", "AuthURL": "", "HaveNodeKey": true, "Self": own, "CurrentTailnet": tailnet })
 }
 
@@ -253,14 +253,14 @@ async fn the_owner_signs_in_and_chooses_what_to_reach() {
 
     // Nothing tells it that the owner did: it looks every few seconds.
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32"]);
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
 
     plugin.set(json!({ "groups": ["home"] })).await;
     plugin.shows(approve("Approve the router's subnets in Tailscale")).await;
     assert_eq!(plugin.pref("AdvertiseRoutes"), json!(["192.0.2.0/24"]));
 
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
 }
 
 #[tokio::test]
@@ -276,21 +276,23 @@ async fn another_machine_may_serve_the_subnets() {
 async fn a_tailscaled_that_cant_be_set_as_wanted_is_a_problem() {
     let plugin = Plugin::start().await;
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
     let problem = Status::problem("Tailscale can't be set up");
 
     plugin.tailscaled().refuses = "PATCH prefs";
     plugin.set(json!({ "groups": ["home"] })).await;
     plugin.shows(problem.clone()).await;
     plugin.tailscaled().refuses = "";
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
 
     // A later tailscaled may have another name for it.
     plugin.tailscaled().passes_over = "AdvertiseRoutes";
     plugin.set(json!({})).await;
     plugin.shows(problem.clone()).await;
+    assert_eq!(plugin.pref("WantRunning"), json!(false), "nor does it go on with a group no longer chosen");
     plugin.tailscaled().passes_over = "";
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
+    assert_eq!(plugin.pref("WantRunning"), json!(true));
 
     plugin.tailscaled().status = json!({ "State": "Running" });
     plugin.shows(problem).await;
@@ -306,6 +308,7 @@ async fn it_starts_tailscaled_beside_it_and_ends_with_it() {
         "--tun=userspace-networking".into(),
         format!("--statedir={}", plugin.path("state").display()),
         format!("--socket={}", own.join("tailscaled.sock").display()),
+        "--port=41641".into(),
         "--no-logs-no-support".into(),
         "--encrypt-state=false".into(),
         "--hardware-attestation=false".into(),
@@ -313,8 +316,8 @@ async fn it_starts_tailscaled_beside_it_and_ends_with_it() {
     assert_eq!(plugin.noted("command").await, command);
     let mut environment = plugin.noted("environment").await;
     environment.sort();
-    let left_out = "appconnectors,capture,clientupdate,conn25,debugportmapper,doctor,drive,netlog,portlist,posture,\
-                    relayserver,remoteconfig,ssh,taildrop,wakeonlan";
+    let left_out = "appconnectors,capture,clientupdate,conn25,debugportmapper,doctor,drive,netlog,portlist,\
+                    portmapper,posture,relayserver,remoteconfig,ssh,taildrop,wakeonlan";
     let expected = [
         "GOMEMLIMIT=160MiB".to_string(),
         format!("PATH={}", own.join("bin").display()),

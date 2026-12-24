@@ -23,6 +23,8 @@ pub enum RefusalKind {
     NotSignedIn,
     /// The account signed in may not do it: only the root account may (403).
     Forbidden,
+    /// It was tried too often, and may be tried again later (429).
+    TooOften,
 }
 
 impl Refusal {
@@ -66,6 +68,16 @@ impl Refusal {
             kind: RefusalKind::Forbidden,
             code: "root_only",
             message: format!("Only the root account may {what}."),
+        }
+    }
+
+    /// Too many wrong passwords came from where this one does: it isn't looked at for `seconds` more.
+    pub fn too_many_passwords(seconds: u64) -> Self {
+        let unit = if seconds == 1 { "second" } else { "seconds" };
+        Refusal {
+            kind: RefusalKind::TooOften,
+            code: "too_many_passwords",
+            message: format!("Too many wrong passwords. Try again in {seconds} {unit}."),
         }
     }
 

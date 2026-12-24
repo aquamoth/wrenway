@@ -9,7 +9,7 @@ use std::{
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use wrenway_plugin::{Configuration, Status};
+use wrenway_plugin::{Configuration, MOST_TEXT, Status};
 
 /// The router's name in the tailnet, which Tailscale makes `wrenway-1` when there is one already.
 const NAME: &str = "wrenway";
@@ -149,6 +149,9 @@ struct Own {
 /// What it says of the owner's network.
 #[derive(Debug, Clone, Default, Deserialize)]
 struct Tailnet {
+    /// Its name, which for one person's own is the account's, such as an email address.
+    #[serde(rename = "Name", default)]
+    name: String,
     /// Whether the machines there find each other by name.
     #[serde(rename = "MagicDNSEnabled", default)]
     has_names: bool,
@@ -273,10 +276,14 @@ fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     if !elsewhere.is_empty() {
         return Status::well("Connected. Another machine serves the subnets.");
     }
-    match seen.address() {
-        Some(address) => Status::well(format!("Connected. The router is at https://{address}")),
-        None => Status::well("Connected"),
-    }
+    let named = |name: &str| match seen.address() {
+        Some(address) => format!("Connected{name}. The router is at https://{address}"),
+        None => format!("Connected{name}"),
+    };
+    // Whose network it is: everyone in it reaches the router.
+    let tailnet = seen.tailnet.as_ref().map(|tailnet| &tailnet.name).filter(|name| !name.is_empty());
+    let whole = tailnet.map(|name| named(&format!(" to {name}")));
+    Status::well(whole.filter(|text| text.chars().count() <= MOST_TEXT).unwrap_or_else(|| named("")))
 }
 
 #[cfg(test)]
@@ -412,8 +419,10 @@ mod tests {
             "CurrentTailnet": { "Name": "example", "MagicDNSSuffix": "example.ts.net", "MagicDNSEnabled": true },
         }));
         let text = |seen: &Seen| shown(seen, &wanted(&[], false)).1;
-        assert_eq!(text(&seen), "Connected. The router is at https://wrenway-1");
-        seen.tailnet = Some(Tailnet { has_names: false });
+        assert_eq!(text(&seen), "Connected to example. The router is at https://wrenway-1");
+        seen.tailnet.as_mut().unwrap().name = "a".repeat(60);
+        assert_eq!(text(&seen), "Connected. The router is at https://wrenway-1", "too long for one line");
+        seen.tailnet = Some(Tailnet::default());
         assert_eq!(text(&seen), "Connected. The router is at https://100.64.0.1");
     }
 

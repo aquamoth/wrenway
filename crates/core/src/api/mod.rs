@@ -40,6 +40,7 @@ mod revisions;
 mod schedules;
 mod session;
 mod setup;
+mod sign_ins;
 mod system;
 mod traffic;
 mod wans;

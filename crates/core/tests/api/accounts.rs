@@ -128,8 +128,10 @@ async fn the_password_is_never_served() {
 }
 
 #[tokio::test]
-async fn a_new_password_replaces_the_old_one_and_keeps_this_browser_signed_in() {
+async fn a_new_password_replaces_the_old_one_and_signs_out_every_browser_but_this_one() {
     let core = TestCore::signed_in().await;
+    let mut lost = core.anonymous();
+    assert_eq!(lost.sign_in(PASSWORD).await.0, 204);
 
     let answer =
         core.patch("/api/v1/accounts/root", json!({ "spec": { "password": "harbor-violet-quartz-meadow-208" } })).await;
@@ -138,6 +140,7 @@ async fn a_new_password_replaces_the_old_one_and_keeps_this_browser_signed_in() 
     assert_eq!(core.anonymous().sign_in(PASSWORD).await.0, 401, "the old password no longer signs in");
     assert_eq!(core.anonymous().sign_in("harbor-violet-quartz-meadow-208").await.0, 204);
     assert_eq!(core.get("/api/v1/setup").await.0, 200, "still signed in");
+    assert_eq!(lost.get("/api/v1/setup").await.0, 401, "signed out");
 }
 
 #[tokio::test]

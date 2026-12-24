@@ -92,7 +92,7 @@ cargo xtask plugin example --as 1.2.0 --misbehave crash     # deploy: the update
 
 `plugins/tailscale` brings tailscaled alone, and talks to it on its socket as Tailscale's own command does (`ipn/localapi` in its source, `src/local_api.rs` here). Its tests answer on that socket in tailscaled's place.
 
-**A new version of tailscaled:**
+**A new version of tailscaled** is told of by an issue, which `.github/workflows/tailscale.yml` opens within a day:
 
 1. In `downloads.json`, change the version, and the SHA-256 of both archives (`https://pkgs.tailscale.com/stable/<archive>.sha256`). Raise the plugin's own version.
 2. Write the licences again: `plugins/tailscale/licences/render-licences path/to/tailscaled`.

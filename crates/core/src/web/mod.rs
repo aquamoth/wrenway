@@ -59,7 +59,10 @@ pub async fn serve(
         // Each connection's address goes with its requests: it is how the API tells which device a
         // request comes from (`api::caller`).
         .serve(app.into_make_service_with_connect_info::<SocketAddr>());
-    let plain = axum::serve(tokio::net::TcpListener::from_std(http)?, doorway);
+    let plain = axum::serve(
+        tokio::net::TcpListener::from_std(http)?,
+        doorway.into_make_service_with_connect_info::<doorway::FromTheBox>(),
+    );
     tokio::select! {
         served = secure => served,
         served = plain => served,

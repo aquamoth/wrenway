@@ -22,14 +22,19 @@ use axum::{
         State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
     },
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode, Uri, header},
     response::Response,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{caller::Caller, deadline, session};
+use super::{
+    caller::Caller,
+    deadline,
+    error::{ApiError, Rejection},
+    session,
+};
 use crate::{
     engine::{Changed, Engine},
     resources::{
@@ -170,19 +175,44 @@ pub enum CollectionEvent<T> {
     get,
     path = "/events",
     tag = "events",
-    responses((status = 101, description = "Switching to the WebSocket protocol"))
+    responses(
+        (status = 101, description = "Switching to the WebSocket protocol"),
+        (status = 403, description = "The page that opens it is another site's (`another_site`)", body = ApiError)
+    )
 )]
 async fn events(
     ws: WebSocketUpgrade,
     State(engine): State<Arc<Engine>>,
     Extension(caller): Extension<Caller>,
+    uri: Uri,
     headers: HeaderMap,
-) -> Response {
+) -> Result<Response, Rejection> {
+    if !from_our_page(&headers, &uri) {
+        return Err(Rejection::new(
+            StatusCode::FORBIDDEN,
+            "another_site",
+            "Live updates are for the router's own pages.",
+        ));
+    }
     // The guard let the socket open. It keeps the session it opened with, to check it again. Which
     // device it comes from is told once, as it opens: its connection's address stays the same for
     // as long as it is open, and so does the device holding that address.
     let token = session::token(&headers).map(str::to_owned);
-    ws.on_upgrade(move |socket| serve(socket, engine, token, caller))
+    Ok(ws.on_upgrade(move |socket| serve(socket, engine, token, caller)))
+}
+
+/// Whether the page that opens a socket is this address's own. A browser lets any page open a socket
+/// anywhere, and names the page's site in `Origin`; it sends the session's cookie along when it counts
+/// the two as one site, as it does machines of the same tailnet (`SameSite` goes by the domain, not the
+/// host). What isn't a browser names no origin, and has no cookie it wasn't given.
+fn from_our_page(headers: &HeaderMap, uri: &Uri) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else { return true };
+    let origin = origin.to_str().ok().and_then(|origin| origin.split_once("://")).map(|(_, host)| host);
+    let host = match headers.get(header::HOST) {
+        Some(host) => host.to_str().ok(),
+        None => uri.authority().map(|authority| authority.as_str()),
+    };
+    origin.zip(host).is_some_and(|(origin, host)| origin.eq_ignore_ascii_case(host))
 }
 
 async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>, caller: Caller) {

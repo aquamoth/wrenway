@@ -13,6 +13,10 @@
 //!     the box sends on the LAN comes back to it too, and marked there with the default group, as
 //!     coming in on the bridge from no known hardware address, it would be the box's own connection
 //!     no longer, and `output` would drop it as routed, a DHCPNAK among them (#187).
+//!     What a device answers through a VPN plugin's tunnel ([`TUNNEL`]) is marked with its group too,
+//!     though the box opened the connection: a tunnel may lead on to the internet, so `input`
+//!     drops what comes through one from a group without the internet, or whose internet is off
+//!     ([`super::internet_off`]).
 //!   - `input` (policy drop): the box's own traffic and the replies to it pass. From the LAN side (the
 //!     bridge and each group VLAN's device), DNS, DHCP, mDNS, ping and RADIUS ([`RADIUS`]) always pass, and
 //!     management ([`MANAGEMENT`]) only for a group that has it, and sshd for every device in the debug profile only ([`Ruleset::admit_ssh`]). From
@@ -45,7 +49,8 @@
 //!   - `output` also sends a connection the box routed between the LAN's subnets on by its
 //!     destination's hardware address (`@destinations`), as `forward` does between the served
 //!     ports: so a group reaches another's devices through the box only as its rules say. The
-//!     box's own connections carry no group's mark, so they pass.
+//!     box's own connections carry no group's mark, so they pass, and so does whatever a plugin sends,
+//!     whose tunnel to a device does carry one.
 //!
 //! **What a captive group sends that is dropped** is logged first, to the kernel's log and so the
 //! journal, at most [`LOG_RATE`] packets a second per rule, with a prefix naming the group (`wrenway
@@ -101,6 +106,10 @@ pub const DHCP_CLIENT: u16 = 68;
 /// the LAN untagged, or on the VLAN of the Infrastructure network, a group the core hands like any
 /// other. FreeRADIUS answers only the RADIUS area's clients ([`super::radius`]), by address and secret.
 pub const RADIUS: u16 = super::radius::PORT;
+
+/// The port of the tunnels a VPN's plugin has with devices, those at home included: WireGuard's in
+/// Tailscale's (`plugins/tailscale/src/daemon.rs`).
+pub const TUNNEL: u16 = 41641;
 
 /// The debug profile's sshd, which only a HAL told so lets the LAN bridge reach ([`Ruleset::admit_ssh`]).
 pub const SSH: u16 = 22;
@@ -455,14 +464,14 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         .collect();
     // A connection on a group VLAN is its group's, by the VLAN; on the LAN untagged, by the
     // initiator's hardware address. `by_vlan` matches a VLAN's packets in the table's own terms.
-    let marking = |by_vlan: &dyn Fn(u16) -> Value, lan: Option<Value>| {
+    let marking = |by_vlan: &dyn Fn(u16) -> Value, lan: Option<Value>, which: &[Value]| {
+        let rule = |from: Option<Value>, to: Value| from.into_iter().chain(which.iter().cloned()).chain([to]).collect();
         let mut rules: Vec<Vec<Value>> =
-            vlans.iter().map(|(vlan, id)| vec![by_vlan(*vlan), original(), jump(&group_chain(id))]).collect();
-        let mut untagged = vec![[lan.clone(), Some(original()), Some(vmap(ether("saddr"), "groups"))]];
+            vlans.iter().map(|(vlan, id)| rule(Some(by_vlan(*vlan)), jump(&group_chain(id)))).collect();
+        rules.push(rule(lan.clone(), vmap(ether("saddr"), "groups")));
         if let Some(default) = default {
-            untagged.push([lan, Some(original()), Some(jump(&group_chain(&default.id)))]);
+            rules.push(rule(lan, jump(&group_chain(&default.id))));
         }
-        rules.extend(untagged.into_iter().map(|rule| rule.into_iter().flatten().collect()));
         rules
     };
     let on_the_vlan = |vlan: u16| is(meta("iifname"), json!(vlan_interface(vlan)));
@@ -479,6 +488,11 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         // the Infrastructure network's VLAN. FreeRADIUS answers only its clients.
         vec![from_the_lan(), is(payload("udp", "dport"), json!(RADIUS)), accept()],
     ];
+    // A group without the internet has no tunnel to a VPN's plugin, which may lead there.
+    let offline = marks_of(&|g| !g.internet);
+    if !offline.is_empty() {
+        input.insert(1, vec![is(payload("udp", "dport"), json!(TUNNEL)), is(ct("mark"), set(&offline)), drop()]);
+    }
     let management = marks_of(&|g| g.management);
     if !management.is_empty() {
         input.push(vec![
@@ -541,12 +555,17 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     }
     input.extend(logged.iter().cloned());
     forward.extend(logged.iter().cloned());
+    let on_the_bridge = || Some(is(meta("iifname"), json!(BRIDGE)));
     let mut inet_chains = vec![
         base(
             "prerouting",
             hook("filter", "prerouting", MARKING, "accept"),
-            [vec![vec![from_the_box(), accept()]], marking(&on_the_vlan, Some(is(meta("iifname"), json!(BRIDGE))))]
-                .concat(),
+            [
+                vec![vec![from_the_box(), accept()]],
+                marking(&on_the_vlan, on_the_bridge(), &[original()]),
+                marking(&on_the_vlan, on_the_bridge(), &through_a_tunnel()),
+            ]
+            .concat(),
         ),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
@@ -629,6 +648,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     out.push(counters::download());
     if !any_group.is_empty() {
         let routed = || vec![original(), is(ct("mark"), set(&any_group))];
+        out.push(vec![from_a_plugin(), accept()]);
         out.extend(vlans.iter().map(|(vlan, id)| [routed(), to_the_vlan(*vlan, id)].concat()));
         out.push([routed(), vec![vmap(ether("daddr"), "destinations")]].concat());
         if let Some(default) = default {
@@ -637,7 +657,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         out.push([routed(), vec![drop()]].concat());
     }
     let mut bridge_chains = vec![
-        base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(&vlan_id, None)),
+        base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(&vlan_id, None, &[original()])),
         base(
             "input",
             hook("filter", "input", 0, "accept"),
@@ -754,10 +774,20 @@ fn from_the_lan() -> Value {
     is(meta("iifname"), json!(BRIDGE))
 }
 
+/// What a plugin sends.
+fn from_a_plugin() -> Value {
+    is(meta("skgid"), json!(crate::plugins::GROUP))
+}
+
+/// What a device answers through the tunnel that a VPN's plugin opened to it.
+fn through_a_tunnel() -> [Value; 2] {
+    [is(ct("direction"), json!("reply")), is(payload("udp", "dport"), json!(TUNNEL))]
+}
+
 /// A connection a plugin opens beyond the [`MOST_FROM_PLUGINS`] all of them have open: it isn't.
 fn many_from_plugins() -> Vec<Value> {
     vec![
-        is(meta("skgid"), json!(crate::plugins::GROUP)),
+        from_a_plugin(),
         json!({"match": {"op": "in", "left": ct("state"), "right": "new"}}),
         json!({"ct count": {"val": MOST_FROM_PLUGINS, "inv": true}}),
         drop(),
@@ -767,7 +797,7 @@ fn many_from_plugins() -> Vec<Value> {
 /// The same for the connections the plugins open to the box itself, beyond [`MOST_TO_THE_BOX`].
 fn many_to_the_box_from_plugins() -> Vec<Value> {
     vec![
-        is(meta("skgid"), json!(crate::plugins::GROUP)),
+        from_a_plugin(),
         is(json!({"fib": {"result": "type", "flags": ["daddr"]}}), json!("local")),
         is(meta("l4proto"), json!("tcp")),
         json!({"match": {"op": "in", "left": ct("state"), "right": "new"}}),
@@ -923,8 +953,12 @@ pub(crate) mod tests {
         let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
 
         let marking = &chain(table(&ruleset, Family::Inet), "prerouting").rules;
-        assert_eq!(marking.len(), 3);
-        assert_eq!(marking[2].last(), Some(&jump("group_iot")));
+        let lan = || is(meta("iifname"), json!("lan"));
+        let marks = |which: &[Value]| {
+            let to = [vmap(ether("saddr"), "groups"), jump("group_iot")];
+            to.map(|to| [vec![lan()], which.to_vec(), vec![to]].concat())
+        };
+        assert_eq!(marking[1..], [marks(&[original()]), marks(&through_a_tunnel())].concat());
         let between = &chain(table(&ruleset, Family::Bridge), "forward").rules;
         assert_eq!(between.last(), Some(&vec![jump("to_iot")]));
     }
@@ -967,7 +1001,10 @@ pub(crate) mod tests {
         let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
-        let management = &chain(inet, "input").rules[6];
+        let input = &chain(inet, "input").rules;
+        let tunnel = vec![is(payload("udp", "dport"), json!(41641)), is(ct("mark"), json!(mark("iot"))), drop()];
+        assert_eq!(input[1..3], [tunnel, replies()], "nor through a VPN's plugin");
+        let management = &input[7];
         assert_eq!(management[1], is(payload("tcp", "dport"), json!({"set": [80, 443]})));
         assert_eq!(management[2], is(ct("mark"), json!(mark("home"))));
         let internet = &chain(inet, "forward").rules[3];
@@ -1040,6 +1077,7 @@ pub(crate) mod tests {
             out[3..],
             [
                 counters::download(),
+                vec![from_a_plugin(), accept()],
                 [routed(), vec![vmap(ether("daddr"), "destinations")]].concat(),
                 [routed(), vec![jump("to_iot")]].concat(),
                 [routed(), vec![drop()]].concat(),
@@ -1141,7 +1179,7 @@ pub(crate) mod tests {
         let ruleset = ruleset(Some("wp1"), &Default::default(), &Reachability::default()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
-        assert_eq!(chain(inet, "prerouting").rules.len(), 2, "the box's own, and no default group");
+        assert_eq!(chain(inet, "prerouting").rules.len(), 3, "the box's own, and no default group");
         assert!(!chain(inet, "input").rules.iter().flatten().any(|e| e.to_string().contains("443")));
         assert_eq!(
             chain(inet, "forward").rules,
@@ -1237,7 +1275,7 @@ pub(crate) mod tests {
 
         let inet = table(&ruleset, Family::Inet);
         let lan_side = json!({"set": ["lan", "lan.10", "lan.20", "lan.30"]});
-        assert_eq!(chain(inet, "input").rules[2][0], is(meta("iifname"), lan_side.clone()), "DNS, DHCP and mDNS");
+        assert_eq!(chain(inet, "input").rules[3][0], is(meta("iifname"), lan_side.clone()), "DNS, DHCP and mDNS");
         let routed = &chain(inet, "forward").rules[2];
         assert_eq!(routed[..2], [is(meta("iifname"), lan_side.clone()), is(meta("oifname"), lan_side)]);
         let own = chain(inet, OWN_LISTENER);

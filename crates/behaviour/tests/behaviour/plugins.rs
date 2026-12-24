@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 
 use wrenway_behaviour::{Core, INTERNET, Testbed, everyone_at_home, plugin_files};
 use wrenway_hal::{
-    Dhcp, Hal, HalError, Networks, PluginActivity, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins,
+    Dhcp, Hal, HalError, InternetOff, InternetOffGroup, Networks, PluginActivity, PluginRefusal, PluginRun,
+    PluginState, PluginStates, Plugins,
 };
 use wrenway_plugin::{Client, Configuration, Group, Status};
 
 use super::{
     drift::SOON,
-    reachability::{LAN, at},
+    reachability::{LAN, at, household},
 };
 
 /// How long whatever the HAL does with a plugin takes at most here.
@@ -413,6 +414,50 @@ async fn a_plugin_reaches_the_web_ui_the_resolver_and_the_household_but_no_other
     assert!((3000..=4096).contains(&opened), "{opened} of 10000");
     let mut ui = bed.connect(&tablet, &format!("{LAN}:443")).await;
     assert_eq!(ui.exchange("hello").await.as_deref(), Ok("hello"));
+}
+
+/// Tailscale's plugin may give a device at home, which its owner took along before, the internet through
+/// its tunnel to the router (docs/plugins/tailscale.md).
+#[tokio::test]
+async fn a_group_without_the_internet_or_with_it_off_has_no_tunnel_to_a_plugin_either() {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] };
+    core.apply_networks(networks).await.unwrap();
+    let (tablet, camera, phone) = ("02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03");
+    let mut groups = household(&[tablet], &[camera], &[phone], &[]);
+    // A visitor's devices don't reach each other here, though the box reaches them.
+    groups.groups.last_mut().unwrap().reaches.clear();
+    core.apply_reachability(groups).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
+    let tablet = bed.plug_client(2, "tablet", tablet, &format!("{}/24", at(10)), LAN).await;
+    let switch = bed.plug_switch(3).await;
+    let camera = bed.plug_client_into(&switch, "camera", camera, &format!("{}/24", at(11)), LAN).await;
+    let phone = bed.plug_client_into(&switch, "phone", phone, &format!("{}/24", at(12)), LAN).await;
+    for device in [&tablet, &camera, &phone] {
+        bed.answers_datagrams(device, 41641).await;
+    }
+    let probe = bed.download("probe", &plugin_files::probe()).await;
+    let states = hand(&core, 1, vec![run("probe", "1.0.0", Some(&probe))], PluginActivity::Running).await;
+    let probe = bed.plugin(plugin(&states, "probe").unwrap(), Configuration::default());
+    let tunnel = async |address| tries(&probe, format!("tunnel {address}:41641")).await;
+    let off = |groups: &[&str]| InternetOff {
+        groups: groups.iter().map(|id| InternetOffGroup { id: id.to_string(), until: None }).collect(),
+    };
+
+    // The second goes out on a connection the first's answer has marked with the device's group.
+    for address in [at(10), at(10), at(12), at(12)] {
+        assert_eq!(tunnel(address.clone()).await, "yes", "{address}");
+    }
+    assert_ne!(tunnel(at(11)).await, "yes", "the camera's: IoT has no internet");
+
+    core.apply_internet_off(off(&["home"])).await.unwrap();
+    assert_ne!(tunnel(at(10)).await, "yes", "the tablet's, on a connection open since before");
+    assert_eq!(tunnel(at(12)).await, "yes", "a visitor's stays");
+
+    core.apply_internet_off(off(&[])).await.unwrap();
+    assert_eq!(tunnel(at(10)).await, "yes", "the tablet's is back");
 }
 
 #[tokio::test]

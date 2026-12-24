@@ -12,11 +12,16 @@ use tokio::{
 };
 
 /// What of tailscaled is left out: what lets the owner's devices or Tailscale's admin console do more on
-/// the router than reach what the owner chose (files put on its disk, a shell, new versions), and what
-/// tells Tailscale more of it than it needs (its programs' ports, its serial number). Named as in
-/// tailscaled's source (`feature/`).
+/// the router than reach what the owner chose (files put on its disk, a shell, new versions), what opens
+/// a port towards the internet on a router in front of this one, and what tells Tailscale more of it than
+/// it needs (its programs' ports, its serial number). Named as in tailscaled's source (`feature/`).
 const LEFT_OUT: &str = "appconnectors,capture,clientupdate,conn25,debugportmapper,doctor,drive,netlog,portlist,\
-                        posture,relayserver,remoteconfig,ssh,taildrop,wakeonlan";
+                        portmapper,posture,relayserver,remoteconfig,ssh,taildrop,wakeonlan";
+
+/// The port its tunnels use, Tailscale's own choice where it has one: the router's firewall goes by it
+/// where a device at home whose internet is off has a tunnel to the router
+/// (`crates/debian-hal/src/render/nftables.rs`, `TUNNEL`).
+const TUNNEL: u16 = 41641;
 
 /// The memory tailscaled's garbage collector stays under where it can, well within what the unit gives
 /// the whole plugin (`MemoryMax=`).
@@ -37,6 +42,7 @@ pub fn start(folder: &Path, state: &Path) -> io::Result<(Child, PathBuf)> {
         .arg("--tun=userspace-networking")
         .arg(format!("--statedir={}", state.display()))
         .arg(format!("--socket={}", socket.display()))
+        .arg(format!("--port={TUNNEL}"))
         .arg("--no-logs-no-support")
         // The data must be readable on another router's hardware as here, and to other versions.
         .args(["--encrypt-state=false", "--hardware-attestation=false"])
