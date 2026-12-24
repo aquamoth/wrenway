@@ -55,8 +55,10 @@ impl Packed {
 /// plugin file written to `to`: signed with `key` (PKCS#8), carrying the signers file `signers` (or
 /// none, an empty one). Every file in the folder goes in, in the order of their paths: a program is one
 /// that may be run (its mode; where files have none, on Windows, the one named
-/// [`PROGRAM`](crate::PROGRAM)). It is compressed at `level`, [`HARDEST`] or [`FAST`]. Fails for a folder that breaks the format's rules, and for a manifest
-/// or a signers file larger than a router reads, so that whatever is packed unpacks.
+/// [`PROGRAM`](crate::PROGRAM)). It is compressed at `level`, [`HARDEST`] or [`FAST`]. Fails for a folder
+/// that breaks the format's rules, and for a manifest or a signers file larger than a router reads, so that
+/// whatever is packed unpacks.
+#[expect(clippy::too_many_arguments, reason = "each is one thing the file is made of")]
 pub fn pack(
     source: &Source,
     version: &Version,
