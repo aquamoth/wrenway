@@ -13,13 +13,13 @@ Every official build comes from a commit on `main`, built by CI, and is publishe
 | rc | the maintainer pushes `v0.1-rcN` (`release.yml`) | `0.1.9-rc`, tag `v0.1.9-rc` | all |
 | stable | the maintainer pushes `v0.1` (`release.yml`) | `0.1.9`, tag `v0.1.9` | all |
 
-Canary, nightly and rc builds are GitHub prereleases, never its *Latest*. Each release holds, for both platforms, the image compressed with Zstandard (`wrenway-0.1.9-x86-64.img.zst`, `wrenway-0.1.9-rpi5.img.zst`), which installs a box and upgrades one, and `SHA256SUMS`. Official builds are of the shipped profile only.
+Canary, nightly and rc builds are GitHub prereleases, never its *Latest*. Each release holds, for both platforms, the image compressed with Zstandard (`wrenway-0.1.9-x86-64.img.zst`, `wrenway-0.1.9-rpi5.img.zst`), which installs a box and upgrades one, the packages in that image with their versions (`wrenway-0.1.9-x86-64.manifest`, mkosi's list as JSON), and `SHA256SUMS`. Official builds are of the shipped profile only.
 
-**Routers follow a ring** (stable unless the owner changes it) and take its newest version by themselves at night ([`design/upgrades.md`](../design/upgrades.md#releases-and-automatic-updates)), reading GitHub's list of releases: the tag, when it was published, and the image with its digest. A stable release is taken three days after it was published, so a bad one can be withdrawn meanwhile: delete the GitHub release. A nightly or canary build is taken the next night. No ring offers a release candidate.
+**Routers follow a ring** (stable unless the owner changes it) and take its newest version by themselves at night ([`design/upgrades.md`](../design/upgrades.md#releases-and-automatic-updates)), reading GitHub's list of releases: the tag, when it was published, and its images' names with their digests. A stable release is taken three days after it was published, so a bad one can be withdrawn meanwhile: delete the GitHub release. A nightly or canary build is taken the next night. No ring offers a release candidate.
 
 ## How a build is published
 
-1. **Canary**, on every push to `main`: `build.yml` builds both platforms' official images (`cargo xtask image [--pi] --official`), and once CI has passed on the commit (`ci-passed.yml`), `publish.yml` publishes them and deletes the older canary builds with their tags. A newer merge cancels an older run.
+1. **Canary**, on every push to `main`: `build.yml` builds both platforms' official images (`cargo xtask image [--pi] --official`) and starts the x86-64 one (below), and once CI has passed on the commit (`ci-passed.yml`), `publish.yml` publishes them and deletes the older canary builds with their tags. A newer merge cancels an older run.
 2. **Nightly**, at 03:17 UTC: if `main` has moved since the newest nightly build, its commit is built and published the same way.
 3. **Release candidate or release**: tag a commit on `main` with the minor and push the tag.
 
@@ -39,9 +39,33 @@ Canary, nightly and rc builds are GitHub prereleases, never its *Latest*. Each r
    git push -f origin v0.1
    ```
 
-Every image is built with its version in it (the partition labels, `IMAGE_VERSION`, the upgrade file's manifest), so each ring builds its own: nothing is rebuilt with another version stamped in. A published build doesn't run the tests: it is published only once the CI run of its commit on `main` has passed.
+Every image is built with its version in it (the partition labels, `IMAGE_VERSION`, the upgrade file's manifest), so each ring builds its own: nothing is given another version after it is built. A published build doesn't run the tests: it is published only once the CI run of its commit on `main` has passed.
 
-**On a pull request**, `canary.yml` builds the branch's dev images, signed with the development key, and publishes nothing; `ci.yml` runs the quick and heavy suites, packs the plugins with the development key, and runs `cargo xtask release check` (below).
+**The x86-64 image is started before it is published**, the file itself: `cargo xtask boot-test <image.img.zst>` runs it live from its stick in QEMU/KVM (under a minute on a desktop computer; it needs QEMU x86-64 and OVMF), and passes once a device on its LAN port is offered an address by DHCP, which takes the kernel, `/usr`'s verity, the core, the HAL and the DHCP server. The box's console is in `target/boot-test/console.log`. The Raspberry Pi's isn't: without KVM it takes too long there.
+
+**On a pull request**, `canary.yml` builds the branch's dev images, signed with the development key, starts the x86-64 one, and publishes nothing; `ci.yml` runs the quick and heavy suites, packs the plugins with the development key, and runs `cargo xtask release check` (below).
+
+## Rebuilds with security fixes
+
+A security fix in what Wrenway is built from reaches every router that updates by itself without anybody doing a thing: `security.yml` runs once a day, around midday UTC, and builds the newest release of each ring again when it misses one. At most three builds come of one fix, since only a ring's newest version is supported. There is no waiting and no saving up.
+
+A **rebuild** is the release's own commit built again: the same Wrenway, on the packages of today. It is published as more files in the same release, under the release's version with a number more: `0.1.9.1`, `0.1.18-nightly.20261224.1`, `0.1.21-canary.1`, and the next one counts on. It is newer than its release and its earlier rebuilds, and older than the next release. It has no tag, so versions counted from tags pass it over, and it goes when its release does. Routers take it the next night, a Stable one too ([`design/upgrades.md`](../design/upgrades.md#releases-and-automatic-updates)). Beside its images are their manifests, `wrenway-<version>-fixes.md`, which says what is fixed, and, when crates or web packages were raised, `wrenway-<version>.patch`, the changes to the release's commit.
+
+What a run does:
+
+1. **Dependabot's pull requests** that are green are merged into `main` (below).
+2. **It looks** (`cargo xtask security look <folder>`, `xtask/src/security.rs`, which runs anywhere with podman, `gh`, `cargo-audit` and pnpm) at the newest build of each ring's newest release:
+   - **Packages:** apt compares the manifests with Debian's security archive, and the Raspberry Pi's kernel and radio firmware with Raspberry Pi's, whose every new version counts: that archive doesn't say which are for security. A build that lists no packages misses them all.
+   - **Crates and web packages** that ship: `cargo audit` ([RustSec](https://rustsec.org)) and `pnpm audit` read the release's lock files. Each with an advisory is raised to the nearest version with the fix, in a copy of the commit. An advisory nobody has fixed is passed over.
+
+   The canary build is left alone while a newer one is being made. A release from before the `.img.zst` files (`v0.1.0`) is passed over: Stable takes part from the next release.
+3. **It tests** each rebuild: every suite when crates or web packages were raised, else the behaviour suite, whose container installs the newest packages (`rebuild.yml`). If the suites fail with the raised crates, the packages' fixes are tested and published without them: they never wait for each other.
+4. **It builds** both official images, starts the x86-64 one, as for every published build, checks that nothing is missing any more (`cargo xtask security settled <folder>`), and publishes.
+5. **It reports** what it couldn't do in one issue, labelled `security-fixes` and `ready-for-agent`: a crate whose fix needs a change to the code, a test or a build that failed, a pull request that is red. It rewrites the issue each day, and closes it when a run gets everything out. No issue: nothing to do.
+
+To start a run by hand, after merging what an issue asked for, say: `gh workflow run security.yml`. Each run also keeps its own schedule on, which GitHub stops in a repository where nothing happened for 60 days.
+
+**Dependabot** keeps `main` itself fixed, so the next nightly build and release start without the holes. It opens a pull request for security updates alone (`.github/dependabot.yml`), one for all crates and one for all web packages. The daily run merges one by itself when it is Dependabot's own, by its own signed commits, changes nothing but `Cargo.toml` and lock files and the web UI's `package.json`, and passed CI and the image builds. It needn't be up to date with `main`: CI runs on `main` after the merge, and the canary build waits for it. The run starts both, since a merge a workflow makes starts none.
 
 ## Plugins
 
@@ -100,7 +124,7 @@ gh secret set WRENWAY_RELEASE_KEY < ~/wrenway-keys/release-1.pem
 gh secret set WRENWAY_RELEASE_PASSWORD
 ```
 
-`cargo xtask release check` opens it and checks `release/signers.md` names it, signing nothing; CI runs it on every pull request and push to `main`. Only `canary.yml` on `main`, `nightly.yml`, `release.yml` and `plugins.yml` sign with it.
+`cargo xtask release check` opens it and checks `release/signers.md` names it, signing nothing; CI runs it on every pull request and push to `main`. Only `canary.yml` on `main`, `nightly.yml`, `release.yml`, `security.yml` and `plugins.yml` sign with it.
 
 ## Later
 

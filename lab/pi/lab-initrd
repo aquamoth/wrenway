@@ -3,12 +3,12 @@
 # a module index that knows them beside the image's own initrd modules. QEMU is handed the image's
 # initrd with this one appended, and a later archive's files replace an earlier one's, so the image
 # carries nothing of the lab's. Runs in mkosi's tools tree (`mkosi sandbox`).
-#   lab-initrd <the image's initrd> <the virtio modules' directory> <the kernel's version> <output>
-# Exits 3 when the image's kernel isn't the one the modules were built for.
+#   lab-initrd <the image's initrd>                                          says its kernel's version
+#   lab-initrd <the image's initrd> <the virtio modules' directory> <output>  makes the lab's
 set -eu
 # Bytes, not characters, for grep.
 export LC_ALL=C
-initrd=$1 modules=$2 kver=$3 out=$4
+initrd=$1 modules=${2-} out=${3-}
 work=$(mktemp -d)
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 
@@ -27,10 +27,10 @@ for at in $(grep --byte-offset --only-matching --text --perl-regexp '\x28\xb5\x2
     fi
 done
 [ -n "$found" ] || { echo "found no kernel modules in $initrd" >&2; exit 1; }
-image_kver=$(ls "$work/all/usr/lib/modules")
-if [ "$image_kver" != "$kver" ]; then
-    echo "the image's kernel is $image_kver, and the lab's virtio modules are for $kver" >&2
-    exit 3
+kver=$(ls "$work/all/usr/lib/modules")
+if [ -z "$modules" ]; then
+    echo "$kver"
+    exit
 fi
 
 mkdir -p "$work/all/usr/lib/modules/$kver/lab"

@@ -3,11 +3,13 @@ name: CI
 # Every pull request, and every push to main: the quick suites and the heavy ones
 # (`cargo xtask test --full` but the image, docs/development.md), and whether the release key CI
 # holds opens and is a signer (docs/development/release.md). A published build waits for this run
-# of its commit on main (ci-passed.yml).
+# of its commit on main (ci-passed.yml). security.yml starts it on main by hand after merging one of
+# Dependabot's pull requests: a merge a workflow makes starts none.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -74,8 +76,10 @@ jobs:
   release-key:
     name: Release key
     runs-on: ubuntu-24.04
-    # A pull request from a fork gets no secrets: nothing to check there.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # A pull request from a fork, or of Dependabot's, gets no secrets: nothing to check there.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

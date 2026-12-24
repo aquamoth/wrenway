@@ -75,19 +75,34 @@ impl Published {
     /// Publishes a release called `version` whose file holds `holds`: another version is a mistake no
     /// router may fall for.
     pub fn publishes_as(&self, version: &str, published_at: &str, holds: &str) -> io::Result<()> {
-        let name = file_name_for(version, &Self::takes());
-        let bytes = self.upgrade_file(holds)?;
-        fs::write(self.folder.join(&name), &bytes)?;
-        let mut sha256 = Sha256::default();
-        sha256.update(&bytes);
         let mut listed = self.listed()?;
         listed.push(json!({
             "tag_name": format!("v{version}"),
             "draft": false,
             "published_at": published_at,
-            "assets": [{ "name": name, "size": bytes.len(), "digest": format!("sha256:{}", sha256.finish()) }],
+            "assets": [self.asset(version, holds)?],
         }));
         self.lists(&listed)
+    }
+
+    /// Adds the file of `version`, a rebuild, to the release `release`.
+    pub fn rebuilds(&self, release: &str, version: &str) -> io::Result<()> {
+        let asset = self.asset(version, version)?;
+        let mut listed = self.listed()?;
+        let of_it = listed.iter_mut().find(|listed| listed["tag_name"] == format!("v{release}"));
+        let assets = of_it.and_then(|listed| listed["assets"].as_array_mut());
+        assets.ok_or_else(|| io::Error::other(format!("there is no release {release}")))?.push(asset);
+        self.lists(&listed)
+    }
+
+    /// Writes the upgrade file of `version`, which holds `holds`; what the list says of it.
+    fn asset(&self, version: &str, holds: &str) -> io::Result<Value> {
+        let name = file_name_for(version, &Self::takes());
+        let bytes = self.upgrade_file(holds)?;
+        fs::write(self.folder.join(&name), &bytes)?;
+        let mut sha256 = Sha256::default();
+        sha256.update(&bytes);
+        Ok(json!({ "name": name, "size": bytes.len(), "digest": format!("sha256:{}", sha256.finish()) }))
     }
 
     /// Takes `version` out of the list again.

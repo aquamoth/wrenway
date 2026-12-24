@@ -16,8 +16,8 @@
 //!    quit, ends it.
 //!
 //! The initrd QEMU gets is the started partition's with the lab's own appended (`lab-initrd`, made
-//! once by `lab up` from boot A's): the lab's virtio modules load into Raspberry Pi's kernel of
-//! [`super::PI_KERNEL`] only, so a slot with another kernel won't find its disk in the lab.
+//! once by `lab up` from the initrd the card starts with then): the lab's virtio modules load into that
+//! one's kernel only, so a slot with another kernel won't find its disk until the next `lab up`.
 
 use std::{
     fs,

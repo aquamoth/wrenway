@@ -41,6 +41,8 @@ Built in [#399](https://github.com/aquamoth/wrenway/issues/399). Two settings, o
 1. **The plugins first**, one at a time, each with its own trial ([`plugins.md`](plugins.md)).
 2. **Then Wrenway**, if its ring has a newer version that isn't withheld. A stable release waits three days after it was published, so that a bad one can be withdrawn; the owner may take it at once by hand.
 
+A release's **rebuild** holds the same Wrenway on packages with their security fixes ([`release.md`](../development/release.md#rebuilds-with-security-fixes)): `1.2.0.1` after `1.2.0`, `0.1.21-canary.1` after `0.1.21-canary`. It is one more file in the same release, so the router reads the versions there are from the files' names. It is taken the next night: Stable's three days count from the release. A router on another release that withholds any build of `1.2.0` doesn't take its rebuilds by itself, since they hold the Wrenway it fell back from; one that runs a build of `1.2.0` still does, all but the one it withholds.
+
 Nothing begins while a confirm window is open, a job runs, or a plugin or Wrenway is on trial. What couldn't be fetched is tried again that night, ever less often, and the next night. An upgrade an owner cancels isn't tried again that night.
 
 **A quiet night.** An upgrade at 03:00 may find nobody using the internet for hours, so its trial goes on until somebody does (step 3 below). A restart meanwhile, by a power cut, falls back, which says nothing against the version. So the trial leaves a mark (`/var/lib/wrenway-upgrade/quiet`) while the version has been healthy for its three minutes and only waits for a device: the first fallback with that mark withholds nothing, and the version is tried again the next night. The second one withholds it.
