@@ -95,7 +95,12 @@ impl Keeper {
                 return Err(ApiError::Strange(format!("it doesn't take {left}")));
             }
         }
-        let seen: Seen = self.status("status?peers=false").await?;
+        let mut seen: Seen = self.status("status?peers=false").await?;
+        if wanted.waits_for_a_subnet(&seen) {
+            // Another machine may serve it. The list of them can be long, so it is asked for only then, and
+            // one that can't be read is as good as none.
+            seen.others = self.status("status").await.unwrap_or_default();
+        }
         let now = Instant::now().into_std();
         if watch.asks_for_a_link(&seen, now) {
             self.tailscaled.tell("POST", "login-interactive", None).await?;

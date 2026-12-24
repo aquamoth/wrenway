@@ -2,7 +2,7 @@
 //! owner reads it. Decisions alone: the calls are [`crate::keeper`]'s.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -53,6 +53,11 @@ impl Wanted {
 
     fn nothing(&self) -> bool {
         self.subnets.is_empty() && !self.exit_node
+    }
+
+    /// Whether a subnet to reach isn't sent here.
+    pub fn waits_for_a_subnet(&self, seen: &Seen) -> bool {
+        seen.is_connected() && self.subnets.iter().any(|subnet| !seen.is_sent(subnet))
     }
 
     /// tailscaled's preferences that this plugin decides.
@@ -116,6 +121,9 @@ pub struct Seen {
     /// What tailscaled finds wrong, in words.
     #[serde(rename = "Health")]
     troubles: Option<Vec<String>>,
+    /// The owner's other machines, where they were asked for.
+    #[serde(skip)]
+    pub others: Others,
 }
 
 /// What it says of this machine.
@@ -133,6 +141,20 @@ struct Own {
     ends: Option<Timestamp>,
 }
 
+/// What tailscaled says of the other machines in the owner's network.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Others {
+    #[serde(rename = "Peer")]
+    machines: Option<BTreeMap<String, Machine>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Machine {
+    /// The subnets Tailscale sends there now.
+    #[serde(rename = "PrimaryRoutes")]
+    serves: Option<BTreeSet<String>>,
+}
+
 impl Seen {
     /// Whether it is signed in, and Tailscale is reached.
     fn is_connected(&self) -> bool {
@@ -142,6 +164,12 @@ impl Seen {
     /// Whether Tailscale sends `route` here.
     fn is_sent(&self, route: &str) -> bool {
         self.own.iter().flat_map(|own| &own.sent).any(|sent| sent.contains(route))
+    }
+
+    /// Whether Tailscale sends `subnet` to another machine.
+    fn is_sent_elsewhere(&self, subnet: &str) -> bool {
+        let machines = self.others.machines.iter().flat_map(BTreeMap::values);
+        machines.flat_map(|machine| &machine.serves).any(|serves| serves.contains(subnet))
     }
 }
 
@@ -208,9 +236,10 @@ fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     if seen.troubles.iter().flatten().any(|text| text.contains("locked out")) {
         return in_tailscale("Sign the router for the tailnet lock");
     }
-    let subnets = wanted.subnets.iter().any(|subnet| !seen.is_sent(subnet));
+    let missing = wanted.subnets.iter().filter(|subnet| !seen.is_sent(subnet));
+    let (elsewhere, waiting): (Vec<_>, Vec<_>) = missing.partition(|subnet| seen.is_sent_elsewhere(subnet));
     let internet = wanted.exit_node && INTERNET.iter().any(|route| !seen.is_sent(route));
-    match (subnets, internet) {
+    match (!waiting.is_empty(), internet) {
         (true, true) => return in_tailscale("Approve the router's subnets and exit node in Tailscale"),
         (true, false) => return in_tailscale("Approve the router's subnets in Tailscale"),
         (false, true) => return in_tailscale("Approve the router as exit node in Tailscale"),
@@ -220,7 +249,13 @@ fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     if let Some(end) = ends.filter(|end| end.duration_since(clock) < TOLD_BEFORE_THE_END) {
         return in_tailscale(&format!("The sign-in ends on {}", end.to_zoned(TimeZone::UTC).strftime("%-d %B")));
     }
-    Status::well(if wanted.nothing() { "Connected. Choose what to reach." } else { "Connected" })
+    Status::well(if !elsewhere.is_empty() {
+        "Connected. Another machine serves the subnets."
+    } else if wanted.nothing() {
+        "Connected. Choose what to reach."
+    } else {
+        "Connected"
+    })
 }
 
 #[cfg(test)]
@@ -358,6 +393,37 @@ mod tests {
         let near = ending(&[], "2027-01-03T08:00:00Z");
         assert_eq!(shown(&near, &wanted(&[], false)), told("The sign-in ends on 3 January"));
         assert_eq!(shown(&near, &home), told("Approve the router's subnets in Tailscale"));
+    }
+
+    #[test]
+    fn a_subnet_another_machine_serves_waits_for_nothing() {
+        let with_another = |sent: &[&str], serves: Value| {
+            let mut seen = running(sent);
+            let peers =
+                json!({ "Peer": { "nodekey:1": { "HostName": "nas" }, "nodekey:2": { "PrimaryRoutes": serves } } });
+            seen.others = serde_json::from_value(peers).unwrap();
+            seen
+        };
+        let text = |seen: &Seen, wanted: &Wanted| shown(seen, wanted).1;
+        let (home, both) = (wanted(&["192.0.2.0/24"], false), wanted(&["192.0.2.0/24", "198.51.100.0/24"], false));
+
+        let served = with_another(&[], json!(["192.0.2.0/24"]));
+        assert!(home.waits_for_a_subnet(&served), "which is when the others are asked for");
+        assert_eq!(
+            shown(&served, &home),
+            (Health::Well, "Connected. Another machine serves the subnets.".into(), None)
+        );
+        assert_eq!(text(&served, &both), "Approve the router's subnets in Tailscale", "one is served by nobody");
+        assert_eq!(text(&served, &wanted(&["192.0.2.0/24"], true)), "Approve the router as exit node in Tailscale");
+        assert_eq!(
+            text(&with_another(&[], json!(["198.51.100.0/24"])), &home),
+            "Approve the router's subnets in Tailscale"
+        );
+
+        let here = with_another(&["192.0.2.0/24"], json!(null));
+        assert!(!home.waits_for_a_subnet(&here));
+        assert_eq!(text(&here, &home), "Connected");
+        assert!(!home.waits_for_a_subnet(&waiting_to_sign_in("")));
     }
 
     #[test]
