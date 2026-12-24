@@ -52,24 +52,23 @@ impl DebianHal {
         tokio::join!(looking, self.converge_plugins_as_handed());
     }
 
-    /// Converges the plugins each time the core hands the area, and again every [`AGAIN_AFTER`].
+    /// Converges the plugins each time the core hands the area, and again every [`AGAIN_AFTER`]. A newer
+    /// area, or none as a factory reset takes it back, drops whatever is under way, a plugin being
+    /// unpacked too: what is to stop stops at once, and the rest is begun again.
     async fn converge_plugins_as_handed(&self) {
         let mut handed = self.plugins_handed.subscribe();
-        let mut taken_back = self.plugins_handed.subscribe();
         loop {
             let wanted = handed.borrow_and_update().clone();
-            if let Some(wanted) = wanted {
-                let working = self.plugins_at_work.lock().await;
-                tokio::select! {
-                    () = self.converge_plugins(&wanted) => {}
-                    // A factory reset: whatever was under way is dropped, and the lock with it.
-                    _ = taken_back.wait_for(Option::is_none) => {}
+            let work = async {
+                if let Some(wanted) = wanted {
+                    let _at_work = self.plugins_at_work.lock().await;
+                    self.converge_plugins(&wanted).await;
                 }
-                drop(working);
-            }
+                tokio::time::sleep(AGAIN_AFTER).await;
+            };
             tokio::select! {
+                () = work => {}
                 _ = handed.changed() => {}
-                () = tokio::time::sleep(AGAIN_AFTER) => {}
             }
         }
     }

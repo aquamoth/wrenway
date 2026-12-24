@@ -137,6 +137,17 @@ impl Testbed {
         self.run(&format!("umount {HELD}")).await;
     }
 
+    /// Unpacking a plugin, checking or erasing one takes 20 seconds more from now on, as on a slow disk.
+    pub async fn takes_long_over_plugins(&self) {
+        self.run(
+            "mkdir -p /run/systemd/system/wrenway-plugins.service.d\n\
+             printf '[Service]\\nExecStartPre=/usr/bin/sleep 20\\n' \
+               > /run/systemd/system/wrenway-plugins.service.d/slow.conf\n\
+             systemctl daemon-reload\n",
+        )
+        .await;
+    }
+
     /// Whether anything of the plugin `id` is left on the box: its files, or what it kept.
     pub async fn keeps_plugin(&self, id: &str) -> bool {
         let places =

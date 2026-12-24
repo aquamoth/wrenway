@@ -411,6 +411,31 @@ async fn a_plugin_reaches_neither_the_box_nor_another_plugin_but_the_resolver_an
 }
 
 #[tokio::test]
+async fn a_plugin_stops_at_once_while_another_is_being_unpacked() {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    let example_file = bed.download("example", &plugin_files::example("1.0.0")).await;
+    let probe = bed.download("probe", &plugin_files::probe()).await;
+    hand(&core, 1, vec![run("example", "1.0.0", Some(&example_file))], PluginActivity::Running).await;
+    bed.takes_long_over_plugins().await;
+    let both = vec![run("example", "1.0.0", None), run("probe", "1.0.0", Some(&probe))];
+    core.apply_plugins(Plugins { serial: 2, run: both, erase: vec![] }).await.unwrap();
+    told(&core, 2, |s| plugin(s, "probe").is_some_and(|p| p.state == PluginActivity::Unpacking)).await;
+
+    let removed = Instant::now();
+    let probe_alone = vec![run("probe", "1.0.0", Some(&probe))];
+    core.apply_plugins(Plugins { serial: 3, run: probe_alone, erase: vec![] }).await.unwrap();
+
+    told(&core, 3, |s| example(s).running.is_none()).await;
+    assert!(removed.elapsed() < Duration::from_secs(10), "after {:?}", removed.elapsed());
+    let deadline = Duration::from_secs(90);
+    let runs = |s: &PluginStates| plugin(s, "probe").is_some_and(|p| p.state == PluginActivity::Running);
+    let heard = core.heard(0, deadline, |o| o.plugins.as_ref().is_some_and(runs)).await;
+    heard.expect("the other is unpacked all the same");
+}
+
+#[tokio::test]
 async fn the_household_never_notices_a_plugin_installed_updated_crashing_or_erased() {
     let bed = Testbed::start().await;
     bed.read_back_every(SOON).await;
