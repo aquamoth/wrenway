@@ -12,7 +12,7 @@ What a plugin is, how an owner gets one, and how it runs. First settled by [Gril
 
 ## The owner's view
 
-**Plugins**, on the Settings tab, opens the list: the installed ones first, then the ones on offer. A plugin's sheet has one main button.
+**Plugins**, on the Settings tab, opens the list: the installed ones first, then the ones on offer, or "The list couldn't be fetched". A plugin's sheet has one main button.
 
 | State | The value shown | Button |
 | --- | --- | --- |
