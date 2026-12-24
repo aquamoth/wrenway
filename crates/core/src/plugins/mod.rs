@@ -220,19 +220,19 @@ pub enum Offer<'a> {
     Withdrawn,
     /// Every version for this platform speaks an interface this Wrenway doesn't know.
     TooNew,
-    /// This version, the newest that fits.
+    /// This version, the newest that fits, but for one whose trial failed here while there is another.
     Version(&'a ListedVersion),
 }
 
 impl Live {
     /// What the index offers of plugin `id`.
-    pub fn offer(&self, id: &PluginId) -> Offer<'_> {
+    pub fn offer(&self, id: &PluginId, kept: Option<&KeptPlugin>) -> Offer<'_> {
         let Some(index) = &self.index else { return Offer::Unknown };
         let here = Platform::here();
         match index.plugin(id) {
-            Some(listed) if listed.versions.iter().any(|v| v.platform == here) => {
-                listed.newest(here, INTERFACES).map_or(Offer::TooNew, Offer::Version)
-            }
+            Some(listed) if listed.versions.iter().any(|v| v.platform == here) => listed
+                .newest(here, INTERFACES, kept.and_then(|k| k.failed.as_ref()))
+                .map_or(Offer::TooNew, Offer::Version),
             _ => Offer::Withdrawn,
         }
     }
@@ -282,7 +282,7 @@ impl Live {
     /// The newer version of plugin `id` that the owner may update to from `version`: the newest that
     /// fits, unless its trial failed, or that of one newer still.
     pub fn newer(&self, id: &PluginId, version: &PluginVersion, kept: Option<&KeptPlugin>) -> Option<&ListedVersion> {
-        let Offer::Version(listed) = self.offer(id) else { return None };
+        let Offer::Version(listed) = self.offer(id, kept) else { return None };
         let failed = kept.and_then(|k| k.failed.as_ref());
         (listed.version > *version && failed.is_none_or(|failed| listed.version > *failed)).then_some(listed)
     }
@@ -398,7 +398,7 @@ impl Known {
             return Err(Refusal::conflict("live", "Install Wrenway on the router's own disk first."));
         }
         self.live.wrenway_settled()?;
-        match self.live.offer(id) {
+        match self.live.offer(id, self.kept.get(id)) {
             Offer::Unknown => Err(Refusal::conflict("no_list", "The list of plugins couldn't be fetched yet.")),
             Offer::Withdrawn => Err(crate::state::no_plugin(id.as_str())),
             Offer::TooNew => Err(Refusal::conflict("needs_newer_wrenway", "Upgrade Wrenway first.")),
@@ -413,7 +413,7 @@ impl Known {
     /// under way already.
     pub fn may_update(&self, state: &State, id: &PluginId) -> Result<Option<PluginVersion>, Refusal> {
         if !state.plugins.contains_key(id) {
-            return Err(match self.live.offer(id) {
+            return Err(match self.live.offer(id, self.kept.get(id)) {
                 Offer::Unknown | Offer::Withdrawn => crate::state::no_plugin(id.as_str()),
                 _ => Refusal::conflict("not_installed", "The plugin isn't installed."),
             });
@@ -599,7 +599,7 @@ pub(crate) mod tests {
     fn what_the_index_says_of_a_plugin() {
         let offer = |versions| {
             let live = Live { index: index(versions), ..Live::default() };
-            match live.offer(&id("example")) {
+            match live.offer(&id("example"), None) {
                 Offer::Version(listed) => listed.version.to_string(),
                 other => format!("{other:?}"),
             }
@@ -608,8 +608,8 @@ pub(crate) mod tests {
         assert_eq!(offer(vec![listed("2.0.0", 99)]), "TooNew");
         assert_eq!(offer(vec![]), "Withdrawn");
         let known = Live { index: index(vec![]), ..Live::default() };
-        assert_eq!(known.offer(&id("another")), Offer::Withdrawn);
-        assert_eq!(Live::default().offer(&id("example")), Offer::Unknown, "and never withdrawn");
+        assert_eq!(known.offer(&id("another"), None), Offer::Withdrawn);
+        assert_eq!(Live::default().offer(&id("example"), None), Offer::Unknown, "and never withdrawn");
     }
 
     #[test]

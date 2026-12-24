@@ -78,6 +78,8 @@ pub fn plan(installed: &BTreeSet<PluginId>, kept: &BTreeMap<PluginId, KeptPlugin
         // What is there tells which one works here, but for one on trial.
         if update.is_none() && file.is_none() && was.and_then(|k| k.version.as_ref()) != Some(&version) {
             let kept = plan.keep.entry(id.clone()).or_insert_with(|| was.cloned().unwrap_or_default());
+            // One that failed says nothing more once it, or a newer one, is the one that is kept.
+            kept.failed = kept.failed.take().filter(|failed| *failed > version);
             kept.version = Some(version.clone());
         }
         let file = file.map(|file| file.display().to_string());
@@ -189,6 +191,14 @@ mod tests {
         live.fetches.insert(id("example"), fetched("1.0.0"));
         let handed = plan(&installed(), &nothing, &live, true);
         assert_eq!((handed.run, handed.keep.len()), (run("1.0.0", Some("/cache/example")), 0));
+    }
+
+    #[test]
+    fn a_version_that_failed_is_told_of_until_it_or_a_newer_one_is_kept() {
+        for (there_, failed) in [("1.0.0", Some("1.1.0")), ("1.1.0", None), ("1.2.0", None)] {
+            let plan = plan(&installed(), &kept(None, Some("1.1.0"), false), &there(&[there_]), true);
+            assert_eq!(plan.keep, kept(Some(there_), failed, false), "{there_}");
+        }
     }
 
     #[test]

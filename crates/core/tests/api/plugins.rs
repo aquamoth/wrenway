@@ -620,3 +620,34 @@ async fn an_area_the_hal_fails_at_fails_no_change_and_is_handed_again() {
 
     runs(&core, "1.0.0").await;
 }
+
+#[tokio::test]
+async fn a_version_that_failed_isnt_what_a_box_without_the_files_fetches() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let first = PluginBox::new();
+    {
+        let mut core = TestCore::start_on(&db).await;
+        core.client.save_password(PASSWORD).await;
+        core.post("/api/v1/setup/activate", json!({})).await;
+        core.takes_plugins(&first).await;
+        core.post(CHECK, json!({})).await;
+        core.post(INSTALL, json!({})).await;
+        runs(&core, "1.0.0").await;
+        first.published.lists(&up_to("1.2.0")).unwrap();
+        core.post(CHECK, json!({})).await;
+        core.post(UPDATE, json!({})).await;
+        assert_eq!(runs(&core, "1.0.0").await["failed"], "1.2.0");
+        core.stops();
+    }
+
+    // The same store on a box without the files, as a restore at first boot leaves it.
+    let second = PluginBox::new();
+    second.published.lists(&up_to("1.2.0")).unwrap();
+    let mut core = TestCore::start_on(&db).await;
+    core.client.sign_in(PASSWORD).await;
+    core.takes_plugins(&second).await;
+
+    let back = core.get_until(EXAMPLE, |p| p["status"]["stage"] == "running").await["status"].clone();
+    assert_eq!((&back["version"], &back["failed"]), (&json!("1.1.0"), &json!("1.2.0")));
+}

@@ -36,7 +36,7 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
     let set = state.plugins.get(id);
     let kept = kept.get(id);
     let listed = live.index.as_ref().and_then(|index| index.plugin(id));
-    let offer = live.offer(id);
+    let offer = live.offer(id, kept);
     if set.is_none() && matches!(offer, Offer::Unknown | Offer::Withdrawn) {
         return None;
     }

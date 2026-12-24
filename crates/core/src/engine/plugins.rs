@@ -669,7 +669,7 @@ impl Engine {
                 continue;
             }
             let updated = live.updates.contains_key(&id);
-            let listed = match live.offer(&id) {
+            let listed = match live.offer(&id, kept.get(&id)) {
                 Offer::Version(listed) if updated || live.refused.get(&id) != Some(&listed.version) => listed.clone(),
                 _ => continue,
             };

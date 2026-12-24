@@ -90,12 +90,13 @@ impl Index {
 }
 
 impl Listed {
-    /// The newest version for `platform` that speaks one of `interfaces`: the one the router installs.
-    pub fn newest(&self, platform: Platform, interfaces: &[u32]) -> Option<&ListedVersion> {
+    /// The newest version for `platform` that speaks one of `interfaces`: the one the router installs. One
+    /// that `failed` there is taken only when there is no other.
+    pub fn newest(&self, platform: Platform, interfaces: &[u32], failed: Option<&Version>) -> Option<&ListedVersion> {
         self.versions
             .iter()
             .filter(|v| platform != Platform::Other && v.platform == platform && interfaces.contains(&v.interface))
-            .max_by(|a, b| a.version.cmp(&b.version))
+            .max_by_key(|v| (Some(&v.version) != failed, &v.version))
     }
 }
 
@@ -201,12 +202,19 @@ mod tests {
     fn the_newest_version_that_fits_is_the_one_to_install() {
         let index = index();
         let example = index.plugin(&"example".parse().unwrap()).unwrap();
-        let newest = |platform, interfaces: &[u32]| example.newest(platform, interfaces).map(|v| v.version.to_string());
+        let but = |platform, interfaces: &[u32], failed: Option<&str>| {
+            let failed = failed.map(|v| v.parse().unwrap());
+            example.newest(platform, interfaces, failed.as_ref()).map(|v| v.version.to_string())
+        };
+        let newest = |platform, interfaces: &[u32]| but(platform, interfaces, None);
         assert_eq!(newest(Platform::Arm64, &[1]).unwrap(), "1.10.0", "by number, and 2.0.0 speaks another interface");
         assert_eq!(newest(Platform::Arm64, &[1, 2]).unwrap(), "2.0.0");
         assert_eq!(newest(Platform::X86_64, &[1]).unwrap(), "1.11.0");
         assert_eq!(newest(Platform::X86_64, &[2]), None);
-        assert_eq!(index.plugins[1].newest(Platform::Arm64, &[1]), None, "no longer made");
+        assert_eq!(but(Platform::Arm64, &[1], Some("1.10.0")).unwrap(), "1.9.0", "one that failed is passed over");
+        assert_eq!(but(Platform::Arm64, &[1], Some("1.9.0")).unwrap(), "1.10.0");
+        assert_eq!(but(Platform::X86_64, &[1], Some("1.11.0")).unwrap(), "1.11.0", "unless it is the only one");
+        assert_eq!(index.plugins[1].newest(Platform::Arm64, &[1], None), None, "no longer made");
         assert_eq!(index.plugin(&"unknown".parse().unwrap()), None);
     }
 
@@ -285,6 +293,6 @@ mod tests {
         json["plugins"][0]["versions"][0]["file"] = json!("example-1.9.0-riscv64.wrenway-plugin");
         let read = read_index(&signed(&json, INDEX_PURPOSE, &key)[..], &trust(&key)).unwrap();
         assert_eq!(read.plugins[0].versions[0].platform, Platform::Other);
-        assert_eq!(read.plugins[0].newest(Platform::Other, &[1]), None);
+        assert_eq!(read.plugins[0].newest(Platform::Other, &[1], None), None);
     }
 }
