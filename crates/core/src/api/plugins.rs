@@ -96,7 +96,8 @@ async fn get_plugin(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -
         (status = 409, description = "It can't be installed now: the router isn't set up (`not_activated`), \
             runs from the install stick (`live`), is a small box (`no_plugins`), or has Wrenway itself on trial (`on_trial`); the list of \
             what is on offer didn't come yet (`no_list`); no version fits this Wrenway \
-            (`needs_newer_wrenway`); or the disk has no room (`no_room`)", body = ApiError)
+            (`needs_newer_wrenway`); or there isn't enough memory for it beside the other plugins (`no_memory`), or \
+            disk (`no_room`)", body = ApiError)
     )
 )]
 async fn install_plugin(
@@ -124,8 +125,8 @@ async fn install_plugin(
         (status = 403, description = "Only the root account may update plugins (`root_only`)", body = ApiError),
         (status = 404, body = ApiError),
         (status = 409, description = "It can't be updated: it isn't installed (`not_installed`), there is no \
-            newer version (`no_update`), Wrenway itself is on trial (`on_trial`), or the disk has no room \
-            (`no_room`)", body = ApiError)
+            newer version (`no_update`), Wrenway itself is on trial (`on_trial`), or it needs more memory \
+            (`no_memory`) or disk (`no_room`) than there is", body = ApiError)
     )
 )]
 async fn update_plugin(

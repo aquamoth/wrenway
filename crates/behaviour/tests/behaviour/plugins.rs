@@ -107,9 +107,14 @@ async fn a_plugin_installed_from_its_file_runs_and_its_settings_reach_it() {
     let told = example(&states);
     assert_eq!((told.running.as_deref(), versions(told), told.restarts), (Some("1.0.0"), vec!["1.0.0"], 0));
     let on_disk = &told.on_disk[0];
-    assert_eq!((on_disk.interface, on_disk.name.as_str()), (1, "Example"));
+    assert_eq!((on_disk.interface, on_disk.name.as_str()), (wrenway_plugin::INTERFACE, "Example"));
     assert_eq!(on_disk.settings[0]["name"], "greeting", "its manifest's settings are told");
     assert!(states.free_bytes.is_some_and(|free| free > 0), "{states:?}");
+    assert!(states.memory_mib.is_some_and(|memory| memory > 0), "{states:?}");
+    assert_eq!(on_disk.needs["memory"]["most_mib"], 64, "and what it needs");
+    assert_eq!(bed.memory_limit("wrenway-plugin@example.service").await, 64 << 20);
+    let together = u64::from(states.memory_mib.unwrap()) << 20;
+    assert_eq!(bed.memory_limit("wrenway-plugins.slice").await, together);
 
     let plugin = bed.plugin(told, greeting("Hello"));
     assert_eq!(says(&plugin).await, "Hello! Started once.");

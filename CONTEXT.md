@@ -247,7 +247,7 @@ An installable package from one developer that brings one feature, such as Tails
 _Avoid_: package (taken by the OS's packages), extension, add-on, app, bundle
 
 **Plugin file**:
-One version of a plugin for one platform as one signed file, `<id>-<version>-<platform>.wrenway-plugin`: its **manifest**, which says what the plugin is, which settings it declares and which files it has, then those files.
+One version of a plugin for one platform as one signed file, `<id>-<version>-<platform>.wrenway-plugin`: its **manifest**, which says what the plugin is, what it needs of the appliance, which settings it declares and which files it has, then those files.
 _Avoid_: package, bundle, payload
 
 **Plugin index**:

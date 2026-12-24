@@ -1,5 +1,6 @@
 //! Plugins, apart from the engine that runs them (`docs/design/plugins.md`):
 //! - [`source`]: where the plugin index and the plugin files come from, over HTTPS or in a folder;
+//! - [`memory`]: which of them fit in the router's memory together (pure);
 //! - [`reconcile`]: what the HAL should be handed, from what the owner wants, what is on the disk and
 //!   what is going on (pure), and how a trial ends (pure).
 //!
@@ -8,6 +9,7 @@
 //! little that is no setting ([`crate::store::KeptPlugin`]). So whatever stops the core, it starts again
 //! from what is wanted and what is on the disk.
 
+pub mod memory;
 pub mod reconcile;
 pub mod source;
 
@@ -17,10 +19,11 @@ use tokio::time::Instant;
 use wrenway_hal::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates, Plugins as Area};
 use wrenway_plugin::{INTERFACES, Status};
 use wrenway_plugin_file::{
-    Index, ListedVersion, Platform, file_name,
+    Index, ListedVersion, Needs, Platform, file_name,
     settings::{Kind, Setting},
 };
 
+use memory::Shares;
 pub use source::{DEFAULT_SOURCE, Source};
 
 use crate::{
@@ -105,6 +108,9 @@ pub struct Live {
     pub index_later: Option<Later>,
     /// The HAL's latest report; `None` while no HAL that has reported any is connected.
     pub told: Option<PluginStates>,
+    /// What the box is ([`PluginStates::hardware`]), as the last HAL that reported said: the next one says
+    /// the same.
+    pub hardware: Vec<String>,
     /// The area the HAL that is connected was last handed.
     pub handed: Option<Area>,
     /// Whether Wrenway itself is on trial, as the HAL says; `None` until it was asked.
@@ -222,7 +228,9 @@ pub enum Offer<'a> {
     Unknown,
     /// It isn't in the index, or no longer made.
     Withdrawn,
-    /// Every version for this platform speaks an interface this Wrenway doesn't know.
+    /// It is in the index, and every version is for another processor or other hardware than this router's.
+    OtherHardware,
+    /// Every version for this router speaks an interface, or needs something, that this Wrenway doesn't know.
     TooNew,
     /// This version, the newest that fits, but for one whose trial failed here while there is another.
     Version(&'a ListedVersion),
@@ -232,13 +240,15 @@ impl Live {
     /// What the index offers of plugin `id`.
     pub fn offer(&self, id: &PluginId, kept: Option<&KeptPlugin>) -> Offer<'_> {
         let Some(index) = &self.index else { return Offer::Unknown };
+        let Some(listed) = index.plugin(id).filter(|listed| !listed.versions.is_empty()) else {
+            return Offer::Withdrawn;
+        };
         let here = Platform::here();
-        match index.plugin(id) {
-            Some(listed) if listed.versions.iter().any(|v| v.platform == here) => listed
-                .newest(here, INTERFACES, kept.and_then(|k| k.failed.as_ref()))
-                .map_or(Offer::TooNew, Offer::Version),
-            _ => Offer::Withdrawn,
+        if listed.for_box(here, &self.hardware).next().is_none() {
+            return Offer::OtherHardware;
         }
+        let failed = kept.and_then(|k| k.failed.as_ref());
+        listed.newest(here, &self.hardware, INTERFACES, failed).map_or(Offer::TooNew, Offer::Version)
     }
 
     /// Whether the index says that `version` of plugin `id` was withdrawn, though another may be on offer.
@@ -270,10 +280,12 @@ impl Live {
         self.told_of(id)?.running.as_ref()?.parse().ok()
     }
 
-    /// The versions of plugin `id` on the disk that speak an interface this core knows.
+    /// The versions of plugin `id` on the disk that can run here: they speak an interface this core knows, and
+    /// need nothing that it doesn't, nor other hardware.
     pub fn on_disk(&self, id: &PluginId) -> Vec<(PluginVersion, &PluginOnDisk)> {
         let all = self.told_of(id).map(|p| p.on_disk.as_slice()).unwrap_or_default();
-        let known = all.iter().filter(|v| INTERFACES.contains(&v.interface));
+        let fits = |needs: Needs| needs.are_known() && needs.is_for(&self.hardware);
+        let known = all.iter().filter(|v| INTERFACES.contains(&v.interface) && needs_of(v).is_some_and(fits));
         known.filter_map(|v| Some((v.version.parse().ok()?, v))).collect()
     }
 
@@ -297,13 +309,16 @@ impl Live {
         (listed.version > *version && failed.is_none_or(|failed| listed.version > *failed)).then_some(listed)
     }
 
-    /// Whether there is room for `listed`: its file, and what it unpacks to beside it, once every other
-    /// file on its way or waiting for the HAL has taken its own. A HAL that can't tell the space finds out
-    /// itself.
-    pub fn room_for(&self, listed: &ListedVersion) -> bool {
+    /// How many bytes more must be free for there to be room for `listed`: for its file, and what it
+    /// unpacks to beside it, once every other file on its way or waiting for the HAL has taken its own.
+    /// 0 when a HAL can't tell the space: it finds out itself.
+    pub fn lacks_room(&self, listed: &ListedVersion) -> u64 {
         let free = self.told.as_ref().and_then(|told| told.free_bytes);
         let promised: u64 = self.fetches.values().map(|fetch| fetch.takes).sum();
-        free.is_none_or(|free| free >= LEAST_FREE + promised + listed.size + listed.unpacked)
+        let needed = LEAST_FREE + promised + listed.size + listed.unpacked;
+        // Stopped for the room, no plugin is fetched before they start again.
+        let needed = if self.full { needed.max(FREE_AGAIN) } else { needed };
+        free.map_or(0, |free| needed.saturating_sub(free))
     }
 
     /// The HAL reported: what it says of the plugins now, and whether their disk is full.
@@ -313,6 +328,7 @@ impl Live {
             Some(free) => free < LEAST_FREE,
             None => false,
         };
+        self.hardware.clone_from(&told.hardware);
         self.told = Some(told);
     }
 
@@ -329,10 +345,12 @@ impl Live {
     }
 
     /// Has the update of plugin `id` go to the newest version there is now, which is what the owner asked
-    /// for: another index may have come since. It ends when none is newer. Whether that changed it.
-    pub fn update_to_newest(&mut self, id: &PluginId, kept: Option<&KeptPlugin>) -> bool {
+    /// for: another index may have come since. It ends when none is newer, or that one doesn't fit in the
+    /// memory, of which each plugin has its `shares`. Whether that changed it.
+    pub fn update_to_newest(&mut self, id: &PluginId, kept: Option<&KeptPlugin>, shares: &Shares) -> bool {
         let Some(update) = self.updates.get(id) else { return false };
         let newest = self.preferred(id, kept).and_then(|here| self.newer(id, &here, kept));
+        let newest = newest.filter(|listed| shares.fits(id, listed.needs.memory().usual_mib).is_ok());
         let newest = newest.map(|listed| listed.version.clone());
         if newest.as_ref() == Some(&update.version) {
             return false;
@@ -357,13 +375,21 @@ impl Live {
         true
     }
 
-    /// Whether the file of `listed` may be asked for now: Wrenway isn't on trial, and there is room.
-    pub fn may_fetch(&self, listed: &ListedVersion) -> Result<(), Refusal> {
+    /// Whether `listed`, of plugin `id`, may be installed or updated to now: Wrenway isn't on trial, and there
+    /// is memory for it, of which each plugin has its `shares`, and room on the disk.
+    pub fn may_take(&self, id: &PluginId, listed: &ListedVersion, shares: &Shares) -> Result<(), Refusal> {
         self.wrenway_settled()?;
-        match !self.full && self.room_for(listed) {
-            true => Ok(()),
-            false => Err(Refusal::conflict("no_room", "There isn't enough room on the router's disk.")),
+        shares.fits(id, listed.needs.memory().usual_mib)?;
+        match self.lacks_room(listed).div_ceil(1024 * 1024) {
+            0 => Ok(()),
+            mib => Err(Refusal::conflict("no_room", format!("Needs {mib} MB more disk."))),
         }
+    }
+
+    /// Whether plugin `id` may be installed at `version`, whose files are here.
+    pub fn may_run(&self, id: &PluginId, version: &PluginVersion, shares: &Shares) -> Result<(), Refusal> {
+        self.wrenway_settled()?;
+        shares.fits(id, self.usual_of(id, version).unwrap_or(0))
     }
 
     /// Refuses whatever changes a plugin's files while Wrenway itself is on trial.
@@ -385,6 +411,15 @@ impl Live {
         self.undone.remove(id);
         self.later.remove(id);
         self.answers.remove(id);
+    }
+}
+
+/// What a version on the disk needs, as the HAL told it. The HAL took it from a signed manifest, so one that
+/// doesn't read is a later HAL's.
+fn needs_of(on_disk: &PluginOnDisk) -> Option<Needs> {
+    match &on_disk.needs {
+        serde_json::Value::Null => Some(Needs::default()),
+        needs => serde_json::from_value(needs.clone()).ok(),
     }
 }
 
@@ -417,7 +452,8 @@ impl NoPlugins {
 
 impl Known {
     /// Whether plugin `id`, which isn't installed, may be: the router is activated and takes plugins,
-    /// Wrenway isn't on trial, and the plugin is on offer in a version that fits, with room for it.
+    /// Wrenway isn't on trial, and the plugin is on offer in a version for this router, with memory and room
+    /// for it.
     pub fn may_install(&self, state: &State, id: &PluginId) -> Result<(), Refusal> {
         if !state.activated {
             return Err(Refusal::conflict("not_activated", "Finish setting up the router first."));
@@ -428,11 +464,11 @@ impl Known {
         self.live.wrenway_settled()?;
         match self.live.offer(id, self.kept.get(id)) {
             Offer::Unknown => Err(Refusal::conflict("no_list", "The list of plugins couldn't be fetched yet.")),
-            Offer::Withdrawn => Err(crate::state::no_plugin(id.as_str())),
+            Offer::Withdrawn | Offer::OtherHardware => Err(crate::state::no_plugin(id.as_str())),
             Offer::TooNew => Err(Refusal::conflict("needs_newer_wrenway", "Upgrade Wrenway first.")),
             Offer::Version(listed) => match self.live.preferred(id, self.kept.get(id)) {
-                Some(_) => Ok(()),
-                None => self.live.may_fetch(listed),
+                Some(version) => self.live.may_run(id, &version, &self.shares(state)),
+                None => self.live.may_take(id, listed, &self.shares(state)),
             },
         }
     }
@@ -442,7 +478,7 @@ impl Known {
     pub fn may_update(&self, state: &State, id: &PluginId) -> Result<Option<PluginVersion>, Refusal> {
         if !state.plugins.contains_key(id) {
             return Err(match self.live.offer(id, self.kept.get(id)) {
-                Offer::Unknown | Offer::Withdrawn => crate::state::no_plugin(id.as_str()),
+                Offer::Unknown | Offer::Withdrawn | Offer::OtherHardware => crate::state::no_plugin(id.as_str()),
                 _ => Refusal::conflict("not_installed", "The plugin isn't installed."),
             });
         }
@@ -454,8 +490,13 @@ impl Known {
         let here = self.live.preferred(id, kept);
         let newer = here.and_then(|here| self.live.newer(id, &here, kept));
         let newer = newer.ok_or_else(|| Refusal::conflict("no_update", "There is no newer version."))?;
-        self.live.may_fetch(newer)?;
+        self.live.may_take(id, newer, &self.shares(state))?;
         Ok(Some(newer.version.clone()))
+    }
+
+    /// What each plugin installed in `state` has of the memory.
+    fn shares(&self, state: &State) -> Shares {
+        self.live.shares(state.plugins.keys(), &self.kept)
     }
 }
 
@@ -520,6 +561,7 @@ pub(crate) mod tests {
             version: version(text),
             platform,
             interface,
+            needs: Needs::default(),
             file: file_name(&id("example"), &version(text), platform),
             size: 1000,
             unpacked: 3000,
@@ -540,6 +582,7 @@ pub(crate) mod tests {
             interface: 1,
             name: "Example".into(),
             summary: "Says hello.".into(),
+            needs: serde_json::Value::Null,
             settings: vec![],
         }
     }
@@ -555,7 +598,7 @@ pub(crate) mod tests {
             endpoint: running.map(|_| "tcp:127.0.0.1:9".into()),
             restarts: 0,
         };
-        PluginStates { serial: Some(1), plugins: vec![example], free_bytes: Some(1 << 30) }
+        PluginStates { serial: Some(1), plugins: vec![example], free_bytes: Some(1 << 30), ..Default::default() }
     }
 
     fn kept(version: Option<&str>, failed: Option<&str>) -> KeptPlugin {
@@ -615,7 +658,7 @@ pub(crate) mod tests {
         live.updates.insert(id("example"), Update::to(version("1.1.0")));
         let mut with = |versions| {
             live.index = index(versions);
-            let changed = live.update_to_newest(&id("example"), Some(&kept(Some("1.0.0"), None)));
+            let changed = live.update_to_newest(&id("example"), Some(&kept(Some("1.0.0"), None)), &Shares::default());
             (changed, live.updates.get(&id("example")).map(|update| update.version.to_string()))
         };
         assert_eq!(with(vec![listed("1.1.0", 1)]), (false, Some("1.1.0".into())));
@@ -636,6 +679,7 @@ pub(crate) mod tests {
         assert_eq!(offer(vec![listed("1.0.0", 1), listed("2.0.0", 99)]), "1.0.0");
         assert_eq!(offer(vec![listed("2.0.0", 99)]), "TooNew");
         assert_eq!(offer(vec![]), "Withdrawn");
+        assert_eq!(offer(vec![ListedVersion { platform: Platform::Other, ..listed("1.0.0", 1) }]), "OtherHardware");
         let known = Live { index: index(vec![]), ..Live::default() };
         assert_eq!(known.offer(&id("another"), None), Offer::Withdrawn);
         assert_eq!(Live::default().offer(&id("example"), None), Offer::Unknown, "and never withdrawn");
@@ -648,7 +692,7 @@ pub(crate) mod tests {
         let mut room = |fetch: Option<Fetch>, free: u64| {
             live.fetches = fetch.map(|fetch| (id("another"), fetch)).into_iter().collect();
             live.hears(PluginStates { free_bytes: Some(free << 20), ..PluginStates::default() });
-            live.room_for(&large)
+            live.lacks_room(&large) == 0
         };
         assert!(room(None, 664));
         assert!(!room(None, 663));
@@ -657,6 +701,39 @@ pub(crate) mod tests {
         // Its file is in what is free already.
         assert!(!room(Some(Fetch::here(&large, "/cache/another".into())), 1163));
         assert!(room(Some(Fetch::here(&large, "/cache/another".into())), 1164));
+    }
+
+    #[test]
+    fn what_there_is_no_room_for_is_refused_with_how_much_it_lacks() {
+        let large = ListedVersion { size: 100 << 20, unpacked: 500 << 20, ..listed("1.0.0", 1) };
+        let mut live = Live::default();
+        let mut refused = |free: u64, listed: &ListedVersion| {
+            live.hears(PluginStates { free_bytes: Some(free), ..PluginStates::default() });
+            let may = live.may_take(&id("example"), listed, &Shares::default());
+            may.err().map(|refusal| refusal.message().to_owned())
+        };
+        assert_eq!(refused(664 << 20, &large), None);
+        assert_eq!(refused(600 << 20, &large).as_deref(), Some("Needs 64 MB more disk."));
+        assert_eq!(refused((664 << 20) - 1, &large).as_deref(), Some("Needs 1 MB more disk."), "rounded up");
+        // Once full, it needs as much as the plugins do to start again.
+        assert_eq!(refused(60 << 20, &listed("1.0.0", 1)).as_deref(), Some("Needs 20 MB more disk."));
+    }
+
+    #[test]
+    fn a_version_on_the_disk_that_needs_what_isnt_here_is_as_if_it_werent_there() {
+        let mut live = Live::default();
+        let mut runs = |needs: serde_json::Value, hardware: &[&str]| {
+            let mut states = told(&["1.0.0"], None, PluginActivity::Stopped);
+            states.plugins[0].on_disk[0].needs = needs;
+            states.hardware = hardware.iter().map(|kind| kind.to_string()).collect();
+            live.hears(states);
+            live.preferred(&id("example"), None).is_some()
+        };
+        let pi = serde_json::json!({ "hardware": ["raspberry-pi"] });
+        assert!(runs(pi.clone(), &["raspberry-pi"]));
+        assert!(!runs(pi, &[]));
+        assert!(!runs(serde_json::json!({ "graphics": true }), &[]));
+        assert!(!runs(serde_json::json!({ "memory": "much" }), &[]));
     }
 
     #[test]

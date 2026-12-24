@@ -59,10 +59,13 @@ pub use wrenway_varlink::{Endpoint, Listener};
 /// else raises it, for an older core could read none of what the plugin says: a new [`Health`], and in
 /// the manifest a new kind of setting. The index then keeps the plugin from a router that is too old for
 /// it, instead of the router refusing its file.
-pub const INTERFACE: u32 = 1;
+///
+/// Version 2 is version 1 whose manifest says what the plugin needs of the router
+/// (`wrenway_plugin_file::Needs`), which a router of version 1 would pass over.
+pub const INTERFACE: u32 = 2;
 
 /// The versions of the interface this core calls: a plugin that speaks another isn't offered.
-pub const INTERFACES: &[u32] = &[INTERFACE];
+pub const INTERFACES: &[u32] = &[1, INTERFACE];
 
 /// The interface's name on the socket.
 const NAME: &str = "org.wrenway.Plugin1";

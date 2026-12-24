@@ -35,6 +35,7 @@ pub struct Plan {
 ///   so a Remove that reverts loses nothing; and only then is the mark taken off a plugin that was brought
 ///   back, so a rollback that reverts doesn't undo its Remove.
 /// - **A plugin that isn't installed** is in neither list, so it is stopped and nothing of it is erased.
+/// - **One that doesn't fit in the memory** beside the others ([`Live::shares`]) neither runs nor is fetched.
 /// - **With the disk full** none runs, but what was removed is still erased, which makes room.
 pub fn plan(installed: &BTreeSet<PluginId>, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live, settled: bool) -> Plan {
     let mut plan = Plan::default();
@@ -56,7 +57,8 @@ pub fn plan(installed: &BTreeSet<PluginId>, kept: &BTreeMap<PluginId, KeptPlugin
     if live.full {
         return plan;
     }
-    for id in installed {
+    let shares = live.shares(installed, kept);
+    for id in installed.iter().filter(|id| shares.lacks(id).is_none()) {
         let was = kept.get(id);
         let on_disk: Vec<PluginVersion> = live.on_disk(id).into_iter().map(|(version, _)| version).collect();
         let fetched = live.fetches.get(id).and_then(|f| Some((&f.version, f.file.as_ref()?)));
@@ -251,6 +253,19 @@ mod tests {
         // Whatever ends the trial, a restart too, the one before runs again.
         live.updates.clear();
         assert_eq!(plan(&installed(), &kept, &live, true).run, run("1.0.0", None));
+    }
+
+    #[test]
+    fn one_that_doesnt_fit_in_the_memory_neither_runs_nor_is_fetched() {
+        // It says nothing of what it needs, so it counts for 256 MiB.
+        for on_disk in [&["1.0.0"][..], &[]] {
+            let mut live = there(on_disk);
+            live.index = crate::plugins::tests::index(vec![listed("1.0.0", 1)]);
+            live.told.as_mut().unwrap().memory_mib = Some(200);
+            assert_eq!(plan(&installed(), &BTreeMap::new(), &live, true), Plan::default());
+            live.told.as_mut().unwrap().memory_mib = Some(256);
+            assert_ne!(plan(&installed(), &BTreeMap::new(), &live, true), Plan::default());
+        }
     }
 
     #[test]

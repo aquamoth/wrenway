@@ -24,6 +24,9 @@ use super::{Program, program::Running};
 /// How much is free on the plugins' disk until a test says otherwise: 1 GiB.
 pub const FREE: u64 = 1 << 30;
 
+/// The memory the plugins may use together until a test says otherwise, in MiB: more than any test needs.
+pub const MEMORY_MIB: u32 = 4096;
+
 /// How long a plugin that stopped is left before it is started again: twice as long each time, up to the
 /// second.
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
@@ -44,6 +47,8 @@ enum Order {
     Refuse(PluginId, Option<PluginRefusal>),
     FailToStart(PluginId, bool),
     Free(u64),
+    Memory(u32),
+    Hardware(Vec<String>),
     Boot,
     Erase,
 }
@@ -52,7 +57,8 @@ impl Host {
     /// A box without plugins, which unpacks into `folder` what `trust` signed, and tells `tell`.
     pub fn new(folder: PathBuf, trust: Trust, tell: impl Fn(PluginStates) + Send + 'static) -> Host {
         let (orders, taken) = channel();
-        let told = Arc::new(Mutex::new(PluginStates { free_bytes: Some(FREE), ..PluginStates::default() }));
+        let told = PluginStates { free_bytes: Some(FREE), memory_mib: Some(MEMORY_MIB), ..PluginStates::default() };
+        let told = Arc::new(Mutex::new(told));
         let work = Work {
             folder,
             trust,
@@ -60,6 +66,8 @@ impl Host {
             told: told.clone(),
             area: None,
             free: FREE,
+            memory_mib: MEMORY_MIB,
+            hardware: vec![],
             plugins: BTreeMap::new(),
             behaves: BTreeMap::new(),
             refuses: BTreeMap::new(),
@@ -113,6 +121,16 @@ impl Host {
         self.order(Order::Free(bytes));
     }
 
+    /// The plugins may use `mib` MiB of memory together.
+    pub fn has_memory(&self, mib: u32) {
+        self.order(Order::Memory(mib));
+    }
+
+    /// The box is `hardware`, by the names a plugin asks for: at first it is nothing in particular.
+    pub fn is_hardware(&self, hardware: &[&str]) {
+        self.order(Order::Hardware(hardware.iter().map(|kind| kind.to_string()).collect()));
+    }
+
     /// The box restarted: nothing runs until the core hands over the area, and what is on the disk stays.
     pub fn boots(&self) {
         self.order(Order::Boot);
@@ -137,6 +155,8 @@ struct Work {
     /// The area it was last handed, since it booted.
     area: Option<Plugins>,
     free: u64,
+    memory_mib: u32,
+    hardware: Vec<String>,
     plugins: BTreeMap<PluginId, Kept>,
     behaves: BTreeMap<PluginId, Program>,
     refuses: BTreeMap<PluginId, PluginRefusal>,
@@ -201,6 +221,8 @@ impl Work {
             Order::FailToStart(id, true) => drop(self.fails_to_start.insert(id)),
             Order::FailToStart(id, false) => drop(self.fails_to_start.remove(&id)),
             Order::Free(bytes) => self.free = bytes,
+            Order::Memory(mib) => self.memory_mib = mib,
+            Order::Hardware(hardware) => self.hardware = hardware,
             Order::Boot => {
                 self.area = None;
                 for plugin in self.plugins.values_mut() {
@@ -246,6 +268,8 @@ impl Work {
             serial: self.area.as_ref().map(|area| area.serial),
             plugins: self.plugins.iter().map(state).collect(),
             free_bytes: Some(self.free),
+            memory_mib: Some(self.memory_mib),
+            hardware: self.hardware.clone(),
         }
     }
 
@@ -420,6 +444,7 @@ fn on_disk(manifest: &Manifest) -> PluginOnDisk {
         interface: manifest.interface,
         name: manifest.name.clone(),
         summary: manifest.summary.clone(),
+        needs: serde_json::to_value(&manifest.needs).expect("needs always serialize"),
         settings: to_json(&manifest.settings),
     }
 }

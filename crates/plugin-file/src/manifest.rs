@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    FORMAT, MOST_UNPACKED, PROGRAM, Platform, PluginId, Refusal, Setting, Version, check_sha256, check_words,
+    FORMAT, MOST_UNPACKED, Needs, PROGRAM, Platform, PluginId, Refusal, Setting, Version, check_sha256, check_words,
     file_name, parse, settings,
 };
 
@@ -27,6 +27,9 @@ pub struct Manifest {
     pub platform: Platform,
     /// The version of the plugin interface it speaks (`crates/plugin`).
     pub interface: u32,
+    /// What it needs of the router.
+    #[serde(default, skip_serializing_if = "Needs::are_none")]
+    pub needs: Needs,
     pub settings: Vec<Setting>,
     /// Its files, in the archive's order.
     pub files: Vec<File>,
@@ -63,6 +66,7 @@ impl Manifest {
     pub(crate) fn check(&self) -> Result<(), String> {
         check_words(&self.name, &self.summary)?;
         settings::check(&self.settings)?;
+        self.needs.check(self.interface)?;
         let mut paths = BTreeSet::new();
         let mut folders = BTreeSet::new();
         for File { path, sha256, .. } in &self.files {
@@ -136,6 +140,8 @@ pub struct Source {
     /// The version of the plugin interface it speaks: `wrenway_plugin::INTERFACE` of the crate it is
     /// built with.
     pub interface: u32,
+    #[serde(default, skip_serializing_if = "Needs::are_none")]
+    pub needs: Needs,
     #[serde(default)]
     pub settings: Vec<Setting>,
 }
@@ -146,14 +152,15 @@ impl Source {
         let source: Source = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         check_words(&source.name, &source.summary)?;
         settings::check(&source.settings)?;
+        source.needs.check_source(source.interface)?;
         Ok(source)
     }
 
     /// The manifest of this plugin at `version`, built for `platform` as `files`.
     pub(crate) fn manifest(&self, version: &Version, platform: Platform, files: Vec<File>) -> Manifest {
-        let Source { id, name, summary, interface, settings } = self.clone();
+        let Source { id, name, summary, interface, needs, settings } = self.clone();
         let version = version.clone();
-        Manifest { format: FORMAT, id, name, summary, version, platform, interface, settings, files }
+        Manifest { format: FORMAT, id, name, summary, version, platform, interface, needs, settings, files }
     }
 }
 
@@ -167,6 +174,7 @@ pub(crate) mod tests {
             name: "Example".into(),
             summary: "Says hello.".into(),
             interface: 1,
+            needs: Needs::default(),
             settings: vec![],
         }
     }
@@ -275,5 +283,11 @@ pub(crate) mod tests {
         let misspelt =
             br#"{ "id": "example", "name": "Example", "summary": "Says hello.", "interface": 1, "setting": [] }"#;
         assert!(Source::read(misspelt).unwrap_err().contains("setting"));
+        let needy = br#"{ "id": "example", "name": "Example", "summary": "Says hello.", "interface": 2,
+            "needs": { "memory": { "usual_mib": 20, "most_mib": 80 }, "hardware": ["raspberry-pi"] } }"#;
+        let needy = Source::read(needy).unwrap();
+        assert_eq!((needy.needs.memory().most_mib, &needy.needs.hardware[..]), (80, &["raspberry-pi".to_string()][..]));
+        let needs = needy.needs.clone();
+        assert_eq!(needy.manifest(&"1.0.0".parse().unwrap(), Platform::Arm64, vec![]).needs, needs);
     }
 }

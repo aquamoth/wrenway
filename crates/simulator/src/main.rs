@@ -502,10 +502,11 @@ enum Command {
         action: ReleaseAction,
     },
     /// What is on offer of the example plugin, from the next time the core asks for the list: its versions
-    /// up to 1.0.0 (as the simulator starts), 1.1.0 or 1.2.0, which never works; newer-wrenway, versions
+    /// up to 1.0.0 (as the simulator starts), 1.1.0 or 1.2.0, which never works; others, beside it one that
+    /// takes 100 MiB of memory and one for a Raspberry Pi; newer-wrenway, versions
     /// for a newer Wrenway alone; withdrawn, another plugin took its place; or unreachable, no list.
     PluginList {
-        #[arg(value_name = "VERSION|newer-wrenway|withdrawn|unreachable")]
+        #[arg(value_name = "VERSION|others|newer-wrenway|withdrawn|unreachable")]
         listing: String,
     },
     /// How the example plugin does from now on, whichever version runs, started again to do so: it works,
@@ -514,6 +515,11 @@ enum Command {
     Plugin { does: PluginDoes },
     /// The plugins' disk has this much free: under 64 MiB, the core stops the plugins.
     PluginRoom {
+        #[arg(value_name = "MIB")]
+        mib: u32,
+    },
+    /// The plugins may use this much memory together: one that doesn't fit doesn't run.
+    PluginMemory {
         #[arg(value_name = "MIB")]
         mib: u32,
     },
@@ -1136,6 +1142,10 @@ async fn run(cli: Cli) -> Result<(), String> {
         Command::PluginRoom { mib } => {
             let mut conn = control::connect(&cli.control).await?;
             print_done(conn.room(mib).await)
+        }
+        Command::PluginMemory { mib } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_done(conn.memory(mib).await)
         }
         Command::Show => {
             let mut conn = control::connect(&cli.control).await?;

@@ -157,6 +157,7 @@ fn listed(manifest: Manifest) -> PluginOnDisk {
     PluginOnDisk {
         version: manifest.version.to_string(),
         interface: manifest.interface,
+        needs: serde_json::to_value(&manifest.needs).expect("needs always serialize"),
         settings: to_json(&manifest.settings),
         name: manifest.name,
         summary: manifest.summary,

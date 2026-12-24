@@ -43,6 +43,7 @@ impl Packed {
             version: self.manifest.version.clone(),
             platform: self.manifest.platform,
             interface: self.manifest.interface,
+            needs: self.manifest.needs.clone(),
             file: self.manifest.file_name(),
             size: self.size,
             unpacked: self.manifest.unpacked(),

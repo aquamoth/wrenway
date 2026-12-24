@@ -20,7 +20,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates, Plugins};
-use wrenway_plugin_file::{PluginId, ROOT, Refusal, Version};
+use wrenway_plugin_file::{Needs, PluginId, ROOT, Refusal, Version};
 
 /// The unpacked plugins, on `/var`: `wrenway-plugins.service`'s state directory.
 pub const STORE: &str = "/var/lib/wrenway-plugins";
@@ -34,6 +34,12 @@ pub const LINKS: &str = "/run/wrenway-hal/plugins";
 pub const REQUEST: &str = "/run/wrenway-hal/plugins.json";
 /// The unit that runs the program.
 pub const UNIT: &str = "wrenway-plugins.service";
+/// The slice every plugin runs in, which holds them all to the memory they may use together.
+pub const SLICE: &str = "wrenway-plugins.slice";
+/// The memory kept from the plugins, in MiB, for Wrenway and the household's connections. Wrenway used 423
+/// on a Raspberry Pi with three devices (`docs/development/image.md`); more devices and connections take
+/// more.
+const KEPT_MIB: u64 = 640;
 /// The group every plugin runs in, in the image's `sysusers.d`: the firewall tells a plugin's
 /// connections by it ([`crate::render::nftables`]).
 pub const GROUP: &str = "wrenway-plugins";
@@ -42,6 +48,22 @@ pub const GROUP: &str = "wrenway-plugins";
 /// them, on a home router's own hardware, too small for them (#373).
 pub fn run_here() -> bool {
     !crate::platform::openwrt()
+}
+
+/// The memory the plugins may use together, in MiB, on a box whose `/proc/meminfo` is `meminfo`. `None` when
+/// it doesn't say what there is.
+pub fn memory_mib(meminfo: &str) -> Option<u32> {
+    let total = meminfo.lines().find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kib: u64 = total.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    u32::try_from((kib / 1024).saturating_sub(KEPT_MIB)).ok()
+}
+
+/// What the box is, by the names a plugin may ask for: few, and each a family of boxes. `board` is the
+/// board's name for itself, from its device tree ([`crate::box_id::BOARD_MODEL`]). A name is added with the
+/// first plugin that asks for it.
+pub fn hardware(board: Option<&str>) -> Vec<String> {
+    let pi = board.is_some_and(|board| board.starts_with("Raspberry Pi"));
+    pi.then(|| "raspberry-pi".to_string()).into_iter().collect()
 }
 
 /// The unit that runs the plugin `id`.
@@ -224,6 +246,9 @@ pub struct Now {
     pub erased: BTreeSet<PluginId>,
     /// The bytes free on the store's disk.
     pub free_bytes: Option<u64>,
+    /// The memory the plugins may use together, in MiB ([`memory_mib`]), and what the box is ([`hardware`]).
+    pub memory_mib: Option<u32>,
+    pub hardware: Vec<String>,
 }
 
 impl Now {
@@ -251,6 +276,13 @@ impl Now {
     pub fn has(&self, id: &PluginId, version: &Version) -> bool {
         self.on_disk.get(id).is_some_and(|versions| versions.iter().any(|on| on.version == version.as_str()))
             && !self.damaged.contains(&(id.clone(), version.clone()))
+    }
+
+    /// The most memory `version` of the plugin `id` may use, in MiB, as its manifest says.
+    pub fn most_mib(&self, id: &PluginId, version: &Version) -> u32 {
+        let on_disk = self.on_disk.get(id).into_iter().flatten().find(|on| on.version == version.as_str());
+        let needs = on_disk.and_then(|on| serde_json::from_value::<Needs>(on.needs.clone()).ok());
+        needs.unwrap_or_default().memory().most_mib
     }
 
     /// The version of the plugin `id` that runs, or is started again by systemd.
@@ -285,6 +317,8 @@ impl Now {
             serial: self.wanted.as_ref().map(|wanted| wanted.serial),
             plugins: self.ids().iter().map(|id| self.state(id)).collect(),
             free_bytes,
+            memory_mib: self.memory_mib,
+            hardware: self.hardware.clone(),
         }
     }
 
@@ -342,6 +376,7 @@ mod tests {
             interface: 1,
             name: "Example".into(),
             summary: "Says hello.".into(),
+            needs: serde_json::Value::Null,
             settings: vec![],
         }
     }
@@ -407,6 +442,30 @@ mod tests {
             assert_eq!(status.lines().count(), 1, "{status}");
         }
         assert_eq!(why(""), PluginRefusal::Failed, "it was killed before it said anything");
+    }
+
+    #[test]
+    fn the_plugins_have_the_memory_that_is_left_once_the_routers_own_is_kept() {
+        let memory = |kib: u64| memory_mib(&format!("MemTotal:       {kib} kB\nMemFree:          500 kB\n"));
+        assert_eq!(memory(8 * 1024 * 1024), Some(8192 - 640));
+        assert_eq!(memory(512 * 1024), Some(0), "none on a box too small");
+        assert_eq!(memory_mib(""), None);
+    }
+
+    #[test]
+    fn a_box_is_named_by_its_board() {
+        assert_eq!(hardware(Some("Raspberry Pi 5 Model B Rev 1.0\0")), ["raspberry-pi"]);
+        assert!(hardware(Some("Another board")).is_empty());
+        assert!(hardware(None).is_empty());
+    }
+
+    #[test]
+    fn a_plugin_may_use_the_memory_its_manifest_says_and_256_mib_when_it_says_none() {
+        let mut now = running(1);
+        assert_eq!(now.most_mib(&id("example"), &version("1.0.0")), 256);
+        let needs = serde_json::json!({ "memory": { "usual_mib": 20, "most_mib": 80 } });
+        now.on_disk.insert(id("example"), vec![PluginOnDisk { needs, ..on_disk("1.0.0") }]);
+        assert_eq!(now.most_mib(&id("example"), &version("1.0.0")), 80);
     }
 
     #[test]

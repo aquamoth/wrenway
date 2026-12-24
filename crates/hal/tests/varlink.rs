@@ -1108,6 +1108,7 @@ async fn what_each_plugin_is_doing_crosses_the_socket_and_a_core_that_connects_l
             interface: 1,
             name: "Example".into(),
             summary: "Says hello.".into(),
+            needs: serde_json::json!({ "memory": { "usual_mib": 20, "most_mib": 80 } }),
             settings: vec![setting],
         }],
         running: Some("1.1.0".into()),
@@ -1125,7 +1126,13 @@ async fn what_each_plugin_is_doing_crosses_the_socket_and_a_core_that_connects_l
         endpoint: None,
         restarts: 0,
     };
-    let states = PluginStates { serial: Some(7), plugins: vec![updating, erased], free_bytes: Some(400 * 1024 * 1024) };
+    let states = PluginStates {
+        serial: Some(7),
+        plugins: vec![updating, erased],
+        free_bytes: Some(400 * 1024 * 1024),
+        memory_mib: Some(300),
+        hardware: vec!["raspberry-pi".into()],
+    };
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
     let mut stream = served.client().observe().await.unwrap();

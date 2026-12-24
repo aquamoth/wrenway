@@ -74,6 +74,12 @@ impl Testbed {
         self.on_the_box(&format!("systemctl kill --signal=KILL wrenway-plugin@{id}.service")).await;
     }
 
+    /// The memory the box holds the unit `unit` to, in bytes.
+    pub async fn memory_limit(&self, unit: &str) -> u64 {
+        let shown = self.on_the_box(&format!("systemctl show --property=MemoryMax --value {unit}")).await;
+        shown.trim().parse().unwrap_or_else(|e| panic!("{unit} is held to {shown:?}: {e}"))
+    }
+
     /// Something writes over `version` of the plugin `id` on the box's disk, behind the HAL's back.
     pub async fn damage_plugin(&self, id: &str, version: &str) {
         self.on_the_box(&format!("printf 'something else' > /var/lib/wrenway-plugins/{id}/{version}/root/version"))

@@ -45,7 +45,7 @@ Every image is built with its version in it (the partition labels, `IMAGE_VERSIO
 
 ## Plugins
 
-Plugins have versions of their own and are published apart from Wrenway, by hand: raise the version in the plugin's `Cargo.toml`, merge to `main`, and
+Plugins have versions of their own and are published apart from Wrenway, by hand: measure its memory ([`plugins.md`](plugins.md#what-it-needs)), raise the version in the plugin's `Cargo.toml`, merge to `main`, and
 
 ```sh
 gh workflow run plugins.yml                              # every plugin with a new version

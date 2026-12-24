@@ -43,8 +43,12 @@ export function stateLine({ status }: Plugin): Line {
       return { tone: 'bad', text: 'Not working' }
     case 'withdrawn':
       return { tone: 'bad', text: 'No longer available' }
+    case 'other_hardware':
+      return { tone: 'bad', text: 'Not for this router' }
     case 'needs_newer_wrenway':
       return NEEDS_NEWER_WRENWAY
+    case 'needs_memory':
+      return { tone: 'attention', text: status.ruled_out ?? 'Needs more memory.' }
     case 'refused':
       return { tone: 'bad', text: "The file couldn't be used" }
     case 'disk_full':
@@ -75,11 +79,12 @@ export function versionLine({ status }: Plugin): Line {
 
 /**
  * Its status line in the list: how it is; of one that is well, whether it is no longer updated, its version
- * was withdrawn, it has an update or its last one didn't work; and of one that isn't installed, what it does.
+ * was withdrawn, it has an update or its last one didn't work; and of one that isn't installed, why it can't
+ * be, or what it does.
  */
 export function rowLine(plugin: Plugin): Line {
   const { status } = plugin
-  if (status.stage === 'on_offer') return { tone: 'plain', text: status.summary }
+  if (status.stage === 'on_offer') return status.ruled_out ? { tone: 'attention', text: status.ruled_out } : { tone: 'plain', text: status.summary }
   const state = stateLine(plugin)
   if (state.tone === 'busy' && status.percent !== null) return { ...state, text: `${UNDERWAY[status.stage] ?? state.text} ${status.percent}%` }
   if (state.tone !== 'good') return state
@@ -104,7 +109,7 @@ export function mainAction({ spec, status }: Plugin): Main | null {
 
 /** Why its main button is ruled out, for a phone, which has no tooltip; nothing when its state says so already. */
 export function ruledOutLine({ status }: Plugin): string | null {
-  return status.stage === 'disk_full' ? null : status.ruled_out
+  return status.stage === 'disk_full' || status.stage === 'needs_memory' ? null : status.ruled_out
 }
 
 /** The installed ones and those on offer, each by name: a live change reaches the page in no order. */

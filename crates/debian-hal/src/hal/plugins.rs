@@ -19,8 +19,10 @@ use wrenway_plugin_file::{PluginId, Trust, Version};
 
 use super::DebianHal;
 use crate::{
+    box_id::BOARD_MODEL,
+    interfaces::SYSFS,
     plugin_store,
-    plugins::{self, LINKS, Now, REQUEST, Request, Run, STORE, UNIT, Wanted, link, linked, service, socket},
+    plugins::{self, LINKS, Now, REQUEST, Request, Run, SLICE, STORE, UNIT, Wanted, link, linked, service, socket},
     tools,
 };
 
@@ -40,7 +42,11 @@ impl DebianHal {
         if !std::fs::read_to_string("/sys/fs/cgroup/cgroup.controllers").is_ok_and(|all| all.contains("memory")) {
             tracing::warn!("the kernel's memory controller is off: nothing limits a plugin's memory");
         }
-        *self.plugins() = Now::default();
+        *self.plugins() = fresh();
+        let memory = self.plugins().memory_mib;
+        if let Some(memory) = memory {
+            hold_to_memory(SLICE, memory).await;
+        }
         self.list_plugins().await;
         let looking = async {
             loop {
@@ -148,6 +154,8 @@ impl DebianHal {
         }
         self.stop_plugin(id).await.map_err(failed)?;
         self.point_link(id, version).map_err(|e| failed(format!("{LINKS}/{id}: {e}")))?;
+        let most = self.plugins().most_mib(id, version);
+        hold_to_memory(&service(id), most).await;
         tracing::info!("starting the plugin {id} {version}");
         // One that can't be started is systemd's to try again, as one that stops: told as restarting.
         if let Err(e) = tools::run("systemctl", &["start", &service(id)]).await {
@@ -256,13 +264,29 @@ impl DebianHal {
                 tracing::warn!("{LINKS}/{id}: {e}");
             }
         }
-        *self.plugins() = Now::default();
+        *self.plugins() = fresh();
         self.list_plugins().await;
         done
     }
 
     fn plugins(&self) -> MutexGuard<'_, Now> {
         self.plugins.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Nothing known of the plugins yet, but the box they run on.
+fn fresh() -> Now {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let board = std::fs::read_to_string(Path::new(SYSFS).join(BOARD_MODEL)).ok();
+    Now { memory_mib: plugins::memory_mib(&meminfo), hardware: plugins::hardware(board.as_deref()), ..Now::default() }
+}
+
+/// Has PID 1 hold the unit `unit` to `mib` MiB of memory, until the next boot. A plugin whose limit can't be
+/// set runs with the one of its template.
+async fn hold_to_memory(unit: &str, mib: u32) {
+    let limit = format!("MemoryMax={mib}M");
+    if let Err(e) = tools::run("systemctl", &["set-property", "--runtime", unit, &limit]).await {
+        tracing::warn!("{unit} isn't held to {mib} MiB of memory: {e}");
     }
 }
 

@@ -67,9 +67,9 @@ pub struct PluginStatus {
     /// one still. Null once it is asked for again, or the router restarts.
     #[schema(required = true)]
     pub undone: Option<PluginUndone>,
-    /// Why the plugin can't be installed or updated just now, in the words it would be refused with; null
-    /// while it can, or there is nothing to install or update to.
-    #[schema(required = true, example = "There isn't enough room on the router's disk.")]
+    /// Why the plugin can't be installed or updated just now, in the words it would be refused with, or, at
+    /// `needs_memory`, why it doesn't run; null while it can, or there is nothing to install or update to.
+    #[schema(required = true, example = "Needs 40 MB more memory.")]
     pub ruled_out: Option<String>,
     /// What the plugin says of itself, at the stage `running`; null at every other.
     #[schema(required = true)]
@@ -108,6 +108,8 @@ pub enum PluginStage {
     Waiting,
     /// Its files aren't here, and it is no longer on offer.
     Withdrawn,
+    /// Its files aren't here, and every version of it is for other hardware than this router's.
+    OtherHardware,
     /// No version of it fits this Wrenway: it needs a newer one.
     NeedsNewerWrenway,
     /// The only version there is couldn't be used: its file isn't what it should be. `POST
@@ -115,6 +117,9 @@ pub enum PluginStage {
     Refused,
     /// There isn't room for it: it is stopped, or not installed, until there is.
     DiskFull,
+    /// It doesn't fit in the router's memory beside the other plugins, as after a restore: it neither runs nor
+    /// is fetched until it does. `ruled_out` says how much it lacks.
+    NeedsMemory,
 }
 
 /// What a plugin waits for.

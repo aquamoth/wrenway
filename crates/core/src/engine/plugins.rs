@@ -679,7 +679,8 @@ impl Engine {
                 continue;
             }
             if live.updates.contains_key(&id) {
-                if live.update_to_newest(&id, kept.get(&id)) {
+                let shares = live.shares(&installed, &kept);
+                if live.update_to_newest(&id, kept.get(&id), &shares) {
                     // Clients hear of it.
                     self.plugins_changed();
                 }
@@ -696,7 +697,7 @@ impl Engine {
                 Offer::Version(listed) if updated || live.refused.get(&id) != Some(&listed.version) => listed.clone(),
                 _ => continue,
             };
-            if !live.room_for(&listed) {
+            if live.lacks_room(&listed) > 0 {
                 if live.undo_update(&id, PluginUndoneWhy::NoRoom) {
                     tracing::warn!("there is no room for {}: the version before runs on", listed.file);
                     self.plugins_changed();

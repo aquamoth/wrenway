@@ -2,7 +2,8 @@
   "id": "example",
   "name": "Example",
   "summary": "Says hello, and counts how many times it has started.",
-  "interface": 1,
+  "interface": 2,
+  "needs": { "memory": { "usual_mib": 20, "most_mib": 64 } },
   "settings": [
     { "name": "greeting", "label": "Greeting", "kind": "text", "default": "Hello" },
     { "name": "sign_in", "label": "Ask me to sign in", "kind": "switch", "default": false },
