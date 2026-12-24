@@ -19,6 +19,7 @@ _Note, 2026-12-23:_ a plugin is now one unprivileged service in a root folder of
 - The appliance has one privileged process to audit. It must stay small and free of business logic, and every new kernel feature (intrusion prevention, runtime sets, ways in from the internet) becomes a hook the core declares, not plugin code with privileges.
 - Plugin services, which come from other developers, can crash or misbehave without taking the firewall down. A plugin that truly needs privileges isn't possible in the first version. Allowing one later, with extra warnings for the owner at install time, needs a new decision.
 - Tailscale and similar software run in a network namespace of their own, which the HAL connects to the box like any other network. Each plugin needing network powers therefore needs a HAL that can create and wire namespaces.
+  _Note, 2026-12-24:_ Tailscale doesn't: its program runs without a network device and makes ordinary connections, so its plugin has no network powers and no namespace. This stands for software that carries whole networks' traffic.
 - The appliance boots closed and routes nothing until the core is up and has handed the HAL its intent. Every boot has a few seconds without routing, and a crashed core means a restart.
 - Varlink adds a hop to every hook call, and each call needs a time limit and a way to recover when the HAL restarts.
 - The details are in [`docs/design/hal.md`](../design/hal.md).

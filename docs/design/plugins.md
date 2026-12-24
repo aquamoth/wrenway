@@ -87,7 +87,26 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 
 - **The disk:** 5% of `/var` is kept for the core and root (`tune2fs -m 5 -g wrenway-hal`), since a core that can't open its store restarts the router. Under 64 MiB free, plugins are stopped. ext4 keeps no inodes that way, so the HAL tells the core there is no room at all once fewer than 5% of them are left. It looks every 2 seconds, and a plugin that does nothing but make empty files can take the last ones before it is stopped; closing that takes a quota for each plugin (below). A download starts only when the file and what it unpacks to fit.
 - **The memory:** the Raspberry Pi's firmware turns the kernel's memory limits off; its image turns them on again.
-- **The router's own ports:** a plugin can't take RADIUS's, mDNS's or the resolver's (`SocketBindDeny=`), nor connect to the web UI's, where it could guess at passwords (a rule of the firewall's own).
+- **The router's own services:** a plugin can't take the ports of RADIUS, mDNS or the resolver (`SocketBindDeny=`), and it reaches no address of the router's own, loopback included, but the resolver's (a rule of the firewall's own, below).
+
+**The rule on the router's own addresses.** A plugin that lets devices outside in, as Tailscale's does, makes their connections itself, so to the router they come from the router. tailscaled hands what comes to its own address in the owner's network on to `127.0.0.1`, and has no setting against it, and the router has an address in every chosen subnet. So without a rule every service here is open to them: the web UI, RADIUS, and what listens on loopback because only the box itself should reach it. The rule is by the plugins' group and by what the kernel holds for its own:
+
+```
+chain output {
+	type filter hook output priority filter; policy accept;
+	meta skgid wrenway-plugins fib daddr type { local, broadcast } jump from_a_plugin
+}
+chain from_a_plugin {
+	ip daddr 127.0.0.2 meta l4proto { tcp, udp } th dport 53 accept
+	meta l4proto tcp reject with tcp reset
+	reject with icmpx admin-prohibited
+}
+```
+
+- **The resolver** answers plugins on `127.0.0.2`, which their own `resolv.conf` names. On `127.0.0.1` it would answer whoever is outside too. The owner's own devices may still ask for the home's names through tailscaled itself, which answers them whatever is chosen.
+- **Broadcast** is in it so that nothing outside can call to a whole subnet at once.
+- **It refuses rather than drops,** so that a wrong address fails at once.
+- **A ping** from a plugin needs no privilege once `net.ipv4.ping_group_range` takes the plugins' group in.
 
 ## Settings and the web UI
 
@@ -103,8 +122,10 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 ## Left for later
 
 - **Adoption plugins.** The adoption drivers are in crates of their own ([ADR 0011](../adr/0011-adoption-drivers-live-in-their-own-crates.md)); moving one out needs a second interface, `Adoption1`, and a way for a plugin to reach a device through the HAL's relays.
-- **Network powers**, and confining a plugin's network (ADR 0017).
+- **Network powers**, and confining a plugin's network (ADR 0017). Tailscale's plugin needs none: tailscaled runs without a network device. A VPN that carries an access group's traffic *out* does: a namespace with a device the HAL makes, a way for a group's traffic into it, the group's DNS through it, and nothing going around it when it is down.
 - **A quota on each plugin's data,** in bytes and inodes. systemd sets one from version 258 (`StateDirectoryQuota=`); Debian 13 has 257.
+- **A word to a plugin before Remove,** so that it can sign the router out where the owner signed it in. Tailscale's leaves a machine in the owner's list, which the owner deletes there.
+- **The devices outside in the web UI.** What comes in through Tailscale is the router's own traffic, in no access group.
 - **What later plugins need from the firewall:** ways in from the internet with a port registry ([#377](https://github.com/aquamoth/wrenway/issues/377)), runtime sets, an inspect hook, block lists as DNS data, a certificate store.
 - **Third-party plugins**, and the owner approving their keys. A plugin's network must be confined first.
 - **Updating by itself**, and installing from a file.

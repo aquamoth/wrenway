@@ -3,8 +3,13 @@
 //! boots it as a new box, as `lab up --pi` does (`lab/pi.rs`: the same card, boot files and QEMU
 //! command line), with the ISP on port 1 and a client on port 2. From the client it claims the box,
 //! saves the admin password, walks the wizard and activates, as a phone's browser does through the
-//! REST API; then it checks that the client gets a lease and reaches the internet, restarts the box,
-//! and checks that the setup is still there, the client gets its lease again and reaches the internet.
+//! REST API; then it checks that the client gets a lease and reaches the internet, installs the example
+//! plugin, restarts the box, and checks that the setup is still there, the client gets its lease again
+//! and reaches the internet, and the plugin runs again.
+//!
+//! **The plugin** is there for what only a Pi's image shows: a plugin for arm64 runs in its
+//! confinement, on Raspberry Pi's kernel, and is held to its memory. It is packed from the checkout,
+//! and put on the box over SSH, with the lab's key, as `lab deploy` does.
 //!
 //! **It is no hands-on lab.** It has a namespace of its own, as `lab up` makes one (pasta, `lab
 //! namespace`: the bridges, the ISP, the box), with its sockets in `$XDG_RUNTIME_DIR/wrenway-pi-smoke/`
@@ -33,7 +38,10 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{Lab, cables, gone, pi, qmp, signal, start, tail};
-use crate::image::{self, Platform};
+use crate::{
+    image::{self, Platform},
+    plugin,
+};
 
 /// The image it boots: the debug one, whose console is a root shell, for looking into a failure.
 const PROFILE: &str = super::DEBUG;
@@ -49,6 +57,26 @@ const SETTLE: Duration = Duration::from_secs(180);
 /// How long the box may take to go down once asked to restart, and to come back after.
 const GOING_DOWN: Duration = Duration::from_secs(120);
 const RESTART: Duration = Duration::from_secs(480);
+
+/// How long the plugin may take to run, once installed, and once the box is back: about four seconds
+/// as measured.
+const PLUGIN: Duration = Duration::from_secs(120);
+
+/// What puts the plugins on its input on the box, and has the core take them from there, as `lab deploy`
+/// does (`wrenway-deployed`).
+const TAKE_PLUGINS: &str = "set -e
+mkdir -p /var/lib/wrenway-deployed/plugins
+tar --extract --no-same-owner --directory /var/lib/wrenway-deployed/plugins
+chmod -R u=rwX,go=rX /var/lib/wrenway-deployed
+echo 'WRENWAY_PLUGINS_FROM=--plugins-from /var/lib/wrenway-deployed/plugins' >/var/lib/wrenway-deployed/core.env
+systemctl restart wrenway-core.service";
+
+/// What reads the memory the plugin's unit allows it, then what the kernel holds it to: it has no such
+/// file where its memory controller is off, as a Pi's firmware asks.
+const MEMORY: &str = "set -e
+unit=wrenway-plugin@example.service
+systemctl show --property=MemoryMax --value $unit
+cat \"/sys/fs/cgroup$(systemctl show --property=ControlGroup --value $unit)/memory.max\"";
 
 /// The client: its hardware address, its NIC in its own namespace, and the far end of its cable,
 /// on port 2's bridge.
@@ -96,10 +124,14 @@ fn smoke() -> Result<(), String> {
         ("unshare", "util-linux"),
         ("busybox", "busybox"),
         ("curl", "curl"),
+        ("ssh", "openssh-client"),
+        ("tar", "tar"),
     ])?;
 
     say("building the debug Pi image from this checkout");
     let image = image::build(Platform::Pi, true)?;
+    let plugins = lab.root.join("target/pi-smoke-plugins");
+    plugin::example_for_the_pi(&lab.root, &plugins)?;
     let _lock = crate::heavy_lock(true, "the Pi smoke suite")?;
 
     clear(&lab)?;
@@ -178,7 +210,25 @@ fn smoke() -> Result<(), String> {
         return Err(format!("the box runs live, so nothing is kept: its card took no /var ({system})"));
     }
 
-    // A restart keeps the setup.
+    let asked = Instant::now();
+    client.on_box(&router, TAKE_PLUGINS, Some(&plugins))?;
+    until(&lab, SETTLE, "the example plugin isn't on offer", || {
+        expect(client.signed_in(&router, &password, "system")?, 200, "signing in")?;
+        match client.api(&router, "POST", "plugins/check", None)? {
+            (200, list) if list["items"][0]["id"] == "example" => Ok(()),
+            (code, list) => Err(format!("the list of plugins answered {code}: {list}")),
+        }
+    })?;
+    let installing = Instant::now();
+    expect(client.api(&router, "POST", "plugins/example/install", None)?, 202, "installing the example plugin")?;
+    client.runs_the_plugin(&lab, &router, "Hello. Started once.")?;
+    say(&format!(
+        "the example plugin runs, {} s after its installation, {} s with putting it on the box",
+        installing.elapsed().as_secs(),
+        asked.elapsed().as_secs()
+    ));
+
+    // A restart keeps the setup, and the plugin.
     expect(client.api(&router, "POST", "system/restart", None)?, 202, "restarting the box")?;
     until(&lab, GOING_DOWN, "the box didn't go down when asked to restart", || {
         match client.api(&router, "GET", "setup", None)?.0 {
@@ -202,6 +252,8 @@ fn smoke() -> Result<(), String> {
         "the box came back {} s after it went down, activated, with the admin password; the client has a lease from {router} and reaches the internet",
         restarted.elapsed().as_secs()
     ));
+    client.runs_the_plugin(&lab, &router, "Hello. Started 2 times.")?;
+    say(&format!("the example plugin runs again, {} s after the box went down", restarted.elapsed().as_secs()));
     Ok(())
 }
 
@@ -449,6 +501,38 @@ impl Client {
             (0, why) => Err(format!("the core at {router} didn't answer: {}", why.as_str().unwrap_or_default())),
             (code, body) => Err(format!("signing in at {router} answered {code}: {body}")),
         }
+    }
+
+    /// Waits until the example plugin runs and says `says`, then checks that it is held to its memory.
+    fn runs_the_plugin(&self, lab: &Lab, router: &str, says: &str) -> Result<(), String> {
+        until(lab, PLUGIN, "the example plugin doesn't run", || {
+            match self.api(router, "GET", "plugins/example", None)? {
+                (200, plugin) if plugin["status"]["says"]["text"] == says => Ok(()),
+                (code, plugin) => Err(format!("reading it answered {code}: {plugin}")),
+            }
+        })?;
+        let memory = self.on_box(router, MEMORY, None)?;
+        match memory.lines().collect::<Vec<_>>()[..] {
+            [allowed, held] if allowed == held && held.parse::<u64>().is_ok() => Ok(()),
+            _ => Err(format!("the plugin isn't held to its memory: {memory:?}")),
+        }
+    }
+
+    /// Runs a shell script on the box, as root over SSH with the lab's key, with the files of the folder
+    /// `sent`, as a tar archive, on its input: gives its output.
+    fn on_box(&self, router: &str, script: &str, sent: Option<&Path>) -> Result<String, String> {
+        let key = image::lab_key()?;
+        let (key, to) = (key.to_string_lossy(), format!("root@{router}"));
+        let mut ssh = vec!["timeout", "120", "ssh", "-F", "none", "-i", &key, "-o", "IdentitiesOnly=yes"];
+        ssh.extend(["-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "-o", "LogLevel=ERROR"]);
+        // A new box each time, with a new key.
+        ssh.extend(["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", &to, script]);
+        let Some(folder) = sent else { return self.run(&ssh) };
+        let folder = folder.to_string_lossy();
+        let mut args =
+            vec!["sh", "-c", "folder=$1; shift; tar --create --directory \"$folder\" . | \"$@\"", "sh", &folder];
+        args.extend(ssh);
+        self.run(&args)
     }
 
     /// Whether the client reaches the internet: the ISP's speed test, `BYTES` of it.

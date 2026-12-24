@@ -18,7 +18,7 @@ RootDirectory=/run/wrenway-hal/plugins/%i
 MountAPIVFS=yes
 # All a plugin sees of the image: the box's resolver, and the certificate authorities. systemd makes
 # the places to bind them to.
-BindReadOnlyPaths=/etc/resolv.conf /etc/ssl/certs/ca-certificates.crt
+BindReadOnlyPaths=/usr/lib/wrenway/plugin-resolv.conf:/etc/resolv.conf /etc/ssl/certs/ca-certificates.crt
 ExecStart=/plugin
 Restart=always
 RestartSec=1s

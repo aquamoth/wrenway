@@ -67,7 +67,7 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository");
-    match make(root, &wanted) {
+    match make(root, &wanted, &folder(root)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xtask: plugin: {e}");
@@ -231,7 +231,15 @@ impl Signing {
     }
 }
 
-fn make(root: &Path, wanted: &Wanted) -> Result<(), String> {
+/// Packs the example for the Raspberry Pi into `folder`, with an index that lists it, for the Pi smoke suite:
+/// what is in `target/plugins/` stays.
+pub(crate) fn example_for_the_pi(root: &Path, folder: &Path) -> Result<(), String> {
+    let ids = vec![EXAMPLE.parse()?];
+    make(root, &Wanted { ids, platform: Some(Platform::Arm64), ..Wanted::default() }, folder)
+}
+
+/// Builds and packs what is `wanted` into `folder`, in place of what it held.
+fn make(root: &Path, wanted: &Wanted, folder: &Path) -> Result<(), String> {
     let began = Instant::now();
     let chosen = chosen(plugins(root)?, wanted)?;
     let signing = Signing::new(root, wanted.official)?;
@@ -241,7 +249,7 @@ fn make(root: &Path, wanted: &Wanted) -> Result<(), String> {
     let cache = image::cache_dir()?;
 
     // Beside the last run's, which stays until this one has made it all.
-    let out = folder(root).with_extension("new");
+    let out = folder.with_extension("new");
     image::remove(&out)?;
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut packed = Vec::new();
@@ -269,9 +277,8 @@ fn make(root: &Path, wanted: &Wanted) -> Result<(), String> {
     };
     write_index(&out.join(INDEX_FILE), &index, &signing)?;
 
-    let folder = folder(root);
-    image::remove(&folder)?;
-    fs::rename(&out, &folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    image::remove(folder)?;
+    fs::rename(&out, folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     say(&format!("{}, in {} s", folder.display(), began.elapsed().as_secs()));
     Ok(())
 }

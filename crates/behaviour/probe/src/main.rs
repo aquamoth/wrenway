@@ -6,6 +6,8 @@
 //!   could be written;
 //! - `call PATH`: a connection to the Unix socket there;
 //! - `connect ADDRESS:PORT`: a TCP connection, which has two seconds;
+//! - `send ADDRESS:PORT`: a UDP datagram, and whether something answers it within two seconds;
+//! - `resolve NAME`: the name's address, from the resolver the plugin is given;
 //! - `bind udp:PORT`, `bind tcp:PORT`: a port of its own on every address;
 //! - `keep PATH`: a file in a new folder there that is sticky, as `/tmp` is;
 //! - `freeze`: it answers this, and from then on nothing, SIGTERM included;
@@ -13,7 +15,7 @@
 
 use std::{
     io,
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
     process::ExitCode,
     sync::Mutex,
     time::Duration,
@@ -80,6 +82,18 @@ fn tried(what: &str) -> io::Result<String> {
         "connect" => {
             let at = at.parse().map_err(io::Error::other)?;
             TcpStream::connect_timeout(&at, Duration::from_secs(2)).map(|_| yes)
+        }
+        "send" => {
+            let socket = UdpSocket::bind("0.0.0.0:0")?;
+            socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+            socket.set_broadcast(true)?;
+            socket.connect(at)?;
+            socket.send(b"hello")?;
+            socket.recv(&mut [0; 64]).map(|_| yes)
+        }
+        "resolve" => {
+            let address = (at, 0).to_socket_addrs()?.next();
+            address.map(|address| address.ip().to_string()).ok_or_else(|| io::Error::other("no address"))
         }
         "bind" => match at.split_once(':') {
             Some(("udp", port)) => UdpSocket::bind(format!("0.0.0.0:{port}")).map(|_| yes),

@@ -338,7 +338,7 @@ async fn tries(probe: &Client, what: impl Into<String>) -> String {
 }
 
 #[tokio::test]
-async fn a_plugin_reaches_neither_the_box_nor_another_plugin_nor_the_web_ui() {
+async fn a_plugin_reaches_neither_the_box_nor_another_plugin_but_the_resolver_and_the_household() {
     let bed = Testbed::start().await;
     bed.serve_as_core().await;
     let core = bed.core();
@@ -377,11 +377,16 @@ async fn a_plugin_reaches_neither_the_box_nor_another_plugin_nor_the_web_ui() {
         assert_ne!(tries(&probe, format!("call {path}")).await, "yes", "{path}");
     }
 
-    // The web UI, on each address of the box, is closed to it, and open to the household. The internet
-    // and the home's devices aren't.
-    for to in [format!("{LAN}:80"), format!("{LAN}:443"), "127.0.0.1:443".into()] {
-        assert_eq!(tries(&probe, format!("connect {to}")).await, "connection timed out", "{to}");
+    // Nothing on the box answers it, on any of its addresses, but the resolver at the plugins' own: the
+    // web UI, and the resolver where the box and the household ask. Those answer the household.
+    for to in [format!("{LAN}:80"), format!("{LAN}:443"), "127.0.0.1:443".into(), "127.0.0.1:53".into()] {
+        assert!(tries(&probe, format!("connect {to}")).await.contains("refused"), "{to}");
     }
+    for to in [format!("{LAN}:53"), "127.0.0.1:53".into(), format!("{}:9", at(255))] {
+        assert!(tries(&probe, format!("send {to}")).await.contains("not permitted"), "{to}");
+    }
+    assert_eq!(tries(&probe, "connect 127.0.0.2:53").await, "yes");
+    assert_eq!(tries(&probe, "resolve router.home.arpa").await, LAN);
     let refused = tries(&probe, format!("connect {}:80", at(10))).await;
     assert!(refused.contains("refused"), "the tablet answers it: {refused}");
     let mut ui = bed.connect(&tablet, &format!("{LAN}:443")).await;

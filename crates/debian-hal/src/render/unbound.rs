@@ -4,8 +4,9 @@
 //!
 //! - **Iterator only:** Unbound forwards to the DNS servers the WAN lease named, and validates
 //!   nothing itself. With none named (no WAN, or no lease yet), it resolves from the root itself.
-//! - **A normal listener** on the LAN address, which every client on the LAN may ask, and one on the
-//!   loopback for the box's own lookups. Nothing listens on the WAN side.
+//! - **A normal listener** on the LAN address, which every client on the LAN may ask, one on the
+//!   loopback for the box's own lookups, and one there for the plugins' ([`FOR_PLUGINS`]). Nothing
+//!   listens on the WAN side.
 //! - **`router.home.arpa`** and **`wrenway.home.arpa`** ([`NAMES`], #317) are the appliance, at
 //!   its LAN address, each as an `A` record alone. The rest of `home.arpa` (RFC 8375) is no such
 //!   name, which Unbound answers itself (a `static` zone), so nothing in it is ever asked upstream.
@@ -49,6 +50,11 @@ pub const ZONE: &str = "home.arpa.";
 
 /// The port of the captive listener, on the LAN address: a captive group's DNS is redirected here.
 pub const CAPTIVE_PORT: u16 = 5053;
+
+/// Where the plugins ask, and the only address of the box's own that the firewall lets them reach
+/// (`render::nftables`): it is theirs alone, so what a plugin passes on to `127.0.0.1` for somebody
+/// else ends there. The image's `plugin-resolv.conf` names it.
+pub const FOR_PLUGINS: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 
 /// The view of the captive listener.
 pub const VIEW: &str = "captive";
@@ -136,6 +142,8 @@ pub fn render(lan: Ipv4Addr, groups: &[(String, Ipv4Addr)], forwarders: &[Ipv4Ad
          \thide-version: yes\n\
          \t# The box's own lookups.\n\
          \tinterface: 127.0.0.1\n\
+         \t# The plugins'.\n\
+         \tinterface: {FOR_PLUGINS}\n\
          \t# The LAN's: every client on it may ask. No access-control line covers the LAN, so each\n\
          \t# listener keeps its own policy.\n\
          \tinterface: {lan}\n\
@@ -212,8 +220,13 @@ mod tests {
         let interfaces: Vec<&&str> = lines.iter().filter(|l| l.starts_with("interface:")).collect();
         assert_eq!(
             interfaces,
-            [&"interface: 127.0.0.1", &"interface: 192.168.37.1", &"interface: 192.168.37.1@5053"],
-            "the captive listener too, on the LAN address"
+            [
+                &"interface: 127.0.0.1",
+                &"interface: 127.0.0.2",
+                &"interface: 192.168.37.1",
+                &"interface: 192.168.37.1@5053"
+            ],
+            "the plugins' own too, and the captive listener on the LAN address"
         );
         assert!(lines.contains(&"interface-action: 192.168.37.1 allow"));
         assert!(!lines.iter().any(|l| l.starts_with("access-control")), "it would override the listeners' policy");
