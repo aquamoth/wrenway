@@ -51,9 +51,9 @@ use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
-    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, InstallPhase,
-    InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
-    UpgradeProgress,
+    Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError,
+    Handshake, InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
+    Reachability, Relay, UpgradeProgress,
 };
 
 use crate::{
@@ -70,7 +70,9 @@ use crate::{
     power::{self, Power},
     probe::OnVlans,
     probe::{HardwareAddress, Heard},
-    render, tools, upstream,
+    render,
+    render::nftables::Family,
+    tools, upstream,
 };
 
 mod areas;
@@ -383,6 +385,19 @@ impl Hal for DebianHal {
             Some(PortCounters { port: port.number, received_bytes, sent_bytes })
         };
         Ok(self.ports().iter().filter_map(counted).collect())
+    }
+
+    /// Each device's byte counts, from the sets the firewall counts them in ([`render::counters`]).
+    /// The reachability area names the groups their marks are read by.
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        let areas = self.areas.lock().await;
+        let Some(reachability) = &areas.reachability else {
+            return Err(HalError::Failed("the reachability area hasn't been handed yet".into()));
+        };
+        let up = tools::nft_set(Family::Inet, render::counters::UP).await.map_err(HalError::Failed)?;
+        let down = tools::nft_set(Family::Bridge, render::counters::DOWN).await.map_err(HalError::Failed)?;
+        let groups = reachability.groups.iter().map(|g| g.id.as_str());
+        render::counters::devices(&up, &down, groups).map_err(HalError::Failed)
     }
 
     /// Takes a device off the box's own Wi-Fi, so that it joins again.

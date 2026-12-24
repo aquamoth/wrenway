@@ -16,6 +16,7 @@ mod revisions;
 mod schedules;
 mod setup;
 mod system;
+mod traffic;
 mod wans;
 mod wifi;
 
@@ -45,6 +46,10 @@ pub use setup::{Setup, SetupSpec, SetupStatus};
 pub use system::{
     CardProblem, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot,
     OtherState, Recovery, RecoveryStatus, System, SystemStatus, UpgradeFile,
+};
+pub use traffic::{
+    Amount, DeviceBytes, GroupBytes, PortBytes, PortsReading, TrafficHistory, TrafficReading, TrafficSeries, Usage,
+    UsageBar, UsagePart, UsagePeriod, UsualAmount, UsualWeek,
 };
 pub use wans::{HeldAddress, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus};
 pub use wifi::{BuiltInRadio, Wifi, WifiStatus};

@@ -33,6 +33,7 @@ mod setup;
 mod system;
 mod traffic;
 mod uploaded_icons;
+mod usage;
 mod wans;
 mod wifi;
 mod zyxel_nwa;

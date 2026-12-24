@@ -4,7 +4,8 @@
 //! sets, prints a policy nobody set), so rules are never compared with what the HAL wrote. They are
 //! compared with a **baseline**: nft's own listing of them right after the HAL loaded them, without
 //! handles and counter values. Set and map elements are data, compared with the desired state as
-//! sets. Every table that isn't the HAL's is a difference: the HAL owns the whole ruleset.
+//! sets. What the kernel adds to a set from the packets it sees (the counters', flagged `dynamic`)
+//! is neither: only its declaration counts. Every table that isn't the HAL's is a difference: the HAL owns the whole ruleset.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,9 +62,13 @@ pub fn listing(json: &str) -> Result<Listing, String> {
             "set" | "map" => {
                 let mut declaration = plain(body);
                 let elements = declaration.as_object_mut().and_then(|d| d.remove("elem"));
+                // What the kernel fills from the packets is no state of the HAL's: the counters.
+                let filled = declaration["flags"].as_array().is_some_and(|f| f.contains(&"dynamic".into()));
                 listing.structure.sets.insert(key(), serde_json::json!({ kind: declaration }));
                 let elements = match elements {
-                    Some(Value::Array(elements)) => elements.iter().map(element).collect::<Result<_, _>>()?,
+                    Some(Value::Array(elements)) if !filled => {
+                        elements.iter().map(element).collect::<Result<_, _>>()?
+                    }
                     _ => BTreeSet::new(),
                 };
                 listing.elements.insert(key(), elements);

@@ -46,6 +46,10 @@ impl Engine {
         let new = lock(&self.watched).insert(id.clone(), tokio::time::Instant::now()).is_none();
         if new {
             self.watch_soon.notify_one();
+            // Its ports' live charts go by the counting (#386).
+            if *id == crate::wiring::appliance() {
+                self.count_soon.notify_one();
+            }
         }
         Ok(())
     }
@@ -109,6 +113,7 @@ impl Engine {
         let moved = {
             let _conn = self.connection.lock().await;
             let before = self.shown()?;
+            let mut carried = None;
             let moved = {
                 let mut readings = self.readings();
                 match readings.items.get_mut(id) {
@@ -117,13 +122,16 @@ impl Engine {
                         reading.octets = ports.octets.clone();
                         let moved = changed(reading, &ports);
                         let at = ports.octets_at.unwrap_or(ended);
-                        readings.note_traffic(id, Some((at, &ports.octets, &ports.ports[..])));
+                        carried = readings.note_traffic(id, Some((at, &ports.octets, &ports.ports[..])));
                         moved
                     }
                     // Not read yet: what it tells is read the usual way.
                     None => true,
                 }
             };
+            if let Some(carried) = carried {
+                self.note_ports(id, carried);
+            }
             if !moved {
                 self.announce_all(before.changes(self.shown()?));
             }

@@ -1,6 +1,6 @@
 // One access group in a bottom sheet, grown from the group page of prototype/daily-phone-ui (variant
 // A): its head (its icon, which opens the icon picker, and its name, renamed in place unless the appliance keeps the name fixed), its pause
-// button, a word on what the group is for, its devices, each opening its own sheet over this one, and
+// button, a word on what the group is for, a row with its traffic now, which opens its traffic (#386), its devices, each opening its own sheet over this one, and
 // its technical details behind a disclosure (its subnet and VLAN ID, edited in place, to fit a network
 // or a switch already set up). A group the owner created has Delete group in its action bar, which asks
 // where its devices go in a confirmation dialog before it deletes the group (./DeleteGroupDialog.tsx).
@@ -24,6 +24,7 @@ import { GroupPause } from './GroupPause'
 import { useGroup } from './live'
 import { LIKELY_GROUP_ICONS, lookOf } from './look'
 import { IconButton } from '../icons/IconButton'
+import { TrafficRow } from '../traffic/TrafficRow'
 
 export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const group = useGroup(id)
@@ -38,6 +39,7 @@ export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
         <GroupPause group={group} wide />
       </div>
       <GroupAbout group={group} />
+      <TrafficRow of={{ kind: 'group', id }} />
       <GroupSchedules group={group} />
       <GroupDevices group={group} />
       <GroupTechnical group={group} />

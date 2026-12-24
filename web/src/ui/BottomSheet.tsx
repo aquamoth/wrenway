@@ -11,6 +11,8 @@
 // While it is open, content that grows or shrinks, such as a switch's once the router has adopted it,
 // slides the sheet to its new height rather than jumping there (#364).
 //
+// One that holds charts is wider on a computer (`wide`, #386).
+//
 // Sheets can stack, such as a device opened from its group's sheet: Esc dismisses only the top one, and
 // none while a confirmation dialog is open over it (ConfirmDialog), whose Esc is Cancel.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -20,7 +22,7 @@ import { cx } from './cx'
 /** How long the sheet takes to slide away, in milliseconds. */
 export const SLIDE_AWAY = 200
 
-export function BottomSheet({ open, onClose, label, actions, bar, children }: { open: boolean; onClose: () => void; label: string; actions?: Action[]; bar?: ReactNode; children: ReactNode }) {
+export function BottomSheet({ open, onClose, label, actions, bar, wide = false, children }: { open: boolean; onClose: () => void; label: string; actions?: Action[]; bar?: ReactNode; wide?: boolean; children: ReactNode }) {
   const [mounted, setMounted] = useState(open)
   const [shown, setShown] = useState(false)
   const dialog = useRef<HTMLDivElement>(null)
@@ -75,7 +77,7 @@ export function BottomSheet({ open, onClose, label, actions, bar, children }: { 
     <div ref={dialog} className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label={label} data-open={open || undefined}>
       <div onClick={onClose} className={cx('absolute inset-0 bg-black/40 transition-opacity', shown ? 'opacity-100 duration-300' : 'opacity-0 duration-200')} />
       {/* Its own colour goes on under it (`after`), for while it slides down to a lower height. */}
-      <div ref={panel} className={cx('pb-safe absolute inset-x-0 bottom-0 mx-auto @container flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl bg-slate-50 transition-transform after:absolute after:inset-x-0 after:top-full after:h-dvh after:bg-slate-50', shown ? 'translate-y-0 duration-300 ease-out' : 'translate-y-full duration-200 ease-in')}>
+      <div ref={panel} className={cx('pb-safe absolute inset-x-0 bottom-0 mx-auto @container flex max-h-[92dvh] w-full flex-col rounded-t-3xl bg-slate-50 transition-transform after:absolute after:inset-x-0 after:top-full after:h-dvh after:bg-slate-50', wide ? 'max-w-3xl' : 'max-w-lg', shown ? 'translate-y-0 duration-300 ease-out' : 'translate-y-full duration-200 ease-in')}>
         <button type="button" aria-label="Dismiss" onClick={onClose} className="mx-auto flex h-7 w-20 shrink-0 items-center justify-center">
           <span className="h-1.5 w-10 rounded-full bg-slate-300" />
         </button>

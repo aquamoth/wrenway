@@ -6,8 +6,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
+    Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
+    InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
     UpgradeProgress,
 };
 
@@ -116,6 +116,11 @@ impl Hal for SimHal {
 
     async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
         Ok(self.world.port_counters())
+    }
+
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        let counters = self.world.device_counters();
+        counters.ok_or_else(|| HalError::Failed("the reachability area hasn't been handed yet".into()))
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

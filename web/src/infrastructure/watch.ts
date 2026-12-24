@@ -1,30 +1,13 @@
 // While a port panel is on the screen, the router's, a switch's or an access point's, the page says it
 // watches it (#340, #341, #344), so the router reads its ports every few seconds and each port's
-// traffic is that of the last few seconds: at once, then every 10 seconds, within the 15 a watch lasts.
-// A page in the background says nothing, and says it again as soon as it is in front. An inferred
-// switch's ports are read as they are anyway.
-import { useEffect } from 'react'
+// traffic is that of the last few seconds (api/watching.ts). An inferred switch's ports are read as
+// they are anyway.
+import { useCallback } from 'react'
 import { api, type Infrastructure } from '../api/client'
-
-/** How often the page says again that it watches: well within the 15 seconds a watch lasts. */
-export const WATCH_AGAIN_MS = 10_000
+import { useWatching } from '../api/watching'
 
 export function useWatch(item: Infrastructure) {
   const { id } = item
-  const watched = item.spec.kind !== 'inferred_switch'
-  useEffect(() => {
-    if (!watched) return
-    const say = () => {
-      if (document.visibilityState !== 'visible') return
-      // Nothing to show for one that went unsaid: the traffic is that of its next reading.
-      api.POST('/api/v1/infrastructure/{id}/watch', { params: { path: { id } } }).catch(() => {})
-    }
-    say()
-    const again = setInterval(say, WATCH_AGAIN_MS)
-    document.addEventListener('visibilitychange', say)
-    return () => {
-      clearInterval(again)
-      document.removeEventListener('visibilitychange', say)
-    }
-  }, [id, watched])
+  const say = useCallback(() => api.POST('/api/v1/infrastructure/{id}/watch', { params: { path: { id } } }), [id])
+  useWatching(say, item.spec.kind !== 'inferred_switch')
 }

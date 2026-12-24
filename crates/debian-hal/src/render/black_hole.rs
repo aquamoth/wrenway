@@ -83,6 +83,7 @@ pub fn table(served: &BTreeSet<String>, black_hole: &[String], cut: &BTreeSet<St
     Ok(Table {
         family: Family::Netdev,
         sets: vec![Set { name: SET.into(), area: Area::Reachability, key: HARDWARE_ADDRESS, map: None, elements }],
+        counted: vec![],
         chains,
     })
 }

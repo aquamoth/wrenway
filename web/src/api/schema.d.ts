@@ -346,6 +346,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{id}/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a device's traffic to and from the internet over time. */
+        get: operations["device_traffic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read how much a device sent to and received from the internet in a day, a month or a year. */
+        get: operations["device_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events": {
         parameters: {
             query?: never;
@@ -418,6 +452,46 @@ export interface paths {
          *     renewal.
          */
         patch: operations["update_group"];
+        trace?: never;
+    };
+    "/api/v1/groups/{id}/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an access group's traffic to and from the internet over time: what its devices sent and
+         *     received while they were in it.
+         */
+        get: operations["group_traffic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read how much an access group's devices sent to and received from the internet, while they were in
+         *     it, in a day, a month or a year.
+         */
+        get: operations["group_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/icons": {
@@ -585,6 +659,27 @@ export interface paths {
          *     read again at once too, so the wiring follows what changed on it.
          */
         post: operations["check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/infrastructure/{id}/ports/{port}/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a port's traffic over time, to and from wherever its cable leads. The appliance's own ports
+         *     are counted all the time and kept; a switch's or an access point's are kept for two hours at most,
+         *     none from before the appliance started, and closely only while a page watched it.
+         */
+        get: operations["port_traffic"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1307,6 +1402,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the whole home's traffic to and from the internet over time, by access group. */
+        get: operations["home_traffic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/traffic/watch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Watch the traffic: while a page shows a live chart, the appliance reads it every second, not every
+         *     10, and live subscribers to `traffic` hear each reading. A watch lasts 15 seconds: the page says it
+         *     again every 10 seconds or so while it shows the chart. The appliance's own ports are read with it.
+         */
+        post: operations["watch_traffic"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read how much the whole home sent to and received from the internet in a day, a month or a year,
+         *     by access group.
+         */
+        get: operations["home_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/wans": {
         parameters: {
             query?: never;
@@ -1549,6 +1702,13 @@ export interface components {
          * @enum {string}
          */
         AdoptionState: "offered" | "adopting" | "adopted" | "unadopted" | "failed" | "needs_factory_reset" | "placing" | "after_another";
+        /** @description An amount of traffic. */
+        Amount: {
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+        };
         /**
          * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
          *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
@@ -1990,6 +2150,52 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_PortsReading: {
+            items: {
+                /**
+                 * Format: double
+                 * @description When it was read, in seconds since 1970 (UTC), by the appliance's clock.
+                 */
+                at: number;
+                /** @description The item of infrastructure: `appliance`, or a switch's or an access point's id. */
+                id: components["schemas"]["InfrastructureId"];
+                /** @description Each port both readings told counters of. */
+                ports: components["schemas"]["PortBytes"][];
+                /**
+                 * Format: double
+                 * @description How long before that the reading before was.
+                 */
+                seconds: number;
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description What the ports of one item of infrastructure carried between its last two readings: an item of the
+             *     `port_traffic` topic, sent again with every reading. The appliance's own ports are read as
+             *     [`TrafficReading`] is; a switch's or an access point's every few minutes, and every 3 seconds while
+             *     a page watches it (`POST /api/v1/infrastructure/{id}/watch`).
+             */
+            item: {
+                /**
+                 * Format: double
+                 * @description When it was read, in seconds since 1970 (UTC), by the appliance's clock.
+                 */
+                at: number;
+                /** @description The item of infrastructure: `appliance`, or a switch's or an access point's id. */
+                id: components["schemas"]["InfrastructureId"];
+                /** @description Each port both readings told counters of. */
+                ports: components["schemas"]["PortBytes"][];
+                /**
+                 * Format: double
+                 * @description How long before that the reading before was.
+                 */
+                seconds: number;
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_RevertNotice: {
             items: {
                 status: components["schemas"]["RevertNoticeStatus"];
@@ -2068,6 +2274,51 @@ export interface components {
             item: {
                 spec: components["schemas"]["SetupSpec"];
                 status: components["schemas"]["SetupStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_TrafficReading: {
+            items: {
+                /**
+                 * Format: double
+                 * @description When it was read, in seconds since 1970 (UTC), by the appliance's clock.
+                 */
+                at: number;
+                /** @description Each device that did, likewise. */
+                devices: components["schemas"]["DeviceBytes"][];
+                /** @description Each access group that sent or received anything since; one left out did neither. */
+                groups: components["schemas"]["GroupBytes"][];
+                /**
+                 * Format: double
+                 * @description How long before that the reading before was.
+                 */
+                seconds: number;
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description What everything sent to and received from the internet since the reading before: the `traffic`
+             *     topic's one item. Every 10 seconds, and every second while a page watches (`POST
+             *     /api/v1/traffic/watch`).
+             */
+            item: {
+                /**
+                 * Format: double
+                 * @description When it was read, in seconds since 1970 (UTC), by the appliance's clock.
+                 */
+                at: number;
+                /** @description Each device that did, likewise. */
+                devices: components["schemas"]["DeviceBytes"][];
+                /** @description Each access group that sent or received anything since; one left out did neither. */
+                groups: components["schemas"]["GroupBytes"][];
+                /**
+                 * Format: double
+                 * @description How long before that the reading before was.
+                 */
+                seconds: number;
             };
             /** @enum {string} */
             kind: "changed";
@@ -2180,6 +2431,14 @@ export interface components {
             id: components["schemas"]["DeviceId"];
             spec: components["schemas"]["DeviceSpec"];
             status: components["schemas"]["DeviceStatus"];
+        };
+        /** @description One device's part of a [`TrafficReading`]. */
+        DeviceBytes: {
+            device: components["schemas"]["DeviceId"];
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
         };
         /**
          * @description A device's id: the appliance's own, never a hardware address. It never changes.
@@ -2456,6 +2715,14 @@ export interface components {
             id: components["schemas"]["GroupId"];
             spec: components["schemas"]["GroupSpec"];
             status: components["schemas"]["GroupStatus"];
+        };
+        /** @description One access group's part of a [`TrafficReading`]. */
+        GroupBytes: {
+            group?: components["schemas"]["GroupId"] | null;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
         };
         /**
          * @description An access group's id: a short, stable string of the appliance's own. The built-in groups are
@@ -3583,6 +3850,21 @@ export interface components {
             /** @description Whether it is an access point's Wi-Fi rather than a cable's port. */
             wifi: boolean;
         };
+        /** @description One port's part of a [`PortsReading`]. */
+        PortBytes: {
+            /** Format: int32 */
+            port: number;
+            /**
+             * Format: int64
+             * @description Bytes the port received: what came in from the far end.
+             */
+            received_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes the port sent.
+             */
+            sent_bytes: number;
+        };
         /** @description A port's PoE, as its switch tells it (#237). How much power it draws isn't told per port. */
         PortPoe: {
             /**
@@ -3982,6 +4264,12 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_RevertNotice"] & {
             /** @enum {string} */
             topic: "revert_notice";
+        }) | (components["schemas"]["CollectionEvent_TrafficReading"] & {
+            /** @enum {string} */
+            topic: "traffic";
+        }) | (components["schemas"]["CollectionEvent_PortsReading"] & {
+            /** @enum {string} */
+            topic: "port_traffic";
         }) | (components["schemas"]["CollectionEvent_Plugin"] & {
             /** @enum {string} */
             topic: "plugins";
@@ -4101,7 +4389,46 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "plugins" | "plugin_offers";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers";
+        /**
+         * @description Traffic over time, for a live chart: how much was sent and received in each slice of time, from
+         *     the first the appliance counted until `now`. Slices are short lately and longer the older they
+         *     are: seconds, then minutes, hours and days. They come in columns, which keeps a year small: entry
+         *     `n` of `starts`, `seconds` and every list of each of `series` is of slice `n`. Oldest first, none
+         *     overlapping; nothing was counted between two that leave a gap.
+         */
+        TrafficHistory: {
+            /**
+             * Format: double
+             * @description The appliance's clock as it answered, in seconds since 1970 (UTC).
+             */
+            now: number;
+            /** @description How long each slice is, in seconds. */
+            seconds: number[];
+            /**
+             * @description What was counted: the whole home has one series for each access group that sent or received
+             *     anything, in the order the groups are offered; a device, a group and a port have one, even
+             *     when it is all naught.
+             */
+            series: components["schemas"]["TrafficSeries"][];
+            /** @description When each slice starts, in seconds since 1970 (UTC). */
+            starts: number[];
+        };
+        /** @description One line of a [`TrafficHistory`], each list as long as its `starts`. */
+        TrafficSeries: {
+            group?: components["schemas"]["GroupId"] | null;
+            /**
+             * @description The highest speed received at within each slice, in bits per second, by readings 10 seconds
+             *     apart (closer lately, while a page watches).
+             */
+            peak_received_bps: number[];
+            /** @description The highest speed sent at, likewise. */
+            peak_sent_bps: number[];
+            /** @description Bytes received from the internet; on a port, bytes the port received. */
+            received_bytes: number[];
+            /** @description Bytes sent to the internet; on a port, bytes the port sent. */
+            sent_bytes: number[];
+        };
         /** @description Warning for an untested model or firmware offered with an explicit go-ahead. */
         UntestedAdoption: {
             kind: components["schemas"]["UntestedKind"];
@@ -4163,6 +4490,110 @@ export interface components {
              * @example upload:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
              */
             icon: string;
+        };
+        /**
+         * @description How much was sent to and received from the internet in a day, a month or a year, in the
+         *     appliance's time zone, and what a usual week there is.
+         */
+        Usage: {
+            /** @description The period in its hours, days or months, each one that has started, in order. */
+            bars: components["schemas"]["UsageBar"][];
+            before?: components["schemas"]["Amount"] | null;
+            /**
+             * Format: date
+             * @description The day the counting started: nothing is known from before. Null while nothing is counted yet.
+             * @example 2029-11-20
+             */
+            counted_since?: string | null;
+            /**
+             * Format: date
+             * @description The period's first day.
+             * @example 2030-01-01
+             */
+            from: string;
+            period: components["schemas"]["UsagePeriod"];
+            /** @description Whether the period is still going on. */
+            so_far: boolean;
+            /** @description Everything in the period. */
+            total: components["schemas"]["Amount"];
+            /**
+             * Format: date
+             * @description The day after its last.
+             * @example 2030-02-01
+             */
+            until: string;
+            /** @description What a usual week is. */
+            usual_week: components["schemas"]["UsualWeek"];
+        };
+        /** @description One hour, day or month of a [`Usage`]. */
+        UsageBar: {
+            from: components["schemas"]["Moment"];
+            /**
+             * @description Each access group's part, in the order the groups are offered, those that used nothing left
+             *     out; for a device or a group, one at most.
+             */
+            parts: components["schemas"]["UsagePart"][];
+            /**
+             * Format: int64
+             * @description The highest speed received at, in bits per second, by readings 10 seconds apart.
+             */
+            peak_received_bps: number;
+            /**
+             * Format: int64
+             * @description The highest speed sent at, likewise.
+             */
+            peak_sent_bps: number;
+            until: components["schemas"]["Moment"];
+        };
+        /** @description One access group's part of a [`UsageBar`]. */
+        UsagePart: {
+            group?: components["schemas"]["GroupId"] | null;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+        };
+        /**
+         * @description How long a [`Usage`] covers.
+         * @enum {string}
+         */
+        UsagePeriod: "day" | "month" | "year";
+        /**
+         * @description A usual amount: the median of what was received, of what was sent, and of both together, each on
+         *     its own, so the first two need not add up to the third.
+         */
+        UsualAmount: {
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        /**
+         * @description What a usual week is, by the medians over a month (the day's own, for a day) or a year: the middle
+         *     one of its Mondays at 20 o'clock, say, so that a single big download is no habit. Only whole hours
+         *     and whole days that have been counted take part.
+         */
+        UsualWeek: {
+            /** @description Each hour of a day, whichever the day. */
+            by_hour: (components["schemas"]["UsualAmount"] | null)[];
+            /** @description Each whole day of the week, Monday first. */
+            by_weekday: (components["schemas"]["UsualAmount"] | null)[];
+            /**
+             * Format: date
+             * @description The first day of the month or year it is taken from.
+             * @example 2030-01-01
+             */
+            from: string;
+            /** @description For each day of the week, Monday first, its 24 hours. Null for an hour not counted yet. */
+            hours: (components["schemas"]["UsualAmount"] | null)[][];
+            /**
+             * Format: date
+             * @description The day after its last.
+             * @example 2030-02-01
+             */
+            until: string;
         };
         /**
          * @description The kind of client a change came through.
@@ -5167,6 +5598,101 @@ export interface operations {
             };
         };
     };
+    device_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficHistory"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    device_usage: {
+        parameters: {
+            query: {
+                /** @description A day, a calendar month or a calendar year. */
+                period: "day" | "month" | "year";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     events: {
         parameters: {
             query?: never;
@@ -5345,6 +5871,101 @@ export interface operations {
                 };
             };
             /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    group_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's id, or `infrastructure` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficHistory"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    group_usage: {
+        parameters: {
+            query: {
+                /** @description A day, a calendar month or a calendar year. */
+                period: "day" | "month" | "year";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The group's id, or `infrastructure` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5659,6 +6280,47 @@ export interface operations {
                 };
             };
             /** @description It isn't trusted yet (`not_trusted`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    port_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's, access point's or appliance's id */
+                id: string;
+                /** @description The port's number */
+                port: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficHistory"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7021,6 +7683,97 @@ export interface operations {
                 };
             };
             /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    home_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficHistory"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    watch_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is read every second for the next 15 seconds */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    home_usage: {
+        parameters: {
+            query: {
+                /** @description A day, a calendar month or a calendar year. */
+                period: "day" | "month" | "year";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
             422: {
                 headers: {
                     [name: string]: unknown;

@@ -268,23 +268,30 @@ impl Readings {
     }
 
     /// Notes the counters `id` told, read when it says, with its ports, for their rates (#340);
-    /// `None` when it told nothing this time, which tells no rate until two readings again.
+    /// `None` when it told nothing this time, which tells no rate until two readings again. Answers
+    /// what its ports carried since the reading before, for their history (#386).
     pub fn note_traffic(
         &mut self,
         id: &InfrastructureId,
         counted: Option<(tokio::time::Instant, &BTreeMap<u32, wrenway_adoption::Octets>, &[crate::readings::ReadPort])>,
-    ) {
+    ) -> Option<crate::traffic::Carried> {
         use crate::traffic::Traffic;
         let Some((at, octets, ports)) = counted else {
             self.traffic.remove(id);
-            return;
+            return None;
         };
         let speed = |port: u32| ports.iter().find(|p| p.port == port).and_then(|p| p.speed_mbps);
-        let next = match self.traffic.get(id) {
-            Some(before) => before.then(at, octets.clone(), speed),
-            None => Traffic::first(at, octets.clone()),
+        let (next, carried) = match self.traffic.get(id) {
+            Some(before) => {
+                let next = before.then(at, octets.clone(), speed);
+                // One read too soon after the last is left out.
+                let carried = (next.at() != before.at()).then(|| next.carried()).flatten();
+                (next, carried)
+            }
+            None => (Traffic::first(at, octets.clone()), None),
         };
         self.traffic.insert(id.clone(), next);
+        carried
     }
 }
 
