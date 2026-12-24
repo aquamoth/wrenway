@@ -21,7 +21,8 @@ ExecStart=/usr/bin/find /var/lib -maxdepth 2 ( -path /var/lib/misc/dnsmasq.lease
 ExecStopPost=/usr/bin/journalctl --rotate --vacuum-files=1
 # journalctl vacuums only this machine's journal. A box whose firmware gives no steady machine ID (an
 # empty SMBIOS UUID; plain QEMU without -uuid) has one directory per boot, each of another machine:
-# they go whole. %m is this machine's ID.
+# they go whole, and so does the plugins' own journal, whose daemon goes on writing to the files it
+# had, which are gone. %m is this machine's ID.
 ExecStopPost=/usr/bin/find /var/log/journal -mindepth 1 -not -path /var/log/journal/%m -not -path /var/log/journal/%m/* -delete
 
 # Writes only where the leases and the plugins are, and the journal's directory.

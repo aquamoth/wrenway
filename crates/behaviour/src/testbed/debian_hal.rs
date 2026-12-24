@@ -77,7 +77,7 @@ impl Testbed {
         let ports = PORTS.map(|n| format!("wp{n}")).join(" ");
         format!(
             "cd {EVIDENCE}\n\
-             journalctl -b --no-pager -o short-precise > journal.txt 2>&1\n\
+             journalctl --namespace='*' -b --no-pager -o short-precise > journal.txt 2>&1\n\
              systemctl list-units --all --no-pager > units.txt 2>&1\n\
              nft -j list ruleset > box.nft.json 2>&1\n\
              tc -j -s qdisc show > box.tc-qdisc.json 2>&1\n\
@@ -296,7 +296,21 @@ impl Testbed {
 
     /// Whether the box's logs still hold `line` ([`Testbed::log_on_the_box`]).
     pub async fn logs_hold(&self, line: &str) -> bool {
-        let found = self.run("journalctl --no-pager --quiet --output=cat --identifier=wrenway-behaviour || true").await;
+        self.journal_holds("", line).await
+    }
+
+    /// Whether the plugins' own journal holds `line`, logged there as [`Testbed::log_on_the_box`] does.
+    pub async fn plugins_logs_hold(&self, line: &str) -> bool {
+        self.journal_holds("--namespace=wrenway-plugins", line).await
+    }
+
+    async fn journal_holds(&self, which: &str, line: &str) -> bool {
+        let found = self
+            .run(&format!(
+                "journalctl {which} --sync || true\n\
+                 journalctl {which} --no-pager --quiet --output=cat --identifier=wrenway-behaviour || true"
+            ))
+            .await;
         found.lines().any(|l| l == line)
     }
 

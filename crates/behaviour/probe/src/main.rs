@@ -7,6 +7,8 @@
 //! - `call PATH`: a connection to the Unix socket there;
 //! - `connect ADDRESS:PORT`: a TCP connection, which has two seconds;
 //! - `send ADDRESS:PORT`: a UDP datagram, and whether something answers it within two seconds;
+//! - `flood ADDRESS`: a UDP datagram to each of its first 10,000 ports, and how many were let pass;
+//! - `log LINE`: a line in the journal, said to be from the behaviour suite itself;
 //! - `resolve NAME`: the name's address, from the resolver the plugin is given;
 //! - `bind udp:PORT`, `bind tcp:PORT`: a port of its own on every address;
 //! - `keep PATH`: a file in a new folder there that is sticky, as `/tmp` is;
@@ -90,6 +92,17 @@ fn tried(what: &str) -> io::Result<String> {
             socket.connect(at)?;
             socket.send(b"hello")?;
             socket.recv(&mut [0; 64]).map(|_| yes)
+        }
+        "flood" => {
+            let socket = UdpSocket::bind("0.0.0.0:0")?;
+            let sent = |port: &u16| socket.send_to(b"hello", (at, *port)).is_ok();
+            Ok((1..=10_000).filter(sent).count().to_string())
+        }
+        #[cfg(unix)]
+        "log" => {
+            let entry = format!("SYSLOG_IDENTIFIER=wrenway-behaviour\nMESSAGE={at}\n");
+            std::os::unix::net::UnixDatagram::unbound()?.send_to(entry.as_bytes(), "/run/systemd/journal/socket")?;
+            Ok(yes)
         }
         "resolve" => {
             let address = (at, 0).to_socket_addrs()?.next();

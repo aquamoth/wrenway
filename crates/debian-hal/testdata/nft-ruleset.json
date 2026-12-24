@@ -42,6 +42,7 @@
 {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "wp1"}},
 {"match": {"op": "==", "left": {"ct": {"key": "mark"}}, "right": 3536372366}},
 {"accept": null}]}},
+{"rule": {"family": "inet", "table": "wrenway", "chain": "output", "handle": 97, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "skgid"}}, "right": 989}}, {"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": "new"}}, {"ct count": {"val": 4096, "inv": true}}, {"drop": null}]}},
 {"rule": {"family": "inet", "table": "wrenway", "chain": "output", "handle": 91, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "skgid"}}, "right": 989}}, {"match": {"op": "==", "left": {"fib": {"result": "type", "flags": ["daddr"]}}, "right": {"set": ["local", "broadcast"]}}}, {"jump": {"target": "from_a_plugin"}}]}},
 {"rule": {"family": "inet", "table": "wrenway", "chain": "from_a_plugin", "handle": 93, "expr": [{"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": "127.0.0.2"}}, {"match": {"op": "==", "left": {"payload": {"protocol": "udp", "field": "dport"}}, "right": 53}}, {"accept": null}]}},
 {"rule": {"family": "inet", "table": "wrenway", "chain": "from_a_plugin", "handle": 94, "expr": [{"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": "127.0.0.2"}}, {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 53}}, {"accept": null}]}},

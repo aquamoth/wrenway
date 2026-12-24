@@ -392,12 +392,22 @@ async fn a_plugin_reaches_neither_the_box_nor_another_plugin_but_the_resolver_an
     let mut ui = bed.connect(&tablet, &format!("{LAN}:443")).await;
     assert_eq!(ui.exchange("hello").await.as_deref(), Ok("hello"));
 
+    // What it logs is in the plugins' journal, whoever it says it is.
+    assert_eq!(tries(&probe, "log forged").await, "yes");
+    assert!(bed.plugins_logs_hold("forged").await && !bed.logs_hold("forged").await);
+
     // It may listen, but not on a privileged port. The router's own ports above those are kept from it by
     // a BPF program of systemd's (`SocketBindDeny=`), which a rootless container can't load.
     assert_eq!(tries(&probe, "bind udp:41641").await, "yes");
     for port in ["udp:53", "udp:67", "tcp:80"] {
         assert!(tries(&probe, format!("bind {port}")).await.contains("ermission denied"), "{port}");
     }
+
+    // However many connections it opens, the box has room for the household's.
+    let opened: u32 = tries(&probe, format!("flood {}", at(10))).await.parse().unwrap();
+    assert!((3000..=4096).contains(&opened), "{opened} of 10000");
+    let mut ui = bed.connect(&tablet, &format!("{LAN}:443")).await;
+    assert_eq!(ui.exchange("hello").await.as_deref(), Ok("hello"));
 }
 
 #[tokio::test]
@@ -450,6 +460,8 @@ async fn a_factory_reset_erases_every_plugin_and_what_it_kept() {
     // doesn't stop when it is told to.
     let probe = bed.plugin(plugin(&states, "probe").unwrap(), Configuration::default());
     assert_eq!(tries(&probe, "keep /var/lib/wrenway-plugin-probe/tmp").await, "yes");
+    assert_eq!(tries(&probe, "log signed in as somebody").await, "yes");
+    assert!(bed.plugins_logs_hold("signed in as somebody").await);
     assert_eq!(tries(&probe, "freeze").await, "yes");
     tokio::time::sleep(Duration::from_secs(1)).await;
     let kept = bed.keeps_plugins().await;
@@ -459,6 +471,7 @@ async fn a_factory_reset_erases_every_plugin_and_what_it_kept() {
 
     assert!(kept);
     assert!(!bed.keeps_plugins().await, "nothing of a plugin is left");
+    assert!(!bed.plugins_logs_hold("signed in as somebody").await, "nor what it logged");
     let none = |states: &PluginStates| states.serial.is_none() && states.plugins.is_empty();
     core.heard(since, SOON_ENOUGH, |o| o.plugins.as_ref().is_some_and(none)).await.expect("no plugin is told of");
     // The box goes down after it. Should it not, plugins run again once the core hands them.

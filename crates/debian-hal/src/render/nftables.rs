@@ -23,7 +23,8 @@
 //!     only for a group that has the internet, and back out of the LAN bridge, routed from one of
 //!     the LAN's subnets to another (the group subnets), for any group: the bridge table's `output`
 //!     decides whether it reaches its destination. Nothing is opened from outside.
-//!   - `output`: what the box itself sends passes, but what a plugin sends to any of the box's own
+//!   - `output`: what the box itself sends passes, but the plugins may have only so many connections
+//!     open ([`MOST_FROM_PLUGINS`]), and what one sends to any of the box's own
 //!     addresses, the loopback's included, goes to `from_a_plugin`: it gets to the resolver's listener
 //!     for plugins ([`FOR_PLUGINS`]), and is refused by everything else. A plugin may make connections
 //!     for somebody outside, as a VPN's does, and nothing of the box's own is theirs to reach. Every
@@ -89,6 +90,10 @@ pub const MANAGEMENT: [u16; 2] = [80, 443];
 /// paused reaches, and nothing on the WAN side does.
 pub const DNS: u16 = 53;
 
+/// How many connections the plugins may have open together, the image's closed ruleset as this one. The
+/// kernel tracks 262,144 for the whole box, the household's included, and one that fills that table alone
+/// would take the internet from everyone; a VPN for a whole household has some hundreds.
+const MOST_FROM_PLUGINS: u32 = 4096;
 /// The chain of what a plugin sends to the box itself.
 const FROM_A_PLUGIN: &str = "from_a_plugin";
 pub const DHCP_SERVER: u16 = 67;
@@ -535,7 +540,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         ),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
-        base("output", hook("filter", "output", 0, "accept"), vec![to_the_box_from_a_plugin()]),
+        base("output", hook("filter", "output", 0, "accept"), vec![many_from_plugins(), to_the_box_from_a_plugin()]),
         Chain { name: FROM_A_PLUGIN.into(), hook: None, rules: from_a_plugin() },
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
@@ -730,6 +735,16 @@ fn vlan_id(id: u16) -> Value {
 }
 fn from_the_lan() -> Value {
     is(meta("iifname"), json!(BRIDGE))
+}
+
+/// A connection a plugin opens beyond the [`MOST_FROM_PLUGINS`] all of them have open: it isn't.
+fn many_from_plugins() -> Vec<Value> {
+    vec![
+        is(meta("skgid"), json!(crate::plugins::GROUP)),
+        json!({"match": {"op": "in", "left": ct("state"), "right": "new"}}),
+        json!({"ct count": {"val": MOST_FROM_PLUGINS, "inv": true}}),
+        drop(),
+    ]
 }
 
 /// What a plugin sends to the box itself, on any of its addresses, and to a whole subnet at once. The core
@@ -968,7 +983,10 @@ pub(crate) mod tests {
                 is(own, json!({"set": ["local", "broadcast"]})),
                 jump("from_a_plugin"),
             ];
-            assert_eq!(output.rules, [plugins]);
+            assert_eq!(output.rules[1..], [plugins]);
+            let many = &output.rules[0];
+            assert_eq!(many[0], is(meta("skgid"), json!("wrenway-plugins")));
+            assert_eq!(many[2..], [json!({"ct count": {"val": 4096, "inv": true}}), drop()], "before any is let pass");
             let rules = &chain(table(&ruleset, Family::Inet), "from_a_plugin").rules;
             let passed: Vec<_> = rules.iter().filter(|rule| rule.contains(&accept())).collect();
             for (rule, protocol) in passed.iter().zip(["udp", "tcp"]) {

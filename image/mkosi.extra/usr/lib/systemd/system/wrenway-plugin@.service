@@ -42,7 +42,9 @@ UMask=0077
 # A plugin goes before the core when the box runs out of memory.
 MemoryMax=256M
 OOMScoreAdjust=500
-# The journal is the whole box's: a plugin that floods it doesn't push the rest out.
+# A journal of the plugins' own (journalctl --namespace=wrenway-plugins), small: whatever a plugin logs
+# pushes none of the box's lines out, and passes for none of them.
+LogNamespace=wrenway-plugins
 LogRateLimitIntervalSec=30s
 LogRateLimitBurst=200
 # The router's own ports: RADIUS, mDNS and the resolver's captive listener. The rest of its ports are
