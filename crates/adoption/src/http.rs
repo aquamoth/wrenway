@@ -596,6 +596,18 @@ mod tests {
         assert_eq!(fingerprint_of_pem("% Parse error"), None);
     }
 
+    /// Whether `request` is all there: its head, and as much after it as the head says.
+    fn whole(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, _)) = text.split_once("\r\n\r\n") else { return false };
+        let length = head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map_or(0, |(_, value)| value.trim().parse().unwrap());
+        request.len() >= head.len() + 4 + length
+    }
+
     async fn served() -> (std::net::SocketAddr, String, Arc<std::sync::Mutex<Vec<String>>>) {
         let key = rcgen::KeyPair::generate().unwrap();
         let certificate = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap().self_signed(&key).unwrap();
@@ -620,9 +632,14 @@ mod tests {
                 let (acceptor, log) = (acceptor.clone(), log.clone());
                 tokio::spawn(async move {
                     let Ok(mut stream) = acceptor.accept(stream).await else { return };
-                    let mut buffer = [0u8; 4096];
-                    let n = stream.read(&mut buffer).await.unwrap_or(0);
-                    log.lock().unwrap().push(String::from_utf8_lossy(&buffer[..n]).into_owned());
+                    let (mut request, mut buffer) = (Vec::new(), [0u8; 4096]);
+                    while !whole(&request) {
+                        match stream.read(&mut buffer).await {
+                            Ok(n) if n > 0 => request.extend_from_slice(&buffer[..n]),
+                            _ => break,
+                        }
+                    }
+                    log.lock().unwrap().push(String::from_utf8_lossy(&request).into_owned());
                     let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\nok").await;
                     let _ = stream.shutdown().await;
                 });
@@ -639,14 +656,16 @@ mod tests {
             .through(Connector::relayed(at, Endpoint::Tcp(address)))
             .pinned_to(Some(pin));
         let path = std::env::temp_dir().join(format!("wrenway-upload-{}", std::process::id()));
-        std::fs::write(&path, b"\x1f\x8bimage").unwrap();
+        std::fs::write(&path, b"an image").unwrap();
         let answer =
             web.upload(at, "/up", &[("name", "value")], ("file", "firmware.bin"), &path, Duration::from_secs(5)).await;
         std::fs::remove_file(&path).unwrap();
         assert_eq!(answer.unwrap().as_deref(), Some("ok"));
-        let head = read.lock().unwrap()[0].clone();
-        assert!(head.starts_with("POST /up HTTP/1.0\r\n"), "{head}");
-        assert!(head.contains("multipart/form-data; boundary="), "{head}");
+        let sent = read.lock().unwrap()[0].clone();
+        assert!(sent.starts_with("POST /up HTTP/1.0\r\n"), "{sent}");
+        assert!(sent.contains("multipart/form-data; boundary="), "{sent}");
+        assert!(sent.contains("name=\"file\"; filename=\"firmware.bin\""), "{sent}");
+        assert!(sent.contains("image\r\n--"), "{sent}");
     }
 
     #[tokio::test]
