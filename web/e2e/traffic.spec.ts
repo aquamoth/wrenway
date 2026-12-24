@@ -49,7 +49,8 @@ test('the Home tab’s card says what the home downloads and uploads, and its sh
   // The keyboard reaches back in time, and the tip says what was then: by the minute, or in the last ten by the second.
   await sheet.getByRole('img', { name: /^Upload now/ }).press('ArrowLeft')
   await expect(sheet.getByText('in all').last()).toBeVisible()
-  await expect(sheet.getByText('Last minute')).toBeVisible()
+  // Which minute the keyboard is at depends on how long the core has counted by now.
+  await expect(sheet.getByText(/^(Last minute|\d+ min ago)$/)).toBeVisible()
   await sheet.getByRole('button', { name: '10 min' }).click()
   await sheet.getByRole('img', { name: /^Upload now/ }).press('ArrowLeft')
   await expect(sheet.getByText(/^\d+ s ago$/)).toBeVisible()
