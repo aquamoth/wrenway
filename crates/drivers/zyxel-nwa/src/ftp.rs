@@ -23,6 +23,8 @@ use crate::{
 const UPLOAD: Duration = Duration::from_secs(10 * 60);
 /// How long it may take to check it, once it has it all.
 const VERIFY: Duration = Duration::from_secs(5 * 60);
+/// How long it may take to write it, once it began.
+const INSTALLS: Duration = Duration::from_secs(5 * 60);
 /// How long its FTP server may take to listen, once turned on.
 const STARTS: Duration = Duration::from_secs(20);
 
@@ -116,8 +118,9 @@ pub async fn put(
                 agreed(control.reply(answer).await?)?;
                 data
             }
+            // A real unit an upload was broken off on takes no other before it restarts.
             reply = control.reply(answer) => {
-                agreed(reply?)?;
+                agreed(reply.map_err(|_| Failure::new("it takes no image now: restart it, then try again"))?)?;
                 within(answer, "its FTP server didn't encrypt the image's connection", secured).await??
             }
         }
@@ -167,8 +170,9 @@ enum Said {
     Nothing,
 }
 
-/// Its words while it installs one, from its CLI reference: `226-firmware verifying...`,
-/// `226-firmware updating...`, `226-system will reboot automatically after finished updating.`
+/// Its words while it installs one, as a real unit said them (`transcripts/v7.12-acge.1/ftp-upgrade.txt`)
+/// and as its CLI reference has them, which numbers them 226: `999 firmware verifying...`,
+/// `999 firmware updating...`, `999 system will reboot automatically after finished updating.`
 fn said(line: &str) -> Said {
     let line = line.to_ascii_lowercase();
     if ["fail", "error", "invalid", "incorrect", "wrong"].iter().any(|word| line.contains(word)) {
@@ -238,6 +242,7 @@ impl Control {
         let read = async {
             loop {
                 let line = self.line().await?.ok_or_else(|| Failure::new("its FTP server hung up"))?;
+                tracing::debug!("its FTP server says {line}");
                 if let Some((code, text)) = last_line(&line) {
                     return Ok((code, text.to_string()));
                 }
@@ -263,22 +268,33 @@ impl Control {
         Err(if command == "PASS" { Failure::refused(why) } else { Failure::new(why) })
     }
 
-    /// Waits, once it has the whole image, until it says it installs it. One that hangs up without a
-    /// word may be restarting: whether it took it shows when it is back.
+    /// Waits, once it has the whole image, until it hangs up to restart into it, or has said for
+    /// [`INSTALLS`] that it installs it. The connection stays open until then: a unit left while it
+    /// checked its image installed nothing. One that hangs up without a word may be restarting: whether
+    /// it took it shows when it is back.
     async fn installing(&mut self) -> Result<(), Failure> {
-        let read = async {
-            while let Some(line) = self.line().await? {
-                match (said(&line), last_line(&line)) {
-                    (Said::Refused, _) | (_, Some((400.., _))) => {
-                        return Err(Failure::new(format!("it refused the image: {line}")));
-                    }
-                    (Said::Installing, _) | (_, Some(_)) => return Ok(()),
-                    (Said::Nothing, None) => {}
+        let mut until = tokio::time::Instant::now() + VERIFY;
+        let mut installs = false;
+        loop {
+            let line = match tokio::time::timeout_at(until, self.line()).await {
+                Ok(line) => line?,
+                Err(_) if installs => return Ok(()),
+                Err(_) => return Err(Failure::new("it didn't say whether it takes the image")),
+            };
+            let Some(line) = line else { return Ok(()) };
+            tracing::info!("the unit says of its image: {line}");
+            match (said(&line), last_line(&line)) {
+                // What it is at comes as `999`, no code of FTP's.
+                (Said::Refused, _) | (_, Some((400..600, _))) => {
+                    return Err(Failure::new(format!("it refused the image: {line}")));
                 }
+                (Said::Installing, _) if !installs => {
+                    installs = true;
+                    until = tokio::time::Instant::now() + INSTALLS;
+                }
+                _ => {}
             }
-            Ok(())
-        };
-        within(VERIFY, "it didn't say whether it takes the image", read).await?
+        }
     }
 }
 
@@ -324,5 +340,11 @@ mod tests {
         assert_eq!(said("226-firmware updating..."), Said::Installing);
         assert_eq!(said("226-system will reboot automatically after finished updating."), Said::Installing);
         assert_eq!(said("226-firmware verify failed"), Said::Refused);
+
+        let real = include_str!("../transcripts/v7.12-acge.1/ftp-upgrade.txt");
+        let (_, real) = real.split_once("150 Accepted data connection\n").unwrap();
+        assert!(real.lines().all(|line| said(line) != Said::Refused));
+        assert!(real.lines().any(|line| said(line) == Said::Installing));
+        assert_eq!(real.lines().last().and_then(last_line), Some((226, "226 Transfer complete.")));
     }
 }

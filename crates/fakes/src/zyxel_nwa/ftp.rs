@@ -126,22 +126,22 @@ impl ZyxelNwa {
                         continue;
                     };
                     let (stream, _) = listener.accept().await?;
-                    control.write_all(b"150 Opening BINARY mode data connection\r\n").await?;
+                    control.write_all(b"150 Accepted data connection\r\n").await?;
                     let mut data: Box<dyn Stream> =
                         if private { Box::new(acceptor.accept(stream).await?) } else { Box::new(stream) };
                     let mut image = Vec::new();
                     data.read_to_end(&mut image).await?;
-                    control.write_all(b"226-firmware verifying...\r\n").await?;
+                    control.write_all(b"999-File successfully transferred\r\n999 firmware verifying...\r\n").await?;
                     let refuses = self.inner().faults.contains(&Fault::RefusesImage);
                     match crate::makers::read_image(&image, "zyxel").filter(|_| !refuses) {
                         Some(image) => {
                             self.inner().log.push(format!("ftp: {argument}"));
-                            let said = "226-firmware updating...\r\n226-Please Wait about 5 minutes!!\r\n226-Do not poweroff or reset,\r\n226-system will reboot automatically after finished updating.\r\n";
+                            let said = "999 firmware updating...\r\n999 Please Wait about 5 minutes!!\r\n999 Do not poweroff or reset,\r\n999 system will reboot automatically after finished updating.\r\n226 226 Transfer complete.\r\n";
                             control.write_all(said.as_bytes()).await?;
                             self.upgrades_to(&image.version);
                             return Ok(());
                         }
-                        None => "226 firmware verify failed!".into(),
+                        None => "999 firmware verify failed!".into(),
                     }
                 }
                 "QUIT" => return Ok(()),
