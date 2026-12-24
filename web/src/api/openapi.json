@@ -3286,6 +3286,159 @@
         }
       }
     },
+    "/api/v1/speed-tests": {
+      "get": {
+        "tags": [
+          "speed-tests"
+        ],
+        "summary": "List the speed tests: the internet's first, then one for each switch and access point the router\ntrusts, those it can't measure among them, with why. Each has the speed of its port, the test under\nway, and what the last one measured.",
+        "operationId": "list_speed_tests",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeedTestList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/speed-tests/run": {
+      "post": {
+        "tags": [
+          "speed-tests"
+        ],
+        "summary": "Run speed tests, one after the other. Each fills the line it measures for 10 to 20 seconds, so the\nhousehold notices. It answers as the first begins; follow them on the `speed_tests` topic. The\ninternet is measured against the `server` its test names, over plain HTTP: that server learns the\nhousehold's public IP address, when the test ran and how fast the line is. A switch or an access point\nis measured with `iperf3`, which its first test installs there from its own package feed.",
+        "operationId": "run_speed_tests",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeedTestRun"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The tests, running or waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeedTestList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such test (`no_speed_test`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A test runs already (`testing`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "One can't be measured now (`cant_measure`), none is named (`no_targets`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "speed-tests"
+        ],
+        "summary": "Stop the test that runs, and those that wait. What each measured before stands. It answers the same\nwhen none runs.",
+        "operationId": "stop_speed_tests",
+        "responses": {
+          "204": {
+            "description": "No test runs"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/speed-tests/{id}": {
+      "get": {
+        "tags": [
+          "speed-tests"
+        ],
+        "summary": "Read one speed test.",
+        "operationId": "get_speed_test",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "`internet`, or the id of a switch or an access point",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeedTest"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system": {
       "get": {
         "tags": [
@@ -6241,6 +6394,82 @@
                   },
                   "status": {
                     "$ref": "#/components/schemas/SetupStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_SpeedTest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A speed test (#417): from the router to the internet (`internet`), or to a switch or an access point,\nby its id. It fills the line it measures, so it runs only when someone asks\n(`POST /speed-tests/run`).",
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "`internet`, or the id of the switch or access point.",
+                      "example": "internet"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/SpeedTestStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A speed test (#417): from the router to the internet (`internet`), or to a switch or an access point,\nby its id. It fills the line it measures, so it runs only when someone asks\n(`POST /speed-tests/run`).",
+                "required": [
+                  "id",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "`internet`, or the id of the switch or access point.",
+                    "example": "internet"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/SpeedTestStatus"
                   }
                 }
               },
@@ -11387,6 +11616,27 @@
             ]
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_SpeedTest"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "speed_tests"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
             "type": "object",
             "description": "The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,\nsubscribed or not. It is no topic: nobody subscribes to it.",
             "required": [
@@ -11540,6 +11790,238 @@
         },
         "additionalProperties": false
       },
+      "SpeedResult": {
+        "type": "object",
+        "description": "What a test measured.",
+        "required": [
+          "measured_at",
+          "download_bps",
+          "upload_bps",
+          "slow"
+        ],
+        "properties": {
+          "delay_us": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The time a round trip to the test server took, in microseconds; null for a switch or an access\npoint.",
+            "example": 9200,
+            "minimum": 0
+          },
+          "download_bps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Toward the household, in bits per second: from the internet to the router, or from the router to\nthe switch or access point. What TCP carried, without its headers: about 940 Mbit/s on a whole\ngigabit port.",
+            "example": 938000000,
+            "minimum": 0
+          },
+          "measured_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "port_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The speed of the port then (`port_mbps`).",
+            "minimum": 0
+          },
+          "slow": {
+            "type": "boolean",
+            "description": "Whether a switch or an access point got less than half of its port's speed in either direction.\nNever for the internet, whose line may be slower than the port."
+          },
+          "upload_bps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The other way, in bits per second.",
+            "example": 941000000,
+            "minimum": 0
+          }
+        }
+      },
+      "SpeedRun": {
+        "type": "object",
+        "description": "A test under way.",
+        "required": [
+          "phase"
+        ],
+        "properties": {
+          "bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How fast it goes now, in bits per second, while it measures the download or the upload.",
+            "minimum": 0
+          },
+          "delay_us": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The delay it measured already, in microseconds.",
+            "minimum": 0
+          },
+          "download_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The download it measured already, in bits per second.",
+            "minimum": 0
+          },
+          "phase": {
+            "$ref": "#/components/schemas/SpeedTestPhase"
+          }
+        }
+      },
+      "SpeedTest": {
+        "type": "object",
+        "description": "A speed test (#417): from the router to the internet (`internet`), or to a switch or an access point,\nby its id. It fills the line it measures, so it runs only when someone asks\n(`POST /speed-tests/run`).",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "`internet`, or the id of the switch or access point.",
+            "example": "internet"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SpeedTestStatus"
+          }
+        }
+      },
+      "SpeedTestCannot": {
+        "type": "string",
+        "description": "Why something can't be measured.",
+        "enum": [
+          "model",
+          "not_adopted",
+          "offline",
+          "no_internet"
+        ]
+      },
+      "SpeedTestList": {
+        "type": "object",
+        "description": "Every speed test.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeedTest"
+            }
+          }
+        }
+      },
+      "SpeedTestPhase": {
+        "type": "string",
+        "description": "What a test under way is doing.",
+        "enum": [
+          "waiting",
+          "starting",
+          "delay",
+          "download",
+          "upload"
+        ]
+      },
+      "SpeedTestRun": {
+        "type": "object",
+        "description": "What to measure.",
+        "required": [
+          "targets"
+        ],
+        "properties": {
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the speed tests to run, in their order.",
+            "example": [
+              "internet",
+              "3"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SpeedTestStatus": {
+        "type": "object",
+        "description": "Whether it can be measured, how the test goes, and what the last one measured. Only the appliance\nwrites it.",
+        "properties": {
+          "cannot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SpeedTestCannot",
+                "description": "Why it can't be measured now; null when it can."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last test failed, for people; null once one starts, and after one that didn't.",
+            "example": "The test server didn't answer."
+          },
+          "last": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SpeedResult",
+                "description": "What the last whole test measured. It is kept across restarts."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "port_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The speed of the port it goes through, in Mbit/s: the WAN's, or the slowest known on the cables\nfrom the router to the switch or access point. Null where none tells, and over Wi-Fi.",
+            "example": 1000,
+            "minimum": 0
+          },
+          "run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SpeedRun",
+                "description": "The test under way, or waiting for its turn; null while none is."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "server": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server the internet is measured against, over plain HTTP. It learns the household's public IP\naddress, when a test ran and how fast the line is. Null for a switch or an access point: that\ntest never leaves the home.",
+            "example": "speed.cloudflare.com"
+          }
+        }
+      },
       "Step": {
         "type": "string",
         "description": "A step of the first-boot wizard. The variants are in the wizard's order, and the order\nmatters: a step after [`Step::Password`] needs the admin password to exist.\n\n**Adding a step:** a variant here, in its place in the wizard's order (the first one is where a\nfresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.",
@@ -11629,7 +12111,8 @@
           "port_traffic",
           "plugins",
           "plugin_offers",
-          "floor_plans"
+          "floor_plans",
+          "speed_tests"
         ]
       },
       "TrafficHistory": {

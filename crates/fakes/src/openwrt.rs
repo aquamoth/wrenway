@@ -642,8 +642,8 @@ impl OpenWrt {
 
     /// LuCI at `target` (#214), as its ucode dispatcher answers: its sign-in form at `/cgi-bin/luci/`,
     /// which sets the session's cookie, and luci-app-commands' `admin/system/commands/run/<id>`,
-    /// which runs the command kept in `luci` for a signed-in session. Only `bridge -j fdb show` runs:
-    /// the bridge's own addresses and what it learned.
+    /// which runs the command kept in `luci` for a signed-in session. Only `bridge -j fdb show`
+    /// runs, with the bridge's own addresses and what it learned, and `iperf3 -s`, which serves nothing.
     fn luci(&self, head: &str, target: &str, body: &str) -> String {
         let reply = |status: &str, headers: &str, body: &str| {
             format!("HTTP/1.0 {status}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
@@ -695,7 +695,12 @@ impl OpenWrt {
             .and_then(|(_, s)| s.options.get("command").and_then(Value::as_str).map(str::to_string));
         let Some(command) = command else { return reply("404 No such command", "", "") };
         inner.log.push(format!("luci command {id}"));
-        let (exitcode, stdout, stderr) = if command != "/usr/sbin/bridge -j fdb show" {
+        let (exitcode, stdout, stderr) = if command.starts_with("/usr/bin/iperf3 -s ") {
+            match inner.packages.contains("iperf3") {
+                true => (0, String::new(), String::new()),
+                false => (127, String::new(), "/usr/bin/iperf3: not found".into()),
+            }
+        } else if command != "/usr/sbin/bridge -j fdb show" {
             (127, String::new(), format!("{command}: not found"))
         } else if !inner.packages.contains("ip-bridge") {
             (127, String::new(), "/usr/sbin/bridge: not found".into())
@@ -812,6 +817,7 @@ impl OpenWrt {
             ("file", "stat") => {
                 let installed = match arg("path").as_str() {
                     "/usr/sbin/bridge" => inner.packages.contains("ip-bridge"),
+                    "/usr/bin/iperf3" => inner.packages.contains("iperf3"),
                     "/usr/share/ucode/luci/controller/commands.uc" => inner.packages.contains("luci-app-commands"),
                     "/etc/modules.d/nft-bridge" => inner.packages.contains("kmod-nft-bridge"),
                     _ => false,
@@ -919,6 +925,14 @@ impl OpenWrt {
                 }
                 Called::Result(0, Some(json!({ "result": true })))
             }
+            // One with a radio (`lay_out_as_an_access_point`) has full wpad, and its radio is up as soon as
+            // it is configured.
+            ("luci", "getFeatures") if inner.running.contains_key("wireless") => {
+                Called::Result(0, Some(json!({ "hostapd": { "eap": true, "11r": true, "acs": true } })))
+            }
+            ("luci-rpc", "getWirelessDevices") if inner.running.contains_key("wireless") => {
+                Called::Result(0, Some(inner.radios()))
+            }
             ("uci", method) => inner.uci(session, method, args),
             _ => Called::Denied,
         }
@@ -1010,6 +1024,28 @@ impl Inner {
         );
         all.insert("switch.1".into(), json!({ "type": "VLAN", "up": true, "carrier": true }));
         Value::Object(all)
+    }
+
+    /// Each radio, with the networks it serves, as LuCI tells them.
+    fn radios(&self) -> Value {
+        let wireless = self.running.get("wireless").into_iter().flatten();
+        let (radios, serves): (Vec<_>, Vec<_>) = wireless.partition(|(_, s)| s.kind == "wifi-device");
+        let on = |s: &Section| s.options.get("disabled").and_then(Value::as_str) != Some("1");
+        let told = radios.into_iter().map(|(radio, device)| {
+            let interfaces: Vec<Value> = serves
+                .iter()
+                .filter(|(_, s)| s.kind == "wifi-iface" && s.options.get("device") == Some(&json!(radio)) && on(s))
+                .map(|(_, s)| {
+                    json!({
+                        "ifname": format!("{radio}-ap0"),
+                        "config": s.options,
+                        "iwinfo": { "ssid": s.options.get("ssid"), "channel": 6 },
+                    })
+                })
+                .collect();
+            (radio.clone(), json!({ "up": on(device), "interfaces": interfaces }))
+        });
+        Value::Object(told.collect())
     }
 
     fn uci(&mut self, session: &str, method: &str, args: &Value) -> Called {

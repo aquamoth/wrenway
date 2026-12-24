@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use wrenway_hal::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
     InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
-    UpgradeProgress,
+    SpeedProgress, UpgradeProgress,
     varlink::{Endpoint, VarlinkHal},
 };
 
@@ -300,5 +300,26 @@ impl Hal for Core {
     async fn go_back(&self) -> Result<(), HalError> {
         let result = self.hal.go_back().await;
         self.recorded("go_back", None, result)
+    }
+
+    async fn internet_speed(&self) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        let result = self.hal.internet_speed().await;
+        self.record.call("internet_speed", None, result.as_ref().map(|_| Value::Null));
+        result
+    }
+
+    async fn node_speed(
+        &self,
+        address: &str,
+        port: u16,
+        upload: bool,
+    ) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        let result = self.hal.node_speed(address, port, upload).await;
+        self.record.call(
+            "node_speed",
+            Some(json!({ "address": address, "port": port, "upload": upload })),
+            result.as_ref().map(|_| Value::Null),
+        );
+        result
     }
 }

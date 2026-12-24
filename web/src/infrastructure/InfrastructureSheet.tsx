@@ -9,8 +9,10 @@
 //    (ItemAnomalies).
 // 3. Its details (Details): how it is set up, where it is, and the user and the admin password it
 //    takes, once the router adopted it.
-// 4. The limitations the household may live with, each until it is accepted.
-// 5. An access point's Wi-Fi clients (WifiClients), extenders among them.
+// 4. Its speed test (speed/Speed.tsx, #417), once the router trusts it: what it measured, or that its
+//    model can't be.
+// 5. The limitations the household may live with, each until it is accepted.
+// 6. An access point's Wi-Fi clients (WifiClients), extenders among them.
 //
 // Where it is in getting set up (`stageOf`) decides what is at its foot, and nothing there is for
 // another state:
@@ -34,8 +36,8 @@
 //
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
 // appliance rather than set up by anyone, so their sheet has only their name, the router's port panel
-// or an inferred switch's links, the anomalies, and their details; the router's has a row that shows
-// the Settings tab (`onSettings`).
+// or an inferred switch's links, the anomalies, and their details; the router's has the speed test of the
+// internet, and a row that shows the Settings tab (`onSettings`).
 //
 // On the Network tab a name at the other end of a cable follows it (`follow`, ./follow.ts), and the
 // panel opens on the port it arrived on (`port`).
@@ -54,6 +56,8 @@ import type { Follow } from './follow'
 import { isSetUpByHand } from './InfrastructureRow'
 import { HubDisc } from '../pages/network/art'
 import { itemNode } from '../pages/network/tree'
+import { INTERNET } from '../speed/line'
+import { SpeedSection } from '../speed/Speed'
 import { radioLine } from '../wifi/radioLine'
 import { Adopt, Adopting } from './Adopt'
 import { CheckSettings } from './CheckSettings'
@@ -106,6 +110,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
       <Attention item={item} />
       <ItemAnomalies item={item} show={(a) => !isLimitation(a) && !(isBeforeSetUp(stage) && isNotSetUp(a))} />
       <Details item={item} follow={follow} />
+      <SpeedSection id={item.id} />
       <ItemAnomalies item={item} show={isLimitation} />
       {item.spec.kind === 'access_point' && <WifiClients id={item.id} follow={follow} />}
       <ConfirmDialog
@@ -209,6 +214,7 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
       <ItemAnomalies item={item} />
       {!hasPanel(item) && <ItemLinks item={item} follow={follow} />}
       {rows.length > 0 && <DetailList rows={rows} />}
+      {item.spec.kind === 'appliance' && <SpeedSection id={INTERNET} title="Internet speed" />}
       {onSettings && (
         <button type="button" onClick={settings} className="mt-6 flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white px-4 text-left shadow-sm active:bg-slate-50">
           <span className="min-w-0 flex-1 font-medium">Settings</span>

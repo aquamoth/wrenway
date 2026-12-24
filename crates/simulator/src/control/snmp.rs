@@ -341,10 +341,12 @@ impl SnmpInterface {
     /// as `answer` plugs something in (#213): at its factory address, 192.168.1.1, it asks for no
     /// address and answers no SNMP, but the core finds it there through the HAL, and reads and adopts
     /// it over its ubus, which it serves over HTTPS on the simulator's switch HTTPS port at an address
-    /// of the loopback of its own. Adopted, it is at its lease there. Plugged in again, it moves.
+    /// of the loopback of its own. Adopted, it is at its lease there. Plugged in again, it moves. With
+    /// `wifi_router` it is a Wi-Fi router's build, with one radio and a WAN socket, in place of a switch's.
     async fn openwrt(
         &self,
         hardware_address: String,
+        wifi_router: Option<bool>,
         box_port: Option<u32>,
         on: Option<String>,
         on_port: Option<u32>,
@@ -364,7 +366,7 @@ impl SnmpInterface {
         let behind = on.clone().map(|on| (on, on_port));
         let (address, port) = self
             .0
-            .answer_openwrt(&hardware_address, box_port, behind)
+            .answer_openwrt(&hardware_address, wifi_router.unwrap_or_default(), box_port, behind)
             .await
             .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
         let plugged = PluggedOpenWrt {
@@ -583,6 +585,7 @@ pub trait SnmpProxy {
     async fn openwrt(
         &mut self,
         hardware_address: &str,
+        wifi_router: Option<bool>,
         box_port: Option<u32>,
         on: Option<&str>,
         on_port: Option<u32>,

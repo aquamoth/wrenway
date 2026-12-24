@@ -18,6 +18,7 @@ mod plugins;
 mod radius;
 mod rate_limits;
 mod reachability;
+mod speed;
 mod system;
 
 use std::{future::Future, sync::Arc};
@@ -43,6 +44,7 @@ struct HalService {
     factory: factory::FactoryInterface,
     system: system::SystemInterface,
     install: install::InstallInterface,
+    speed: speed::SpeedInterface,
 }
 
 /// A HAL bound to its socket, ready to serve.
@@ -82,7 +84,8 @@ impl HalServer {
             plugins: plugins::PluginsInterface(hal.clone()),
             factory: factory::FactoryInterface(hal.clone()),
             system: system::SystemInterface(hal.clone()),
-            install: install::InstallInterface(hal),
+            install: install::InstallInterface(hal.clone()),
+            speed: speed::SpeedInterface(hal),
         };
         HalServer { listener: listener.serving("the core"), service }
     }

@@ -99,7 +99,7 @@ async fn one_heard_by_its_frames_alone_is_found_at_once_not_at_the_next_reading(
 
 /// An OpenWrt at 192.168.1.1 on the box's port 2, as `an_openwrt` plugs one in, made other than a
 /// fresh switch by `made`, and probed and asked what it is: gives the core.
-async fn an_openwrt_made(made: impl FnOnce(&wrenway_fakes::openwrt::OpenWrt)) -> TestCore {
+pub(crate) async fn an_openwrt_made(made: impl FnOnce(&wrenway_fakes::openwrt::OpenWrt)) -> TestCore {
     let mut core = TestCore::signed_in().await;
     let device = core.openwrt("127.0.5.42", OPENWRT, 2).await;
     made(&device);

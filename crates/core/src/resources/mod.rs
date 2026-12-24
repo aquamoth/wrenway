@@ -16,6 +16,7 @@ mod plugins;
 mod revisions;
 mod schedules;
 mod setup;
+mod speed_tests;
 mod system;
 mod traffic;
 mod wans;
@@ -47,6 +48,9 @@ pub use plugins::{
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
+pub use speed_tests::{
+    INTERNET, SPEED_SERVER, SpeedResult, SpeedRun, SpeedTest, SpeedTestCannot, SpeedTestPhase, SpeedTestStatus,
+};
 pub use system::{
     CardProblem, Compared, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot,
     OtherState, Recovery, RecoveryStatus, Release, Releases, System, SystemStatus, UpgradeFile,

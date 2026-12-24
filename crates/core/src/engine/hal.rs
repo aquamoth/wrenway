@@ -544,6 +544,7 @@ impl Engine {
         let now = self.now();
         let adoptions = self.adoptions().clone();
         let refused = self.wifi_refused();
+        let speed = self.speed().tests.clone();
         let mut changed: Vec<Changed> = {
             let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, after.as_ref()));
             after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect()
@@ -562,6 +563,7 @@ impl Engine {
                 &adoptions,
                 self.catalog(),
                 refused.as_deref(),
+                &speed,
             )
         };
         changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
@@ -582,6 +584,7 @@ impl Engine {
         let handed = self.handed_over().clone();
         let adoptions = self.adoptions().clone();
         let refused = self.wifi_refused();
+        let speed = self.speed().tests.clone();
         let (before, after) = {
             let mut online = self.online();
             let before = online.clone();
@@ -624,6 +627,7 @@ impl Engine {
                 &adoptions,
                 self.catalog(),
                 refused.as_deref(),
+                &speed,
             )
         };
         Ok(shown(&before).changes(shown(&after)))

@@ -26,6 +26,23 @@ pub const EXAMPLE_AT: [&str; 2] = ["203.0.113.53", "203.0.113.54"];
 /// A modem whose internet is down: its router and DHCP and DNS server.
 pub const DEAD_MODEM: &str = "192.0.2.1";
 
+/// The internet speed test's server, which is [`INTERNET`] here.
+pub const SPEED_SERVER: &str = "speed.cloudflare.com";
+
+/// What the fake internet answers one connection to [`SPEED_SERVER`] with: as many bytes as asked for,
+/// or a word once it took what was sent, one request after another.
+const SPEED: &str = r#"while read -r method path rest; do
+  length=0
+  while read -r name value && [ "$name" != "$(printf '\r')" ]; do
+    [ "$name" = Content-Length: ] && length=${value%?}
+  done
+  case $method in
+    GET) printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n' "${path#*bytes=}"; head -c "${path#*bytes=}" /dev/zero ;;
+    POST) head -c "$length" > /dev/null; printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok' ;;
+  esac
+done
+"#;
+
 /// Where, inside the container, the fake internet keeps its certificates.
 const INTERNET_FILES: &str = "/var/tmp/wrenway-internet";
 
@@ -51,7 +68,8 @@ impl Testbed {
     /// [`INTERNET`], whose port 7 answers each line with the line and where it came from (`hello
     /// from 198.51.100.150`), so a test sees the address NAT gave it, and whose port 443 serves
     /// HTTPS for [`CHECK_HOST`] with a certificate from the run's test CA ([`Https::Trusted`]).
-    /// Both DNS servers answer [`CHECK_HOST`] with [`INTERNET`]. The box's trust store holds the
+    /// Its port 80 serves the internet speed test ([`SPEED_SERVER`]).
+    /// Both DNS servers answer [`CHECK_HOST`] and [`SPEED_SERVER`] with [`INTERNET`]. The box's trust store holds the
     /// test CA from now on.
     ///
     /// Like a real one, the ISP answers ARP only for its addresses on the cable (its router's and its
@@ -101,7 +119,7 @@ impl Testbed {
                 "systemd-run --quiet --unit=wrenway-isp-dns{n} nsenter --net=/run/netns/isp \
                    dnsmasq --keep-in-foreground --user=root --pid-file= --listen-address={} \
                      --bind-interfaces --no-resolv --no-hosts --local-ttl=600 --address=/example.com/{} \
-                     --address=/{CHECK_HOST}/{INTERNET} --log-queries\n",
+                     --address=/{CHECK_HOST}/{INTERNET} --address=/{SPEED_SERVER}/{INTERNET} --log-queries\n",
                 ISP_DNS[n], EXAMPLE_AT[n]
             )
         };
@@ -111,6 +129,7 @@ impl Testbed {
              mkdir -p {INTERNET_FILES}\n\
              cat > {INTERNET_FILES}/trusted.pem <<'END'\n{}END\n\
              cat > {INTERNET_FILES}/unknown.pem <<'END'\n{}END\n\
+             cat > {INTERNET_FILES}/speed <<'END'\n{SPEED}END\n\
              ip netns add isp\n\
              nsenter --net=/run/netns/isp sh -ec '\
                ip link set lo up\n\
@@ -121,6 +140,8 @@ impl Testbed {
              systemd-run --quiet --unit=wrenway-internet nsenter --net=/run/netns/isp \
                socat TCP-LISTEN:7,bind={INTERNET},reuseaddr,fork \
                'SYSTEM:while read line; do echo \"$line from $SOCAT_PEERADDR\"; done'\n\
+             systemd-run --quiet --unit=wrenway-speed nsenter --net=/run/netns/isp \
+               socat TCP-LISTEN:80,bind={INTERNET},reuseaddr,fork EXEC:'sh {INTERNET_FILES}/speed'\n\
              {}{}",
             certificates.trusted,
             certificates.unknown,
@@ -238,6 +259,17 @@ impl Testbed {
         self.run(&isp_dhcp(ISP_DNS[0])).await;
     }
 
+    /// The line to the ISP, plugged into `port`, carries `down` and `up` megabits a second from now on.
+    pub async fn line_carries(&self, port: u32, down: u32, up: u32) {
+        self.run(&format!("nsenter --net=/run/netns/isp tc qdisc replace dev eth0 {}\n", shaped(down))).await;
+        self.cable_carries(port, up).await;
+    }
+
+    /// The cable in `port` carries `megabits` a second away from the box from now on.
+    pub async fn cable_carries(&self, port: u32, megabits: u32) {
+        self.run(&format!("tc qdisc replace dev wp{port} {}\n", shaped(megabits))).await;
+    }
+
     /// The ISP, as a device on the WAN side of the box that asks it things ([`Self::look_up`]).
     pub fn isp(&self) -> Client {
         Client { name: "isp".into() }
@@ -259,6 +291,11 @@ impl Testbed {
         .await;
         *self.isp.lock().unwrap() = Some(port);
     }
+}
+
+/// What tc holds an interface to `megabits` a second with.
+fn shaped(megabits: u32) -> String {
+    format!("root tbf rate {megabits}mbit burst 64kb latency 50ms")
 }
 
 /// Starts the ISP's DHCP server, naming `dns` the DNS server. It is authoritative, so a box that

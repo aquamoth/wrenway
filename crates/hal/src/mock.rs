@@ -14,6 +14,8 @@
 //! [`MockHal::set_firmware`] says what the box runs and what its sticks hold, which an upgrade and
 //! going back are checked against as a HAL checks them; an upgrade streams 10 and 40 percent at once,
 //! then waits for [`MockHal::finish_upgrade`], which streams 100 and ends it, as the box restarts,
+//! [`MockHal::set_internet_speed`] and [`MockHal::set_node_speed`] say what a speed test measures, and
+//! [`MockHal::let_speed_tests_finish`] whether one gets to its end,
 //! [`MockHal::end_observations`] ends every observation stream open now, as a HAL does when an
 //! observer fell behind,
 //! [`MockHal::set_factory`] puts devices at a factory address, which [`Hal::probe_factory`] then
@@ -36,7 +38,7 @@ use tokio::sync::broadcast;
 use crate::{
     Alarm, CONTRACT_VERSION, CardProblem, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal,
     HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, Plugins, PortCounters,
-    Radius, RateLimits, Reachability, Relay, UpgradeFile, UpgradeProgress,
+    Radius, RateLimits, Reachability, Relay, SpeedPhase, SpeedProgress, UpgradeFile, UpgradeProgress,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -91,6 +93,12 @@ pub enum Call {
     },
     GoBack,
     CancelUpgrade,
+    InternetSpeed,
+    NodeSpeed {
+        address: String,
+        port: u16,
+        upload: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -102,6 +110,10 @@ pub struct MockHal {
     /// How the last upgrade ended: written whole (`Some(true)`), and the box restarts, or cancelled
     /// (`Some(false)`); `None` while one writes. None has run yet: as written.
     upgrade_written: tokio::sync::watch::Sender<Option<bool>>,
+    /// How far a speed test may go ([`MockHal::let_speed_tests_finish`]).
+    speed_goes: tokio::sync::watch::Sender<bool>,
+    /// How many speed tests run now: those whose stream nobody dropped.
+    speed_running: Arc<std::sync::atomic::AtomicUsize>,
     /// Bumped to end every observation stream open then.
     ended: tokio::sync::watch::Sender<u64>,
 }
@@ -151,6 +163,10 @@ struct Inner {
     disks: Vec<Disk>,
     /// What the box runs and what its sticks hold ([`MockHal::set_firmware`]).
     firmware: Firmware,
+    /// What a speed test of the internet measures ([`MockHal::set_internet_speed`]): each done phase.
+    internet_speed: Result<[SpeedProgress; 3], String>,
+    /// What a node's measures, down and up, by its address ([`MockHal::set_node_speed`]).
+    node_speeds: BTreeMap<String, Result<(u64, u64), String>>,
     now: jiff::Timestamp,
     /// How long ago the box booted, as its clock readings say.
     since_boot: jiff::SignedDuration,
@@ -172,6 +188,12 @@ struct Inner {
     relays: BTreeMap<(String, String, u16), Relay>,
 }
 
+/// What each phase of an internet speed test measured.
+fn speeds(delay_us: u32, down: u64, up: u64) -> [SpeedProgress; 3] {
+    let measured = SpeedProgress::measured;
+    [SpeedProgress::delay(delay_us), measured(SpeedPhase::Download, down), measured(SpeedPhase::Upload, up)]
+}
+
 impl MockHal {
     /// A mock of the current contract version, on a box with four ports (1 to 4, as the hardware
     /// simulator's), whose clock stands at 2030-01-01T00:00:00Z until a test moves it.
@@ -191,6 +213,8 @@ impl MockHal {
                 plugins: true,
                 disks: Vec::new(),
                 firmware: Firmware::default(),
+                internet_speed: Ok(speeds(9_000, 250_000_000, 100_000_000)),
+                node_speeds: BTreeMap::new(),
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 since_boot: jiff::SignedDuration::from_hours(1),
                 boot: "the first".into(),
@@ -205,6 +229,8 @@ impl MockHal {
             live: broadcast::channel(64).0,
             media_out: tokio::sync::watch::channel(false).0,
             upgrade_written: tokio::sync::watch::channel(Some(true)).0,
+            speed_goes: tokio::sync::watch::channel(true).0,
+            speed_running: Arc::default(),
             ended: tokio::sync::watch::channel(0).0,
         })
     }
@@ -292,6 +318,59 @@ impl MockHal {
     /// into the new version.
     pub fn finish_upgrade(&self) {
         self.upgrade_written.send_replace(Some(true));
+    }
+
+    /// What a speed test of the internet measures from now on: the delay in microseconds, and the
+    /// download and the upload in bits a second; or why it fails after its delay.
+    pub fn set_internet_speed(&self, speed: Result<(u32, u64, u64), &str>) {
+        self.lock().internet_speed = speed.map(|(delay, down, up)| speeds(delay, down, up)).map_err(Into::into);
+    }
+
+    /// What a speed test of the node at `address` measures from now on, down and up, in bits a second;
+    /// or why it fails. One never told answers nothing.
+    pub fn set_node_speed(&self, address: &str, speed: Result<(u64, u64), &str>) {
+        self.lock().node_speeds.insert(address.into(), speed.map_err(Into::into));
+    }
+
+    /// Whether a speed test goes on to its end, as it does unless told: one that doesn't streams its
+    /// first download and then waits, until it is told otherwise or its stream is dropped.
+    pub fn let_speed_tests_finish(&self, finish: bool) {
+        self.speed_goes.send_replace(finish);
+    }
+
+    /// How many speed tests run now: those whose stream nobody dropped.
+    pub fn speed_tests_running(&self) -> usize {
+        self.speed_running.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Streams `first`, and then `then` once speed tests may finish, counted while it runs. While it
+    /// waits it says `waiting` again and again, as a HAL does, so a socket whose core hung up is noticed.
+    fn speed_test(
+        &self,
+        first: Option<SpeedProgress>,
+        waiting: SpeedProgress,
+        then: Vec<Result<SpeedProgress, HalError>>,
+    ) -> BoxStream<'static, Result<SpeedProgress, HalError>> {
+        struct Running(Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.speed_running.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let running = Running(self.speed_running.clone());
+        let goes = self.speed_goes.subscribe();
+        let waits = futures_util::stream::unfold((running, goes, false), move |(running, mut goes, said)| async move {
+            if said {
+                let wait = tokio::time::timeout(std::time::Duration::from_millis(50), goes.wait_for(|go| *go));
+                if wait.await.is_ok() {
+                    return None;
+                }
+            }
+            Some((Ok(waiting), (running, goes, true)))
+        });
+        let first = futures_util::stream::iter(first.map(Ok));
+        first.chain(waits).chain(futures_util::stream::iter(then)).boxed()
     }
 
     pub fn set_time(&self, now: jiff::Timestamp) {
@@ -770,6 +849,40 @@ impl Hal for MockHal {
             true => Ok(()),
             false => Err(HalError::Failed("not_writing: no upgrade is being written".into())),
         }
+    }
+
+    /// Streams what a test told it to ([`MockHal::set_internet_speed`]).
+    async fn internet_speed(&self) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        let measured = {
+            let mut inner = self.lock();
+            inner.calls.push(Call::InternetSpeed);
+            inner.internet_speed.clone()
+        };
+        let download = SpeedProgress::running(SpeedPhase::Download, 200_000_000);
+        Ok(match measured {
+            Ok([delay, down, up]) => self.speed_test(Some(delay), download, vec![Ok(down), Ok(up)]),
+            Err(why) => self.speed_test(None, download, vec![Err(HalError::Failed(why))]),
+        })
+    }
+
+    /// Streams what a test told it to ([`MockHal::set_node_speed`]).
+    async fn node_speed(
+        &self,
+        address: &str,
+        port: u16,
+        upload: bool,
+    ) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        let measured = {
+            let mut inner = self.lock();
+            inner.calls.push(Call::NodeSpeed { address: address.into(), port, upload });
+            inner.node_speeds.get(address).cloned().unwrap_or_else(|| Err("no_answer: nothing answers there".into()))
+        };
+        let phase = if upload { SpeedPhase::Upload } else { SpeedPhase::Download };
+        let end = match measured {
+            Ok((down, up)) => Ok(SpeedProgress::measured(phase, if upload { up } else { down })),
+            Err(why) => Err(HalError::Failed(why)),
+        };
+        Ok(self.speed_test(None, SpeedProgress::running(phase, 100_000_000), vec![end]))
     }
 }
 

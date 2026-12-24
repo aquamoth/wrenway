@@ -241,6 +241,8 @@ pub(super) async fn trust_needs_no_check_and_makes_it_reported_and_only_then_is_
     assert_eq!(trusted.status.check, Some(crate::resources::Check::Unchecked), "not checked yet");
     assert_eq!(engine.infrastructure_item(&switch.id).unwrap(), trusted);
     assert_eq!(live.try_recv().unwrap(), Changed::Infrastructure(trusted));
+    let Ok(Changed::SpeedTests(tests)) = live.try_recv() else { panic!("one trusted has a speed test") };
+    assert!(tests.iter().any(|test| test.id == switch.id.0), "{tests:?}");
 
     let checked = engine.check(&switch.id).await.unwrap();
     assert_eq!(checked.status.check, Some(crate::resources::Check::Passed));

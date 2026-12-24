@@ -9,7 +9,7 @@ use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 use crate::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
     InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
-    UpgradeProgress,
+    SpeedProgress, UpgradeProgress,
 };
 
 /// `Arc<dyn Hal>`, each call of which fails when the HAL panics in it. The observation stream ends
@@ -22,6 +22,24 @@ async fn guarded<T>(name: &str, call: impl Future<Output = Result<T, HalError>>)
         tracing::error!("the HAL panicked in {name}");
         Err(HalError::Failed(format!("the HAL panicked in {name}")))
     })
+}
+
+/// `stream`, which a panic in it ends with an error, as a failure of `name` does.
+fn until_a_panic<T: Send + 'static>(
+    name: &'static str,
+    stream: BoxStream<'static, Result<T, HalError>>,
+) -> BoxStream<'static, Result<T, HalError>> {
+    let guarded = AssertUnwindSafe(stream).catch_unwind().scan(false, move |panicked, item| {
+        if *panicked {
+            return std::future::ready(None);
+        }
+        std::future::ready(Some(item.unwrap_or_else(|_| {
+            *panicked = true;
+            tracing::error!("the HAL panicked in {name}");
+            Err(HalError::Failed(format!("the HAL panicked in {name}")))
+        })))
+    });
+    guarded.boxed()
 }
 
 #[async_trait]
@@ -144,18 +162,7 @@ impl Hal for Guarded {
         carry: &str,
     ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
         let stream = guarded("the install", self.0.install(disk, carry)).await?;
-        // A panic in the stream ends it with an error, as a failed install does.
-        let until_a_panic = AssertUnwindSafe(stream).catch_unwind().scan(false, |panicked, item| {
-            if *panicked {
-                return std::future::ready(None);
-            }
-            std::future::ready(Some(item.unwrap_or_else(|_| {
-                *panicked = true;
-                tracing::error!("the HAL panicked in the install");
-                Err(HalError::Failed("the HAL panicked in the install".into()))
-            })))
-        });
-        Ok(until_a_panic.boxed())
+        Ok(until_a_panic("the install", stream))
     }
 
     async fn firmware(&self) -> Result<Firmware, HalError> {
@@ -164,17 +171,7 @@ impl Hal for Guarded {
 
     async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
         let stream = guarded("the upgrade", self.0.upgrade(file)).await?;
-        let until_a_panic = AssertUnwindSafe(stream).catch_unwind().scan(false, |panicked, item| {
-            if *panicked {
-                return std::future::ready(None);
-            }
-            std::future::ready(Some(item.unwrap_or_else(|_| {
-                *panicked = true;
-                tracing::error!("the HAL panicked in the upgrade");
-                Err(HalError::Failed("the HAL panicked in the upgrade".into()))
-            })))
-        });
-        Ok(until_a_panic.boxed())
+        Ok(until_a_panic("the upgrade", stream))
     }
 
     async fn go_back(&self) -> Result<(), HalError> {
@@ -183,5 +180,19 @@ impl Hal for Guarded {
 
     async fn cancel_upgrade(&self) -> Result<(), HalError> {
         guarded("cancelling the upgrade", self.0.cancel_upgrade()).await
+    }
+    async fn internet_speed(&self) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        let stream = guarded("the internet speed test", self.0.internet_speed()).await?;
+        Ok(until_a_panic("the internet speed test", stream))
+    }
+
+    async fn node_speed(
+        &self,
+        address: &str,
+        port: u16,
+        upload: bool,
+    ) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        let stream = guarded("the speed test at home", self.0.node_speed(address, port, upload)).await?;
+        Ok(until_a_panic("the speed test at home", stream))
     }
 }

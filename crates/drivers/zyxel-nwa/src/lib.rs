@@ -19,6 +19,7 @@
 
 pub mod cli;
 pub mod ftp;
+mod speed;
 pub mod ssh;
 pub mod wifi;
 
@@ -111,18 +112,33 @@ impl ZyxelNwa {
         ZyxelNwa { ssh_port, timing }
     }
 
-    /// A shell signed in at `reach` with the router's `password`, over the pinned host key, in
-    /// configuration mode.
-    async fn configuring(&self, reach: &Reach, password: &str) -> Result<Shell, ssh::Error> {
+    /// A shell signed in at `reach` with the router's `password`, over the pinned host key, at its
+    /// first prompt.
+    async fn signed_in(&self, reach: &Reach, password: &str) -> Result<Shell, ssh::Error> {
         let pin = reach.pin.as_deref().ok_or(ssh::Error::OtherPin)?;
-        let (mut shell, start) =
+        let (shell, start) =
             Shell::open(&reach.connector, reach.at, self.ssh_port, Some(pin), password, self.timing.answer).await?;
         if start != Start::Prompt(Mode::User) {
             shell.close().await;
             return Err(ssh::Error::NoAnswer("it didn't show its prompt after signing in".into()));
         }
+        Ok(shell)
+    }
+
+    /// [`ZyxelNwa::signed_in`], in configuration mode.
+    async fn configuring(&self, reach: &Reach, password: &str) -> Result<Shell, ssh::Error> {
+        let mut shell = self.signed_in(reach, password).await?;
         to_config(&mut shell).await.map_err(|f| ssh::Error::NoAnswer(f.0))?;
         Ok(shell)
+    }
+}
+
+/// Why signing in with the router's password failed: a refusal, where it is of the password.
+fn sign_in_failed(e: ssh::Error) -> Failure {
+    let failure = e.failure("couldn't sign in to it");
+    match e {
+        ssh::Error::Password | ssh::Error::Locked => Failure::refused(failure.0),
+        _ => failure,
     }
 }
 
@@ -179,8 +195,9 @@ impl Driver for ZyxelNwa {
             managed_on: ManagedOn::Lan,
             ..spec
         };
-        let mut models =
-            vec![model(ModelSpec::confirmed(ModelPattern::exact(MODEL), DeviceKind::AccessPoint, CONFIRMED_FIRMWARE))];
+        let confirmed = ModelSpec::confirmed(ModelPattern::exact(MODEL), DeviceKind::AccessPoint, CONFIRMED_FIRMWARE);
+        // Only where a real one was measured at its cable's speed: a slower sibling would tell its processor's.
+        let mut models = vec![ModelSpec { speed_test: true, ..model(confirmed) }];
         models.extend(
             SIBLINGS
                 .iter()
@@ -344,11 +361,7 @@ impl Driver for ZyxelNwa {
         let password =
             creds.admin_password.as_deref().ok_or_else(|| Failure::new("no admin password is kept for it"))?;
         let (image, name) = wrenway_zyxel_downloads::image_in(file, "bin").await?;
-        let signed_in = |e: ssh::Error| match e {
-            ssh::Error::Password | ssh::Error::Locked => Failure::refused(e.failure("couldn't sign in to it").0),
-            e => e.failure("couldn't sign in to it"),
-        };
-        let mut shell = self.configuring(reach, password).await.map_err(signed_in)?;
+        let mut shell = self.configuring(reach, password).await.map_err(sign_in_failed)?;
         let on = ftp::turn_on(&mut shell).await;
         shell.close().await;
         let (was, pin) = on?;
@@ -366,6 +379,10 @@ impl Driver for ZyxelNwa {
             }
         }
         put
+    }
+
+    async fn serve_speed_test(&self, reach: &Reach, password: &str) -> Result<u16, Failure> {
+        speed::serve(self, reach, password).await
     }
 }
 

@@ -27,6 +27,7 @@ use wrenway_hal::{
 use control::{
     areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, firmware::FirmwareProxy, install::InstallProxy,
     makers::MakersProxy, plugins::PluginsProxy, ports::PortsProxy, releases::ReleasesProxy, snmp::SnmpProxy,
+    speed_tests::SpeedTestsProxy,
 };
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
@@ -322,6 +323,10 @@ enum Command {
         /// switch's port.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
+        /// It is a Wi-Fi router with OpenWrt, with one radio and a WAN socket (5 ports): adopted, the
+        /// core can measure its speed (`speed-test`).
+        #[arg(long)]
+        wifi_router: bool,
     },
     /// A Zyxel NWA50AX PRO at its factory settings is plugged in: it asks for a lease with its
     /// hostname, NWA50AX-PRO, at an address of the computer's loopback of its own, where it serves its
@@ -411,6 +416,25 @@ enum Command {
         received_bps: u64,
         /// Bits per second it sends to the internet: its upload.
         sent_bps: u64,
+    },
+    /// What the speed tests measure from now on (#417), when someone runs one: 250 Mbit/s down, 100 up
+    /// and 9 ms to the internet, and 940 both ways to a switch or an access point, unless told.
+    SpeedTest {
+        /// `internet`, or a switch's or an access point's hardware address.
+        #[arg(value_name = "internet|HARDWARE_ADDRESS")]
+        target: String,
+        /// The download, in Mbit/s: toward the home, or from the box to the switch or access point.
+        #[arg(required_unless_present = "fails")]
+        down: Option<u32>,
+        /// The upload, in Mbit/s.
+        #[arg(required_unless_present = "fails")]
+        up: Option<u32>,
+        /// The delay to the internet, in milliseconds.
+        #[arg(long, value_name = "MS", default_value_t = 9)]
+        delay: u32,
+        /// It fails instead, for why, as the HAL says it, its code first: "no_answer: nothing answers".
+        #[arg(long, value_name = "WHY", conflicts_with_all = ["down", "up", "delay"])]
+        fails: Option<String>,
     },
     /// A switch the box can't reach is plugged into a port, as one still set up for someone else's
     /// network: it has no address on the LAN, and the box hears it only by its LLDP and its frames
@@ -910,10 +934,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
-        Command::Openwrt { hardware_address, port, on } => {
+        Command::Openwrt { hardware_address, port, on, wifi_router } => {
             let mut conn = control::connect(&cli.control).await?;
             let plugged = conn
-                .openwrt(&hardware_address, port.filter(|_| on.is_none()), on.as_deref(), port.filter(|_| on.is_some()))
+                .openwrt(
+                    &hardware_address,
+                    Some(wifi_router),
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                )
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
@@ -1147,6 +1177,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             };
             let told = told.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&told.firmware).expect("JSON"));
+            Ok(())
+        }
+        Command::SpeedTest { target, down, up, delay, fails } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let bits = |mbps: Option<u32>| u64::from(mbps.unwrap_or_default()) * 1_000_000;
+            let set = match fails {
+                Some(why) => conn.fails(&target, &why).await,
+                None => conn.measures(&target, bits(down), bits(up), delay * 1000).await,
+            };
+            println!("{}", set.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?.target);
             Ok(())
         }
         Command::Trial { outcome } => {

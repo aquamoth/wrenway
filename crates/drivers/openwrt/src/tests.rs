@@ -804,6 +804,7 @@ async fn router_socket_joins_the_lan_and_only_the_observed_uplink_is_trusted() {
     assert!(!device.runs("network", "wan"));
     assert!(!device.runs("network", "wan6"));
     assert_eq!(device.running("dhcp", "lan", "ignore"), Some(json!("1")));
+    assert_eq!(device.running("dhcp", "dns", "interface"), Some(json!(["loopback"])));
     assert_eq!(device.running("network", "cfg030f15", "ports"), Some(json!(["lan1", "lan2", "lan3", "lan4", "wan"])));
     assert_eq!(
         device.running("network", "wrenway_native", "ports"),

@@ -31,6 +31,8 @@
 //!   traffic.
 //! - **The internet check's host is a constant of the HAL**: `github.com` for the alpha. The check
 //!   runs over each lease, as [`Upstream`] reports it.
+//! - **The speed test's server is a constant of the HAL too**: `speed.cloudflare.com`. It learns the
+//!   household's public IP address, when a test ran and how fast the line is, and nothing else.
 //! - **A resolver** on the LAN address, and on the appliance's address in each group subnet,
 //!   forwards to the DNS servers the WAN lease names, and answers `router.home.arpa` and
 //!   `wrenway.home.arpa` with the address it was asked at: the appliance's address in the asking
@@ -79,6 +81,7 @@ mod install;
 mod observation;
 mod plugins;
 pub mod restart;
+mod speed;
 mod time;
 pub mod varlink;
 
@@ -99,6 +102,7 @@ pub use observation::{
     RadiusRequest, Upstream, UpstreamLease, VlanServer, VlanServers, live_until_behind,
 };
 pub use plugins::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates};
+pub use speed::{SpeedPhase, SpeedProgress};
 pub use time::{ClockReading, Time};
 
 use async_trait::async_trait;
@@ -106,7 +110,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 54;
+pub const CONTRACT_VERSION: u32 = 55;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -386,6 +390,31 @@ pub trait Hal: Send + Sync {
     /// version is written whole, as the box restarts into it, and while no upgrade is written.
     async fn cancel_upgrade(&self) -> Result<(), HalError> {
         Err(HalError::Failed("not_writing: no upgrade is being written".into()))
+    }
+
+    /// Measures how fast the box reaches the internet over the WAN port (#417): the delay, then the
+    /// download, then the upload, each about 8 seconds at most, against a server that is a constant of
+    /// the HAL. It fills the line, so the core asks only when the owner did, one test at a time.
+    ///
+    /// It streams how fast it runs, at least once a second, and ends after the upload, or with an
+    /// error; what a phase measured before stands. Dropping the stream stops the test, within a second
+    /// or so. Refused without internet on the WAN (`no_internet`).
+    async fn internet_speed(&self) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        Err(HalError::Failed("no_speed_test: this box measures no speed".into()))
+    }
+
+    /// Measures one direction between the box and the iperf3 server that a switch or an access point
+    /// runs at `address`:`port` (#417): from it to the box with `upload`, from the box to it without, for
+    /// about 5 seconds. The box is the client, so no port of it opens. It streams and stops as
+    /// [`Hal::internet_speed`] does, and ends once the direction is measured. Refused for an address
+    /// that isn't IPv4.
+    async fn node_speed(
+        &self,
+        _address: &str,
+        _port: u16,
+        _upload: bool,
+    ) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        Err(HalError::Failed("no_speed_test: this box measures no speed".into()))
     }
 }
 

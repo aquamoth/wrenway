@@ -82,6 +82,7 @@ pub struct OpenWrtSwitch {
 
 impl OpenWrtSwitch {
     /// Give the container a router build's initial bridge and server settings.
+    /// Its dnsmasq takes the fake internet's addresses, which it would hold for private ones.
     /// The radio is a disabled UCI section. Actual association runs in the VM lab.
     pub async fn as_factory_ap(&self) {
         exec(
@@ -100,7 +101,8 @@ impl OpenWrtSwitch {
             printf '%s\n' 'config wifi-device radio0' ' option type mac80211' \
                 'config wifi-iface default_radio0' ' option device radio0' ' option mode ap' \
                 ' option ssid OpenWrt' ' option disabled 1' > /etc/config/wireless
-            printf '%s\n' 'config dhcp lan' ' option interface lan' 'config dnsmasq' ' option port 53' >/etc/config/dhcp
+            printf '%s\n' 'config dhcp lan' ' option interface lan' 'config dnsmasq' ' option port 53' \
+                ' option rebind_protection 0' >/etc/config/dhcp
             printf '%s\n' 'config defaults' ' option forward ACCEPT' >/etc/config/firewall
             ubus call network reload
         "#,
@@ -162,6 +164,11 @@ impl OpenWrtSwitch {
                 on_its_ports.then(|| (device.to_string(), address.to_string()))
             })
             .collect()
+    }
+
+    /// Whether it finds `name`'s address when it asks itself, as its own programs do.
+    pub async fn resolves(&self, name: &str) -> bool {
+        exec(&self.container, &format!("nslookup -type=a {name} 127.0.0.1")).await.is_ok()
     }
 
     /// Its UCI setting `key` (`network.lan.proto`) as it runs, if it has it.

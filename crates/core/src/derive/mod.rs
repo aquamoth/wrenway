@@ -22,6 +22,7 @@ mod rate_limits;
 mod reachability;
 mod schedules;
 mod setup;
+mod speed_tests;
 mod wans;
 mod wifi;
 
@@ -47,6 +48,7 @@ pub use rate_limits::rate_limits;
 pub use reachability::{activating, admitting, reachability};
 pub use schedules::{blocks, lasting_overrides, runs_at, schedule, schedules, with_override};
 pub use setup::setup;
+pub use speed_tests::{SpeedTests, speed_tests};
 pub use wans::{old_address, old_ip_subnets, wans};
 pub use wifi::{access_points as wifi_access_points, wifi};
 

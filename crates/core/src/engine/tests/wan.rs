@@ -142,6 +142,8 @@ pub(super) async fn a_change_to_the_wan_is_announced_and_a_report_that_changes_n
     assert_eq!(wan, engine.wans().unwrap()[0]);
     let Ok(Changed::Infrastructure(router)) = live.try_recv() else { panic!("the router was announced") };
     assert!(router.status.ports.iter().any(|p| p.port == 2 && p.wan), "its port 2 is the WAN's now");
+    let Ok(Changed::SpeedTests(tests)) = live.try_recv() else { panic!("the internet can be measured now") };
+    assert_eq!(tests[0].status.cannot, None);
 
     engine.observed(upstream(2, 0, None, false)).await.unwrap();
     assert!(live.try_recv().is_err(), "nothing was announced");

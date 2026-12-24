@@ -42,7 +42,7 @@ pub(crate) const AT: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
 /// The box with the ISP on port 1, Home and Visitors on their VLANs, the Infrastructure network,
 /// port 2 a trunk; the switch's bridge served from the Infrastructure subnet, and Home reaching it.
-async fn the_box() -> (Testbed, Core) {
+pub(crate) async fn the_box() -> (Testbed, Core) {
     a_box(&[TABLET], &[], &[OPENWRT_HARDWARE, ACCESS_POINT]).await
 }
 
@@ -90,7 +90,7 @@ pub(crate) fn driver(switch: &OpenWrtSwitch, rollback: Duration) -> OpenWrt {
 }
 
 /// Its ports 1 and 2 untagged, 3 disabled, and its uplink a trunk.
-fn roles() -> BTreeMap<u32, PortRole> {
+pub(crate) fn roles() -> BTreeMap<u32, PortRole> {
     BTreeMap::from([
         (1, PortRole::Untagged),
         (2, PortRole::Untagged),
@@ -400,7 +400,7 @@ async fn factory_router_bridges_its_former_wan_and_carries_a_station_vlan() {
         ("network.lan.device", "br-lan.99"),
         ("dhcp.lan.ignore", "1"),
         ("dhcp.lan.ra", "disabled"),
-        ("dhcp.@dnsmasq[0].port", "0"),
+        ("dhcp.@dnsmasq[0].interface", "loopback"),
         ("firewall.@defaults[0].forward", "DROP"),
         ("wireless.default_radio0.disabled", "1"),
     ] {
@@ -429,6 +429,37 @@ async fn factory_router_bridges_its_former_wan_and_carries_a_station_vlan() {
     let tablet = bed.plug_dhcp_client_into_openwrt(&ap, 1, "tablet", TABLET).await;
     let ip = bed.ask_for_address(&tablet).await.expect("station address");
     assert!(in_subnet_of(&ip, VISITORS));
+}
+
+/// An access point serves no DNS once adopted, but still resolves names for itself, or it would never
+/// reach the feed its packages come from (#417).
+#[tokio::test]
+async fn an_adopted_access_point_resolves_names_for_itself_and_for_nobody_else() {
+    let (bed, _core) = the_box().await;
+    let ap = bed.plug_openwrt_router(2).await;
+    ap.as_factory_ap().await;
+    let driver = driver(&ap, Duration::from_secs(90));
+    let mut session = driver.session(&Reach::direct(AT)).await;
+    let plan = plan_for(BTreeMap::from([(OPENWRT_UPLINK, PortRole::Trunk), (2, PortRole::Untagged)]));
+    adopt_up_to_management(&mut *session, &plan).await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let address = loop {
+        if let Some(address) = ap.address_on("br-lan.99").await {
+            break address;
+        }
+        assert!(Instant::now() < deadline, "management never reached Infrastructure");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert!(session.answers(AT, &plan).await);
+    session.run_step("save", &plan, AT).await.unwrap();
+
+    while !ap.resolves("www.example.com").await {
+        assert!(Instant::now() < deadline, "it resolves no name");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let tablet = bed.plug_dhcp_client_into_openwrt(&ap, 2, "tablet", TABLET).await;
+    bed.ask_for_address(&tablet).await.expect("the tablet's address");
+    assert!(bed.look_up(&tablet, &address, "www.example.com").await.is_err(), "it answers a device");
 }
 
 #[tokio::test]
