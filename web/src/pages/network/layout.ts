@@ -9,6 +9,9 @@
 // Then the focus (`lens`): a fisheye round the centre of the screen. Near the centre the map is drawn
 // at full size; further out, everything is drawn closer in and smaller, so the whole network fits on
 // one screen, much as a dock magnifies what is under the pointer.
+//
+// An item the owner placed (#419, plans.ts) sits where they put it, and what hangs off it and isn't placed
+// is fanned round it there, away from what it hangs off itself. The fan it would have been in closes up.
 import { isHub, shapeOf, wanOf } from './shapes'
 import type { Attach, Node } from './tree'
 
@@ -28,6 +31,9 @@ export const badged = (a: Attach) => !!a.unknown || (a.wifi && a.signal !== unde
 
 /** A round blot of the drawing, in a hub's own frame: the hub at 0,0, facing out along +x. */
 type Blot = { x: number; y: number; r: number }
+
+/** Where the owner placed items, by key. */
+type Places = ReadonlyMap<string, Pt>
 
 type Plan = {
   node: Node
@@ -53,12 +59,12 @@ export function spokes(node: Node, root: boolean): Attach[] {
   return [...node.children, ...internet].map((a, i) => ({ a, i })).sort((x, y) => (x.a.port ?? Infinity) - (y.a.port ?? Infinity) || x.i - y.i).map(({ a }) => a)
 }
 
-function plan(node: Node, root: boolean): Plan {
+function plan(node: Node, root: boolean, places: Places): Plan {
   const shape = shapeOf(node, root)
   const half = Math.hypot(shape.w, shape.h) / 2
-  const kids = spokes(node, root)
+  const kids = spokes(node, root).filter((a) => !places.has(a.item.key))
   const span = (root ? 360 : 280) * RAD
-  const subs = kids.map((a) => (isHub(a.item) ? plan(a.item, false) : undefined))
+  const subs = kids.map((a) => (isHub(a.item) ? plan(a.item, false, places) : undefined))
   // How far a hub's drawing reaches back towards its parent.
   const back = (sub: Plan) => Math.max(0, ...sub.blots.map((b) => b.r - b.x))
   // The devices' ring: as small as their names allow, with room left for the hubs. A hub behind it
@@ -129,8 +135,8 @@ function mirror(outward: number, root: boolean): 1 | -1 {
   return cos > 0 ? -1 : 1
 }
 
-/** Every item by key, where it sits: the router at 0,0 with its biggest spoke facing `down` (an angle: down on a phone, sideways on a laptop). */
-export function layout(root: Node, down: number): Map<string, Placed> {
+/** Every item by key, where it sits: at its place in `places`, or by what it hangs off; the router at 0,0 where it has none, with its biggest spoke facing `down` (an angle: down on a phone, sideways on a laptop). */
+export function layout(root: Node, down: number, places: Places = new Map()): Map<string, Placed> {
   const out = new Map<string, Placed>()
   const place = (p: Plan, x: number, y: number, outward: number, parent?: Node, attach?: Attach) => {
     out.set(p.node.key, { node: p.node, x, y, parent, attach })
@@ -143,22 +149,44 @@ export function layout(root: Node, down: number): Map<string, Placed> {
       else out.set(k.attach.item.key, { node: k.attach.item, x: cx, y: cy, parent: p.node, attach: k.attach })
     }
   }
-  place(plan(root, true), 0, 0, down)
+  /** A hub with what is fanned round it, and then each item placed that hangs off any of them. */
+  const drop = (hub: Node, at: Pt, outward: number, parent?: Node, attach?: Attach) => {
+    const fan = plan(hub, !parent, places)
+    place(fan, at.x, at.y, outward, parent, attach)
+    placedUnder(fan)
+  }
+  const placedUnder = (p: Plan) => {
+    const from = out.get(p.node.key)!
+    for (const attach of spokes(p.node, !from.parent)) {
+      const at = places.get(attach.item.key)
+      if (!at) continue
+      if (isHub(attach.item)) drop(attach.item, at, Math.atan2(at.y - from.y, at.x - from.x), p.node, attach)
+      else out.set(attach.item.key, { node: attach.item, x: at.x, y: at.y, parent: p.node, attach })
+    }
+    for (const k of p.kids) if (k.plan) placedUnder(k.plan)
+  }
+  drop(root, places.get(root.key) ?? { x: 0, y: 0 }, down)
   return out
 }
 
-/** The view: the screen's size, the map point at its centre, and the zoom. */
-export type Lens = { w: number; h: number; centre: Pt; zoom: number }
+/** The view: the screen's size, the map point at its centre, and the zoom; `flat` without the focus, while the owner arranges the map. */
+export type Lens = { w: number; h: number; centre: Pt; zoom: number; flat?: boolean }
+
+/** How far from the centre the focus draws the farthest things, across and up. */
+export const reach = (l: Lens): Pt => ({ x: Math.max(120, l.w / 2 - 20), y: Math.max(120, l.h / 2 - 30) })
+
+/** How small and how large items are drawn on a flat map, however far it is zoomed: small enough for their rooms, and large enough to grab. */
+const FLAT_SCALE = [0.5, 1.2] as const
 
 /** Where a map point is drawn on screen, and at what size, under the focus. */
 export type Drawn = { x: number; y: number; scale: number }
 
-/** Where a map point is drawn, and at what size, under the focus effect. */
+/** Where a map point is drawn, and at what size, under the focus effect. The floor plans are bent the same way (PlanCanvas.tsx). */
 export function lens(l: Lens, p: Pt): Drawn {
-  const lx = Math.max(120, l.w / 2 - 20)
-  const ly = Math.max(120, l.h / 2 - 30)
+  const { x: lx, y: ly } = reach(l)
   const vx = (p.x - l.centre.x) * l.zoom
   const vy = (p.y - l.centre.y) * l.zoom
+  if (l.flat) return { x: l.w / 2 + vx, y: l.h / 2 + vy, scale: Math.min(FLAT_SCALE[1], Math.max(FLAT_SCALE[0], l.zoom)) }
   const s = Math.hypot(vx / lx, vy / ly)
   // Nearly flat round the centre, then closer in and smaller further out, never past the edge: a point
   // s out (1 at the edge) is drawn at s / (1 + s⁴)^¼, at the size of how much it is squeezed.

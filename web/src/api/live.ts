@@ -31,7 +31,7 @@ import type { Schemas } from './client'
 export type Topic = Schemas['Topic']
 type Message = Schemas['ServerMessage']
 type ItemOf<T extends Topic> = Extract<Message, { topic: T; kind: 'snapshot' }>['items'][number]
-// An item of a topic. Every topic's items have an `id`, but for those of `setup`, `revert_notice` and
+// An item of a topic. Every topic's items have an `id`, but for those of `setup`, `revert_notice`, `floor_plans` and
 // `traffic`, one at most, which have none and are only ever sent whole, in a `snapshot`.
 type Item = object
 const idOf = (item: Item) => (item as { id?: string }).id

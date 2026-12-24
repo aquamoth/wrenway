@@ -28,7 +28,7 @@ export type Reach = 'reachable' | 'unreachable' | 'unknown'
 
 const GREEN = '#10b981'
 /** The selected hub's ring. */
-const SELECTED = '#2563eb'
+export const SELECTED = '#2563eb'
 const INK = '#0f172a'
 const QUIET = '#64748b'
 /** A mark that asks for something: a device still on an old IP (#321). */

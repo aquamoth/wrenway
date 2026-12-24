@@ -176,6 +176,10 @@ _Avoid_: warning, alert (alerts reach the owner outside the UI), error, drift (t
 Something that joins several devices behind one port without saying what it is: an unmanaged switch, a computer running virtual machines, or a switch or access point the appliance hasn't found over SNMP. The appliance infers it when it hears several hardware addresses behind a port that has no LLDP neighbour; nobody adds one by hand. Its devices have weak separation.
 _Avoid_: unknown switch, hub
 
+**Floor plan**:
+An image the owner puts behind the network map, of a floor or a building, any number of them. The owner **places** devices, switches, access points, the appliance and the Internet on it, or beside it: a placed item keeps its spot on the map, any other sits by what it hangs off. Extra information for the owner, no configuration: it is in no revision and no configuration file, and kept until a factory reset.
+_Avoid_: blueprint, background, pin (an item is placed)
+
 **Attachment point**:
 Where a device joins the network: a port on the appliance or on a switch, an access point's Wi-Fi, or the box's own Wi-Fi, where the box has a radio. A device that moves keeps its access group; only its attachment point changes. A device can have several at once, one for each place where one of its hardware addresses is on the network now, as a laptop with its cable and its Wi-Fi both up: it is still one device, with a line to each. Two of its addresses at one place are one attachment point, never an inferred switch.
 _Avoid_: level, port (too narrow), location

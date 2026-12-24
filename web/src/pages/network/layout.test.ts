@@ -82,6 +82,26 @@ describe('the star of hubs', () => {
   })
 })
 
+describe('items the owner placed', () => {
+  it('sit where they were put, and what hangs off one is fanned round it there, away from what it hangs off', () => {
+    const placed = layout(household(), 0, new Map([['item:1', { x: 0, y: -900 }], ['device:phone', { x: 700, y: 700 }]]))
+    const hall = placed.get('item:1')!
+    expect(hall).toMatchObject({ x: 0, y: -900 })
+    expect(placed.get('device:phone')).toMatchObject({ x: 700, y: 700, parent: { key: 'item:2' } })
+    for (const key of ['device:h0', 'device:h1', 'device:h2']) {
+      expect(distance(hall, placed.get(key)!)).toBeLessThan(200)
+      expect(placed.get(key)!.y).toBeLessThan(-800)
+    }
+  })
+
+  it('are found under a hub that isn’t placed, and the router can be placed too', () => {
+    const placed = layout(household(), 0, new Map([['item:appliance', { x: 300, y: 40 }], ['device:h1', { x: -500, y: 0 }]]))
+    expect(placed.get('item:appliance')).toMatchObject({ x: 300, y: 40 })
+    expect(placed.get('device:h1')).toMatchObject({ x: -500, y: 0, parent: { key: 'item:1' } })
+    expect(placed.size).toBe(layout(household(), 0).size)
+  })
+})
+
 describe('the focus', () => {
   const view = { w: 390, h: 640, centre: { x: 100, y: 50 }, zoom: 1 }
 
@@ -104,5 +124,10 @@ describe('the focus', () => {
 
   it('zooms', () => {
     expect(lens({ ...view, zoom: 2 }, { x: 110, y: 50 })).toMatchObject({ x: expect.closeTo(215, 0), scale: expect.closeTo(2, 2) })
+  })
+
+  it('is off on a flat map, where an item is never too small to take hold of', () => {
+    const flat = { w: 400, h: 800, centre: { x: 100, y: 0 }, zoom: 0.1, flat: true }
+    expect(lens(flat, { x: 5100, y: -1000 })).toEqual({ x: 700, y: 300, scale: 0.5 })
   })
 })
