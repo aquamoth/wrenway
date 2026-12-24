@@ -20,7 +20,7 @@ An adopted switch or access point answers to the router alone, so nobody else ke
 | --- | --- | --- |
 | OpenWrt | its lists of releases | an image from its build service, checked and installed through LuCI's own calls, settings kept |
 | Zyxel NWA | Zyxel's download page | over the access point's FTP server, turned on for the while, TLS alone, its certificate the one its CLI tells |
-| Zyxel GS1900 | Zyxel's download page | not yet: how its web UI takes an image was never captured |
+| Zyxel GS1900 | Zyxel's download page | its web UI's own upload, over the one of its two images it doesn't run; that one is then chosen to boot, and the switch restarted |
 | Netgear GS108T v1 | nothing: Netgear's last version is years old | no |
 
 ## Considered options
