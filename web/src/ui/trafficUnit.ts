@@ -38,3 +38,16 @@ export function setTrafficUnit(unit: TrafficUnit) {
   }
   listeners.forEach((changed) => changed())
 }
+
+/** How many bits a second make one of `unit`. */
+export const BITS_IN: Record<TrafficUnit, number> = { 'Mbit/s': 1e6, 'MB/s': 8e6 }
+
+/** A speed in Mbit/s or MB/s, without the unit, as precise as it is small: "0", "<0.01", "0.03", "4.6", "37". */
+export function speedIn(bps: number, unit: TrafficUnit): string {
+  const value = bps / BITS_IN[unit]
+  if (value === 0) return '0'
+  if (value < 0.01) return '<0.01'
+  if (value < 1) return String(Math.round(value * 100) / 100)
+  if (value < 10) return String(Math.round(value * 10) / 10)
+  return String(Math.round(value))
+}

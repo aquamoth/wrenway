@@ -34,12 +34,22 @@ pub struct ClockReading {
     // while the box sleeps (on Linux, CLOCK_BOOTTIME).
     #[serde(default)]
     pub since_boot_ms: u64,
+    // Which boot this is: another at each start of the box, the same until the next (on Linux, the kernel's
+    // boot id). Empty from a HAL that can't tell.
+    #[serde(default)]
+    pub boot: String,
 }
 
 impl ClockReading {
-    /// A reading at `now`, `since_boot` after the box booted.
+    /// A reading at `now`, `since_boot` after the box booted, by a HAL that can't tell which boot it is.
     pub fn new(now: jiff::Timestamp, since_boot: jiff::SignedDuration) -> Self {
-        ClockReading { now: Time(now), since_boot_ms: u64::try_from(since_boot.as_millis()).unwrap_or(0) }
+        let since_boot_ms = u64::try_from(since_boot.as_millis()).unwrap_or(0);
+        ClockReading { now: Time(now), since_boot_ms, boot: String::new() }
+    }
+
+    /// The reading, in the boot `boot`.
+    pub fn in_boot(self, boot: impl Into<String>) -> Self {
+        ClockReading { boot: boot.into(), ..self }
     }
 
     /// How long ago the box booted.

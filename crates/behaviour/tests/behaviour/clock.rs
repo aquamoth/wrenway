@@ -76,4 +76,5 @@ async fn each_reading_says_how_long_ago_the_box_booted_which_runs_on() {
     let since_boot = first.since_boot();
     assert!(before - slack <= since_boot && since_boot <= after + slack, "{since_boot:?} is not {before:?}");
     assert!(second.since_boot() - since_boot >= jiff::SignedDuration::from_secs(1), "it runs on");
+    assert!(!first.boot.is_empty() && first.boot == second.boot, "and it is the same boot: {:?}", first.boot);
 }

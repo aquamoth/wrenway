@@ -14,9 +14,9 @@ use zlink::Call;
 
 use super::{Connection, Endpoint, names};
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InstallProgress, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability,
-    Relay, Time, UpgradeProgress,
+    Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
+    InstallPhase, InstallProgress, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
+    Reachability, Relay, Time, UpgradeProgress,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -119,13 +119,15 @@ impl Hal for VarlinkHal {
             now: String,
             #[serde(default)]
             since_boot_ms: u64,
+            #[serde(default)]
+            boot: String,
         }
         let reading: Reading = self.call(&format!("{}.Now", names::CLOCK), json!({})).await?;
         let now = reading
             .now
             .parse()
             .map_err(|e| HalError::Failed(format!("the HAL's clock said {:?}: {e}", reading.now)))?;
-        Ok(ClockReading { now: Time(now), since_boot_ms: reading.since_boot_ms })
+        Ok(ClockReading { now: Time(now), since_boot_ms: reading.since_boot_ms, boot: reading.boot })
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
@@ -218,6 +220,15 @@ impl Hal for VarlinkHal {
         }
         let reply: Reply = self.call(&format!("{}.Counters", names::NETWORKS), json!({})).await?;
         Ok(reply.ports)
+    }
+
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        #[derive(Deserialize)]
+        struct Reply {
+            devices: Vec<DeviceCounters>,
+        }
+        let reply: Reply = self.call(&format!("{}.Devices", names::COUNTERS), json!({})).await?;
+        Ok(reply.devices)
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

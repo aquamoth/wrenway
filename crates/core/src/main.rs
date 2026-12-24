@@ -26,7 +26,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use wrenway_core::{
     api,
-    engine::{Engine, READ_EVERY, WATCH_EVERY, WATCH_LASTS, WIFI_EVERY},
+    engine::{COUNT_EVERY, COUNT_WATCHED_EVERY, Engine, READ_EVERY, WATCH_EVERY, WATCH_LASTS, WIFI_EVERY},
     factory_reset::{self, Files},
     hal_link,
     kept_password::{self, KeptPassword},
@@ -264,6 +264,7 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     let store = SqliteStore::open(&cli.db).map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?;
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::with_snmp(store, SnmpReader::snmp(cli.snmp_port));
+    engine.keeps_usage_in(&files.usage());
     engine.erases(files);
     if cli.keep_admin_password || Path::new(kept_password::MARKER).exists() {
         keep_admin_password(&engine, &cli.db);
@@ -343,6 +344,13 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
             engine.clone().keep_watching(WATCH_EVERY, WATCH_LASTS)
         })
     });
+    // And what everything sent and received is counted all the time (#386).
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("counting the traffic", move || {
+            engine.clone().keep_counting(COUNT_EVERY, COUNT_WATCHED_EVERY, WATCH_LASTS)
+        })
+    });
     // The plugins are installed, updated and asked how they are beside everything else: whatever goes
     // wrong with one is no other task's.
     tokio::spawn({
@@ -350,12 +358,11 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
         restarting("keeping the plugins", move || engine.clone().keep_plugins())
     });
 
-    tokio::select! {
+    let stop = tokio::select! {
         // The web server serves until the core stops, so its end is a failure, even without an
         // error: on the appliance only a non-zero exit gets the box going again.
         served = server => {
-            served?;
-            anyhow::bail!("the web server stopped")
+            Err(served.err().map_or_else(|| anyhow::anyhow!("the web server stopped"), anyhow::Error::from))
         }
         refused = link => {
             tracing::error!("refusing the HAL: {refused}");
@@ -374,7 +381,12 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
             tracing::info!("stopping");
             Ok(Stop::Exit(ExitCode::SUCCESS))
         }
+    };
+    // What was counted in the last few minutes; a factory reset erases it all.
+    if !matches!(stop, Ok(Stop::FactoryReset)) {
+        engine.write_usage();
     }
+    stop
 }
 
 /// Development only (ADR 0008): the engine keeps the admin password readable beside the store
@@ -448,8 +460,8 @@ async fn restore_asked(engine: &Engine) {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
-/// Ctrl-C, or SIGTERM from a service manager. Every change is in the store before it is answered,
-/// so stopping at once loses nothing.
+/// Ctrl-C, or SIGTERM from a service manager. Every change is in the store before it is answered, and
+/// the usage is written as the core stops, so stopping at once loses nothing.
 async fn stopped() {
     let interrupt = tokio::signal::ctrl_c();
     #[cfg(unix)]

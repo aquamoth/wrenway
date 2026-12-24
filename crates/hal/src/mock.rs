@@ -8,7 +8,7 @@
 //! `heard` reported is what [`Hal::heard_now`] answers),
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
 //! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_traffic`] has one of them carry
-//! traffic, which its byte counters ([`Hal::port_counters`]) rise by, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_disks`] gives it disks to list then,
+//! traffic, which its byte counters ([`Hal::port_counters`]) rise by, [`MockHal::set_device_counters`] says what each device's byte counts are, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
 //! [`MockHal::set_firmware`] says what the box runs and what its sticks hold, which an upgrade and
@@ -34,9 +34,9 @@ use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::broadcast;
 
 use crate::{
-    Alarm, CONTRACT_VERSION, CardProblem, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake,
-    Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, Plugins, PortCounters, Radius, RateLimits,
-    Reachability, Relay, UpgradeProgress,
+    Alarm, CONTRACT_VERSION, CardProblem, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal,
+    HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, Plugins, PortCounters,
+    Radius, RateLimits, Reachability, Relay, UpgradeProgress,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -62,6 +62,7 @@ pub enum Call {
     BouncePort(u32),
     DropFromWifi(String),
     PortCounters,
+    DeviceCounters,
     ApplyInternetOff(InternetOff),
     ApplyRadius(Radius),
     ApplyPlugins(Plugins),
@@ -130,6 +131,8 @@ struct Inner {
     /// What each port's byte counters were when its traffic was last set, and the traffic it carries
     /// since ([`MockHal::set_traffic`]); a port not in it counts nothing.
     counters: BTreeMap<u32, Counting>,
+    /// What each device's byte counts are ([`MockHal::set_device_counters`]).
+    device_counters: Vec<DeviceCounters>,
     /// Whether the box has a radio of its own that can be an access point, and whether that radio can
     /// serve the setup Wi-Fi's two networks at once, as the handshake says.
     radio: (bool, bool),
@@ -149,6 +152,8 @@ struct Inner {
     now: jiff::Timestamp,
     /// How long ago the box booted, as its clock readings say.
     since_boot: jiff::SignedDuration,
+    /// Which boot it is, likewise.
+    boot: String,
     calls: Vec<Call>,
     /// Whether every `apply_*` call fails.
     failing: bool,
@@ -174,6 +179,7 @@ impl MockHal {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
                 counters: BTreeMap::new(),
+                device_counters: vec![],
                 radio: (false, false),
                 refusing_wifi: None,
                 box_id: MOCK_BOX.into(),
@@ -184,6 +190,7 @@ impl MockHal {
                 firmware: Firmware::default(),
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 since_boot: jiff::SignedDuration::from_hours(1),
+                boot: "the first".into(),
                 calls: Vec::new(),
                 failing: false,
                 panicking: false,
@@ -254,6 +261,11 @@ impl MockHal {
         self.media_out.send_replace(true);
     }
 
+    /// What each device sent to and received from the internet, as [`Hal::device_counters`] tells it.
+    pub fn set_device_counters(&self, counters: Vec<DeviceCounters>) {
+        self.lock().device_counters = counters;
+    }
+
     /// What the box runs and what the USB sticks plugged in hold, as [`Hal::firmware`] answers it
     /// from now on.
     /// Port `port` receives `in_bps` and sends `out_bps` bits per second from now on: its byte
@@ -284,13 +296,18 @@ impl MockHal {
         self.lock().since_boot = since_boot;
     }
 
+    /// Which boot it is, as every clock reading from now on says, set as quietly.
+    pub fn set_boot(&self, boot: &str) {
+        self.lock().boot = boot.into();
+    }
+
     /// The clock moves to `now` and the mock says so on the observation stream, as a HAL does when
     /// its clock jumps or reaches the alarm the core set. Only the observers open now hear it: a
     /// reading is about its moment, so a later observer doesn't.
     pub fn jump_to(&self, now: jiff::Timestamp) {
         let mut inner = self.lock();
         inner.now = now;
-        let reading = ClockReading::new(now, inner.since_boot);
+        let reading = ClockReading::new(now, inner.since_boot).in_boot(&inner.boot);
         let _ = self.live.send(Observation::clock(reading));
     }
 
@@ -501,7 +518,7 @@ impl Hal for MockHal {
     async fn now(&self) -> Result<ClockReading, HalError> {
         let mut inner = self.lock();
         inner.calls.push(Call::Now);
-        Ok(ClockReading::new(inner.now, inner.since_boot))
+        Ok(ClockReading::new(inner.now, inner.since_boot).in_boot(&inner.boot))
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
@@ -568,6 +585,13 @@ impl Hal for MockHal {
             PortCounters { port, received_bytes, sent_bytes }
         };
         Ok(inner.ports.iter().map(|port| counted(*port)).collect())
+    }
+
+    /// What a test set ([`MockHal::set_device_counters`]).
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::DeviceCounters);
+        Ok(inner.device_counters.clone())
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

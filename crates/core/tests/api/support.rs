@@ -32,7 +32,7 @@ use tokio_tungstenite::{
 };
 use wrenway_core::{
     api,
-    engine::{Engine, READ_EVERY},
+    engine::{COUNT_EVERY, Engine, READ_EVERY},
     factory_reset::Files,
     hal_link,
     plugins::{Source, Timing},
@@ -58,6 +58,10 @@ pub const WATCH_AGAIN: Duration = Duration::from_millis(1500);
 
 /// How long a page's word that it watches an item lasts here, in place of 15 s (`WATCH_LASTS`).
 pub const WATCH_FOR: Duration = Duration::from_secs(4);
+
+/// How often the traffic counters are read here while a page watches the traffic, in place of every
+/// second (`COUNT_WATCHED_EVERY`, #386).
+pub const COUNT_AGAIN: Duration = Duration::from_millis(20);
 
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
@@ -188,10 +192,19 @@ impl TestCore {
     }
 
     async fn on_file(db: &Path, box_id: &str, live: bool) -> Self {
+        Self::start_on_with(db, |hal| {
+            hal.set_box_id(box_id);
+            hal.set_live(live);
+        })
+        .await
+    }
+
+    /// [`TestCore::start_on`], on the box `the_box` makes the mock HAL, as [`TestCore::on_box`].
+    pub async fn start_on_with(db: &Path, the_box: impl FnOnce(&MockHal)) -> Self {
         let files = Files::beside(db);
         snapshot::put_in_place(&files).unwrap();
         Certificate::load_or_create(db.parent().unwrap()).unwrap();
-        Self::with_store(SqliteStore::open(db).unwrap(), Some(files), box_id, live).await
+        Self::with_box(SqliteStore::open(db).unwrap(), Some(files), the_box).await
     }
 
     /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
@@ -226,6 +239,7 @@ impl TestCore {
         let snmp = SnmpReader::snmp(snmp_port.local_addr().unwrap().port());
         let engine = Engine::with_snmp(store, snmp);
         if let Some(files) = files {
+            engine.keeps_usage_in(&files.usage());
             engine.erases(files);
         }
         let mock = MockHal::new();
@@ -241,6 +255,8 @@ impl TestCore {
         let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
         // And reads those a page watches as the program does, more often, its watches lasting less (#340).
         let watching = tokio::spawn(engine.clone().keep_watching(WATCH_AGAIN, WATCH_FOR));
+        // And counts the traffic as the program does, more often while a page watches (#386).
+        let counting = tokio::spawn(engine.clone().keep_counting(COUNT_EVERY, COUNT_AGAIN, WATCH_FOR));
         // And sets the shared Wi-Fi on its access points as the program does, more often (#297).
         let wifi = tokio::spawn(engine.clone().keep_wifi(WIFI_AGAIN));
         // And sets its adopted switches to the plan as the program does.
@@ -257,7 +273,7 @@ impl TestCore {
         let core = TestCore {
             mock,
             client,
-            tasks: vec![link, reading, watching, wifi, switches, server],
+            tasks: vec![link, reading, watching, counting, wifi, switches, server],
             agents: vec![],
             served: vec![],
             answering: vec![],
@@ -310,6 +326,11 @@ impl TestCore {
     /// exits with 4, and its unit starts it again. A test core goes on serving.
     pub async fn starts_again(&self) -> bool {
         tokio::time::timeout(Duration::from_secs(5), self.engine.restore_asked()).await.is_ok()
+    }
+
+    /// The core stops as the program does on SIGTERM: what it counted is written first.
+    pub fn stop(self) {
+        self.engine.write_usage();
     }
 
     /// Another browser, with no session.

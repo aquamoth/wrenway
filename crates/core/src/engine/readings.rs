@@ -192,18 +192,23 @@ impl Engine {
         let mut conn = self.connection.lock().await;
         let before = self.shown()?;
         let located = self.located().clone();
+        let mut carried = Vec::new();
         {
             let mut readings = self.readings();
             readings.items.retain(|id, _| known.contains(id));
             readings.traffic.retain(|id, _| known.contains(id) || *id == crate::wiring::appliance());
             for ((id, reading, _), ended) in read.iter().zip(ended) {
                 let counted = reading.as_ref().map(|r| (r.octets_at.unwrap_or(ended), &r.octets, &r.ports[..]));
-                readings.note_traffic(id, counted);
+                carried.extend(readings.note_traffic(id, counted).map(|carried| (id.clone(), carried)));
             }
             readings.items.extend(read.iter().filter_map(|(id, reading, ..)| Some((id.clone(), reading.clone()?))));
             // What the bursts located behind a switch with no forwarding table is what it learned
             // (#221): its reading tells none of its own.
             fill_located(&mut readings, &located);
+        }
+        self.tally().keep_items(|id| known.contains(id) || *id == crate::wiring::appliance());
+        for (id, carried) in carried {
+            self.note_ports(&id, carried);
         }
         // What it read may change the plan for an adopted switch, or show a port set by hand (#259).
         self.ports_changed();

@@ -394,6 +394,21 @@ pub struct PortCounters {
     pub sent_bytes: u64,
 }
 
+/// One device's bytes to and from the internet in one access group, as the box counts them
+/// ([`crate::Hal::device_counters`]). They only rise; one that is lower
+/// than before has started over from 0, as each does when the box restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct DeviceCounters {
+    // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // The access group its traffic passed as, by its id.
+    pub group: String,
+    // The bytes it sent to the internet: its upload, before its rate limit.
+    pub sent_bytes: u64,
+    // The bytes it received from the internet: its download.
+    pub received_bytes: u64,
+}
+
 /// A request the RADIUS server accepted: a switch or an access point asked for a hardware address it
 /// heard on one of its ports, as MAC authentication (MAB) does, and was answered with the VLAN the
 /// RADIUS area gives it ([`crate::Radius`]). The HAL reports each one as it answers it.

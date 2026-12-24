@@ -56,7 +56,7 @@ impl Default for Clock {
 impl Clock {
     /// The time now, in UTC, and how long ago the box booted.
     pub fn now(&self) -> ClockReading {
-        ClockReading::new(Timestamp::now(), since_boot())
+        reading(Timestamp::now())
     }
 
     /// The core's alarm, which replaces the one before. [`Clock::run`] acts on it.
@@ -88,7 +88,7 @@ impl Clock {
             last = (now, Instant::now());
             if let Some(now) = on(&mut alarm, event, now) {
                 // Nobody listening is no failure: no core is connected.
-                let _ = self.readings.send(ClockReading::new(now, since_boot()));
+                let _ = self.readings.send(reading(now));
             }
             timer.arm(alarm)?;
             event = tokio::select! {
@@ -110,6 +110,19 @@ fn seconds(t: Timestamp) -> Timestamp {
 enum Event {
     Handed(Alarm),
     Ticked(Tick),
+}
+
+/// The clock's reading at `now`.
+fn reading(now: Timestamp) -> ClockReading {
+    ClockReading::new(now, since_boot()).in_boot(boot())
+}
+
+/// Which boot this is: the kernel's own random id of it. Empty where there is none (not Linux).
+fn boot() -> &'static str {
+    static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map(|id| id.trim().to_string()).unwrap_or_default()
+    });
+    &BOOT
 }
 
 /// How long ago the box booted: `CLOCK_BOOTTIME`, which runs on while the box sleeps and which no

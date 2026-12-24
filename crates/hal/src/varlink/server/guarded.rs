@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
+    Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
+    InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
     UpgradeProgress,
 };
 
@@ -88,6 +88,10 @@ impl Hal for Guarded {
 
     async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
         guarded("the port counters", self.0.port_counters()).await
+    }
+
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        guarded("the device counters", self.0.device_counters()).await
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

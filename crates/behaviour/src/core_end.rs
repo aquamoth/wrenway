@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
+    Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
+    InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
     UpgradeProgress,
     varlink::{Endpoint, VarlinkHal},
 };
@@ -203,6 +203,11 @@ impl Hal for Core {
     async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
         let result = self.hal.port_counters().await;
         self.recorded("port_counters", None, result)
+    }
+
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        let result = self.hal.device_counters().await;
+        self.recorded("device_counters", None, result)
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

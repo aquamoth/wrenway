@@ -185,3 +185,37 @@ async fn the_appliances_own_ports_tell_their_traffic_from_the_hals_counters_once
     }
     assert!(heard, "clients hear the appliance as its traffic changes");
 }
+
+#[tokio::test]
+async fn a_watched_switchs_ports_have_a_history_that_goes_on_live_reading_by_reading() {
+    let mut core = TestCore::signed_in().await;
+    let (_, path) = a_counting_switch(&mut core, true).await;
+    let mut live = core.live().await;
+    live.subscribe("port_traffic").await;
+    let (_, before) = core.get(&format!("{path}/ports/1/traffic")).await;
+    assert_eq!(before["starts"], json!([]), "one reading tells of no time: {before}");
+
+    core.post(&format!("{path}/watch"), json!({})).await;
+
+    let id = path.rsplit('/').next().unwrap();
+    let mut heard = Value::Null;
+    while let Some(message) = live.next_message(Duration::from_secs(5)).await {
+        if message["item"]["id"] == id {
+            heard = message["item"].clone();
+            break;
+        }
+    }
+    let seconds = heard["seconds"].as_f64().unwrap_or_default();
+    let port = heard["ports"].as_array().unwrap().iter().find(|p| p["port"] == 1).unwrap();
+    let per_second = |bytes: &Value| (bytes.as_f64().unwrap() * 8.0 / seconds) as u64;
+    let rate = json!({ "in_bps": per_second(&port["received_bytes"]), "out_bps": per_second(&port["sent_bytes"]) });
+    assert!(about(&rate, 8_000_000, 800_000), "{heard}");
+    let (_, history) = core.get(&format!("{path}/ports/1/traffic")).await;
+    assert_eq!(history["series"][0]["received_bytes"][0], port["received_bytes"], "{history}");
+    assert_eq!(history["series"][0]["sent_bytes"][0], port["sent_bytes"]);
+    assert_eq!(history["seconds"][0], heard["seconds"]);
+    let (_, nothing) = core.get(&format!("{path}/ports/2/traffic")).await;
+    assert_eq!(nothing["series"][0]["received_bytes"][0], 0);
+    let (status, body) = core.get(&format!("{path}/ports/9/traffic")).await;
+    assert_eq!((status, &body["code"]), (404, &json!("no_such_port")), "{body}");
+}

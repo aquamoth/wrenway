@@ -6,6 +6,7 @@
 
 mod clock;
 mod contract;
+mod counters;
 mod dhcp;
 mod factory;
 mod guarded;
@@ -34,6 +35,7 @@ struct HalService {
     networks: networks::NetworksInterface,
     reachability: reachability::ReachabilityInterface,
     rate_limits: rate_limits::RateLimitsInterface,
+    counters: counters::CountersInterface,
     dhcp: dhcp::DhcpInterface,
     internet_off: internet_off::InternetOffInterface,
     radius: radius::RadiusInterface,
@@ -73,6 +75,7 @@ impl HalServer {
             networks: networks::NetworksInterface(hal.clone()),
             reachability: reachability::ReachabilityInterface(hal.clone()),
             rate_limits: rate_limits::RateLimitsInterface(hal.clone()),
+            counters: counters::CountersInterface(hal.clone()),
             dhcp: dhcp::DhcpInterface(hal.clone()),
             internet_off: internet_off::InternetOffInterface(hal.clone()),
             radius: radius::RadiusInterface(hal.clone()),

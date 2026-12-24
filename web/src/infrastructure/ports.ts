@@ -16,7 +16,7 @@
 import type { Anomaly, Device, Infrastructure, Schemas } from '../api/client'
 import { isShown } from '../devices/shown'
 import { speedSaid } from '../pages/network/speed'
-import type { TrafficUnit } from '../ui/trafficUnit'
+import { BITS_IN, speedIn, type TrafficUnit } from '../ui/trafficUnit'
 import { plural } from '../ui/plural'
 
 /** What the sheet reads live, to say what is on each port. */
@@ -60,18 +60,8 @@ export function usageText(speed?: number, traffic?: Traffic, unit: TrafficUnit =
   if (!traffic) return speed ? speedSaid(speed) : undefined
   const busier = Math.max(traffic.in_bps, traffic.out_bps)
   if (!speed && !busier) return undefined
-  const per = unit === 'MB/s' ? 8e6 : 1e6
-  const used = amount(busier / per)
-  return speed ? `${used} / ${Math.round((speed * 1e7) / per) / 10} ${unit}` : `${used} ${unit}`
-}
-
-/** A rate in Mbit/s or MB/s, as precise as it is small: "0", "<0.01", "0.03", "4.6", "37". */
-function amount(value: number): string {
-  if (value === 0) return '0'
-  if (value < 0.01) return '<0.01'
-  if (value < 1) return String(Math.round(value * 100) / 100)
-  if (value < 10) return String(Math.round(value * 10) / 10)
-  return String(Math.round(value))
+  const used = speedIn(busier, unit)
+  return speed ? `${used} / ${Math.round((speed * 1e7) / BITS_IN[unit]) / 10} ${unit}` : `${used} ${unit}`
 }
 
 /** Whether an item's sheet has a port panel: the router's, and a switch's or an access point's with more than one port for a cable. */

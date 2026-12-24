@@ -34,6 +34,9 @@
 //!   the channel on the box that fetches or resets it (ADR 0008).
 //! - [`sealed`]: a short secret sealed to a one-time key, so the lab can read the admin password off
 //!   the box's logged console without the log holding it.
+//! - [`traffic`]: what each port carried between two readings of its byte counters (pure).
+//! - [`usage`]: what everything sent and received, kept over time in a file of its own beside the
+//!   store (ADR 0018).
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
 //! - [`configuration`]: the configuration file, the router's whole setup encrypted with the admin
@@ -88,6 +91,7 @@ pub mod state;
 pub mod store;
 pub mod traffic;
 pub mod uploads;
+pub mod usage;
 pub mod wan_pick;
 pub mod web;
 pub mod wiring;
