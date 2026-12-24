@@ -16,6 +16,9 @@ export type Reading = { at: number; seconds: number; bytes: { lane: string; rece
 /** What one lane carried in a stretch of time, in bits per second: on average, and the highest received at. */
 export type Speeds = { received: number; sent: number; highest: number }
 
+/** In seconds. */
+export const MINUTE = 60
+
 /** How far apart two moments may be and still be the same one, in seconds: clocks are read in fractions. */
 const SAME = 0.5
 /** A slice with more stretches in it than this takes its highest speed from its two halves. */
@@ -29,6 +32,8 @@ export class Recording {
   private lanes = new Map<string, Lane>()
   /** The slices that are over, which never change (`slice`). */
   private over = new Map<number, Speeds[]>()
+  /** The minutes that are over, by their middle (`minute`). */
+  private minutes = new Map<number, Speeds[]>()
 
   /** `byGroup`: the whole home's history, a lane for each access group. */
   constructor(history: Pick<Schemas['TrafficHistory'], 'starts' | 'seconds' | 'series'>, byGroup: boolean) {
@@ -119,18 +124,44 @@ export class Recording {
     const until = Math.min((i + 1) * z, Math.max(now, i * z + 1), last)
     // Nothing is counted there yet: as it was last.
     if (until <= from) return this.speeds(last)
-    const b = this.at(until - 1e-6)
-    // The last stretch to start by then may have ended: nothing was counted from there.
-    const a = this.at(from) + (this.ends[this.at(from)] <= from ? 1 : 0)
+    const [a, b] = this.within(from, until)
     const halves = b - a > SCANNED ? [2 * i, 2 * i + 1].filter((j) => (j * z) / 2 < until && ((j + 1) * z) / 2 > from).map((j) => this.slice(k - 1, j, now)) : undefined
-    const speeds = [...this.lanes.values()].map((l, lane) => {
-      const received = speed(this.total(l.received, until) - this.total(l.received, from), until - from)
-      const sent = speed(this.total(l.sent, until) - this.total(l.sent, from), until - from)
-      const highest = halves ? Math.max(...halves.map((h) => h[lane].highest)) : Math.max(0, ...l.highest.slice(a, b + 1))
-      return { received, sent, highest: Math.max(highest, received) }
-    })
+    const speeds = this.average(from, until, (l, lane) => (halves ? Math.max(...halves.map((h) => h[lane].highest)) : Math.max(0, ...l.highest.slice(a, b + 1))))
     if ((i + 1) * z <= Math.min(now, last)) this.over.set(key, speeds)
     return speeds
+  }
+
+  /**
+   * How fast each lane was in the minute around `middle`, or its part until `now`. Asked at the middles
+   * of slices, it never changes once it is over either, and goes evenly from one to the next.
+   */
+  minute(middle: number, now: number): Speeds[] {
+    const kept = this.minutes.get(middle)
+    if (kept) return kept
+    const last = this.end ?? 0
+    const from = Math.max(middle - MINUTE / 2, this.start ?? 0)
+    const until = Math.min(middle + MINUTE / 2, now, last)
+    if (until <= from) return this.speeds(last)
+    const [a, b] = this.within(from, until)
+    const speeds = this.average(from, until, (l) => Math.max(0, ...l.highest.slice(a, b + 1)))
+    if (middle + MINUTE / 2 <= Math.min(now, last)) this.minutes.set(middle, speeds)
+    return speeds
+  }
+
+  /** The first and the last stretch with anything of the time between two moments. */
+  private within(from: number, until: number): [number, number] {
+    const a = this.at(from)
+    // The last to start by then may have ended: nothing was counted from there.
+    return [a + (this.ends[a] <= from ? 1 : 0), this.at(until - 1e-6)]
+  }
+
+  /** How fast each lane was between two moments, with the highest as `highest` says. */
+  private average(from: number, until: number, highest: (lane: Lane, n: number) => number): Speeds[] {
+    return [...this.lanes.values()].map((l, n) => {
+      const received = speed(this.total(l.received, until) - this.total(l.received, from), until - from)
+      const sent = speed(this.total(l.sent, until) - this.total(l.sent, from), until - from)
+      return { received, sent, highest: Math.max(highest(l, n), received) }
+    })
   }
 
   /** The bytes of a lane until `t`. */
@@ -159,6 +190,7 @@ export class Recording {
     this.lanes.set(name, lane)
     // Every slice has a lane more from now on.
     this.over.clear()
+    this.minutes.clear()
     return lane
   }
 }

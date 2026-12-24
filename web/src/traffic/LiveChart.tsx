@@ -114,7 +114,7 @@ export function LiveChart({ of, names = INTERNET, ranges = RANGE_NAMES, range: f
         onBlur={() => setHover(null)}
       >
         {frame && <Drawing frame={frame} at={point?.x} />}
-        {frame && point && <Tip title={ago(point.age)} lines={tip()} style={width < 500 ? { bottom: height - EDGE.top + 6, ...within(point.x, width) } : { top: 4, ...(point.x > width / 2 ? { right: width - point.x + 12 } : { left: point.x + 12 }) }} />}
+        {frame && point && <Tip title={ago(point.age, RANGES[range])} lines={tip()} style={width < 500 ? { bottom: height - EDGE.top + 6, ...within(point.x, width) } : { top: 4, ...(point.x > width / 2 ? { right: width - point.x + 12 } : { left: point.x + 12 }) }} />}
         {failed && !frame && <p className="absolute inset-x-0 top-1/3 text-center text-sm text-slate-500">{failed}</p>}
       </div>
     </div>

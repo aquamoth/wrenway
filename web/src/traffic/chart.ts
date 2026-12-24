@@ -1,14 +1,15 @@
 // The live chart's geometry (#386): now at the right, and time on a logarithmic scale to the left of
-// it, so the last seconds and the last year are on one chart; speeds on a square-root scale, so small
-// ones show beside large ones. Plain logic, no React.
+// it, so what is recent has the most room; speeds on a square-root scale, so small ones show beside
+// large ones. Plain logic, no React.
+//
+// Ten minutes go by the second. A day and a year begin at a minute instead, or the last one would take
+// up what the ten minutes show better: each point there is the minute around it.
 //
 // Its points are tied to slices of time that are always cut at the same moments, each 2^k seconds long
 // (`Recording.slice`). A slice opens into its two halves once it is wide enough, which grow out of its
 // own point as it widens. So a point only glides along as it ages, and nothing bounces.
-import type { Recording, Speeds } from './recording'
+import { MINUTE, type Recording, type Speeds } from './recording'
 
-/** How many seconds from now the time scale turns from even to logarithmic. */
-const TAU = 5
 /** How wide a slice is, in pixels, when it opens into its halves. */
 const SPLIT = 3
 /**
@@ -24,8 +25,18 @@ const HOUR = 3600
 const DAY = 24 * HOUR
 
 /** How far back the chart goes. */
-export const RANGES = { Hour: HOUR, Day: DAY, Year: 365 * DAY } as const
+export const RANGES = { '10 min': 10 * MINUTE, Day: DAY, Year: 365 * DAY } as const
 export type Range = keyof typeof RANGES
+
+/** Whether a chart that goes `max` seconds back begins at a minute. */
+const byMinute = (max: number) => max >= DAY
+/** How many seconds from now its time scale turns from even to logarithmic, and how many past the edge a slice may start. */
+const pace = (max: number) => (byMinute(max) ? { even: MINUTE, past: 8 } : { even: 5, past: 2 })
+/**
+ * How many seconds ago its right edge is then: the minute around the edge is over, and so is the one
+ * around the point after it, which the line goes on to. So no point changes once it is there.
+ */
+export const LATE = 48
 
 /** Where the plot is in the drawing, in pixels. */
 export const EDGE = { left: 34, right: 6, top: 10, bottom: 22 }
@@ -36,27 +47,32 @@ export type Point = { x: number; age: number; drawn: Speeds[]; own: Speeds[] }
 /** Where something `age` seconds ago is, in a drawing `width` wide that goes `max` seconds back. */
 export function timeScale(width: number, max: number): (age: number) => number {
   const plot = width - EDGE.left - EDGE.right
-  const whole = Math.log(1 + max / TAU)
+  const { even, past } = pace(max)
+  const whole = Math.log(1 + max / even)
   // A little after now too: the line goes on past the right edge.
-  return (age) => EDGE.left + plot * (1 - Math.log(1 + Math.max(age, -3) / TAU) / whole)
+  return (age) => EDGE.left + plot * (1 - Math.log(1 + Math.max(age, -1.5 * past) / even) / whole)
 }
 
-/** The points of a chart whose right edge is `now`, oldest first. */
+/** The points of a chart whose right edge is `now`, or a little before by the minute, oldest first. */
 export function points(recording: Recording, now: number, x: (age: number) => number, max: number): Point[] {
   const out: Point[] = []
   const first = recording.start
   if (first === undefined) return out
-  const oldest = Math.max(now - max * 1.1, first)
+  const minutes = byMinute(max)
+  const { past } = pace(max)
+  // Nearer now while next to nothing is counted, so there is something to see from the start.
+  const edge = minutes ? now - Math.min(LATE, Math.max(now - first, 0) / 2) : now
+  const oldest = Math.max(edge - max * 1.1, first)
   const walk = (k: number, i: number, from: Point | null, grown: number) => {
     const z = 2 ** k
     const start = i * z
-    if (start > now + 2 || start + z <= oldest) return
-    const own = recording.slice(k, i, now)
+    if (start > edge + past || start + z <= oldest) return
+    const own = minutes && z < MINUTE ? recording.minute(start + z / 2, now) : recording.slice(k, i, now)
     const middle = start + z / 2
-    const at = x(now - middle)
+    const at = x(edge - middle)
     const drawn = from ? own.map((s, lane) => between(from.drawn[lane], s, grown)) : own
     const point = { x: from ? mix(from.x, at, grown) : at, age: Math.max(now - middle, 0), drawn, own }
-    const wide = x(Math.max(now - start - z, -2)) - x(now - start)
+    const wide = x(Math.max(edge - start - z, -past)) - x(edge - start)
     // What is known is finer the later it is, so its end says whether its halves have anything to add.
     if (k > 0 && wide >= SPLIT && recording.length(Math.min(start + z, now) - 1e-3) <= (z / 2) * OVER) {
       const open = Math.min(1, (wide - SPLIT) / SPLIT)
@@ -65,7 +81,7 @@ export function points(recording: Recording, now: number, x: (age: number) => nu
     } else out.push(point)
   }
   const z = 2 ** LONGEST
-  for (let i = Math.floor(oldest / z); i * z < now + 2; i++) walk(LONGEST, i, null, 1)
+  for (let i = Math.floor(oldest / z); i * z < edge + past; i++) walk(LONGEST, i, null, 1)
   return out
 }
 
@@ -76,11 +92,18 @@ const between = (a: Speeds, b: Speeds, part: number): Speeds => ({
   highest: mix(a.highest, b.highest, part),
 })
 
-const TICKS: [number, string][] = [
+const SECONDS: [number, string][] = [
   [0, 'now'],
   [10, '10 s'],
-  [60, '1 min'],
-  [600, '10 min'],
+  [30, '30 s'],
+  [MINUTE, '1 min'],
+  [3 * MINUTE, '3 min'],
+  [10 * MINUTE, '10 min'],
+]
+const MINUTES: [number, string][] = [
+  [0, 'now'],
+  [MINUTE, '1 min'],
+  [10 * MINUTE, '10 min'],
   [HOUR, '1 h'],
   [6 * HOUR, '6 h'],
   [DAY, '1 day'],
@@ -93,7 +116,7 @@ const TICKS: [number, string][] = [
 export function timeTicks(width: number, max: number): { x: number; label?: string; labelAt: number }[] {
   const x = timeScale(width, max)
   let free = Infinity
-  return TICKS.filter(([age]) => age <= max).map(([age, label]) => {
+  return (byMinute(max) ? MINUTES : SECONDS).filter(([age]) => age <= max).map(([age, label]) => {
     const half = label.length * 3.2
     const labelAt = Math.max(Math.min(x(age), width - EDGE.right - half), EDGE.left + half - 10)
     if (labelAt + half >= free - 6) return { x: x(age), labelAt }
@@ -168,8 +191,9 @@ export function stackPaths(points: Point[], y: (speed: number) => number, layers
   return { areas, seams: seams.join('') }
 }
 
-/** How long ago, in a few words. */
-export function ago(age: number): string {
+/** How long ago a point of a chart that goes `max` seconds back was, in a few words. */
+export function ago(age: number, max: number): string {
+  if (byMinute(max) && age < 1.5 * MINUTE) return 'Last minute'
   if (age < 90) return `${Math.round(age)} s ago`
   if (age < 1.5 * HOUR) return `${Math.round(age / 60)} min ago`
   if (age < 2 * DAY) return `${Math.round(age / HOUR)} h ago`

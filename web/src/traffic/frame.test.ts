@@ -8,7 +8,7 @@ const START = 1_900_000_000
 const parts = partsOf(['home', 'visitors'].map((id) => ({ id, spec: { name: id } }) as Group))
 const series = (group: string | null, received: number) => ({ group, received_bytes: Array(60).fill(received), sent_bytes: Array(60).fill(received / 10), peak_received_bps: Array(60).fill(received * 8), peak_sent_bps: Array(60).fill(0) })
 const seconds = { starts: Array.from({ length: 60 }, (_, n) => START + n), seconds: Array(60).fill(1) }
-const setting = (over: Partial<Setting>): Setting => ({ view: { by: 'group', way: 'received', parts }, range: 'Hour', unit: 'Mbit/s', width: 700, height: 250, ...over })
+const setting = (over: Partial<Setting>): Setting => ({ view: { by: 'group', way: 'received', parts }, range: '10 min', unit: 'Mbit/s', width: 700, height: 250, ...over })
 
 describe('a frame of the live chart', () => {
   it('has a layer for each group there is anything of, in order, a group since deleted with the deleted ones', () => {
@@ -30,7 +30,7 @@ describe('a frame of the live chart', () => {
     const listed = (over: Partial<Setting>, now = START + 7208) => frameAt(recording, now, setting(over)).listed.map((l) => [l.part.name, l.speed])
     expect(listed({ range: 'Day' })).toEqual([['home', 800], ['visitors', 0], ['Deleted groups', undefined]])
     expect(listed({ range: 'Day', view: { by: 'group', way: 'sent', parts } })).toEqual([['home', 800], ['visitors', 0], ['Deleted groups', undefined]])
-    expect(listed({ range: 'Hour' })).toEqual([['home', 800]])
+    expect(listed({ range: '10 min' })).toEqual([['home', 800]])
   })
 
   it('shows both ways of one thing, in the unit asked for', () => {

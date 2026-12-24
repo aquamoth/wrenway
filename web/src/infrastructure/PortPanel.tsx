@@ -91,7 +91,7 @@ export function PortPanel({ item, initial, follow, beforeSetUp = false }: { item
 function PortChart({ item, port }: { item: Infrastructure; port: PortView }) {
   return (
     <div className="mt-3">
-      <LiveChart key={port.port} of={{ kind: 'port', item: item.id, port: port.port }} names={port.wan ? INTERNET : PORT} ranges={item.spec.kind === 'appliance' ? undefined : ['Hour']} range="Hour" height={170} />
+      <LiveChart key={port.port} of={{ kind: 'port', item: item.id, port: port.port }} names={port.wan ? INTERNET : PORT} ranges={item.spec.kind === 'appliance' ? undefined : ['10 min']} range="10 min" height={170} />
     </div>
   )
 }
