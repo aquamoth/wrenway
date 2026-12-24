@@ -11,5 +11,9 @@ serde.workspace = true
 serde_json.workspace = true
 # Ed25519, the manifest's signature, and SHA-256, each payload's.
 ring.workspace = true
+tracing.workspace = true
 # The image, compressed with Zstandard.
 zstd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

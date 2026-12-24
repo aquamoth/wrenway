@@ -1,4 +1,4 @@
-//! The usage's own SQLite file, `traffic.sqlite` beside the store (ADR 0017), or the same in memory.
+//! The usage's own SQLite file, `traffic.sqlite` beside the store (ADR 0018), or the same in memory.
 
 use std::{
     collections::BTreeMap,

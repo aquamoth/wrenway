@@ -19,6 +19,7 @@ import { useLive } from '../api/live'
 import { write } from '../api/write'
 import { cx } from '../ui/cx'
 import { PasswordField } from '../ui/PasswordField'
+import { ProgressRing } from '../ui/ProgressRing'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
 
@@ -72,10 +73,6 @@ export function Adopt({ item }: { item: Infrastructure }) {
   )
 }
 
-/** The ring's radius and length, in its 56-unit square. */
-const RADIUS = 22
-const LENGTH = 2 * Math.PI * RADIUS
-
 /** How far `item`'s adoption is, as a ring; the step under way shows on hover, or once it is tapped. */
 export function Adopting({ item }: { item: Infrastructure }) {
   const job: Job | undefined = useLive('jobs')?.find((j) => j.id === item.status.adoption?.job)
@@ -83,44 +80,5 @@ export function Adopting({ item }: { item: Infrastructure }) {
   const total = Math.max(job?.status.progress.total ?? steps.length, 1)
   const done = Math.min(job?.status.progress.done ?? 0, total)
   const step = job?.status.step_label ?? steps[Math.min(done, Math.max(steps.length - 1, 0))]?.label ?? 'Adopting'
-  const percent = Math.round((done / total) * 100)
-  return (
-    <div className="flex items-center gap-3">
-      <div
-        role="progressbar"
-        aria-label="Adopting"
-        aria-valuemin={0}
-        aria-valuemax={total}
-        aria-valuenow={done}
-        aria-valuetext={step}
-        tabIndex={0}
-        className="group relative size-14 shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-      >
-        <svg viewBox="0 0 56 56" className="size-14 -rotate-90" aria-hidden="true">
-          <circle cx="28" cy="28" r={RADIUS} fill="none" strokeWidth="6" className="stroke-slate-200" />
-          <circle
-            cx="28"
-            cy="28"
-            r={RADIUS}
-            fill="none"
-            strokeWidth="6"
-            strokeLinecap="round"
-            strokeDasharray={LENGTH}
-            strokeDashoffset={LENGTH * (1 - done / total)}
-            className="stroke-blue-600 transition-[stroke-dashoffset] duration-500"
-          />
-        </svg>
-        <span className="absolute inset-0 flex items-center justify-center text-xs font-bold text-slate-700" aria-hidden="true">
-          {percent}%
-        </span>
-        <span
-          role="tooltip"
-          className="pointer-events-none absolute bottom-full left-0 z-10 mb-2 hidden rounded-lg bg-slate-800 px-2 py-1 text-xs whitespace-nowrap text-white group-hover:block group-focus:block"
-        >
-          {step}
-        </span>
-      </div>
-      <p className="font-bold">Adopting</p>
-    </div>
-  )
+  return <ProgressRing label="Adopting" done={done} total={total} step={step} />
 }

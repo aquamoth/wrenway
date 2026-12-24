@@ -16,6 +16,7 @@ mod groups;
 mod infrastructure;
 mod internet_off;
 mod networks;
+mod plugins;
 mod radius;
 mod rate_limits;
 mod reachability;
@@ -40,6 +41,7 @@ pub use infrastructure::{
 };
 pub use internet_off::internet_off;
 pub use networks::networks;
+pub use plugins::{declared as declared_settings, declared_of, plugin, plugin_configuration, plugins};
 pub use radius::{doing_radius, radius};
 pub use rate_limits::rate_limits;
 pub use reachability::{activating, admitting, reachability};

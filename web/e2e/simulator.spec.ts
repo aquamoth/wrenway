@@ -32,6 +32,7 @@ test('a device reported from the command line is in Home before Activate, and th
     internet_off: { groups: [] },
     radius: radiusArea(),
     wifi: null,
+    plugins: null,
     alarm: { wake_at: null },
     // Nothing answers SNMP until `wrenway-sim snmp` says so, the box hasn't restarted, no port was
     // bounced, no RADIUS Disconnect sent and nobody taken off the box's own Wi-Fi. It isn't live, so
@@ -44,6 +45,7 @@ test('a device reported from the command line is in Home before Activate, and th
     live: false,
     disks: [],
     installed_on: null,
+    plugin_states: { plugins: [], free_bytes: 2 ** 30 },
   })
 })
 

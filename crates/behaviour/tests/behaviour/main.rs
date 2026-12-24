@@ -28,6 +28,7 @@ mod observations;
 mod openwrt;
 mod other_dhcp_server;
 mod own_groups;
+mod plugins;
 mod port_speed;
 mod presence;
 mod radius;

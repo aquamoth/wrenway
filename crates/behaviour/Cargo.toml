@@ -10,6 +10,10 @@ license.workspace = true
 wrenway-fakes.workspace = true
 wrenway-snmp.workspace = true
 wrenway-hal.workspace = true
+# The plugins the suite installs, packed and signed as the tracker's are, and the core's side of them.
+wrenway-plugin.workspace = true
+wrenway-plugin-file.workspace = true
+wrenway-upgrade-file.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 rcgen.workspace = true

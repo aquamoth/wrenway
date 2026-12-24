@@ -41,7 +41,7 @@ Everything sits under `/api/v1`:
 | `changesets` | none | preview, apply, confirm; `reverted`, the revert notice of the latest window nobody confirmed, until a client dismisses it ([#131](https://github.com/aquamoth/wrenway/issues/131)) |
 | `jobs` | none | state, progress, result, who started it |
 | `events` | none | the WebSocket: subscribe to any resource or collection |
-| `plugins/<plugin>/…` | the plugin's own | none |
+| `plugins` | whether each is installed, and the settings an owner changed; one list of the installed ones and those on offer, with `offers`, whether the router has the list of those on offer | what to show of it, its version, an update, what it says of itself, its settings with their labels and values; check for what is on offer, install, update, remove ([#368](https://github.com/aquamoth/wrenway/issues/368), see "Plugins" below) |
 
 Notes on the nouns:
 
@@ -93,7 +93,7 @@ Settled by [PRD: the install stick](https://github.com/aquamoth/wrenway/issues/1
 - Either refuses a file that isn't a whole configuration file (`422` `not_a_configuration`), one made by a newer Wrenway (`422` `too_new`), and, before anything changes, one made on another box (`409` `another_box`, "This configuration comes from another box (Example Box, 2 ports): ports and devices may not match.", naming the model and the number of ports the file records for its box), which goes on once sent again with `another_box` set to `true`. They take up to 256 MiB.
 - Once the admin password is saved, a wrong admin password is `401` `wrong_password`, "Incorrect admin password." (as at sign-in), and a wrong file password `wrong_file_password`, "Incorrect file password." (`wrong_password` with the same words where only the file's password is asked).
 - `201` on a router with History (activated): the file's state becomes the revision "Restored a configuration", answered with the confirm window it opens or joins, as a rollback is ([#126](https://github.com/aquamoth/wrenway/issues/126)). The router keeps its History, sessions, certificate and what it observed, and goes on serving; unless a client confirms the window, it reverts as any change does.
-- `202` on a router without History yet: the core exits and starts again on the whole file, without a reboot, and keeps it at once: no confirm window, nothing pending in History, whether the file has History or not ([#132](https://github.com/aquamoth/wrenway/issues/132)). Either way the router keeps its own certificate: a file holds none, and one in a file made before that is ignored ([#130](https://github.com/aquamoth/wrenway/issues/130)). It keeps its usage too, which no file holds ([ADR 0017](../adr/0017-usage-has-a-file-of-its-own.md)).
+- `202` on a router without History yet: the core exits and starts again on the whole file, without a reboot, and keeps it at once: no confirm window, nothing pending in History, whether the file has History or not ([#132](https://github.com/aquamoth/wrenway/issues/132)). Either way the router keeps its own certificate: a file holds none, and one in a file made before that is ignored ([#130](https://github.com/aquamoth/wrenway/issues/130)). It keeps its usage too, which no file holds ([ADR 0018](../adr/0018-usage-has-a-file-of-its-own.md)).
 - **No job**: a restore takes a second of scrypt and answers; what may follow is the core starting again, which no job outlives.
 
 ## Traffic and usage
@@ -126,6 +126,20 @@ Built in [#315](https://github.com/aquamoth/wrenway/issues/315), from [`upgrades
 - **`POST /system/firmware/back`** answers `202` once the box goes down to restart into the other slot's version: on trial it falls back, else it goes back to the previous version and its configuration as it was. Refused with `409` `no_previous` when the other slot holds no previous version and nothing is on trial, and `409` `upgrading` while an upgrade runs.
 - **Both are the root account's** (`403` `root_only` for any other) and neither is a revision: the configuration goes with the slot, not through History. Any other refusal of the HAL is `422` `hal_failed` with its words, and none at all `422` `no_hal`; the table is in `crates/core/src/engine/firmware.rs`.
 
+## Plugins
+
+Built in [#368](https://github.com/aquamoth/wrenway/issues/368), from [`plugins.md`](plugins.md).
+
+- **`GET /plugins`** answers `{"items", "offers"}`: the installed plugins by name, then those on offer by name, as the router knows them now. `offers` is `unasked` (nobody asked since the router started), `checking`, `known`, `unreachable`, `unusable` (what came isn't an index it takes) or `needs_newer_wrenway` (it is of a later format). It fetches nothing.
+- **`POST /plugins/check`** fetches the list of what is on offer, as a page does when it opens, and answers as `GET /plugins` once it came or couldn't be had, or after 5 seconds with what there is, `offers` then being `checking`. The rest comes on the live topics `plugins` and `plugin_offers`, whose one item is `{"offers": …}`. Whatever waited for the internet is tried again at once. Refused with `409` `not_activated` before Activate and `409` `live` on the install stick.
+- **`status.stage` is what to show**, one of `on_offer`, `installing`, `updating`, `starting`, `running`, `not_working`, `waiting`, `withdrawn`, `needs_newer_wrenway`, `refused` and `disk_full`. Beside it: `version` runs; `to` and `percent` while one is installed or updated to (an update's trial is the second half of it); `waits_for` (`internet`, `room`, `wrenway_trial`, `hardware`) when nothing goes on until that changes; `says`, what a running plugin says of itself (`health`, `text`, and a `link` with its `host`); `update`, the version the button brings; `failed`, the version that didn't work; `undone`, the update on offer that ended before it ever ran (`version`, and `why`: `not_fetched`, `no_room` or `not_usable`); `ruled_out`, why `install` or `update` would be refused just now, in the refusal's own words; `withdrawn` and `successor`. A client works out none of it.
+- **`POST /plugins/{id}/install`** answers `202` with the plugin. Refused with `409` `not_activated`, `live`, `on_trial` (Wrenway itself is), `no_list`, `needs_newer_wrenway` or `no_room`, and `404` `no_such_plugin` when it isn't on offer. One that is installed already stays so, and what couldn't be fetched or used (`refused`) is tried again at once.
+- **`POST /plugins/{id}/update`** answers `202` with the plugin, and changes nothing while an update is under way. Refused with `409` `not_installed`, `no_update`, `on_trial` or `no_room`. It is no revision: the version isn't in the configuration. An update whose version never ran, since its file couldn't be fetched or was damaged on the way, there was no room for it, or the box failed at it or took over five minutes, ends with `failed` as it was, `undone` saying so and `update` offering it again: nothing tries it by itself. One whose file isn't being fetched yet goes on to a newer version when the list brings one, and ends when the list no longer has any.
+- **`PATCH /plugins/{id}`** takes `{"spec": {"settings": {name: value}}}`: the settings to change, `null` for one back to its default. Refused with `409` `not_installed`, and `422` `no_such_setting`, `invalid_setting` or `no_such_group`.
+- **`DELETE /plugins/{id}`** answers `204`: it stops at once, and its data is erased once no confirm window is open and Wrenway isn't on trial, also when a rollback brought it back meanwhile and reverted. Installed again before that, it has its data still.
+- **Installing, updating and removing are the root account's** (`403` `root_only`), in a changeset too. Any owner changes settings, and rolls back, which may bring a plugin back or stop one.
+- **No jobs**: how far a plugin is, is in the plugin itself, so a page that opens later, or after a restart, shows the same.
+
 ## Undoing changes
 
 - **Every applied change becomes a revision:** the whole state anyone set, configuration, daily state and accounts and agent grants alike, with when, who (the account, plus web, agent or CLI) and a summary.
@@ -143,7 +157,7 @@ Built in [#315](https://github.com/aquamoth/wrenway/issues/315), from [`upgrades
 - The OpenAPI document, generated from the Rust code, is served at `/api/v1/openapi.json`.
 - A breaking change gets `/api/v2`, served alongside v1 for a deprecation period.
 - The web UI and the MCP server ship in the same image, so they never lag. The rule protects scripts, third-party clients and the later native apps.
-- Plugin routes sit under `/api/v1/plugins/<plugin>/…`. How a plugin versions its own routes is left to the plugin work.
+- A plugin has no routes of its own: the core serves every plugin's settings alike, under `/api/v1/plugins/{id}`.
 
 ## Left open elsewhere on the map
 

@@ -14,6 +14,8 @@ path = "src/main.rs"
 wrenway-hal.workspace = true
 # The upgrade file: its signed manifest and its archive (wrenway-upgrade).
 wrenway-upgrade-file.workspace = true
+# The plugin file: opened, unpacked and checked (wrenway-plugins).
+wrenway-plugin-file.workspace = true
 async-trait.workspace = true
 clap.workspace = true
 dhcproto.workspace = true
@@ -31,7 +33,7 @@ tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-# The socket systemd hands the HAL, and READY=1 and WATCHDOG=1 back to it.
+# READY=1 and WATCHDOG=1, to systemd.
 [target.'cfg(unix)'.dependencies]
 sd-notify.workspace = true
 

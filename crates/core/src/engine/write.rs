@@ -69,7 +69,17 @@ impl Engine {
         fresh: Option<Reading>,
     ) -> Result<(), Error> {
         let (before, after) = (change.before, change.after);
-        self.commit_change(conn, change).await?;
+        Self::only_the_root(operations, change.by.as_ref())?;
+        // Each plugin removed is marked with the change that removes it, so no restart in between leaves
+        // its data for good.
+        let removed: Vec<state::PluginId> = operations
+            .iter()
+            .filter_map(|operation| match operation {
+                Operation::RemovePlugin { id } if !after.plugins.contains_key(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        self.commit_change(conn, change, &removed).await?;
         let fresh = match fresh {
             None if operations.iter().any(Operation::reads_the_time) => self.read_clock(conn).await,
             fresh => fresh,
@@ -101,9 +111,16 @@ impl Engine {
     ///   window reverts then and there, and the change is refused, since it was made on top of
     ///   what was just reverted.
     ///
+    /// The data of each of the plugins `removed` is to be erased, which is saved with it.
+    ///
     /// It takes the HAL connection to change (`&mut`), not only to read, because a change that comes
     /// too late hands the HAL the reverted state itself, before it is refused.
-    pub(super) async fn commit_change(&self, conn: &mut HalConnection, change: Change<'_>) -> Result<(), Error> {
+    pub(super) async fn commit_change(
+        &self,
+        conn: &mut HalConnection,
+        change: Change<'_>,
+        removed: &[state::PluginId],
+    ) -> Result<(), Error> {
         let Change { after: state, summary, by, caller, rollback, .. } = change;
         // The time is asked of the HAL while the store is not locked: the store's lock is never held
         // while the engine waits on the HAL. (The state and the window are read in a statement of
@@ -158,7 +175,7 @@ impl Engine {
                     },
                     false => WindowAfter::Unchanged,
                 };
-                let revision = store.save_revision(state, &made, window_after)?;
+                let revision = store.save_revision_removing(state, &made, window_after, removed)?;
                 self.announce(Changed::Revision(revision));
                 if pending {
                     // Its deadline told in the time zone of the state saved, which a restore may bring.
@@ -250,6 +267,7 @@ impl Engine {
         }
         // Whatever changed may change the plan for an adopted switch, which follows it (#259).
         self.ports_changed();
+        self.plugins_changed();
         let wifi = self.wifi_in(after, &infrastructure);
         if self.wifi_in(before, &infrastructure) != wifi {
             changed.push(Changed::Wifi(wifi));

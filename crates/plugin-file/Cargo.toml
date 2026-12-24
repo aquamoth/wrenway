@@ -1,0 +1,19 @@
+[package]
+name = "wrenway-plugin-file"
+description = "The plugin file (`.wrenway-plugin`) and the plugin index: their signed manifests, written when a plugin is built and read by the router. See docs/design/plugins.md."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# The keys, the signatures and the tar archive.
+wrenway-upgrade-file.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The plugin file, compressed with Zstandard.
+zstd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

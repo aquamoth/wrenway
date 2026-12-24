@@ -29,6 +29,8 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup
       - run: cargo xtask test
+      # The plugins build static, and pack, for both platforms (docs/development/plugins.md).
+      - run: cargo xtask plugin
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

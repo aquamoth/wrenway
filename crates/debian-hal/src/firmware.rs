@@ -35,13 +35,6 @@ pub const REQUEST: &str = "/run/wrenway-hal/upgrade.json";
 pub const UNIT: &str = "wrenway-upgrade.service";
 /// The unit that scans the USB sticks for upgrade files.
 pub const SCAN_UNIT: &str = "wrenway-upgrade-scan.service";
-/// The development key a development image takes upgrade files from, one per file, as hex. An
-/// official image has no such folder.
-pub const KEYS: &str = "/usr/lib/wrenway/upgrade-keys";
-
-/// The signers file the image carries: its root, and the release keys official files are signed
-/// with (`crates/upgrade-file/src/signers.rs`).
-pub const SIGNERS: &str = "/usr/lib/wrenway/signers.md";
 /// The image's `autoboot.txt`, as the selector holds it when the box was flashed.
 pub const SELECTOR_TEMPLATE: &str = "/usr/lib/wrenway/selector/autoboot.txt";
 

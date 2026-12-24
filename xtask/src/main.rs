@@ -12,6 +12,9 @@
 //! `cargo xtask image [--pi] [--debug | --official]` builds the alpha's image, or the Raspberry Pi's
 //! (see `image.rs`), as the version `cargo xtask version` prints (see `version.rs`).
 //!
+//! `cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official]` builds and packs the plugins, and the
+//! plugin index, into `target/plugins/` (see `plugin.rs`).
+//!
 //! `cargo xtask release keys <folder>` makes the release keys and `release/signers.md`, once, for the
 //! maintainer (see `release.rs`).
 //!
@@ -35,6 +38,7 @@ mod image;
 mod lab;
 mod layout;
 mod notices;
+mod plugin;
 mod release;
 mod upgrade_file;
 #[cfg(unix)]
@@ -203,6 +207,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("test") => test(&args[1..]),
         Some("image") => image::run(&args[1..]),
+        Some("plugin") => plugin::run(&args[1..]),
         Some("release") => release::run(&args[1..]),
         Some("version") => version::run(&args[1..]),
         #[cfg(unix)]
@@ -216,7 +221,7 @@ fn main() -> ExitCode {
         Some("pi-smoke") if args.len() == 1 => lab::smoke(),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi] [--debug | --official]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask upgrade-test [--pi] [--format] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi] [--debug | --official]\n       cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official [--published FOLDER]]\n       cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood] [--arch x86-64|arm64]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask upgrade-test [--pi] [--format] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = match (s.heavy, s.alone) {

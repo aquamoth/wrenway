@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ClockReading, Time};
+use crate::{ClockReading, PluginStates, Time};
 
 /// Something the HAL saw happen, unasked, on the observation stream.
 ///
@@ -57,6 +57,10 @@ pub struct Observation {
     // (contract version 47, #319): a new report replaces the one before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vlan_servers: Option<VlanServers>,
+    // Every plugin the HAL has or was handed, and what each is doing now (contract version 50): a new
+    // report replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<PluginStates>,
 }
 
 impl Observation {
@@ -106,6 +110,10 @@ impl Observation {
 
     pub fn vlan_servers(servers: VlanServers) -> Self {
         Observation { vlan_servers: Some(servers), ..Observation::default() }
+    }
+
+    pub fn plugins(states: PluginStates) -> Self {
+        Observation { plugins: Some(states), ..Observation::default() }
     }
 
     /// Whether it is about its moment only (a clock reading, a drift, a RADIUS request), so that a

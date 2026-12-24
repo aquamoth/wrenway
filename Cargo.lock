@@ -4957,7 +4957,10 @@ dependencies = [
  "wrenway-driver-openwrt",
  "wrenway-fakes",
  "wrenway-hal",
+ "wrenway-plugin",
+ "wrenway-plugin-file",
  "wrenway-snmp",
+ "wrenway-upgrade-file",
 ]
 
 [[package]]
@@ -4979,6 +4982,7 @@ dependencies = [
  "ring",
  "rusqlite",
  "rustls",
+ "rustls-native-certs",
  "sd-notify",
  "serde",
  "serde_json",
@@ -5002,7 +5006,11 @@ dependencies = [
  "wrenway-driver-zyxel-nwa",
  "wrenway-fakes",
  "wrenway-hal",
+ "wrenway-plugin",
+ "wrenway-plugin-file",
  "wrenway-snmp",
+ "wrenway-upgrade-file",
+ "wrenway-varlink",
  "x509-parser",
 ]
 
@@ -5034,6 +5042,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wrenway-hal",
+ "wrenway-plugin-file",
  "wrenway-upgrade-file",
  "zbus",
 ]
@@ -5100,9 +5109,15 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-rustls",
+ "wrenway-hal",
+ "wrenway-plugin",
+ "wrenway-plugin-file",
  "wrenway-snmp",
+ "wrenway-upgrade-file",
+ "wrenway-varlink",
 ]
 
 [[package]]
@@ -5121,7 +5136,55 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wrenway-hal",
+ "wrenway-varlink",
  "zlink-core",
+]
+
+[[package]]
+name = "wrenway-plugin"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wrenway-varlink",
+ "zlink-core",
+]
+
+[[package]]
+name = "wrenway-plugin-example"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "wrenway-plugin",
+ "wrenway-plugin-file",
+]
+
+[[package]]
+name = "wrenway-plugin-file"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "wrenway-upgrade-file",
+ "zstd",
+]
+
+[[package]]
+name = "wrenway-plugin-probe"
+version = "1.0.0"
+dependencies = [
+ "tokio",
+ "wrenway-plugin",
 ]
 
 [[package]]
@@ -5134,11 +5197,14 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "wrenway-core",
  "wrenway-fakes",
  "wrenway-hal",
+ "wrenway-plugin-file",
  "wrenway-snmp",
+ "wrenway-varlink",
  "zlink-core",
 ]
 
@@ -5161,7 +5227,22 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tempfile",
+ "tracing",
  "zstd",
+]
+
+[[package]]
+name = "wrenway-varlink"
+version = "0.1.0"
+dependencies = [
+ "sd-notify",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zlink-core",
 ]
 
 [[package]]
@@ -5238,7 +5319,10 @@ dependencies = [
  "rpassword",
  "rusqlite",
  "rustix",
+ "serde",
  "serde_json",
+ "tempfile",
+ "wrenway-plugin-file",
  "wrenway-upgrade-file",
  "zstd",
 ]

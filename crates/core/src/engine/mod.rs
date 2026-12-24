@@ -56,7 +56,9 @@
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
 //!   beside the store included, never with another;
 //! - `tally` (a plain lock) guards what everything sent and received ([`Tally`]), its file beside the
-//!   store included, held only for quick, blocking calls, never with another.
+//!   store included, held only for quick, blocking calls, never with another;
+//! - `plugins` holds two plain locks (what is known of the plugins, and what clients last heard of them),
+//!   held only to read or change them, never with another but `store`, which is taken first.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
@@ -92,6 +94,7 @@ mod icons;
 mod jobs;
 mod locating;
 mod log;
+mod plugins;
 mod readings;
 mod resources;
 mod setup;
@@ -113,7 +116,7 @@ pub use wifi::WIFI_EVERY;
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
 use crate::adoption::ShutOut;
-use {accounts::*, jobs::*, window::*, write::*};
+use {accounts::*, firmware::the_root, jobs::*, window::*, write::*};
 
 use crate::{
     adoption::{self, Adoptions},
@@ -204,6 +207,12 @@ pub enum Changed {
     Traffic(TrafficReading),
     /// What the ports of one item of infrastructure carried since the reading before.
     PortTraffic(PortsReading),
+    /// A plugin as it is now: it was installed, went on, or says something else of itself.
+    Plugin(crate::resources::Plugin),
+    /// Every plugin, as they are now: after one is gone, so that clients drop it.
+    Plugins(Vec<crate::resources::Plugin>),
+    /// Whether the router has the list of the plugins on offer: it was asked for, came, or couldn't be had.
+    PluginOffers(crate::plugins::Offers),
 }
 
 pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
@@ -356,6 +365,8 @@ pub struct Engine {
     addresses: Mutex<Option<(u64, Arc<counting::Addresses>)>>,
     /// How many times clients were told of a change to the devices or the access groups.
     devices_changed: std::sync::atomic::AtomicU64,
+    /// The plugins (`plugins`).
+    plugins: plugins::Plugins,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -470,6 +481,7 @@ impl Engine {
             count_soon: tokio::sync::Notify::new(),
             addresses: Mutex::new(None),
             devices_changed: std::sync::atomic::AtomicU64::new(0),
+            plugins: plugins::Plugins::default(),
         })
     }
 
@@ -651,6 +663,10 @@ impl Engine {
     fn announce(&self, changed: Changed) {
         if matches!(changed, Changed::Device(_) | Changed::Devices(_) | Changed::Group(_) | Changed::Groups(_)) {
             self.devices_changed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        // A plugin that was removed is erased once no window is open.
+        if matches!(changed, Changed::ConfirmWindow(_)) {
+            self.plugins_changed();
         }
         // Nobody listening is fine.
         let _ = self.live.send(changed);

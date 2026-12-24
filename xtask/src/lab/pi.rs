@@ -248,18 +248,18 @@ fn boot_files(config: &str) -> (String, String) {
 
 /// The kernel's command line as the firmware hands it over: `cmdline.txt`'s first line, its serial
 /// console (`serial0`, the firmware's name for the board's own UART) resolved to `virt`'s, the
-/// PL011 `ttyAMA0`. And `plymouth.nolog`, which the lab adds on the x86 box too: Plymouth, which
-/// never quits, would otherwise keep systemd's status lines off the serial console.
+/// PL011 `ttyAMA0`. Before it comes what the Pi 5's device tree asks for (its `bootargs`): only
+/// `cgroup_disable=memory` matters here, which the image has to undo. After it comes `plymouth.nolog`,
+/// which the lab adds on the x86 box too: Plymouth, which never quits, would otherwise keep systemd's
+/// status lines off the serial console.
 fn firmware_cmdline(cmdline: &str) -> String {
     let first = cmdline.lines().next().unwrap_or_default();
-    let words: Vec<String> = first
-        .split_whitespace()
-        .map(|word| match word.strip_prefix("console=serial0") {
-            Some(rest) => format!("console=ttyAMA0{rest}"),
-            None => word.to_string(),
-        })
-        .chain(["plymouth.nolog".to_string()])
-        .collect();
+    let image = first.split_whitespace().map(|word| match word.strip_prefix("console=serial0") {
+        Some(rest) => format!("console=ttyAMA0{rest}"),
+        None => word.to_string(),
+    });
+    let words: Vec<String> =
+        ["cgroup_disable=memory".to_string()].into_iter().chain(image).chain(["plymouth.nolog".to_string()]).collect();
     words.join(" ")
 }
 
@@ -437,12 +437,12 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_is_the_first_line_with_the_boards_serial_console_resolved() {
+    fn the_command_line_is_the_device_trees_then_the_first_line_with_the_boards_serial_console_resolved() {
         let cmdline = "usrhash=ab root=tmpfs console=tty0 console=serial0,115200 quiet\nignored\n";
 
         assert_eq!(
             firmware_cmdline(cmdline),
-            "usrhash=ab root=tmpfs console=tty0 console=ttyAMA0,115200 quiet plymouth.nolog"
+            "cgroup_disable=memory usrhash=ab root=tmpfs console=tty0 console=ttyAMA0,115200 quiet plymouth.nolog"
         );
     }
 }

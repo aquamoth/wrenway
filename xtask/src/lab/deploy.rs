@@ -7,6 +7,9 @@
 //! image's own, and restarts the HAL and the core on them; on any step that fails it puts back what
 //! the box ran. The box's state, the switches and the clients stay as they are.
 //!
+//! The plugins `cargo xtask plugin` left in `target/plugins/` go along, if there are any, and the box then
+//! takes its plugins from there, and not from the project's releases.
+//!
 //! For the Raspberry Pi box it builds the programs for arm64, as `cargo xtask image --pi` does, and
 //! gives the box's own steps longer, since it runs under emulation.
 //!
@@ -24,8 +27,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use wrenway_plugin_file::{EXTENSION, INDEX_FILE, Platform};
+
 use super::{Lab, agent::Agent, agent::Exited, say, signal};
-use crate::image;
+use crate::{image, plugin};
 
 /// Where the deploy is put in the client, on its way to the box.
 const IN_CLIENT: &str = "/tmp/wrenway-deploy.tar.gz";
@@ -120,8 +125,8 @@ pub fn deploy(lab: &Lab) -> Result<(), String> {
 }
 
 /// Builds the core, the HAL and the web UI as the image does, for arm64 (`cargo xtask image --pi`)
-/// or for the first platform, and packs them as one deploy: a gzipped tar of `libexec/<program>`
-/// and `web/`, which `wrenway-deployed apply` takes. Gives its file.
+/// or for the first platform, and packs them, with the plugins in `target/plugins/`, as one deploy: a gzipped
+/// tar of `libexec/<program>`, `web/` and `plugins/`, which `wrenway-deployed apply` takes. Gives its file.
 pub(crate) fn build(root: &Path, arm64: bool) -> Result<PathBuf, String> {
     let cache = image::cache_dir()?;
     let (mut build, programs) = if arm64 {
@@ -139,7 +144,8 @@ pub(crate) fn build(root: &Path, arm64: bool) -> Result<PathBuf, String> {
     pack(root, &programs, arm64)
 }
 
-/// The programs and the web UI, as one gzipped tar: `libexec/<program>` and `web/`. Gives its file.
+/// The programs, the web UI and the plugins, as one gzipped tar: `libexec/<program>`, `web/` and, when
+/// there are plugins, `plugins/`. Gives its file.
 fn pack(root: &Path, programs: &Path, arm64: bool) -> Result<PathBuf, String> {
     let staging = root.join("target/lab-deploy");
     image::remove(&staging)?;
@@ -151,6 +157,11 @@ fn pack(root: &Path, programs: &Path, arm64: bool) -> Result<PathBuf, String> {
     }
     image::copy_dir(&root.join("web/dist"), &staging.join("web"))?;
     crate::notices::add_to(root, &staging.join("web"), arm64)?;
+    let mut parts = vec!["libexec", "web"];
+    let platform = if arm64 { Platform::Arm64 } else { Platform::X86_64 };
+    if plugins(&plugin::folder(root), platform, &staging.join("plugins"))? {
+        parts.push("plugins");
+    }
     let tar = root.join("target/lab-deploy.tar.gz");
     within(
         "packing the deploy",
@@ -159,10 +170,37 @@ fn pack(root: &Path, programs: &Path, arm64: bool) -> Result<PathBuf, String> {
             .arg(&tar)
             .arg("--directory")
             .arg(&staging)
-            .args(["libexec", "web"]),
+            .args(parts),
         PACK,
     )?;
     Ok(tar)
+}
+
+/// Copies the plugins `cargo xtask plugin` left in `from` to `to`: the index, and the files for the box's
+/// `platform`. Gives whether there are any.
+fn plugins(from: &Path, platform: Platform, to: &Path) -> Result<bool, String> {
+    let index = from.join(INDEX_FILE);
+    if !index.exists() {
+        say("no plugins in target/plugins/: the box takes them from the project's releases");
+        return Ok(false);
+    }
+    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let copy = |name: &str| fs::copy(from.join(name), to.join(name)).map_err(|e| format!("{name}: {e}"));
+    copy(INDEX_FILE)?;
+    let mut files = Vec::new();
+    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let name = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
+        if name.ends_with(&format!("-{platform}.{EXTENSION}")) {
+            copy(&name)?;
+            files.push(name);
+        }
+    }
+    if files.is_empty() {
+        return Err(format!("target/plugins/ has no plugin for {platform}; `cargo xtask plugin` packs for both"));
+    }
+    files.sort();
+    say(&format!("with the plugins of target/plugins/, which the box takes them from: {}", files.join(", ")));
+    Ok(true)
 }
 
 /// What the client runs: SSH to the box as the household member, whose account has the lab's key,
@@ -307,6 +345,40 @@ mod tests {
         assert_eq!((pi.patience, pi.apply, pi.check), (PI_PATIENCE, APPLY * PI_PATIENCE, CHECK * PI_PATIENCE));
         assert!(check_script(1).starts_with("until=$(($(date +%s) + 30))\n"), "{}", check_script(1));
         assert!(check_script(PI_PATIENCE).starts_with("until=$(($(date +%s) + 150))\n"));
+    }
+
+    #[test]
+    fn the_index_and_the_boxs_own_plugin_files_go_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        assert_eq!(plugins(&from, Platform::Arm64, &to), Ok(false), "none were packed");
+        assert!(!to.exists());
+
+        fs::create_dir(&from).unwrap();
+        for name in ["index.tar", "words-1.0.0-x86-64.wrenway-plugin"] {
+            fs::write(from.join(name), name).unwrap();
+        }
+        assert!(plugins(&from, Platform::Arm64, &to).is_err(), "none for the box");
+        fs::write(from.join("words-1.0.0-arm64.wrenway-plugin"), "").unwrap();
+        assert_eq!(plugins(&from, Platform::Arm64, &to), Ok(true));
+        let mut names: Vec<_> = fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["index.tar", "words-1.0.0-arm64.wrenway-plugin"]);
+    }
+
+    /// The debug image's core runs as the shipped one's, but for where it takes its plugins from.
+    #[test]
+    fn the_debug_images_core_has_the_shipped_ones_command_line() {
+        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../image");
+        let command = |unit: &str| {
+            let text = fs::read_to_string(image.join(unit)).unwrap().replace("\\\n", " ");
+            let last = text.lines().rfind(|line| line.starts_with("ExecStart=")).unwrap();
+            last.split_whitespace().map(String::from).collect::<Vec<_>>()
+        };
+        let mut shipped = command("image.extra/usr/lib/systemd/system/wrenway-core.service");
+        shipped.push("$WRENWAY_PLUGINS_FROM".into());
+        let debug = "mkosi.profiles/debug/mkosi.extra/usr/lib/systemd/system/wrenway-core.service.d/wrenway-debug.conf";
+        assert_eq!(command(debug), shipped);
     }
 
     #[test]

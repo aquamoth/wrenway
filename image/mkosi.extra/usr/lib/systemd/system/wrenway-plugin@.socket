@@ -1,0 +1,13 @@
+# A plugin's socket, org.wrenway.Plugin1, for the core alone. systemd holds it while the plugin
+# restarts, so the core's calls wait in its backlog. The HAL stops it, and the plugin with it.
+[Unit]
+Description=Wrenway plugin %i socket
+
+[Socket]
+Slice=wrenway-plugins.slice
+ListenStream=/run/wrenway-plugins/%i.sock
+SocketUser=root
+SocketGroup=wrenway-hal
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
