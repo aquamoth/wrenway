@@ -152,7 +152,15 @@ fn listed(manifest: Manifest) -> PluginOnDisk {
 
 /// The bytes free on the disk `path` is on for one that isn't root, so without what is kept for the core.
 pub fn free_bytes(path: &Path) -> Option<u64> {
-    rustix::fs::statvfs(path).ok().map(|disk| disk.f_bavail.saturating_mul(disk.f_frsize))
+    let disk = rustix::fs::statvfs(path).ok()?;
+    Some(room(disk.f_bavail.saturating_mul(disk.f_frsize), disk.f_favail, disk.f_files))
+}
+
+/// The room there is with `bytes` free and `inodes` of `all`: none once fewer than 5% of the inodes are
+/// left. ext4 keeps blocks for the core and none of its inodes, so a plugin that makes many small files
+/// could otherwise take the last. A file system that counts no inodes has `all` 0.
+fn room(bytes: u64, inodes: u64, all: u64) -> u64 {
+    if inodes < all / 20 { 0 } else { bytes }
 }
 
 #[cfg(test)]
@@ -310,6 +318,13 @@ mod tests {
         }
         let refused = bench.unpack_from(bench.dir.path().join("none"), "example", "1.0.0", None);
         assert!(matches!(refused, Err(Refusal::Failed(_))), "{refused:?}");
+    }
+
+    #[test]
+    fn a_disk_with_few_inodes_left_is_full_whatever_bytes_it_has() {
+        assert_eq!(room(1 << 30, 6553, 131_072), 1 << 30);
+        assert_eq!(room(1 << 30, 6552, 131_072), 0);
+        assert_eq!(room(1 << 30, 0, 0), 1 << 30, "a file system that counts none, as btrfs");
     }
 
     #[test]

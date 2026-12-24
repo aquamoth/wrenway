@@ -84,7 +84,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 
 **No plugin holds up the router.** The area is handed last and answered at once; the work goes on beside, and what comes of it is an observation. A plugin that fails, hangs or floods is its own trouble:
 
-- **The disk:** 5% of `/var` is kept for the core and root (`tune2fs -m 5 -g wrenway-hal`), since a core that can't open its store restarts the router. Under 64 MiB free, plugins are stopped. A download starts only when the file and what it unpacks to fit.
+- **The disk:** 5% of `/var` is kept for the core and root (`tune2fs -m 5 -g wrenway-hal`), since a core that can't open its store restarts the router. Under 64 MiB free, plugins are stopped. ext4 keeps no inodes that way, so the HAL tells the core there is no room at all once fewer than 5% of them are left. It looks every 2 seconds, and a plugin that does nothing but make empty files can take the last ones before it is stopped; closing that takes a quota for each plugin (below). A download starts only when the file and what it unpacks to fit.
 - **The memory:** the Raspberry Pi's firmware turns the kernel's memory limits off; its image turns them on again.
 - **The router's own ports:** a plugin can't take RADIUS's, mDNS's or the resolver's (`SocketBindDeny=`), nor connect to the web UI's, where it could guess at passwords (a rule of the firewall's own).
 
@@ -103,6 +103,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 
 - **Adoption plugins.** The adoption drivers are in crates of their own ([ADR 0011](../adr/0011-adoption-drivers-live-in-their-own-crates.md)); moving one out needs a second interface, `Adoption1`, and a way for a plugin to reach a device through the HAL's relays.
 - **Network powers**, and confining a plugin's network (ADR 0017).
+- **A quota on each plugin's data,** in bytes and inodes. systemd sets one from version 258 (`StateDirectoryQuota=`); Debian 13 has 257.
 - **What later plugins need from the firewall:** ways in from the internet with a port registry ([#377](https://github.com/aquamoth/wrenway/issues/377)), runtime sets, an inspect hook, block lists as DNS data, a certificate store.
 - **Third-party plugins**, and the owner approving their keys. A plugin's network must be confined first.
 - **Updating by itself**, and installing from a file.
