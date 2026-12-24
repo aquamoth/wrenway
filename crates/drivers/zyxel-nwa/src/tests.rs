@@ -888,3 +888,57 @@ fn on_v7_12_its_factory_settings_and_an_adopted_unit_read_as_on_v7_10() {
     assert_eq!(running.block("wlan-ssid-profile wrenway").unwrap().value("data-forward"), Some("localbridge"));
     assert!(running.slots().iter().all(|(_, slot)| slot.has("activate") && slot.has("ssid profile 1 wrenway")));
 }
+
+// --- Newer firmware (#416) ----------------------------------------------------------------------
+
+/// Zyxel's zip with the image of `holds`, in a folder of its own.
+fn zyxels_file(holds: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let folder = tempfile::tempdir().unwrap();
+    let makers = wrenway_fakes::makers::Makers::in_folder(&folder.path().join("makers")).unwrap();
+    makers.zyxel_holding(MODEL, "V7.12(ACGE.1)", "October 22, 2026", holds).unwrap();
+    let published = folder.path().join("makers/download.zyxel.com/NWA50AX_PRO/firmware");
+    let zip = std::fs::read_dir(published).unwrap().next().unwrap().unwrap().path();
+    let file = folder.path().join("firmware");
+    std::fs::rename(zip, &file).unwrap();
+    (folder, file)
+}
+
+/// Reads it until it answers: it, back from its restart.
+async fn back(driver: &ZyxelNwa, reach: &Reach) -> wrenway_adoption::DriverRead {
+    for _ in 0..200 {
+        let read = driver.read(reach, &creds(Some(PASSWORD))).await;
+        if read.reading.is_some() {
+            return read;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("it never came back");
+}
+
+#[tokio::test]
+async fn an_adopted_unit_takes_zyxels_image_over_ftp_with_tls_and_keeps_its_password() {
+    let (fake, driver, reach) = adopted().await;
+    let (_folder, file) = zyxels_file("V7.12(ACGE.1)");
+    driver.install_firmware(&reach, &creds(Some(PASSWORD)), &file).await.unwrap();
+    let read = back(&driver, &reach).await;
+    assert_eq!(read.reading.unwrap().firmware.as_deref(), Some("V7.12(ACGE.1)"));
+    assert!(!fake.ftp_on(), "its restart turned the server off again");
+}
+
+#[tokio::test]
+async fn an_image_the_unit_refuses_leaves_it_as_it_was_with_its_ftp_server_off() {
+    let (fake, driver, reach) = adopted().await;
+    let before = fake.version();
+    let (_folder, file) = zyxels_file("V7.12(ACGE.1)");
+    fake.fail_at(Fault::RefusesImage);
+    let refused = driver.install_firmware(&reach, &creds(Some(PASSWORD)), &file).await.unwrap_err();
+    assert!(refused.0.contains("refused the image"), "{refused}");
+    assert!(!fake.ftp_on(), "turned off again");
+    assert_eq!(fake.version(), before);
+
+    std::fs::write(&file, b"<html>not a zip</html>").unwrap();
+    let refused = driver.install_firmware(&reach, &creds(Some(PASSWORD)), &file).await.unwrap_err();
+    assert!(refused.0.contains("couldn't be unpacked"), "{refused}");
+    let wrong = driver.install_firmware(&reach, &creds(Some("not-its-password")), &file).await;
+    assert!(wrong.is_err());
+}

@@ -825,3 +825,40 @@ async fn router_socket_joins_the_lan_and_only_the_observed_uplink_is_trusted() {
         assert_eq!(device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan4:t", "wan:t"])));
     }
 }
+
+// --- Newer firmware (#416) ----------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_adopted_one_takes_the_image_keeps_its_password_and_is_back_on_the_new_release() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 3).await.unwrap();
+    adopt_rest(&mut *session).await;
+    let pinned = Reach { pin: Some(pin_of(&bench.device)), ..Reach::direct(AT) };
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("firmware");
+    std::fs::write(&file, wrenway_fakes::makers::image("openwrt", "25.12.7", &[])).unwrap();
+
+    bench.device.fail_at(Fault::RefusesImage);
+    let refused = bench.driver.install_firmware(&pinned, &adopted_creds(PASSWORD), &file).await.unwrap_err();
+    assert!(refused.0.contains("refuses the image"), "{refused}");
+    assert_eq!(bench.device.version(), VERSION);
+    bench.device.heal(Fault::RefusesImage);
+
+    bench.driver.install_firmware(&pinned, &adopted_creds(PASSWORD), &file).await.unwrap();
+    let read = async {
+        loop {
+            let read = bench.driver.read(&pinned, &adopted_creds(PASSWORD)).await;
+            if read.reading.is_some() {
+                return read.reading.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let read = tokio::time::timeout(Duration::from_secs(10), read).await.expect("it comes back");
+    assert_eq!(read.firmware.as_deref().map(wrenway_adoption::firmware_token), Some("25.12.7"));
+    assert_eq!(bench.device.password().as_deref(), Some(PASSWORD));
+
+    let wrong = bench.driver.install_firmware(&pinned, &adopted_creds("not-its-password"), &file).await.unwrap_err();
+    assert!(wrong.was_refused(), "{wrong:?}");
+}

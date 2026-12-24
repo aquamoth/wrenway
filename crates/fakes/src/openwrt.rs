@@ -236,6 +236,11 @@ impl OpenWrt {
         self.inner().faults.insert(fault);
     }
 
+    /// It no longer fails at `fault`.
+    pub fn heal(&self, fault: Fault) {
+        self.inner().faults.remove(&fault);
+    }
+
     /// Its rollback runs out by itself, after the time its apply gave, as a real one's does: for the
     /// hardware simulator. A test's runs out when the test says ([`OpenWrt::time_out`]).
     pub fn keeping_time(self) -> OpenWrt {
