@@ -26,6 +26,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Not lint: a newer clippy finds something in an older release's code, which says nothing of the fixes.
   code:
     name: Test every fix (${{ matrix.suite }})
     if: inputs.code
@@ -33,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [lint rust web, behaviour, e2e]
+        suite: [rust web, behaviour, e2e]
     steps:
       - uses: actions/checkout@v4
         with:
