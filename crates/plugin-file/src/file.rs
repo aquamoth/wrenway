@@ -16,8 +16,11 @@ use crate::{
     PluginId, ROOT, Refusal, SIGNATURE, SIGNERS, Source, Version, cant_read, check_signed, read_signed, write_signed,
 };
 
-/// How hard a plugin file is compressed: the hardest whose window [`MOST_WINDOW`] allows.
-const LEVEL: i32 = 19;
+/// How hard a plugin file that is published is compressed: the hardest whose window [`MOST_WINDOW`] allows.
+pub const HARDEST: i32 = 19;
+
+/// How hard any other is: twenty times and more as fast, to not much more.
+pub const FAST: i32 = 3;
 
 /// The largest window, as a power of two, a router unpacks with: 8 MiB of memory. It bounds what a
 /// file makes the router set aside before its signature is checked.
@@ -52,7 +55,7 @@ impl Packed {
 /// plugin file written to `to`: signed with `key` (PKCS#8), carrying the signers file `signers` (or
 /// none, an empty one). Every file in the folder goes in, in the order of their paths: a program is one
 /// that may be run (its mode; where files have none, on Windows, the one named
-/// [`PROGRAM`](crate::PROGRAM)). Fails for a folder that breaks the format's rules, and for a manifest
+/// [`PROGRAM`](crate::PROGRAM)). It is compressed at `level`, [`HARDEST`] or [`FAST`]. Fails for a folder that breaks the format's rules, and for a manifest
 /// or a signers file larger than a router reads, so that whatever is packed unpacks.
 pub fn pack(
     source: &Source,
@@ -61,6 +64,7 @@ pub fn pack(
     folder: &Path,
     key: &[u8],
     signers: &[u8],
+    level: i32,
     to: impl Write,
 ) -> io::Result<Packed> {
     let mut files = Vec::new();
@@ -70,7 +74,7 @@ pub fn pack(
     manifest.check().map_err(io::Error::other)?;
 
     let to = Hashing { to, sha256: Sha256::default(), size: 0 };
-    let mut writer = Writer::new(Encoder::new(to, LEVEL)?);
+    let mut writer = Writer::new(Encoder::new(to, level)?);
     write_signed(&mut writer, [MANIFEST, SIGNATURE], PLUGIN_PURPOSE, &manifest.to_bytes(), key, signers)?;
     for file in &manifest.files {
         writer.member(&file.path, file.size, &mut fs::File::open(folder.join(&file.path))?)?;
@@ -446,7 +450,8 @@ mod tests {
 
     fn packed(key: &[u8]) -> (Packed, Vec<u8>) {
         let mut file = Vec::new();
-        let packed = pack(&source(), &version(), Platform::Arm64, built().path(), key, b"", &mut file).unwrap();
+        let packed =
+            pack(&source(), &version(), Platform::Arm64, built().path(), key, b"", HARDEST, &mut file).unwrap();
         (packed, file)
     }
 
@@ -458,7 +463,7 @@ mod tests {
             (0..20_000u32).flat_map(|i| hash(&mut &i.to_le_bytes()[..]).unwrap().1.into_bytes()).collect();
         fs::write(build.path().join("noise"), &noise).unwrap();
         let mut file = Vec::new();
-        let packed = pack(&source(), &version(), Platform::Arm64, build.path(), key, b"", &mut file).unwrap();
+        let packed = pack(&source(), &version(), Platform::Arm64, build.path(), key, b"", HARDEST, &mut file).unwrap();
         (packed, file)
     }
 
@@ -553,7 +558,8 @@ mod tests {
         let own = wrenway_upgrade_file::Signers::parse(signers::sign(&own, &root).unwrap().as_bytes()).unwrap();
         let trust = Trust { signers: Some(own), keys: vec![] };
         let mut file = Vec::new();
-        pack(&source(), &version(), Platform::Arm64, built().path(), &second, newer.as_bytes(), &mut file).unwrap();
+        pack(&source(), &version(), Platform::Arm64, built().path(), &second, newer.as_bytes(), HARDEST, &mut file)
+            .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join(VERSION);
         open(&file[..], &trust).ok().unwrap().unpack_into(&folder).unwrap();
@@ -591,7 +597,7 @@ mod tests {
         }
         let (key, id) = (new_key(), source().id);
         let mut file = Vec::new();
-        pack(&source(), &version(), Platform::here(), built().path(), &key, b"", &mut file).unwrap();
+        pack(&source(), &version(), Platform::here(), built().path(), &key, b"", HARDEST, &mut file).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join(VERSION);
         let opened = super::open(&file[..], &id, &version(), &trust(&key)).ok().unwrap();
@@ -831,7 +837,7 @@ mod tests {
     fn a_manifest_or_a_signers_file_larger_than_a_router_reads_isnt_packed() {
         let key = new_key();
         let packed = |source: &Source, signers: &[u8]| {
-            pack(source, &version(), Platform::Arm64, built().path(), &key, signers, io::sink())
+            pack(source, &version(), Platform::Arm64, built().path(), &key, signers, HARDEST, io::sink())
         };
         let mut wordy = source();
         wordy.settings = (0..10_000)
@@ -854,7 +860,9 @@ mod tests {
         let refused = |change: &dyn Fn(&Path)| {
             let build = built();
             change(build.path());
-            pack(&source(), &version(), Platform::Arm64, build.path(), &key, b"", io::sink()).unwrap_err().to_string()
+            pack(&source(), &version(), Platform::Arm64, build.path(), &key, b"", HARDEST, io::sink())
+                .unwrap_err()
+                .to_string()
         };
         assert!(refused(&|dir| fs::remove_file(dir.join(PROGRAM)).unwrap()).contains("no program"));
         assert!(refused(&|dir| fs::write(dir.join(".hidden"), "").unwrap()).contains("no path"));

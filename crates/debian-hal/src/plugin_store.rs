@@ -171,7 +171,7 @@ fn room(bytes: u64, inodes: u64, all: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use wrenway_plugin_file::{PROGRAM, Platform, ROOT, Source, pack};
+    use wrenway_plugin_file::{FAST, PROGRAM, Platform, ROOT, Source, pack};
     use wrenway_upgrade_file::{new_key, public_key};
 
     use super::*;
@@ -218,7 +218,7 @@ mod tests {
             let source = Source::read(source.to_string().as_bytes()).unwrap();
             let file = self.dir.path().join(format!("{plugin}-{at}.file"));
             let to = fs::File::create(&file).unwrap();
-            pack(&source, &version(at), Platform::here(), build.path(), key, b"", to).unwrap();
+            pack(&source, &version(at), Platform::here(), build.path(), key, b"", FAST, to).unwrap();
             file
         }
 

@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 pub use wrenway_upgrade_file::Trust;
 use wrenway_upgrade_file::{Reader, Writer};
 
-pub use file::{Opened, Packed, manifest_in, open, open_for, pack, verify_folder};
+pub use file::{FAST, HARDEST, Opened, Packed, manifest_in, open, open_for, pack, verify_folder};
 pub use index::{Index, Listed, ListedVersion, read_index, write_index};
 pub use manifest::{File, Manifest, Source};
 pub use settings::{Choice, Kind, Setting};

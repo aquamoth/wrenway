@@ -8,7 +8,7 @@ use std::{
 };
 
 use wrenway_plugin_file::{
-    FORMAT, INDEX_FILE, Index, Listed, ListedVersion, PROGRAM, Platform, PluginId, Source, pack, write_index,
+    FAST, FORMAT, INDEX_FILE, Index, Listed, ListedVersion, PROGRAM, Platform, PluginId, Source, pack, write_index,
 };
 use wrenway_upgrade_file::{KEYS, Trust, new_key, public_key};
 
@@ -84,7 +84,7 @@ impl Published {
             let source: Source = serde_json::from_str(EXAMPLE)?;
             let name = wrenway_plugin_file::file_name(&source.id, &version, Platform::here());
             let file = fs::File::create(folder.join(name))?;
-            versions.push(pack(&source, &version, Platform::here(), &packing, &key, b"", file)?.listed());
+            versions.push(pack(&source, &version, Platform::here(), &packing, &key, b"", FAST, file)?.listed());
             fs::remove_dir_all(&packing)?;
         }
         let published = Published { folder: folder.into(), key, versions, serial: Mutex::new(now()) };

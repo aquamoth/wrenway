@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use wrenway_plugin_file::{PROGRAM, Platform, Source, pack};
+use wrenway_plugin_file::{FAST, PROGRAM, Platform, Source, pack};
 
 use crate::preflight::{self, prepared};
 
@@ -70,7 +70,7 @@ fn packed(source: &[u8], version: &str, files: &[(&str, &[u8])], key: &[u8]) -> 
     let source = Source::read(source).expect("a plugin.json");
     let version = version.parse().expect("a version");
     let mut file = Vec::new();
-    pack(&source, &version, Platform::here(), root.path(), key, b"", &mut file).expect("the plugin packs");
+    pack(&source, &version, Platform::here(), root.path(), key, b"", FAST, &mut file).expect("the plugin packs");
     file
 }
 

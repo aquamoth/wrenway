@@ -32,7 +32,9 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use wrenway_plugin_file::{INDEX_FILE, Index, PROGRAM, Packed, Platform, PluginId, Source, Trust, Version};
+use wrenway_plugin_file::{
+    FAST, HARDEST, INDEX_FILE, Index, PROGRAM, Packed, Platform, PluginId, Source, Trust, Version,
+};
 use wrenway_upgrade_file as upgrade;
 
 use crate::{image, notices, upgrade_file};
@@ -337,8 +339,9 @@ fn pack(
     let file = out.join(wrenway_plugin_file::file_name(&plugin.source.id, version, platform));
     let failed = |e: String| format!("{}: {e}", file.display());
     let to = File::create(&file).map_err(|e| failed(e.to_string()))?;
+    let level = if wanted.official { HARDEST } else { FAST };
     let packed =
-        wrenway_plugin_file::pack(&plugin.source, version, platform, &files, &signing.key, &signing.signers, to)
+        wrenway_plugin_file::pack(&plugin.source, version, platform, &files, &signing.key, &signing.signers, level, to)
             .map_err(|e| failed(e.to_string()))?;
     check(&file, &packed, &signing.trust, &staging.join("checked")).map_err(failed)?;
     say(&format!(
@@ -513,7 +516,7 @@ mod tests {
         let source = br#"{ "id": "words", "name": "Words", "summary": "For a test", "interface": 1 }"#;
         let (source, version) = (Source::read(source).unwrap(), "1.0.0".parse().unwrap());
         let (key, to) = (upgrade::new_key(), File::create(&file).unwrap());
-        let packed = wrenway_plugin_file::pack(&source, &version, platform, &files, &key, b"", to).unwrap();
+        let packed = wrenway_plugin_file::pack(&source, &version, platform, &files, &key, b"", FAST, to).unwrap();
         check(&file, &packed, &trust(&key), &dir.path().join("checked"))
     }
 
