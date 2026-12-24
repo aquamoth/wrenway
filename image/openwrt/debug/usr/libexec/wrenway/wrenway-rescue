@@ -1,0 +1,52 @@
+#!/bin/sh
+# What the last four boots logged is in /root/boots/. Four minutes after a start in which Wrenway doesn't
+# answer, SSH is open on LAN port 1, at 192.168.1.1, with everything of Wrenway's stopped.
+
+DIR=/root/boots
+mkdir -p "$DIR"
+n=$(($(cat "$DIR/count" 2>/dev/null || echo 0) + 1))
+echo "$n" >"$DIR/count"
+rm -f "$DIR/boot-$((n - 4)).txt"
+
+keep() {
+	{
+		date
+		uptime
+		dmesg | tail -n 200
+		logread
+		ip -br link
+		ip -br addr
+		free
+	} >"$DIR/boot-$n.new"
+	mv "$DIR/boot-$n.new" "$DIR/boot-$n.txt"
+	sync
+}
+
+# The same HAL for 20 seconds, the LAN with an address, and the web UI.
+answers() {
+	ip -4 addr show dev lan 2>/dev/null | grep -q inet || return 1
+	hal=$(pidof wrenway-debian-hal) || return 1
+	sleep 20
+	[ "$(pidof wrenway-debian-hal)" = "$hal" ] || return 1
+	uclient-fetch -q -T 10 --no-check-certificate -O /dev/null https://127.0.0.1/
+}
+
+sleep 240
+keep
+answers || {
+	sleep 30
+	answers
+} && exit 0
+
+logger -t wrenway-rescue "Wrenway doesn't answer: SSH is open on LAN port 1, at 192.168.1.1"
+/etc/init.d/wrenway-core stop
+/etc/init.d/wrenway-hal stop
+killall udhcpc dnsmasq unbound hostapd 2>/dev/null
+nft flush ruleset
+ip link del port-lan1 2>/dev/null
+ip link set lan1 nomaster
+ip addr flush dev lan1
+ip addr add 192.168.1.1/24 dev lan1
+ip link set lan1 up
+/etc/init.d/dropbear restart
+keep

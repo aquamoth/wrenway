@@ -29,7 +29,16 @@ pub struct Request {
 /// request's line: anything else FreeRADIUS logs.
 pub fn request(entry: &str) -> Option<Request> {
     let entry: serde_json::Value = serde_json::from_str(entry).ok()?;
-    let message = entry.get("MESSAGE")?.as_str()?;
+    said(entry.get("MESSAGE")?.as_str()?)
+}
+
+/// The request in one line of `logread`'s, on OpenWrt, whose log has no journal's fields.
+pub fn in_log(line: &str) -> Option<Request> {
+    said(line.get(line.find(REQUEST_TAG)?..)?)
+}
+
+/// The request in what FreeRADIUS said, its `linelog`'s line.
+fn said(message: &str) -> Option<Request> {
     let mut fields = message.splitn(5, '\t');
     if fields.next()? != REQUEST_TAG {
         return None;

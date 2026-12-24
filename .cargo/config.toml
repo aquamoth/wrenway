@@ -1,3 +1,8 @@
 # `cargo xtask <command>` runs the project's own task runner (xtask/), e.g. `cargo xtask test`.
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# 32-bit musl: the libc crate must use musl's 64-bit times, which rustix takes it to. By default it
+# still uses the old 32-bit ones, and then a timer is armed at a garbled time.
+[target.mipsel-unknown-linux-musl]
+rustflags = ["--cfg=libc_unstable_time64"]

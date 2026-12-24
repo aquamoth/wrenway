@@ -23,6 +23,8 @@ pub struct SimHal {
     pub box_id: String,
     /// Why its card couldn't take its layout, as its handshake says (`run --card`).
     pub card: Option<wrenway_hal::CardProblem>,
+    /// Whether it runs plugins, as its handshake says (`run --no-plugins`).
+    pub plugins: bool,
 }
 
 #[async_trait]
@@ -42,6 +44,7 @@ impl Hal for SimHal {
             model: MODEL.into(),
             live: self.world.live(),
             card: self.card,
+            plugins: self.plugins,
         })
     }
 
@@ -284,6 +287,7 @@ mod tests {
             contract_version: wrenway_hal::CONTRACT_VERSION,
             box_id: "a box".into(),
             card: None,
+            plugins: true,
         }
     }
 

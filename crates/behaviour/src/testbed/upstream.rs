@@ -105,10 +105,10 @@ impl Testbed {
                 ISP_DNS[n], EXAMPLE_AT[n]
             )
         };
+        self.on_the_box(&format!("cat >> /etc/ssl/certs/ca-certificates.crt <<'END'\n{}END\n", certificates.ca)).await;
         self.run(&format!(
             "set -e\n\
              mkdir -p {INTERNET_FILES}\n\
-             cat >> /etc/ssl/certs/ca-certificates.crt <<'END'\n{}END\n\
              cat > {INTERNET_FILES}/trusted.pem <<'END'\n{}END\n\
              cat > {INTERNET_FILES}/unknown.pem <<'END'\n{}END\n\
              ip netns add isp\n\
@@ -122,7 +122,6 @@ impl Testbed {
                socat TCP-LISTEN:7,bind={INTERNET},reuseaddr,fork \
                'SYSTEM:while read line; do echo \"$line from $SOCAT_PEERADDR\"; done'\n\
              {}{}",
-            certificates.ca,
             certificates.trusted,
             certificates.unknown,
             dns(0),
@@ -230,8 +229,9 @@ impl Testbed {
     pub async fn plug_nic_back_to_isp(&self, port: u32) {
         self.run(&format!(
             "set -e\n\
-             ip link add wp{port} type veth peer name cable{port} netns unplugged\n\
-             systemctl stop wrenway-isp-dhcp\n"
+             {}\
+             systemctl stop wrenway-isp-dhcp\n",
+            self.os.port_made(port, "unplugged")
         ))
         .await;
         self.isp_into(port).await;

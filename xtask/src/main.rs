@@ -7,10 +7,13 @@
 //! e2e) at the same time. Each suite's output goes to the terminal (each line under the suite's
 //! name while two run at once) and to `test-results/<suite>.log`, and `test-results/summary.json`
 //! says which passed. It exits 0 only when every suite passed. The `pi` suite, the Raspberry Pi image
-//! under emulation, runs only when named, after the others, alone (see `lab/smoke.rs`).
+//! under emulation (see `lab/smoke.rs`), and the `openwrt` suite, the behaviour suite with an OpenWrt
+//! box, run only when named, after the others, alone.
 //!
 //! `cargo xtask image [--pi] [--debug | --official]` builds the alpha's image, or the Raspberry Pi's
 //! (see `image.rs`), as the version `cargo xtask version` prints (see `version.rs`).
+//!
+//! `cargo xtask image --ea7500 [--debug]` builds the image for a Linksys EA7500 v2 (see `openwrt.rs`).
 //!
 //! `cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official]` builds and packs the plugins, and the
 //! plugin index, into `target/plugins/` (see `plugin.rs`).
@@ -38,6 +41,7 @@ mod image;
 mod lab;
 mod layout;
 mod notices;
+mod openwrt;
 mod plugin;
 mod release;
 mod upgrade_file;
@@ -69,8 +73,8 @@ struct Suite {
     /// run after the quick ones, at the same time.
     heavy: bool,
     /// Whether it runs only when named, by itself, after the other heavy ones: neither the quick run
-    /// nor `--full` runs it, and the lock in [`heavy_lock`] keeps it from running at the same time as
-    /// the heavy suites of any checkout, or as itself.
+    /// nor `--full` runs it. The lock in [`heavy_lock`] keeps `pi`, which holds it alone, from running at
+    /// the same time as the heavy suites of any checkout, or as itself.
     alone: bool,
 }
 
@@ -131,6 +135,14 @@ const SUITES: &[Suite] = &[
         here: true,
         heavy: true,
         alone: false,
+    },
+    Suite {
+        name: "openwrt",
+        about: "the behaviour suite with an OpenWrt box in place of the Debian one",
+        commands: &[&["env", "WRENWAY_BEHAVIOUR_BOX=openwrt", "cargo", "test", "-p", "wrenway-behaviour"]],
+        here: cfg!(target_os = "linux"),
+        heavy: true,
+        alone: true,
     },
     Suite {
         name: "pi",
@@ -221,7 +233,7 @@ fn main() -> ExitCode {
         Some("pi-smoke") if args.len() == 1 => lab::smoke(),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi] [--debug | --official]\n       cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official [--published FOLDER]]\n       cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood] [--arch x86-64|arm64]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask upgrade-test [--pi] [--format] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi | --ea7500] [--debug | --official]\n       cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official [--published FOLDER]]\n       cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood] [--arch x86-64|arm64]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask upgrade-test [--pi] [--format] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = match (s.heavy, s.alone) {
@@ -257,10 +269,16 @@ fn test(args: &[String]) -> ExitCode {
     let mut outcomes = run_quick(&root, &quick);
     let web_built = outcomes.iter().any(|o| o.suite == "web" && o.passed);
     if outcomes.iter().all(|o| o.passed) {
-        // Those that run alone after the others, once they are done: each holds the lock alone.
+        // Those that run alone after the others, once they are done. The Pi smoke suite takes the lock
+        // itself, alone.
         let (alone, together): (Vec<&Suite>, Vec<&Suite>) = heavy.iter().partition(|s| s.alone);
         outcomes.extend(run_heavy(&root, &together, web_built));
-        outcomes.extend(alone.iter().map(|suite| run_suite(&root, suite, &[], false)));
+        for suite in alone {
+            match suite.name {
+                "pi" => outcomes.push(run_suite(&root, suite, &[], false)),
+                _ => outcomes.extend(run_heavy(&root, &[suite], web_built)),
+            }
+        }
     } else {
         for suite in heavy {
             println!("xtask: {} not run: a quick suite failed", suite.name);
@@ -509,10 +527,11 @@ mod tests {
     }
 
     #[test]
-    fn the_pi_suite_runs_only_when_named() {
+    fn the_pi_and_openwrt_suites_run_only_when_named() {
         assert_eq!(run_by(&[], false), ["lint", "rust", "web"]);
         assert_eq!(run_by(&[], true), ["lint", "rust", "web", "behaviour", "e2e"]);
         assert_eq!(run_by(&["pi"], false), ["pi"]);
+        assert_eq!(run_by(&["openwrt"], false), ["openwrt"]);
         assert_eq!(run_by(&["lint", "pi"], false), ["lint", "pi"]);
     }
 

@@ -49,7 +49,7 @@ use std::{collections::BTreeSet, net::Ipv4Addr};
 
 use wrenway_hal::{Dhcp, Networks, RateLimits, Reachability};
 
-use crate::ports::Port;
+use crate::{platform::Platform, ports::Port};
 
 /// The LAN bridge: the served ports form it, and it holds the LAN address.
 pub const BRIDGE: &str = "lan";
@@ -123,6 +123,16 @@ pub struct Os {
     pub dnsmasq: String,
     /// dnsmasq's hosts file: the devices it serves from their group's subnet.
     pub dnsmasq_hosts: String,
+}
+
+impl Os {
+    /// The same configuration as `platform`'s own builds of the daemons take it.
+    pub fn on(self, platform: Platform) -> Os {
+        match platform {
+            Platform::Debian => self,
+            Platform::OpenWrt => Os { dnsmasq: dnsmasq::without_dbus(&self.dnsmasq), ..self },
+        }
+    }
 }
 
 /// The LAN bridge as it should be.

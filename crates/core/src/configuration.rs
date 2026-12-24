@@ -10,7 +10,7 @@
 //! `certificate.pem` and `private-key.pem`; they are ignored.
 //!
 //! **How it is encrypted:** the tar is an age file (<https://age-encryption.org/v1>), with the
-//! password as its passphrase, which age stretches with scrypt ([`WORK_FACTOR`]). age is a
+//! password as its passphrase, which age stretches with scrypt ([`work_factor`]). age is a
 //! documented format with a well-known Rust implementation, so the owner can open the file with the
 //! `age` command too (`age -d FILE | tar x`), and its MAC refuses a file changed by a single byte.
 //!
@@ -30,10 +30,25 @@ use crate::store::SCHEMA_VERSION;
 /// raises it, and reads the older ones still.
 pub const FORMAT: u32 = 1;
 
-/// How hard scrypt works for the password, as age writes it: 2^18 rounds, about a second and 256 MiB
-/// on a small x86 box. Every file this core makes has it, and it refuses a file that asks for more,
-/// so a file sent to the router can't make it work for minutes.
-pub const WORK_FACTOR: u8 = 18;
+/// The most work scrypt does for the password, as age writes it: 2^18 rounds, about a second and 256 MiB
+/// on a small x86 box, in every file made on a box with that much to spare ([`work_factor`]).
+const MOST_WORK: u8 = 18;
+
+/// How hard scrypt works on a box with `memory` bytes: [`MOST_WORK`], or less where that would take more
+/// than a third of the memory (2^n rounds take 2^n KiB), but never less than 16 MiB's worth. A file made
+/// here has it, and one that asks for more is refused, so no file can make the router work for minutes
+/// or run it out of memory.
+fn work_factor(memory: Option<u64>) -> u8 {
+    let spare = memory.unwrap_or(u64::MAX) / 3;
+    (15..=MOST_WORK).rev().find(|n| 1u64 << (n + 10) <= spare).unwrap_or(14)
+}
+
+/// The box's memory, in bytes, as the kernel tells it.
+pub fn memory() -> Option<u64> {
+    let told = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kib: u64 = told.lines().find_map(|l| l.strip_prefix("MemTotal:"))?.trim().strip_suffix(" kB")?.parse().ok()?;
+    Some(kib * 1024)
+}
 
 const MANIFEST: &str = "manifest.json";
 /// The store's file name, in a configuration file and next to the core's own.
@@ -117,6 +132,8 @@ pub enum Refused {
     NotAConfiguration,
     #[error("it was made by a newer version of Wrenway")]
     TooNew,
+    #[error("opening it takes more memory than this box has to spare")]
+    TooHeavy,
 }
 
 /// The configuration file of the store `store` (a SQLite database image), made on the box `from`,
@@ -150,7 +167,7 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 /// `tar`, as an age file with `password` as its passphrase.
 fn encrypt(tar: &[u8], password: &str) -> Vec<u8> {
     let mut recipient = age::scrypt::Recipient::new(SecretString::from(password.to_owned()));
-    recipient.set_work_factor(WORK_FACTOR);
+    recipient.set_work_factor(work_factor(memory()));
     let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
         .expect("one passphrase is a valid set of recipients");
     let mut file = Vec::new();
@@ -159,22 +176,30 @@ fn encrypt(tar: &[u8], password: &str) -> Vec<u8> {
     file
 }
 
-/// What the configuration file `file` holds, opened with `password`. Anything else in its tar, such
-/// as the certificate and key of a file made before files held none, is ignored.
-pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
+/// The tar in the age file `file`, opened with `password`, unless that takes more than `most_work`.
+fn opened(file: &[u8], password: &str, most_work: u8) -> Result<Vec<u8>, Refused> {
     let decryptor = age::Decryptor::new_buffered(file).map_err(|_| Refused::NotAConfiguration)?;
     if !decryptor.is_scrypt() {
         return Err(Refused::NotAConfiguration);
     }
     let mut identity = age::scrypt::Identity::new(SecretString::from(password.to_owned()));
-    identity.set_max_work_factor(WORK_FACTOR);
+    identity.set_max_work_factor(most_work);
     let mut reader = decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)).map_err(|e| match e {
         age::DecryptError::DecryptionFailed | age::DecryptError::KeyDecryptionFailed => Refused::WrongPassword,
+        // More work than any file this Wrenway makes is no file of its own.
+        age::DecryptError::ExcessiveWork { required, .. } if required <= MOST_WORK => Refused::TooHeavy,
         _ => Refused::NotAConfiguration,
     })?;
     let mut tar = Vec::new();
     // The payload's MAC fails here when a byte of it was changed.
     reader.read_to_end(&mut tar).map_err(|_| Refused::NotAConfiguration)?;
+    Ok(tar)
+}
+
+/// What the configuration file `file` holds, opened with `password`. Anything else in its tar, such
+/// as the certificate and key of a file made before files held none, is ignored.
+pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
+    let tar = opened(file, password, work_factor(memory()))?;
 
     let mut manifest: Option<Manifest> = None;
     let mut store = None;
@@ -276,6 +301,28 @@ mod tests {
         let file = export(&store, Some(&box_a()), PASSWORD);
 
         assert_eq!(import(&file, PASSWORD), Ok(Imported { store, from: Some(box_a()) }));
+    }
+
+    #[test]
+    fn scrypt_takes_at_most_a_third_of_the_boxs_memory_and_never_more_than_256_mib() {
+        const MIB: u64 = 1024 * 1024;
+        let on = |memory: u64| work_factor(Some(memory * MIB));
+
+        assert_eq!((on(8192), on(900), on(768)), (18, 18, 18));
+        assert_eq!(on(480), 17, "128 MiB on a box of 512 MB");
+        assert_eq!(on(241), 16, "64 MiB on a box of 256 MB");
+        assert_eq!(on(16), 14);
+        assert_eq!(work_factor(None), 18);
+    }
+
+    #[test]
+    fn a_file_that_takes_more_memory_than_the_box_has_to_spare_is_too_heavy_for_it() {
+        let mut heavy = age::scrypt::Recipient::new(SecretString::from(PASSWORD.to_owned()));
+        heavy.set_work_factor(15);
+        let file = age::encrypt(&heavy, b"any").unwrap();
+
+        assert_eq!(opened(&file, PASSWORD, 14), Err(Refused::TooHeavy));
+        assert_eq!(opened(&file, PASSWORD, 15), Ok(b"any".to_vec()));
     }
 
     #[test]

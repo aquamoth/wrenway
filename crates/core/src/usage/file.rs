@@ -7,7 +7,10 @@ use std::{
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
-use super::slots::{DAY, Slot, Speed};
+use super::{
+    room::{self, MONTH, WEEK, YEAR},
+    slots::{DAY, HOUR, Slot, Speed},
+};
 use crate::resources::Amount;
 
 /// The file's name, beside the store.
@@ -139,12 +142,14 @@ pub(super) struct File {
     path: Option<PathBuf>,
     /// Whether it is in memory.
     in_memory: bool,
+    /// The most bytes it may hold, on a small disk ([`room::most`]).
+    most: Option<u64>,
 }
 
 impl File {
     pub(super) fn in_memory() -> File {
         let db = Connection::open_in_memory().and_then(migrated).expect("a database in memory");
-        File { db, path: None, in_memory: true }
+        File { db, path: None, in_memory: true, most: None }
     }
 
     /// The file at `path`, made when missing. One that can't be read, damaged or written by a newer
@@ -156,6 +161,12 @@ impl File {
             tracing::warn!("the usage can't be kept in {} now, only in memory: {e}", path.display());
             (File { path: Some(path.to_path_buf()), ..File::in_memory() }, Kept::default())
         })
+    }
+
+    /// As on a disk of `bytes`.
+    #[cfg(test)]
+    pub(super) fn on_a_disk_of(&mut self, bytes: u64) {
+        self.most = room::most(bytes);
     }
 
     /// Whether it is in memory only until the one on the disk can be opened.
@@ -263,6 +274,27 @@ impl File {
         self.db.execute("DELETE FROM slots WHERE seconds = ?1 AND start < ?2", [seconds, before]).map(|_| ())
     }
 
+    /// On a small disk, deletes the hours older than a year at `now`, and then the oldest until the rest
+    /// fits. When the oldest hour left started; `None` on a disk that keeps them all.
+    pub(super) fn thin(&self, now: i64) -> rusqlite::Result<Option<i64>> {
+        let Some(most) = self.most else { return Ok(None) };
+        self.delete_before(HOUR, now - YEAR)?;
+        loop {
+            let oldest: Option<i64> =
+                self.db.query_row("SELECT min(start) FROM slots WHERE seconds = ?1", [HOUR], |r| r.get(0))?;
+            match oldest.filter(|oldest| *oldest < now - WEEK) {
+                Some(oldest) if self.holds()? > most => self.delete_before(HOUR, (oldest + MONTH).min(now - WEEK))?,
+                _ => return Ok(oldest),
+            }
+        }
+    }
+
+    /// How many bytes of the file are in use. The rest of it is filled before it grows.
+    fn holds(&self) -> rusqlite::Result<u64> {
+        let pragma = |name: &str| self.db.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
+        Ok(read((pragma("page_count")? - pragma("freelist_count")?) * pragma("page_size")?))
+    }
+
     /// The slots of `seconds` of `series` that start from `from` until `until`, in order.
     pub(super) fn slots(&self, seconds: i64, series: u32, from: i64, until: i64) -> rusqlite::Result<Vec<(i64, Slot)>> {
         let mut slots = self.db.prepare_cached(
@@ -322,10 +354,15 @@ pub fn files() -> impl Iterator<Item = String> {
 
 /// The database file at `path`, with a write-ahead log, its schema up to date. A commit costs no sync
 /// of its own: a power cut may lose the last few minutes, never what was there before.
-fn on_disk(path: &Path) -> rusqlite::Result<Connection> {
+/// On a `small` disk the log stays short too: SQLite's own takes 4 MB.
+fn on_disk(path: &Path, small: bool) -> rusqlite::Result<Connection> {
     let db = Connection::open(path)?;
     db.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
     db.pragma_update(None, "synchronous", "NORMAL")?;
+    if small {
+        db.pragma_update_and_check(None, "wal_autocheckpoint", 128, |_| Ok(()))?;
+        db.pragma_update_and_check(None, "journal_size_limit", 512 * 1024, |_| Ok(()))?;
+    }
     migrated(db)
 }
 
@@ -364,7 +401,9 @@ fn migrated(mut db: Connection) -> rusqlite::Result<Connection> {
 /// failure leaves it as it is.
 fn opened(path: &Path) -> Result<(File, Kept), String> {
     let open = || -> rusqlite::Result<(File, Kept)> {
-        let file = File { db: on_disk(path)?, path: Some(path.to_path_buf()), in_memory: false };
+        let most = disk_size(path).and_then(room::most);
+        let db = on_disk(path, most.is_some())?;
+        let file = File { db, path: Some(path.to_path_buf()), in_memory: false, most };
         let kept = file.kept()?;
         Ok((file, kept))
     };
@@ -375,6 +414,18 @@ fn opened(path: &Path) -> Result<(File, Kept), String> {
         }
         opened => opened.map_err(|e| e.to_string()),
     }
+}
+
+/// The size of the disk that `path` is on, in bytes, as far as anyone can tell.
+#[cfg(unix)]
+fn disk_size(path: &Path) -> Option<u64> {
+    let disk = rustix::fs::statvfs(path.parent()?).ok()?;
+    disk.f_blocks.checked_mul(disk.f_frsize)
+}
+
+#[cfg(not(unix))]
+fn disk_size(_: &Path) -> Option<u64> {
+    None
 }
 
 /// Renames the file at `path`, and what SQLite keeps beside it, to [`UNREADABLE`], replacing an earlier

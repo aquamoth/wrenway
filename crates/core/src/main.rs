@@ -55,6 +55,11 @@ struct Cli {
     #[arg(long, value_name = "FILE", default_value_os_t = default_db())]
     db: PathBuf,
 
+    /// The directory the usage is kept in, what every device sent and received: the store's unless
+    /// given. On a router whose own flash takes only so many writes, one in memory.
+    #[arg(long, value_name = "DIR")]
+    usage_in: Option<PathBuf>,
+
     /// The HAL's socket: a Unix socket (unix:PATH, or just PATH) or TCP on the loopback
     /// (tcp:127.0.0.1:PORT). A Unix socket by default, and TCP on Windows.
     #[arg(long, value_name = "SOCKET", default_value_t = Endpoint::development_default())]
@@ -186,7 +191,10 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
-    let files = Files::beside(&cli.db);
+    let mut files = Files::beside(&cli.db);
+    if let Some(dir) = &cli.usage_in {
+        files = files.with_usage_in(dir.clone());
+    }
     let hal = cli.hal.clone();
     if files.under_way() {
         tracing::warn!("a factory reset was under way when the core stopped: finishing it");

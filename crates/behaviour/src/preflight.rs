@@ -9,13 +9,15 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::{image::Recipe, plugin_files::Programs, podman::podman};
+use crate::{image::Recipe, plugin_files::Programs, podman::podman, testbed::Os};
 
 /// What every test of this run uses.
 #[derive(Debug)]
 pub struct Prepared {
     /// The container image, by its tag.
     pub image: String,
+    /// The OpenWrt box's image, by its tag; empty when this run's boxes are Debian's.
+    pub openwrt_box: String,
     /// The lab's OpenWrt switch's image, by its tag (#209).
     pub openwrt: String,
     /// OpenWrt's router build's image, as an access point runs it, by its tag (#316).
@@ -94,6 +96,10 @@ pub const RUN_LABEL: &str = "wrenway.behaviour.run";
 /// The trixie release's glibc. The HAL is built on the host, so the host's may be no newer.
 const TRIXIE_GLIBC: (u32, u32) = (2, 41);
 
+/// What the HAL is built for when the box is OpenWrt, whose C library is musl. Its C parts are
+/// compiled with `musl-gcc`, or whatever `CC_x86_64_unknown_linux_musl` names.
+const OPENWRT_TARGET: &str = "x86_64-unknown-linux-musl";
+
 /// Runs the preflight once per run, and gives every test what it made. Panics, saying why and how
 /// to fix it, when it failed.
 pub fn prepared() -> &'static Prepared {
@@ -126,6 +132,10 @@ fn prepare() -> Result<Prepared, String> {
     let image = recipe.tag();
     recipe.build(&image)?;
     log_versions(&image, &recipe.packages);
+    let openwrt_box = match Os::of_this_run() {
+        Os::Debian => String::new(),
+        Os::OpenWrt => crate::image::openwrt_box(&root)?,
+    };
     let openwrt = crate::image::openwrt(&root, "switch")?;
     let openwrt_router = crate::image::openwrt(&root, "router")?;
     let openwrt_reader = crate::image::openwrt(&root, "switch-reader")?;
@@ -135,6 +145,7 @@ fn prepare() -> Result<Prepared, String> {
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
     Ok(Prepared {
         image,
+        openwrt_box,
         openwrt,
         openwrt_router,
         openwrt_reader,
@@ -252,7 +263,10 @@ fn remove_left_behind() {
 /// plugins, and gives their paths.
 fn build_hal(root: &Path) -> Result<[PathBuf; 3], String> {
     let programs = ["wrenway-debian-hal", "wrenway-mdns", "wrenway-plugins"];
-    build(root, &["-p", "wrenway-debian-hal"], programs)
+    match Os::of_this_run() {
+        Os::Debian => build(root, &["-p", "wrenway-debian-hal"], programs),
+        Os::OpenWrt => build(root, &["-p", "wrenway-debian-hal", "--target", OPENWRT_TARGET], programs),
+    }
 }
 
 /// Builds the plugins' programs, static as every plugin's is: a plugin's root folder has no libraries.

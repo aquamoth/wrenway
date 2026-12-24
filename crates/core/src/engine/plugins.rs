@@ -110,13 +110,13 @@ impl Engine {
 
     /// An owner opened the list: it is asked for again, and whatever waited for the internet is tried
     /// now. Answers once it came or didn't, or after [`LIST_WITHIN`]. Refused before
-    /// Activate (409 `not_activated`) and on a box that runs live (409 `live`), which take no plugins.
+    /// Activate (409 `not_activated`) and on a router that takes no plugins ([`Engine::no_plugins`]).
     pub async fn check_plugins(&self) -> Result<(), Error> {
         if !self.store().state()?.activated {
             return Err(Refusal::conflict("not_activated", "Finish setting up the router first.").into());
         }
-        if self.runs_live() {
-            return Err(Refusal::conflict("live", "Install Wrenway on the router's own disk first.").into());
+        if let Some(why) = self.no_plugins() {
+            return Err(why.refusal().into());
         }
         if self.plugins.setup.get().is_none() {
             return Ok(());
@@ -225,7 +225,7 @@ impl Engine {
     /// What a change to the plugins is worked out on.
     pub(super) fn known_plugins(&self) -> Result<Known, Error> {
         let kept = self.store().kept_plugins()?;
-        Ok(Known { kept, live: self.live_plugins().clone(), runs_live: self.runs_live() })
+        Ok(Known { kept, live: self.live_plugins().clone(), none: self.no_plugins() })
     }
 
     pub(super) fn live_plugins(&self) -> MutexGuard<'_, Live> {
@@ -521,9 +521,9 @@ impl Engine {
         }
     }
 
-    /// The plugins that are to run in `state`: none before Activate, nor on a box that runs live.
+    /// The plugins that are to run in `state`: none before Activate, nor on a router that takes none.
     fn installed_plugins(&self, state: &state::State) -> BTreeSet<PluginId> {
-        match state.activated && !self.runs_live() {
+        match state.activated && self.no_plugins().is_none() {
             true => state.plugins.keys().cloned().collect(),
             false => BTreeSet::new(),
         }

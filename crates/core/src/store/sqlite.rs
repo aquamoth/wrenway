@@ -50,9 +50,18 @@ pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
 /// box that runs from a card. A power cut may lose the last of them, which the box hears again;
 /// never one that came before a synced write, which syncs the log up to itself, nor the database,
 /// which the log keeps whole.
+///
+/// **What the box hears over and over isn't written each time** (#373), since a router's own flash
+/// takes only so many writes: a lease renewed with nothing new in it only moves when its device was last
+/// seen, which waits in memory until it is [`SEEN_EVERY`] past what the file says.
 pub struct SqliteStore {
     db: Connection,
+    /// When devices were last seen, by their rows, where the file has an earlier time.
+    seen: BTreeMap<i64, jiff::Timestamp>,
 }
+
+/// How far behind the file may be with when a device was last seen: after a restart it is told as then.
+const SEEN_EVERY: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
 
 impl SqliteStore {
     /// Opens the database file, creating it and its directory when missing, and brings its
@@ -122,7 +131,7 @@ impl SqliteStore {
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
         }
-        Ok(SqliteStore { db })
+        Ok(SqliteStore { db, seen: BTreeMap::new() })
     }
 
     /// The device the store keeps as `id`, as it recorded it: one whose hardware address is a switch's
@@ -268,11 +277,48 @@ impl SqliteStore {
             ip_address,
             hostname,
             first_seen: timestamp(&first_seen)?,
-            last_seen: timestamp(&last_seen)?,
+            last_seen: self.seen.get(&id).map_or_else(|| timestamp(&last_seen), |at| Ok(*at))?,
             generation,
             told,
         })
     }
+
+    /// Whether `lease`, renewed at `at` by the device in the row `id` with the hardware address `address`
+    /// (lowercase), says nothing the file doesn't have but the time, which may wait ([`SEEN_EVERY`]).
+    fn only_seen_again(&self, id: i64, address: &str, lease: &Lease, at: jiff::Timestamp) -> Result<bool, StoreError> {
+        let client = lease.client.as_ref();
+        let written: Option<String> = self
+            .db
+            .prepare_cached(
+                "SELECT last_seen FROM seen_devices
+                 WHERE id = ?1 AND ip_address IS ?2 AND (?3 IS NULL OR hostname IS ?3)
+                 AND (NOT ?4 OR (vendor_class IS ?5 AND parameter_request_list IS ?6))
+                 AND NOT EXISTS (
+                     SELECT 1 FROM seen_infrastructure WHERE hardware_address = ?7 AND ip_address IS NOT ?2
+                 )",
+            )?
+            .query_row(
+                params![
+                    id,
+                    lease.ip_address,
+                    lease.hostname,
+                    client.is_some(),
+                    client.and_then(|c| c.vendor_class.as_ref()),
+                    client.map(|c| requested(&c.parameter_request_list)),
+                    address
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(written) = written else { return Ok(false) };
+        let behind = at.duration_since(timestamp(&written)?);
+        Ok(!behind.is_negative() && behind < SEEN_EVERY)
+    }
+}
+
+/// The options a DHCP client asked for, as the store keeps them.
+fn requested(options: &[u8]) -> String {
+    options.iter().map(u8::to_string).collect::<Vec<_>>().join(",")
 }
 
 /// A row of `seen_devices`, as [`seen_device_row`] reads it.
@@ -624,8 +670,14 @@ impl Store for SqliteStore {
     }
 
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
+        let address = lease.hardware_address.to_ascii_lowercase();
+        if let Some(id) = device_with(&self.db, &address)?
+            && self.only_seen_again(id, &address, lease, at)?
+        {
+            self.seen.insert(id, at);
+            return self.recorded_device(id);
+        }
         self.unsynced(|store| {
-            let address = lease.hardware_address.to_ascii_lowercase();
             let at = at.to_string();
             let tx = store.db.transaction()?;
             let id = match device_with(&tx, &address)? {
@@ -643,10 +695,9 @@ impl Store for SqliteStore {
             // What its DHCP client sent, when the HAL heard it ask (#224); a lease without it keeps what
             // was heard before.
             if let Some(client) = &lease.client {
-                let list: Vec<String> = client.parameter_request_list.iter().map(u8::to_string).collect();
                 tx.execute(
                     "UPDATE seen_devices SET vendor_class = ?2, parameter_request_list = ?3 WHERE id = ?1",
-                    params![id, client.vendor_class, list.join(",")],
+                    params![id, client.vendor_class, requested(&client.parameter_request_list)],
                 )?;
             }
             // A switch or an access point that asks for an address is where its lease is now.
@@ -655,6 +706,7 @@ impl Store for SqliteStore {
                 params![address, lease.ip_address],
             )?;
             tx.commit()?;
+            store.seen.remove(&id);
             store.recorded_device(id)
         })
     }
@@ -714,6 +766,7 @@ impl Store for SqliteStore {
         if changed == 0 {
             return Err(StoreError(format!("no device {id} to record anew")));
         }
+        self.seen.remove(&row);
         self.recorded_device(row)
     }
 
@@ -779,20 +832,26 @@ impl Store for SqliteStore {
     ) -> Result<Option<SeenInfrastructure>, StoreError> {
         self.unsynced(|store| {
             let address = hardware_address.to_ascii_lowercase();
-            let inserted = store.db.execute(
-                "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-                 ON CONFLICT (hardware_address) DO NOTHING",
-                params![address, kind.as_str(), heard.ip_address, heard.name, heard.model, at.to_string()],
+            // Asked first: an insert that comes to nothing is a write all the same.
+            let known: bool = store.db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM seen_infrastructure WHERE hardware_address = ?1)",
+                [&address],
+                |r| r.get(0),
             )?;
-            if inserted == 0 {
+            if known {
                 store.db.execute(
                     "UPDATE seen_infrastructure SET name = coalesce(name, ?2), model = coalesce(model, ?3)
-                     WHERE hardware_address = ?1",
+                     WHERE hardware_address = ?1
+                     AND ((name IS NULL AND ?2 IS NOT NULL) OR (model IS NULL AND ?3 IS NOT NULL))",
                     params![address, heard.name, heard.model],
                 )?;
                 return Ok(None);
             }
+            store.db.execute(
+                "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![address, kind.as_str(), heard.ip_address, heard.name, heard.model, at.to_string()],
+            )?;
             Ok(store.select_infrastructure("WHERE hardware_address = ?1", [&address])?.into_iter().next())
         })
     }
@@ -804,7 +863,7 @@ impl Store for SqliteStore {
     ) -> Result<Vec<SeenInfrastructure>, StoreError> {
         self.unsynced(|store| {
             store.db.execute(
-                "UPDATE seen_infrastructure SET radius_asked = ?2 WHERE ip_address = ?1",
+                "UPDATE seen_infrastructure SET radius_asked = ?2 WHERE ip_address = ?1 AND radius_asked IS NULL",
                 params![ip_address, at.to_string()],
             )?;
             store.select_infrastructure("WHERE ip_address = ?1 ORDER BY id", [ip_address])
@@ -815,7 +874,7 @@ impl Store for SqliteStore {
         self.unsynced(|store| {
             let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
             store.db.execute(
-                "UPDATE seen_infrastructure SET connected_unasked = coalesce(connected_unasked, ?2) WHERE id = ?1",
+                "UPDATE seen_infrastructure SET connected_unasked = ?2 WHERE id = ?1 AND connected_unasked IS NULL",
                 params![rowid, at.to_string()],
             )?;
             Ok(())
@@ -825,7 +884,9 @@ impl Store for SqliteStore {
     fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError> {
         self.unsynced(|store| {
             let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
-            store.db.execute("UPDATE seen_infrastructure SET over_wifi = 1 WHERE id = ?1", [rowid])?;
+            store
+                .db
+                .execute("UPDATE seen_infrastructure SET over_wifi = 1 WHERE id = ?1 AND NOT over_wifi", [rowid])?;
             Ok(())
         })
     }

@@ -305,7 +305,7 @@ impl Testbed {
                 .trim()
                 .to_string()
         };
-        let (box_pid, openwrt_pid) = (pid(&self.container), pid(&container));
+        let (box_pid, openwrt_pid) = (pid(&self.lab), pid(&container));
         // The box's cable into it as lan4, and lan1 to lan3's far ends into the box's container,
         // unplugged; from the host, the one place that sees both.
         let mut moves = format!("set -e\nip link set {uplink} netns {openwrt_pid}\n");

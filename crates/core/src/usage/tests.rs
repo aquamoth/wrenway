@@ -347,6 +347,47 @@ fn five_minutes_are_kept_three_days_and_hours_for_ever() {
     assert_eq!(slots(300), 72 * 12);
 }
 
+/// A tablet used for 400 days on a disk of `bytes`: when its oldest hour left started, how many days
+/// before the end, and how much the file holds.
+fn on_a_disk_of(bytes: u64) -> (Counting, i64, u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(FILE);
+    let mut tally = Tally::kept_in(&file);
+    tally.file.on_a_disk_of(bytes);
+    let mut counting = Counting::from("2030-01-01T00:00:00Z[UTC]", tally);
+    for _ in 0..400 {
+        counting.hours(24, MB);
+        counting.tally.write();
+    }
+    let db = rusqlite::Connection::open(&file).unwrap();
+    let number = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let oldest = number("SELECT min(start) FROM slots WHERE seconds = 3600");
+    let pages = number("PRAGMA page_count") - number("PRAGMA freelist_count");
+    let days = (counting.clock.now / 1000 - oldest) / 86_400;
+    (counting, days, (pages * number("PRAGMA page_size")) as u64)
+}
+
+#[test]
+fn a_small_disk_keeps_a_year_and_says_since_when() {
+    let (mut counting, days, _) = on_a_disk_of(13 << 20);
+
+    assert_eq!(days, 366);
+    let usage = counting.usage(UsagePeriod::Year, None, "UTC");
+    assert_eq!(usage.counted_since, Some(date(2030, 2, 4)), "not since the counting began");
+    assert_eq!(on_a_disk_of(512 << 20).1, 400, "a larger one keeps it all");
+}
+
+#[test]
+fn a_disk_too_small_for_a_year_keeps_the_latest_that_fits() {
+    let (mut counting, days, holds) = on_a_disk_of(1 << 20);
+
+    assert!(holds <= (1 << 20) / 2, "{holds}");
+    assert!((60..366).contains(&days), "{days}");
+    let month = counting.usage(UsagePeriod::Month, Some(date(2031, 1, 15)), "UTC");
+    assert_eq!(month.total.received_bytes, 31 * 24 * MB, "last month is whole");
+    assert_eq!(on_a_disk_of(1 << 16).1, 7, "and a week whatever it takes");
+}
+
 #[test]
 fn a_file_damaged_where_its_slots_are_is_set_aside_and_what_waits_is_kept() {
     let dir = tempfile::tempdir().unwrap();

@@ -96,6 +96,9 @@ pub struct Link {
     /// Its hardware address, as listed (`02:00:00:00:00:02`); the loopback's is all zeroes, and
     /// some kinds of link have none.
     pub hardware_address: Option<String>,
+    /// The link it is on, if any: under a port, the built-in switch's own
+    /// ([`crate::openwrt::switch_ports`]).
+    pub on: Option<String>,
     /// The bridge it is in, if any.
     pub master: Option<String>,
     /// Its IPv4 addresses, each with its prefix length.
@@ -112,6 +115,7 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
         ifindex: u32,
         ifname: String,
         address: Option<String>,
+        link: Option<String>,
         master: Option<String>,
         #[serde(default)]
         addr_info: Vec<Address>,
@@ -140,7 +144,8 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
                 .filter(|a| a.family == "inet" && a.valid_life_time.is_some_and(|t| t < u64::from(u32::MAX)))
                 .filter_map(|a| a.local.parse().ok())
                 .collect();
-            Ok(Link { index: l.ifindex, name: l.ifname, hardware_address: l.address, master: l.master, ipv4, ending })
+            let hardware_address = l.address;
+            Ok(Link { index: l.ifindex, name: l.ifname, hardware_address, on: l.link, master: l.master, ipv4, ending })
         })
         .collect()
 }
@@ -268,6 +273,7 @@ mod tests {
             index,
             name: name.into(),
             hardware_address: Some(hardware_address.into()),
+            on: None,
             master: master.map(String::from),
             ipv4: ipv4.iter().map(|(a, p)| (a.parse().unwrap(), *p)).collect(),
             ending: Vec::new(),

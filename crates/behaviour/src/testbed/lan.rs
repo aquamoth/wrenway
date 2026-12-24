@@ -599,7 +599,7 @@ impl Testbed {
     /// Pulls `port`'s NIC out of the box, as a USB NIC unplugged: its interface, `wpN`, is gone, and
     /// the far end of its cable with it. Whatever the cable led to keeps its place.
     pub async fn unplug_nic(&self, port: u32) {
-        self.run(&format!("ip link del wp{port}\n")).await;
+        self.run(&self.os.port_taken_out(port)).await;
     }
 
     /// Plugs `port`'s NIC back in, after [`Self::unplug_nic`], its cable leading to `switch` again:
@@ -608,11 +608,12 @@ impl Testbed {
         let switch = &switch.name;
         self.run(&format!(
             "set -e\n\
-             ip link add wp{port} type veth peer name cable{port} netns {switch}\n\
+             {}\
              nsenter --net=/run/netns/{switch} sh -ec '\
                ip link set cable{port} master br0\n\
                ip link set cable{port} up'\n\
              {}",
+            self.os.port_made(port, switch),
             until_forwarding(Some(switch), &format!("cable{port}"))
         ))
         .await;

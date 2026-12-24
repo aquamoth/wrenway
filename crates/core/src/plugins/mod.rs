@@ -393,19 +393,37 @@ impl Live {
 pub struct Known {
     pub kept: BTreeMap<PluginId, KeptPlugin>,
     pub live: Live,
-    /// Whether the box runs live, from the install stick.
-    pub runs_live: bool,
+    /// Why the router takes no plugins at all, if it doesn't.
+    pub none: Option<NoPlugins>,
+}
+
+/// Why a router takes no plugins at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPlugins {
+    /// It runs live, from the install stick.
+    Live,
+    /// Its box runs none (`Handshake::plugins`): it is too small for them.
+    SmallBox,
+}
+
+impl NoPlugins {
+    pub fn refusal(self) -> Refusal {
+        match self {
+            NoPlugins::Live => Refusal::conflict("live", "Install Wrenway on the router's own disk first."),
+            NoPlugins::SmallBox => Refusal::conflict("no_plugins", "This router takes no plugins."),
+        }
+    }
 }
 
 impl Known {
-    /// Whether plugin `id`, which isn't installed, may be: the router is activated and runs from its own
-    /// disk, Wrenway isn't on trial, and the plugin is on offer in a version that fits, with room for it.
+    /// Whether plugin `id`, which isn't installed, may be: the router is activated and takes plugins,
+    /// Wrenway isn't on trial, and the plugin is on offer in a version that fits, with room for it.
     pub fn may_install(&self, state: &State, id: &PluginId) -> Result<(), Refusal> {
         if !state.activated {
             return Err(Refusal::conflict("not_activated", "Finish setting up the router first."));
         }
-        if self.runs_live {
-            return Err(Refusal::conflict("live", "Install Wrenway on the router's own disk first."));
+        if let Some(why) = self.none {
+            return Err(why.refusal());
         }
         self.live.wrenway_settled()?;
         match self.live.offer(id, self.kept.get(id)) {

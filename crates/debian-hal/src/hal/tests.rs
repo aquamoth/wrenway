@@ -23,6 +23,7 @@ async fn the_handshake_names_this_contract_and_every_port_plugged_in_or_not() {
             model: String::new(),
             live: false,
             card: None,
+            plugins: true,
         }
     );
 }

@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use wrenway_behaviour::{Core, INTERNET, Testbed, everyone_at_home, plugin_files};
+use wrenway_behaviour::{Core, INTERNET, Os, Testbed, everyone_at_home, plugin_files};
 use wrenway_hal::{
     Dhcp, Hal, HalError, InternetOff, InternetOffGroup, Networks, PluginActivity, PluginRefusal, PluginRun,
     PluginState, PluginStates, Plugins,
@@ -20,6 +20,14 @@ use super::{
 
 /// How long whatever the HAL does with a plugin takes at most here.
 const SOON_ENOUGH: Duration = Duration::from_secs(30);
+
+/// A box that runs plugins; none on a run whose boxes have OpenWrt, which take none.
+async fn a_box_that_runs_plugins() -> Option<Testbed> {
+    match Os::of_this_run() {
+        Os::OpenWrt => None,
+        Os::Debian => Some(Testbed::start().await),
+    }
+}
 
 fn run(id: &str, version: &str, file: Option<&str>) -> PluginRun {
     PluginRun { id: id.into(), version: version.into(), file: file.map(Into::into) }
@@ -75,8 +83,21 @@ async fn example_says(bed: &Testbed, states: &PluginStates) -> String {
 }
 
 #[tokio::test]
-async fn a_plugin_installed_from_its_file_runs_and_its_settings_reach_it() {
+async fn a_box_says_whether_it_runs_plugins_and_takes_no_area_when_it_doesnt() {
     let bed = Testbed::start().await;
+    let core = bed.core();
+    let runs_plugins = Os::of_this_run() == Os::Debian;
+
+    let handshake = core.connect().await.unwrap();
+    let taken = core.apply_plugins(Plugins { serial: 1, ..Plugins::default() }).await;
+
+    assert_eq!(handshake.plugins, runs_plugins);
+    assert_eq!(taken.is_ok(), runs_plugins, "{taken:?}");
+}
+
+#[tokio::test]
+async fn a_plugin_installed_from_its_file_runs_and_its_settings_reach_it() {
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let file = bed.download("example", &plugin_files::example("1.0.0")).await;
@@ -100,7 +121,7 @@ async fn a_plugin_installed_from_its_file_runs_and_its_settings_reach_it() {
 
 #[tokio::test]
 async fn an_update_keeps_what_the_plugin_stored_and_so_does_going_back() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let old = bed.download("old", &plugin_files::example("1.0.0")).await;
@@ -131,7 +152,7 @@ async fn an_update_keeps_what_the_plugin_stored_and_so_does_going_back() {
 
 #[tokio::test]
 async fn a_plugin_that_crashes_is_started_again_ever_more_slowly_and_the_others_run_on() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let probe = bed.download("probe", &plugin_files::probe()).await;
@@ -160,7 +181,7 @@ async fn a_plugin_that_crashes_is_started_again_ever_more_slowly_and_the_others_
 
 #[tokio::test]
 async fn a_call_to_a_plugin_that_was_killed_waits_until_it_is_back() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let file = bed.download("example", &plugin_files::example("1.0.0")).await;
@@ -176,7 +197,7 @@ async fn a_call_to_a_plugin_that_was_killed_waits_until_it_is_back() {
 
 #[tokio::test]
 async fn a_file_that_isnt_what_it_should_be_is_refused_and_the_version_before_runs_on() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let good = bed.download("good", &plugin_files::example("1.0.0")).await;
@@ -207,7 +228,7 @@ async fn a_file_that_isnt_what_it_should_be_is_refused_and_the_version_before_ru
 
 #[tokio::test]
 async fn an_area_with_an_id_that_isnt_one_or_twice_the_same_is_refused_and_the_last_stands() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let file = bed.download("example", &plugin_files::example("1.0.0")).await;
@@ -229,7 +250,7 @@ async fn an_area_with_an_id_that_isnt_one_or_twice_the_same_is_refused_and_the_l
 
 #[tokio::test]
 async fn a_plugin_taken_off_the_list_keeps_what_it_stored_and_one_erased_doesnt() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let file = bed.download("example", &plugin_files::example("1.0.0")).await;
@@ -256,7 +277,7 @@ async fn a_plugin_taken_off_the_list_keeps_what_it_stored_and_one_erased_doesnt(
 
 #[tokio::test]
 async fn a_hal_that_starts_again_leaves_the_plugins_running_and_tells_of_them() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let file = bed.download("example", &plugin_files::example("1.0.0")).await;
@@ -290,7 +311,7 @@ async fn a_hal_that_starts_again_leaves_the_plugins_running_and_tells_of_them() 
 
 #[tokio::test]
 async fn a_version_damaged_on_the_disk_isnt_started_and_is_unpacked_again_from_a_file() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let file = bed.download("example", &plugin_files::example("1.0.0")).await;
@@ -310,7 +331,7 @@ async fn a_version_damaged_on_the_disk_isnt_started_and_is_unpacked_again_from_a
 
 #[tokio::test]
 async fn an_update_damaged_on_the_disk_leaves_the_version_that_runs_alone() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let old = bed.download("old", &plugin_files::example("1.0.0")).await;
@@ -345,7 +366,7 @@ async fn tries(probe: &Client, what: impl Into<String>) -> String {
 
 #[tokio::test]
 async fn a_plugin_reaches_the_web_ui_the_resolver_and_the_household_but_no_other_plugin_nor_the_box_s_files() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     bed.serve_as_core().await;
     let core = bed.core();
     core.connect().await.unwrap();
@@ -420,7 +441,7 @@ async fn a_plugin_reaches_the_web_ui_the_resolver_and_the_household_but_no_other
 /// its tunnel to the router (docs/plugins/tailscale.md).
 #[tokio::test]
 async fn a_group_without_the_internet_or_with_it_off_has_no_tunnel_to_a_plugin_either() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] };
@@ -462,7 +483,7 @@ async fn a_group_without_the_internet_or_with_it_off_has_no_tunnel_to_a_plugin_e
 
 #[tokio::test]
 async fn a_plugin_stops_at_once_while_another_is_being_unpacked() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let example_file = bed.download("example", &plugin_files::example("1.0.0")).await;
@@ -487,7 +508,7 @@ async fn a_plugin_stops_at_once_while_another_is_being_unpacked() {
 
 #[tokio::test]
 async fn the_household_never_notices_a_plugin_installed_updated_crashing_or_erased() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     bed.read_back_every(SOON).await;
     bed.plug_isp(1).await;
     let core = bed.core();
@@ -524,7 +545,7 @@ async fn the_household_never_notices_a_plugin_installed_updated_crashing_or_eras
 
 #[tokio::test]
 async fn a_factory_reset_erases_every_plugin_and_what_it_kept() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let example_file = bed.download("example", &plugin_files::example("1.0.0")).await;
@@ -556,7 +577,7 @@ async fn a_factory_reset_erases_every_plugin_and_what_it_kept() {
 
 #[tokio::test]
 async fn a_factory_reset_that_cant_delete_everything_deletes_the_rest_with_the_logs_and_says_so() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let file = bed.download("example", &plugin_files::example("1.0.0")).await;

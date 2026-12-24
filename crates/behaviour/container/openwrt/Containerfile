@@ -1,0 +1,29 @@
+# The behaviour suite's OpenWrt box (WRENWAY_BEHAVIOUR_BOX=openwrt): OpenWrt's x86-64 root filesystem
+# with the packages and files of Wrenway's OpenWrt image (image/openwrt/), and procd as PID 1. The
+# testbed's own tools are in the Debian container beside it, which shares its network namespace.
+# The suite builds it (crates/behaviour/src/image.rs) and tags it by a hash of what goes in.
+FROM docker.io/openwrt/rootfs:x86-64-25.12.7@sha256:3701c47b037306375f9ef3c3276bf99e6200b1fbb8dba58c393605482191543c
+
+# The image's packages, and those of the root filesystem it leaves out: with LuCI first, which would
+# have OpenWrt's older firewall in place of the one that goes.
+ARG PACKAGES
+ARG WITHOUT
+RUN mkdir -p /var/lock && apk update \
+ && apk del $(for p in $(grep '^luci\|^owut\|^uhttpd' /etc/apk/world) $WITHOUT; do apk info -e $p; done) \
+ && apk add $PACKAGES \
+ && ! apk info -e firewall \
+ && rm -rf /var/cache/apk/*
+
+# The host's AppArmor profile for dnsmasq confines the container's too (../Containerfile says how).
+RUN mkdir -p /usr/lib/wrenway-testbed \
+ && mv /usr/sbin/dnsmasq /usr/lib/wrenway-testbed/dnsmasq \
+ && ln -s /usr/lib/wrenway-testbed/dnsmasq /usr/sbin/dnsmasq
+
+# The image's files, and the suite's port table. The HAL's programs are bind-mounted when a test
+# starts. The core never runs here: the suite plays it. Nor does what the root filesystem has and the
+# image hasn't, or what wants a computer. As in the Debian box, no closed ruleset is loaded at boot.
+COPY files/ /
+COPY ports.conf /usr/lib/wrenway/
+ARG SERVICES_OFF
+RUN for s in dropbear sysntpd urngd $SERVICES_OFF; do /etc/init.d/$s disable; done \
+ && /etc/init.d/wrenway-hal enable

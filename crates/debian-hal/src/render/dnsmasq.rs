@@ -229,6 +229,13 @@ pub fn config(
     text
 }
 
+/// The configuration `text` for a dnsmasq built without D-Bus, as OpenWrt's is, which refuses to start
+/// when asked for it. The HAL follows the lease file there ([`crate::openwrt::leases`]).
+pub fn without_dbus(text: &str) -> String {
+    let kept = text.lines().filter(|line| !["enable-dbus", "script-on-renewal"].contains(line));
+    kept.map(|line| format!("{line}\n")).collect()
+}
+
 /// The rest of the subnet `lan` is the appliance's address in: before that address, and after it,
 /// each as `first,last,netmask`, and `,seconds` when a lease lasts `lease`.
 fn ranges(lan: &Lan, lease: Option<u32>) -> Vec<String> {
@@ -390,6 +397,17 @@ mod tests {
         );
         assert_eq!(values(&settings, "dhcp-option"), ["option:router,0.0.0.0", "option:dns-server,0.0.0.0"]);
         assert_eq!(values(&settings, "dhcp-leasefile"), ["/var/lib/misc/dnsmasq.leases"]);
+    }
+
+    #[test]
+    fn a_dnsmasq_without_d_bus_isnt_asked_for_it_and_serves_the_same() {
+        let text = lan("192.168.37.1", 24);
+
+        let (before, after) = (settings(&text), settings(&without_dbus(&text)));
+
+        let gone: Vec<&str> = before.iter().filter(|s| !after.contains(s)).map(|(k, _)| k.as_str()).collect();
+        assert_eq!(gone, ["enable-dbus", "script-on-renewal"]);
+        assert_eq!(before.len(), after.len() + 2);
     }
 
     #[test]

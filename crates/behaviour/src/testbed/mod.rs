@@ -28,6 +28,7 @@ use wrenway_hal::varlink::Endpoint;
 mod debian_hal;
 mod lan;
 mod openwrt;
+mod os;
 mod traffic;
 mod upstream;
 
@@ -35,6 +36,7 @@ use lan::FOREIGN_LEASES;
 
 pub use lan::{Client, FACTORY_ROUTER, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Refusal, Switch};
 pub use openwrt::{OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch};
+pub use os::{BOX, Os};
 pub use traffic::{Direction, Flow, HeardDisconnect, IPERF, Probe, RadiusAnswer};
 pub use upstream::{DEAD_MODEM, EXAMPLE_AT, Https, INTERNET, ISP_DNS, ISP_ROUTER};
 
@@ -80,7 +82,12 @@ pub(crate) fn remove_sockets(container: &str) {
 /// One test's box. Dropped at the end of the test, it removes its container; when the test failed,
 /// it first leaves its evidence in `test-results/behaviour/<test>/`.
 pub struct Testbed {
+    os: Os,
+    /// The box's container.
     container: String,
+    /// The container of the testbed's tools and of everything plugged in, in the box's network
+    /// namespace: the box's own, unless its OS isn't the tools'.
+    lab: String,
     test: String,
     record: Arc<Record>,
     /// The port the ISP is plugged into, if it is.
@@ -106,6 +113,7 @@ impl Testbed {
 
     async fn start_with_var(in_memory: bool) -> Self {
         let prepared = preflight::prepared();
+        let os = Os::of_this_run();
         // Only so many containers at once: the rest of the tests wait their turn.
         static AT_ONCE: OnceLock<Arc<Semaphore>> = OnceLock::new();
         let turns = AT_ONCE
@@ -166,20 +174,42 @@ impl Testbed {
                     "--cap-add", "NET_ADMIN,NET_RAW,SYS_ADMIN,SYS_BOOT",
                     // Network sysctls are per namespace; podman mounts /proc/sys read-only by default.
                     "--security-opt", "unmask=/proc/sys",
-                    "--systemd", "always",
                     "--volume", &sockets_mount,
                     "--volume", &plugin_sockets_mount,
                     "--volume", &hal_mount,
                     "--volume", &mdns_mount,
                     "--volume", &plugins_mount,
                 ];
-                let args = [&base_run[..], var, &[&prepared.image, debian_hal::INIT]].concat();
-                podman(&args).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
-
-                match debian_hal::wait_booted(&container).await {
+                let own_image: &[&str] = match os {
+                    Os::Debian => &["--systemd", "always", &prepared.image, debian_hal::INIT],
+                    // Its ports are there before it boots, as a box's are.
+                    Os::OpenWrt => &["--systemd", "false", &prepared.openwrt_box, "sh", "-c", os::ONCE_PORTS_ARE_THERE],
+                };
+                podman(&[&base_run[..], var, own_image].concat())
+                    .unwrap_or_else(|e| panic!("the container didn't start: {e}"));
+                let lab = match os {
+                    Os::Debian => container.clone(),
+                    Os::OpenWrt => start_lab(&container, &label, &sockets_mount, &prepared.image),
+                };
+                let booted = async {
+                    // The tools' container first: it is the box's own on Debian.
+                    Os::Debian.wait_booted(&lab).await?;
+                    exec(&lab, &ports_unplugged(os)).await?;
+                    match os {
+                        Os::Debian => Ok(()),
+                        Os::OpenWrt => {
+                            exec(&container, "touch /run/ports").await?;
+                            os.wait_booted(&container).await
+                        }
+                    }
+                };
+                let booted = booted.await;
+                match booted {
                     Ok(()) => {
                         break Testbed {
+                            os,
                             container,
+                            lab,
                             test,
                             record: Record::new(),
                             isp: Mutex::default(),
@@ -187,28 +217,24 @@ impl Testbed {
                             _turn: turn,
                         };
                     }
-                    Err(_) if attempt < 3 && container_exited_255(&container) => {
+                    Err(_) if attempt < 3 && (container_exited_255(&container) || container_exited_255(&lab)) => {
                         // Systemd exits 255 when a concurrent run briefly exhausts the host's
                         // inotify instances mid-boot; clean up, wait for headroom, and retry.
-                        let _ = podman(&["rm", "--force", "--time", "0", &container]);
-                        remove_sockets(&container);
+                        remove(&container, &lab);
                         tokio::time::sleep(Duration::from_secs(1)).await;
                         wait_for_inotify_headroom().await;
                     }
                     Err(e) => {
-                        let _ = podman(&["rm", "--force", "--time", "0", &container]);
-                        remove_sockets(&container);
-                        panic!("the container didn't boot within 30 s: {e}");
+                        let log = podman(&["logs", "--tail", "40", &container]).unwrap_or_default();
+                        remove(&container, &lab);
+                        panic!("the container didn't boot within 30 s: {e}\n{log}");
                     }
                 }
             }
         };
         // The box sends every ICMP error it makes, unthrottled: a probe the box refuses (a UDP
         // "port unreachable") is then always seen as refused, never as silence.
-        let mut script = String::from("set -e\necho 0 > /proc/sys/net/ipv4/icmp_ratelimit\nip netns add unplugged\n");
-        for n in PORTS {
-            script.push_str(&format!("ip link add wp{n} type veth peer name cable{n} netns unplugged\n"));
-        }
+        let mut script = String::from("set -e\necho 0 > /proc/sys/net/ipv4/icmp_ratelimit\n");
         // One pcap of the box's every interface, ports included: evidence, never a check.
         script.push_str(&format!(
             "mkdir -p {EVIDENCE}\n\
@@ -259,9 +285,15 @@ impl Testbed {
         }
     }
 
-    /// Runs a shell script in the box; panics when it fails.
+    /// Runs a shell script among the testbed's tools, in the box's network namespace; panics when it
+    /// fails.
     async fn run(&self, script: &str) -> String {
-        exec(&self.container, script).await.unwrap_or_else(|e| panic!("the testbed failed: {e}"))
+        exec(&self.lab, script).await.unwrap_or_else(|e| panic!("the testbed failed: {e}"))
+    }
+
+    /// Runs a shell script on the box, with its OS's own tools and files; panics when it fails.
+    async fn on_the_box(&self, script: &str) -> String {
+        exec(&self.container, script).await.unwrap_or_else(|e| panic!("the testbed failed on the box: {e}"))
     }
 
     /// What a failing test leaves for whoever looks into it: the calls and observations, the
@@ -274,9 +306,8 @@ impl Testbed {
         let _ = std::fs::write(dir.join("hal-calls.jsonl"), jsonl(&self.record.calls.lock().unwrap()));
         let _ = std::fs::write(dir.join("observations.jsonl"), jsonl(&self.record.observations.lock().unwrap()));
 
-        let script = format!(
+        let listings = format!(
             "mkdir -p {EVIDENCE}\n\
-             {}\
              cd {EVIDENCE}\n\
              listings() {{\n\
                for what in link address rule neighbour; do $2 ip -j $what show > $1.ip-$what.json 2>&1; done\n\
@@ -286,15 +317,20 @@ impl Testbed {
              }}\n\
              listings box ''\n\
              for ns in $(ls /run/netns 2>/dev/null); do listings $ns \"nsenter --net=/run/netns/$ns\"; done\n\
-             cp {FOREIGN_LEASES} . 2>/dev/null || true\n",
-            Self::os_evidence()
+             cp {FOREIGN_LEASES} . 2>/dev/null || true\n"
         );
-        if let Err(e) = exec_blocking(&self.container, &script) {
-            let _ = std::fs::write(dir.join("evidence-failed.txt"), e);
+        let of_the_box = format!("mkdir -p {EVIDENCE}\n{}", self.os.evidence());
+        let mut gathered = vec![(&self.container, dir.clone(), of_the_box), (&self.lab, dir.clone(), listings)];
+        if self.lab != self.container {
+            let of_the_lab = format!("mkdir -p {EVIDENCE}\ncd {EVIDENCE}\njournalctl -b --no-pager > lab.txt 2>&1\n");
+            gathered.push((&self.lab, dir.clone(), of_the_lab));
         }
-        let from = format!("{}:{EVIDENCE}/.", self.container);
-        if let Err(e) = podman(&["cp", &from, &dir.to_string_lossy()]) {
-            let _ = std::fs::write(dir.join("evidence-failed.txt"), e);
+        for (container, dir, script) in gathered {
+            let from = format!("{container}:{EVIDENCE}/.");
+            let copied = exec_blocking(container, &script).and_then(|_| podman(&["cp", &from, &dir.to_string_lossy()]));
+            if let Err(e) = copied {
+                let _ = std::fs::write(dir.join("evidence-failed.txt"), e);
+            }
         }
         dir
     }
@@ -316,9 +352,47 @@ impl Drop for Testbed {
             );
             return;
         }
-        let _ = podman(&["rm", "--force", "--time", "0", &self.container]);
-        remove_sockets(&self.container);
+        remove(&self.container, &self.lab);
     }
+}
+
+/// Shell lines that make the box's ports, their cables leading nowhere.
+fn ports_unplugged(os: Os) -> String {
+    format!("set -e\nip netns add unplugged\n{}", os.ports_made("unplugged"))
+}
+
+/// Removes a box's containers and its socket directories: what is in the box's network namespace first.
+fn remove(container: &str, lab: &str) {
+    if lab != container {
+        let _ = podman(&["rm", "--force", "--time", "0", lab]);
+    }
+    let _ = podman(&["rm", "--force", "--time", "0", container]);
+    remove_sockets(container);
+}
+
+/// Starts the container of the testbed's tools beside an OpenWrt `container`, in its network
+/// namespace: the Debian box's image with nothing of the box's running, and the box's socket
+/// directory. Its name.
+fn start_lab(container: &str, label: &str, sockets_mount: &str, image: &str) -> String {
+    let lab = format!("{container}-lab");
+    let network = format!("container:{container}");
+    #[rustfmt::skip]
+    let args = [
+        "run", "--detach", "--name", &lab, "--label", label,
+        "--network", &network,
+        "--cap-add", "NET_ADMIN,NET_RAW,SYS_ADMIN",
+        "--security-opt", "unmask=/proc/sys",
+        "--systemd", "always",
+        "--volume", sockets_mount,
+        image, debian_hal::INIT,
+        // systemd in a container reads its own arguments as the kernel's: the box's links, clock and
+        // HAL are the other container's.
+        "systemd.mask=systemd-networkd.service", "systemd.mask=systemd-networkd.socket",
+        "systemd.mask=systemd-sysctl.service", "systemd.mask=wrenway-hal.socket",
+        "systemd.mask=nftables.service", "systemd.mask=systemd-resolved.service",
+    ];
+    podman(&args).unwrap_or_else(|e| panic!("the testbed's container didn't start: {e}"));
+    lab
 }
 
 /// Waits (bounded) until the host user has enough free inotify instances to start another

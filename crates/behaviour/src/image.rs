@@ -41,49 +41,101 @@ impl Recipe {
     /// The image's tag: a hash of the architecture it is built for ([`arch`]), the packages and every
     /// file that goes in.
     pub fn tag(&self) -> String {
-        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-        hash.update(arch().as_bytes());
-        hash.update(b"\0");
-        hash.update(self.packages.join(" ").as_bytes());
-        for (path, contents) in &self.files {
-            hash.update(b"\0");
-            hash.update(path.to_string_lossy().as_bytes());
-            hash.update(b"\0");
-            hash.update(&(contents.len() as u64).to_le_bytes());
-            hash.update(contents);
-        }
-        let hex: String = hash.finish().as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect();
-        format!("localhost/wrenway-behaviour:{hex}")
+        let packages = self.packages.join(" ");
+        format!(
+            "localhost/wrenway-behaviour:{}",
+            hash([arch().as_bytes(), packages.as_bytes()].into_iter(), &self.files)
+        )
     }
 
-    /// Builds the image as `tag`, unless it exists. The first build downloads the base image and
-    /// the packages; podman keeps its layers, so a change to the files alone needs no internet.
+    /// Builds the image as `tag`, unless it exists.
     pub fn build(&self, tag: &str) -> Result<(), String> {
-        if podman(&["image", "exists", tag]).is_ok() {
-            return Ok(());
+        build(tag, &self.files, &[format!("PACKAGES={}", self.packages.join(" "))])
+    }
+}
+
+/// The OpenWrt box's image (`crates/behaviour/container/openwrt/Containerfile`): built with the
+/// packages and files of Wrenway's OpenWrt image (`image/openwrt/`), and tagged by a hash of all of it.
+pub(crate) fn openwrt_box(root: &Path) -> Result<String, String> {
+    let ours = root.join("image/openwrt");
+    let listed = |name: &str| Ok::<_, String>(listed(&String::from_utf8_lossy(&read(&ours.join(name))?)));
+    let (without, packages): (Vec<_>, Vec<_>) =
+        listed("packages.txt")?.into_iter().partition(|package| package.starts_with('-'));
+    let without: Vec<_> = without.iter().map(|package| package.trim_start_matches('-').to_string()).collect();
+    let container = root.join("crates/behaviour/container");
+    let mut files = vec![
+        (PathBuf::from("Containerfile"), read(&container.join("openwrt/Containerfile"))?),
+        (PathBuf::from("ports.conf"), read(&container.join("ports.conf"))?),
+    ];
+    walk(&ours.join("files"), Path::new("files"), &mut files)?;
+    files.sort();
+    let args = [
+        format!("PACKAGES={}", packages.join(" ")),
+        format!("WITHOUT={}", without.join(" ")),
+        format!("SERVICES_OFF={}", listed("services-off.txt")?.join(" ")),
+    ];
+    let tag = format!("localhost/wrenway-behaviour-openwrt:{}", hash(args.iter().map(String::as_bytes), &files));
+    build(&tag, &files, &args)?;
+    Ok(tag)
+}
+
+/// The words of a list with one entry a line and comments after `#`.
+fn listed(text: &str) -> Vec<String> {
+    text.lines().filter_map(|line| line.split('#').next()).flat_map(str::split_whitespace).map(String::from).collect()
+}
+
+/// A hash of what an image is built from: `parts`, and every file with its path.
+fn hash<'a>(parts: impl Iterator<Item = &'a [u8]>, files: &[(PathBuf, Vec<u8>)]) -> String {
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    for (n, part) in parts.enumerate() {
+        if n > 0 {
+            hash.update(b"\0");
         }
-        let context = tempfile::tempdir().map_err(|e| format!("a directory for the image's build: {e}"))?;
-        for (path, contents) in &self.files {
-            let to = context.path().join(path);
-            std::fs::create_dir_all(to.parent().expect("a file in a directory")).map_err(|e| e.to_string())?;
-            std::fs::write(&to, contents).map_err(|e| format!("{}: {e}", to.display()))?;
+        hash.update(part);
+    }
+    for (path, contents) in files {
+        hash.update(b"\0");
+        hash.update(path.to_string_lossy().as_bytes());
+        hash.update(b"\0");
+        hash.update(&(contents.len() as u64).to_le_bytes());
+        hash.update(contents);
+    }
+    hash.finish().as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Builds the image `tag` from `files`, its build context, with the build arguments `args`, unless it
+/// exists. The first build downloads the base image and the packages; podman keeps its layers, so a
+/// change to the files alone needs no internet.
+fn build(tag: &str, files: &[(PathBuf, Vec<u8>)], args: &[String]) -> Result<(), String> {
+    if podman(&["image", "exists", tag]).is_ok() {
+        return Ok(());
+    }
+    let context = tempfile::tempdir().map_err(|e| format!("a directory for the image's build: {e}"))?;
+    for (path, contents) in files {
+        let to = context.path().join(path);
+        std::fs::create_dir_all(to.parent().expect("a file in a directory")).map_err(|e| e.to_string())?;
+        std::fs::write(&to, contents).map_err(|e| format!("{}: {e}", to.display()))?;
+        // A service's script is run.
+        if path.components().any(|part| part.as_os_str() == "init.d") {
+            let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&to, run).map_err(|e| format!("{}: {e}", to.display()))?;
         }
-        let packages = format!("PACKAGES={}", self.packages.join(" "));
-        // Its output goes to the terminal and the suite's log as it comes.
-        let built = crate::podman::command()
-            .args(["build", "--arch", arch(), "--tag", tag, "--build-arg", &packages])
-            .arg(context.path())
-            .stdin(Stdio::null())
-            .status()
-            .map_err(|e| format!("can't run podman: {e}"))?;
-        if built.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "building the container's image failed ({built}); the first build needs the internet, \
-                 for the base image and the packages"
-            ))
-        }
+    }
+    // Its output goes to the terminal and the suite's log as it comes.
+    let built = crate::podman::command()
+        .args(["build", "--arch", arch(), "--tag", tag])
+        .args(args.iter().flat_map(|arg| ["--build-arg", arg]))
+        .arg(context.path())
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|e| format!("can't run podman: {e}"))?;
+    if built.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "building the container's image failed ({built}); the first build needs the internet, \
+             for the base image and the packages"
+        ))
     }
 }
 

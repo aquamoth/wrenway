@@ -156,7 +156,7 @@ fn pack(root: &Path, programs: &Path, arm64: bool) -> Result<PathBuf, String> {
         fs::copy(&from, libexec.join(program)).map_err(|e| format!("{}: {e}", from.display()))?;
     }
     image::copy_dir(&root.join("web/dist"), &staging.join("web"))?;
-    crate::notices::add_to(root, &staging.join("web"), arm64)?;
+    crate::notices::add_to(root, &staging.join("web"), crate::notices::target(arm64))?;
     let mut parts = vec!["libexec", "web"];
     let platform = if arm64 { Platform::Arm64 } else { Platform::X86_64 };
     if plugins(&plugin::folder(root), platform, &staging.join("plugins"))? {

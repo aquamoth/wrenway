@@ -12,11 +12,11 @@ use crate::{
     converge::{self, Converged},
     drift::{Invocations, Part},
     internet_off::Off,
-    listening,
+    listening, platform,
     ports::Port,
     radius_disconnect, readback,
     render::{self, Desired, Os, nftables::Family},
-    tools,
+    services, tools,
 };
 
 /// What a call of the networks or the DHCP area converges, in order: the networks, the DHCP server
@@ -289,7 +289,8 @@ impl DebianHal {
             reachable_for_ms: self.reachable_for_ms,
             dhcp_t1_t2: self.dhcp_t1_t2,
         };
-        render::render(&desired, ports).map(Some).map_err(HalError::Failed)
+        let os = render::render(&desired, ports).map_err(HalError::Failed)?;
+        Ok(Some(os.on(platform::now())))
     }
 
     /// Keeps the internet off area by the HAL's own `timer`, for as long as the HAL runs: it wakes
@@ -331,18 +332,19 @@ pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound
     let groups: Vec<(String, Ipv4Addr)> = groups.into_iter().map(|(id, group)| (id, group.address)).collect();
     let vlans = render::group_vlans(networks).map_err(HalError::Failed)?;
     let lan_side = render::nftables::LanSide::of(&vlans);
-    let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
+    let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders).on(platform::now());
     Ok(Some((unbound, render::mdns::config(&lan_side.interfaces()))))
 }
 
 /// FreeRADIUS's files for the RADIUS area, once it has been handed.
 pub(super) fn radius(areas: &Areas) -> Result<Option<render::radius::FreeRadius>, HalError> {
-    areas.radius.as_ref().map(render::radius::render).transpose().map_err(HalError::Failed)
+    let files = areas.radius.as_ref().map(render::radius::render).transpose().map_err(HalError::Failed)?;
+    Ok(files.map(|files| files.on(platform::now())))
 }
 
 /// Remembers the run `unit` is in now, after the HAL converged it.
 async fn note_invocation(invocations: &mut Invocations, unit: &str) {
-    if let Ok(id) = tools::invocation(unit).await {
+    if let Ok(id) = services::invocation(unit).await {
         invocations.seen(unit, &id);
     }
 }
@@ -350,7 +352,7 @@ async fn note_invocation(invocations: &mut Invocations, unit: &str) {
 /// Logs it when `unit` was started again since the HAL last looked: by systemd after a crash, or by
 /// a person. Not a drift by itself: what it runs is read back next.
 pub(super) async fn restarted(invocations: &mut Invocations, unit: &str) {
-    if let Ok(id) = tools::invocation(unit).await
+    if let Ok(id) = services::invocation(unit).await
         && invocations.seen(unit, &id)
     {
         tracing::info!("{unit} was started again behind the HAL's back: reading it back");

@@ -64,8 +64,10 @@ use crate::{
     holding::Holding,
     install, interfaces,
     internet_off::Off,
+    links,
     listening::Listening,
     observations::Observations,
+    openwrt, platform,
     ports::{Port, PortTable},
     power::{self, Power},
     probe::OnVlans,
@@ -74,6 +76,8 @@ use crate::{
     render::nftables::Family,
     tools, upstream,
 };
+
+pub(crate) use wifi::{RADIOS, UNIT as WIFI};
 
 mod areas;
 #[cfg(target_os = "linux")]
@@ -345,6 +349,7 @@ impl Hal for DebianHal {
             model: self.model.clone(),
             live: self.live,
             card: self.card,
+            plugins: crate::plugins::run_here(),
         })
     }
 
@@ -381,7 +386,8 @@ impl Hal for DebianHal {
     /// Each port's byte counters, from its NIC's kernel statistics: a port whose NIC is gone has none.
     async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
         let counted = |port: &Port| {
-            let (received_bytes, sent_bytes) = interfaces::counters(&self.sysfs, port.interface.as_ref()?)?;
+            let cable = interfaces::under(&self.sysfs, port.interface.as_ref()?);
+            let (received_bytes, sent_bytes) = interfaces::counters(&self.sysfs, &cable)?;
             Some(PortCounters { port: port.number, received_bytes, sent_bytes })
         };
         Ok(self.ports().iter().filter_map(counted).collect())
@@ -424,7 +430,7 @@ impl Hal for DebianHal {
         areas.networks = Some(desired);
         self.converge(&mut areas, &WITH_THE_NETWORKS).await?;
         // The resolver follows the LAN address, and the DNS servers the WAN lease names now.
-        if let Ok(links) = tools::networkd_links().await {
+        if let Ok(links) = links::list().await {
             let wan = areas.networks.as_ref().and_then(|n| n.wan);
             areas.forwarders = upstream::wan_dns(&self.ports(), wan, &links);
         }
@@ -529,6 +535,9 @@ impl Hal for DebianHal {
     /// comes of each plugin is on the observation stream. An id or a version that isn't one, a plugin
     /// named twice, and a file without an absolute path are refused, and the last area stands.
     async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
+        if !crate::plugins::run_here() {
+            return Err(HalError::Failed("no_plugins: this box runs no plugins".into()));
+        }
         let wanted = crate::plugins::Wanted::of(&desired).map_err(HalError::Failed)?;
         #[cfg(target_os = "linux")]
         self.plugins_handed.send_replace(Some(wanted));
@@ -567,11 +576,15 @@ impl Hal for DebianHal {
     /// Erases the DHCP server's leases and the journal (the image's unit does), and forgets the
     /// leases it knows, so a core that connects later hears none.
     async fn factory_reset(&self) -> Result<(), HalError> {
-        let args = power::factory_reset();
-        let reset = tools::run("systemctl", &args);
-        #[cfg(target_os = "linux")]
-        let reset = self.without_plugins(reset);
-        reset.await.map_err(failed)?;
+        if platform::openwrt() {
+            openwrt::power::factory_reset().await.map_err(failed)?;
+        } else {
+            let args = power::factory_reset();
+            let reset = tools::run("systemctl", &args);
+            #[cfg(target_os = "linux")]
+            let reset = self.without_plugins(reset);
+            reset.await.map_err(failed)?;
+        }
         self.observations.leases_in_file(vec![]);
         tracing::info!("factory reset: the leases and the journal are erased");
         Ok(())

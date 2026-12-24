@@ -33,12 +33,19 @@ pub const MARKER: &str = "factory-reset";
 #[derive(Debug, Clone)]
 pub struct Files {
     store: PathBuf,
+    /// The directory the usage is kept in, where that isn't the store's.
+    usage: Option<PathBuf>,
 }
 
 impl Files {
     /// The files of a core whose store is `store`.
     pub fn beside(store: &Path) -> Self {
-        Files { store: store.to_path_buf() }
+        Files { store: store.to_path_buf(), usage: None }
+    }
+
+    /// With the usage kept in the directory `usage`.
+    pub fn with_usage_in(self, usage: PathBuf) -> Self {
+        Files { usage: Some(usage), ..self }
     }
 
     /// The directory they are in: the store's.
@@ -53,7 +60,11 @@ impl Files {
 
     /// The usage's own file ([`crate::usage`]).
     pub fn usage(&self) -> PathBuf {
-        self.dir().join(crate::usage::FILE)
+        self.usage_dir().join(crate::usage::FILE)
+    }
+
+    fn usage_dir(&self) -> &Path {
+        self.usage.as_deref().unwrap_or_else(|| self.dir())
     }
 
     fn marker(&self) -> PathBuf {
@@ -80,12 +91,12 @@ impl Files {
         // The revert notice is of the old owner's setup too, and so is the admin password a debug
         // image keeps readable (ADR 0008).
         let others = certificate::FILES.into_iter().chain([crate::revert_notice::FILE, crate::kept_password::FILE]);
-        let usage: Vec<String> = crate::usage::files().collect();
-        for name in sqlite.iter().chain(&usage).map(String::as_str).chain(others) {
-            match std::fs::remove_file(self.dir().join(name)) {
+        let beside = sqlite.iter().map(String::as_str).chain(others).map(|name| self.dir().join(name));
+        for file in beside.chain(crate::usage::files().map(|name| self.usage_dir().join(name))) {
+            match std::fs::remove_file(&file) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(io::Error::new(e.kind(), format!("{name}: {e}"))),
+                Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", file.display()))),
             }
         }
         // A restore's snapshot that wasn't put in place yet holds the old owner's setup too.
@@ -211,6 +222,20 @@ mod tests {
 
         assert_eq!(hal.calls(), vec![Call::FactoryReset, Call::PowerOff]);
         assert_eq!(left(&dir), vec!["core.log"], "only what isn't the core's own is left");
+    }
+
+    #[test]
+    fn a_usage_kept_elsewhere_is_erased_there() {
+        let (dir, files) = place();
+        let usage = tempfile::tempdir().unwrap();
+        let files = files.with_usage_in(usage.path().to_path_buf());
+        std::fs::write(files.usage(), "of the old owner").unwrap();
+
+        files.erase().unwrap();
+
+        assert_eq!(files.usage(), usage.path().join("traffic.sqlite"));
+        assert_eq!(left(&usage), Vec::<String>::new());
+        assert!(!left(&dir).contains(&"store.sqlite".to_string()));
     }
 
     #[tokio::test]

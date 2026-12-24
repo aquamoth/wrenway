@@ -58,7 +58,11 @@
 //! Edges, kept thin:
 //!
 //! - [`converge`]: the convergers, one per tool, each with the smallest change (its plan is pure).
-//! - [`tools`]: running `ip`, `nft`, `tc`, `networkctl` and `systemctl`, and reading what they list.
+//! - [`tools`]: running `ip`, `nft` and `tc`, and reading what they list.
+//! - [`platform`]: which OS the HAL runs on, Debian or OpenWrt (#373), which picks between two sets of
+//!   the edges below.
+//! - [`services`]: the daemons, under systemd or procd; [`links`]: the links, configured by networkd or
+//!   by the HAL itself; [`openwrt`]: OpenWrt's side of both, and its leases, log and power.
 //! - `bus`: the system bus, where dnsmasq's lease signals come (Linux).
 //! - `packet`: the packet sockets of the probe and of hearing, on `ETH_P_ALL` (Linux).
 //! - `neighbours`: the neighbour table over rtnetlink, which presence follows (Linux).
@@ -112,6 +116,7 @@ pub mod internet;
 pub mod internet_off;
 pub mod leases;
 pub mod link_speed;
+pub mod links;
 pub mod listening;
 pub mod live;
 pub mod lldp;
@@ -119,8 +124,10 @@ pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod neighbours;
 pub mod observations;
+pub mod openwrt;
 #[cfg(target_os = "linux")]
 pub mod packet;
+pub mod platform;
 #[cfg(target_os = "linux")]
 pub mod plugin_store;
 pub mod plugins;
@@ -137,6 +144,7 @@ pub mod render;
 pub mod renewal;
 #[cfg(unix)]
 pub mod screen;
+pub mod services;
 #[cfg(unix)]
 pub mod staging;
 #[cfg(unix)]

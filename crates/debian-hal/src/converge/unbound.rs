@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use crate::{
     readback,
     render::unbound::{CONFIG, UNIT, Unbound, VIEW, restarting_part},
-    tools,
+    services, tools,
 };
 
 /// What the converger does to Unbound's file and unit.
@@ -52,17 +52,16 @@ pub async fn converge(unbound: &Unbound) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{CONFIG}: {e}")),
     };
-    let state = tools::run("systemctl", &["show", "--property=ActiveState", "--value", UNIT]).await?;
-    for step in plan(unbound, on_disk.as_deref(), state.trim() == "active") {
+    for step in plan(unbound, on_disk.as_deref(), services::state(UNIT).await? == "active") {
         match step {
             Step::Write => write(&unbound.config)?,
             Step::Start => {
                 tracing::info!("starting Unbound");
-                tools::run("systemctl", &["start", UNIT]).await?;
+                services::start(UNIT).await?;
             }
             Step::Restart => {
                 tracing::info!("restarting Unbound: its listeners changed");
-                tools::run("systemctl", &["restart", UNIT]).await?;
+                services::restart(UNIT).await?;
             }
         }
     }
@@ -104,9 +103,8 @@ async fn read_back(unbound: &Unbound) -> Result<Vec<String>, String> {
 /// loaded yet counts too), and what it says over its control socket. Nothing while systemd starts
 /// or stops it on its own (as after a crash), which the next readback looks at again.
 pub async fn drifted(unbound: &Unbound) -> Result<Vec<String>, String> {
-    let state = tools::run("systemctl", &["show", "--property=ActiveState", "--value", UNIT]).await?;
-    let state = state.trim();
-    if crate::drift::unit_settling(state) {
+    let state = services::state(UNIT).await?;
+    if crate::drift::unit_settling(&state) {
         return Ok(Vec::new());
     }
     if state != "active" {

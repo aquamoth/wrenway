@@ -133,7 +133,7 @@ impl Testbed {
         static QUERIES: AtomicU32 = AtomicU32::new(1);
         let id = (QUERIES.fetch_add(1, Ordering::Relaxed) & 0xffff) as u16;
         let mut child = crate::podman::async_command()
-            .args(["exec", "--interactive", &self.container])
+            .args(["exec", "--interactive", &self.lab])
             .args(["nsenter", &format!("--net=/run/netns/{}", from.name)])
             .args(["socat", "-t", "1", "-", &format!("UDP4-DATAGRAM:{to},so-bindtodevice=eth0")])
             .stdin(Stdio::piped())
@@ -225,7 +225,7 @@ impl Testbed {
     pub async fn connect(&self, client: &Client, to: &str) -> Flow {
         let name = &client.name;
         let mut child = crate::podman::async_command()
-            .args(["exec", "--interactive", &self.container, "sh", "-c"])
+            .args(["exec", "--interactive", &self.lab, "sh", "-c"])
             .arg(format!("echo {CONNECTING}; exec nsenter --net=/run/netns/{name} socat - TCP:{to},connect-timeout=1"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -37,11 +37,13 @@ pub mod unbound;
 
 use std::{
     collections::BTreeSet,
+    path::Path,
     time::{Duration, Instant},
 };
 
 use crate::{
-    readback,
+    interfaces::{self, SYSFS},
+    links, readback,
     render::{Os, nftables::Ruleset, rate_limits::Shaping},
     tools,
 };
@@ -113,10 +115,11 @@ pub async fn link_back_up(os: &Os, link: &str) -> Result<(), String> {
     settled(os, Instant::now() + SETTLE_WITHIN).await
 }
 
-/// `ip link set dev LINK STATE` for each of `links`, in one batch that goes on past a failure (a
+/// `ip link set dev LINK STATE` for each of `links`, where its cable is, in one batch that goes on past a failure (a
 /// NIC unplugged meanwhile).
 async fn set_links(links: &[&str], state: &str) -> Result<(), String> {
-    let batch: String = links.iter().map(|link| format!("link set dev {link} {state}\n")).collect();
+    let set = |link: &&str| format!("link set dev {} {state}\n", interfaces::under(Path::new(SYSFS), link));
+    let batch: String = links.iter().map(set).collect();
     tools::run_with_input("ip", &["-force", "-batch", "-"], Some(&batch)).await.map(|_| ())
 }
 
@@ -194,7 +197,7 @@ async fn settled(os: &Os, deadline: Instant) -> Result<(), String> {
                 "networkd left {} unmanaged, by another file or with other VLANs: reconfiguring",
                 unmanaged.join(", ")
             );
-            networkd::reconfigure(&unmanaged).await?;
+            links::reconfigure(&unmanaged).await?;
             nudged = Instant::now();
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

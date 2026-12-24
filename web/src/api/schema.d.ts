@@ -4386,6 +4386,12 @@ export interface components {
              */
             live: boolean;
             /**
+             * @description Whether the router takes plugins (`/plugins`): not while it runs live, nor on a small box, such
+             *     as a home router's own hardware. `true` until the appliance has reached its hardware since it
+             *     started.
+             */
+            plugins: boolean;
+            /**
              * @description The version the box runs, such as `0.1.0`: its image's, as the HAL tells it, and the core's
              *     own while the HAL tells none. Nothing says yet whether an update exists: that needs signed
              *     release metadata, which comes later; `GET /system/firmware` says what the USB sticks hold.
@@ -6556,7 +6562,7 @@ export interface operations {
                     "application/json": components["schemas"]["PluginList"];
                 };
             };
-            /** @description The router takes no plugins: it isn't set up (`not_activated`), or runs from the install stick (`live`) */
+            /** @description The router takes no plugins: it isn't set up (`not_activated`), runs from the install stick (`live`), or is a small box (`no_plugins`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6736,7 +6742,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It can't be installed now: the router isn't set up (`not_activated`), runs from the install stick (`live`), or has Wrenway itself on trial (`on_trial`); the list of what is on offer didn't come yet (`no_list`); no version fits this Wrenway (`needs_newer_wrenway`); or the disk has no room (`no_room`) */
+            /** @description It can't be installed now: the router isn't set up (`not_activated`), runs from the install stick (`live`), is a small box (`no_plugins`), or has Wrenway itself on trial (`on_trial`); the list of what is on offer didn't come yet (`no_list`); no version fits this Wrenway (`needs_newer_wrenway`); or the disk has no room (`no_room`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7545,7 +7551,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`) */
+            /** @description No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7677,7 +7683,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), opening it takes more memory than the box has to spare (`too_heavy`), or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7771,7 +7777,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

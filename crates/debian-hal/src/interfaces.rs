@@ -41,6 +41,18 @@ pub fn radio(sys: &Path) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// The link in `sys` whose cable `port` stands on: the one device under it (a built-in switch's port,
+/// [`crate::openwrt::switch_ports`]), or itself.
+pub fn under(sys: &Path, port: &str) -> String {
+    let entries = std::fs::read_dir(sys.join("class/net").join(port)).into_iter().flatten().flatten();
+    let mut lower =
+        entries.filter_map(|e| Some(e.file_name().to_str()?.strip_prefix("lower_")?.to_string())).collect::<Vec<_>>();
+    match lower.len() {
+        1 => lower.remove(0),
+        _ => port.to_string(),
+    }
+}
+
 /// The bytes `interface` in `sys` (normally [`SYSFS`]) received and sent, as the kernel counts them
 /// (`statistics/rx_bytes` and `tx_bytes`), from 0 when it came up; `None` when it isn't there.
 pub fn counters(sys: &Path, interface: &str) -> Option<(u64, u64)> {
@@ -135,7 +147,8 @@ pub fn link_settings(interface: &str) -> io::Result<crate::link_speed::LinkSetti
         let mut request = Ifreq { name: [0; libc::IFNAMSIZ], data: settings, rest: [0; 16] };
         request.name[..name.len()].copy_from_slice(name);
         // SAFETY: the request points at settings with room for the longest bitmaps the kernel writes.
-        match unsafe { libc::ioctl(socket.as_raw_fd(), SIOCETHTOOL, &mut request) } {
+        // The request number is a `c_ulong` with glibc and a `c_int` with musl.
+        match unsafe { libc::ioctl(socket.as_raw_fd(), SIOCETHTOOL as libc::Ioctl, &mut request) } {
             0 => Ok(()),
             _ => Err(io::Error::last_os_error()),
         }
@@ -217,6 +230,18 @@ mod tests {
                 Found { name: "wp1".into(), bus: None },
             ]
         );
+    }
+
+    #[test]
+    fn a_ports_cable_is_in_the_switchs_port_under_it_and_a_nics_in_itself() {
+        let sys = Sysfs::new();
+        let port = sys.interface("port-lan1", "1", None);
+        let switch_port = sys.interface("lan1", "1", Some(("platform/switch", "platform")));
+        symlink(&switch_port, port.join("lower_lan1")).unwrap();
+
+        assert_eq!(under(sys.path(), "port-lan1"), "lan1");
+        assert_eq!(under(sys.path(), "lan1"), "lan1");
+        assert_eq!(under(sys.path(), "gone"), "gone");
     }
 
     #[test]

@@ -9,6 +9,7 @@ What a plugin is, how an owner gets one, and how it runs. First settled by [Gril
 - **A plugin fails alone.** Whatever a plugin does, the household's internet, firewall and web UI go on.
 - **The router carries nothing for plugins nobody installed** but the host itself.
 - **The plugin host grows with real plugins.** It offers only what some plugin needs.
+- **A box too small for plugins takes none** ([#373](https://github.com/aquamoth/wrenway/issues/373)): its HAL says so in the handshake (`plugins`), and the Settings tab has no Plugins row there. It is so on a home router's own hardware, under OpenWrt: little memory and flash, no systemd to run a plugin, and a processor no plugin is built for.
 
 ## The owner's view
 

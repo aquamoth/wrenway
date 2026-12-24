@@ -16,7 +16,7 @@ use crate::{
     radius_disconnect::{self, Answer, Disconnect, SECRET},
     readback::{self, SeenRadius},
     render::radius::{CLIENTS, CONFIG, DIR, FreeRadius, UNIT, USERS},
-    tools,
+    services,
 };
 
 /// How long the HAL waits for systemd to start FreeRADIUS: inside the core's 10 seconds.
@@ -86,13 +86,13 @@ pub async fn converge(rendered: &FreeRadius) -> Result<(), String> {
             tracing::info!("starting {UNIT}");
             // A unit that failed too often in a row refuses to start until it is reset.
             if before.unit == "failed" {
-                tools::run("systemctl", &["reset-failed", UNIT]).await?;
+                services::reset_failed(UNIT).await?;
             }
-            systemctl("start").await?;
+            in_time(services::start(UNIT)).await?;
         }
         Unit::Restart => {
             tracing::info!("restarting {UNIT}: its files changed");
-            systemctl("restart").await?;
+            in_time(services::restart(UNIT)).await?;
         }
     }
     let differences = readback::radius(rendered, &seen().await?);
@@ -113,12 +113,12 @@ pub async fn drifted(rendered: &FreeRadius) -> Result<Vec<String>, String> {
     Ok(readback::radius(rendered, &seen))
 }
 
-/// `systemctl VERB` on FreeRADIUS's unit, waiting for systemd to carry it out: once started,
-/// FreeRADIUS has said it is ready (`Type=notify`).
-async fn systemctl(verb: &str) -> Result<(), String> {
-    match tokio::time::timeout(START_WITHIN, tools::run("systemctl", &[verb, UNIT])).await {
-        Ok(done) => done.map(|_| ()),
-        Err(_) => Err(format!("systemctl {verb} {UNIT} took more than {} s", START_WITHIN.as_secs())),
+/// Waits for FreeRADIUS's unit to have `started`, within [`START_WITHIN`]: on Debian FreeRADIUS has said
+/// it is ready then (`Type=notify`).
+async fn in_time(started: impl Future<Output = Result<(), String>>) -> Result<(), String> {
+    match tokio::time::timeout(START_WITHIN, started).await {
+        Ok(done) => done,
+        Err(_) => Err(format!("{UNIT} took more than {} s to start", START_WITHIN.as_secs())),
     }
 }
 
@@ -224,8 +224,8 @@ fn read(at: &str) -> Result<Option<String>, String> {
 
 /// FreeRADIUS's files as they are, and its unit's state.
 async fn seen() -> Result<SeenRadius, String> {
-    let unit = tools::run("systemctl", &["show", "--property=ActiveState", "--value", UNIT]).await?;
-    Ok(SeenRadius { config: read(CONFIG)?, clients: read(CLIENTS)?, users: read(USERS)?, unit: unit.trim().into() })
+    let unit = services::state(UNIT).await?;
+    Ok(SeenRadius { config: read(CONFIG)?, clients: read(CLIENTS)?, users: read(USERS)?, unit })
 }
 
 #[cfg(test)]

@@ -34,7 +34,7 @@ mod linux {
     use wrenway_debian_hal::{
         box_id, drift,
         hal::DebianHal,
-        interfaces, internet, live,
+        interfaces, internet, live, openwrt, platform, plugins,
         ports::{Nic, Port, PortTable},
         presence, render, systemd,
         timerfd::Timerfd,
@@ -93,11 +93,20 @@ mod linux {
     async fn run(cli: Cli) -> Result<(), String> {
         let listener = match Listener::from_systemd().map_err(|e| format!("the socket systemd passed: {e}"))? {
             Some(listener) => listener,
-            None => cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?,
+            None => {
+                let listener = cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?;
+                for_the_group(listener.endpoint()).map_err(|e| format!("{}: {e}", cli.socket))?;
+                listener
+            }
         };
         // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
         // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
         let runtime = std::env::var_os("RUNTIME_DIRECTORY").map(PathBuf::from);
+        if platform::openwrt()
+            && let Err(e) = openwrt::switch_ports::make_missing(Path::new(interfaces::SYSFS)).await
+        {
+            tracing::warn!("a port of the box's switch is missing: {e}");
+        }
         let ports = runtime.as_ref().map(|dir| dir.join("ports.conf"));
         let hal = DebianHal::new(table(&cli.ports, ports.as_deref())?, interfaces::SYSFS);
         let hal = {
@@ -118,7 +127,8 @@ mod linux {
         };
         // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick,
         // and on one whose card couldn't take its layout.
-        let found = live::of(Path::new(live::VAR), Path::new("/"));
+        let state = if platform::openwrt() { live::OPENWRT } else { live::VAR };
+        let found = live::of(Path::new(state), Path::new("/"));
         if found.live {
             tracing::info!("the box runs live, from the install stick: /var is in memory");
         }
@@ -164,6 +174,7 @@ mod linux {
             }) => r.map_err(|e| format!("the internet off area's timer failed: {e}")),
             () = restarting("the upstream watch", || hal.watch_upstream(kept.clone(), passing_every, failing_every)) => Ok(()),
             () = restarting("the leases", || hal.follow_leases()) => Ok(()),
+            () = restarting("the cables", || hal.follow_carrier()) => Ok(()),
             () = restarting("the probe", || hal.probe()) => Ok(()),
             () = restarting("presence", || hal.follow_presence(presence_grace)) => Ok(()),
             () = restarting("hearing", || hal.hear()) => Ok(()),
@@ -171,8 +182,18 @@ mod linux {
             () = restarting("the dropped VLANs", || hal.hear_dropped_vlans()) => Ok(()),
             () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),
             () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),
-            () = restarting("the plugins", || hal.keep_plugins()) => Ok(()),
+            () = restarting("the plugins", || hal.keep_plugins()), if plugins::run_here() => Ok(()),
             () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
+        }
+    }
+
+    /// Lets the group of the socket the HAL made itself call it, as `SocketMode=` does for systemd's.
+    fn for_the_group(endpoint: &Endpoint) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        match endpoint {
+            Endpoint::Unix(path) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660)),
+            Endpoint::Tcp(_) => Ok(()),
         }
     }
 
@@ -207,7 +228,7 @@ mod linux {
         let read = |path: &Path| std::fs::read_to_string(path).ok();
         let port_1 = ports
             .iter()
-            .find(|p| p.number == 1 && !matches!(p.nic, Nic::Name(_)))
+            .find(|p| p.number == 1 && (platform::openwrt() || !matches!(p.nic, Nic::Name(_))))
             .and_then(|p| read(&sysfs.join("class/net").join(p.interface.as_deref()?).join("address")));
         let id = box_id::choose(
             read(&sysfs.join(box_id::PRODUCT_UUID)).as_deref(),

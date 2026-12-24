@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
+    links,
     readback::files::settings,
     render::networkd::{DIRECTORY, Files},
     tools,
@@ -74,23 +75,13 @@ pub async fn converge(rendered: &Files) -> Result<(), String> {
         let path = format!("{DIRECTORY}/{name}");
         std::fs::remove_file(&path).map_err(|e| format!("{path}: {e}"))?;
     }
-    tools::run("networkctl", &["reload"]).await?;
+    links::reload().await?;
     for device in plan.delete.iter().filter(|d| exists(d)) {
         tracing::info!("networkd: deleting {device}, whose .netdev file went");
         tools::run("ip", &["link", "delete", "dev", device]).await?;
     }
     let present: Vec<&str> = plan.reconfigure.iter().map(String::as_str).filter(|l| exists(l)).collect();
-    reconfigure(&present).await
-}
-
-/// Has networkd configure `links` again from their files.
-pub async fn reconfigure(links: &[&str]) -> Result<(), String> {
-    if links.is_empty() {
-        return Ok(());
-    }
-    let mut args = vec!["reconfigure"];
-    args.extend(links);
-    tools::run("networkctl", &args).await.map(|_| ())
+    links::reconfigure(&present).await
 }
 
 /// Whether the interface is there now. The bridge isn't, before networkd first makes it.

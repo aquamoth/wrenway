@@ -69,8 +69,10 @@ utoipa-axum.workspace = true
 # The names an existing certificate covers, so one lacking any is made again (web/certificate.rs).
 x509-parser.workspace = true
 
-# The web server's ports as systemd passes them on the appliance (web/systemd.rs).
+# The web server's ports as systemd passes them on the appliance (web/systemd.rs); and the size of the
+# disk the usage is on (usage/file.rs).
 [target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
 sd-notify.workspace = true
 
 # The private key's file permissions on Windows (web/owner_only.rs).

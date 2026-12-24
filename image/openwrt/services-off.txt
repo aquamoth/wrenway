@@ -1,0 +1,8 @@
+# OpenWrt's services that don't start at boot: the HAL runs these daemons itself, on its own files, and
+# configures every link and radio, which is what `network` (netifd) is for.
+dnsmasq
+network
+radius
+radiusd
+unbound
+wpad

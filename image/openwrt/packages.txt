@@ -1,0 +1,49 @@
+# The packages of the OpenWrt image, beside its target's own: one a line, and a leading `-` leaves out
+# one of the target's.
+
+# The HAL's tools.
+ip-full
+ip-bridge
+tc-full
+nftables-json
+ca-bundle
+
+# The firewall's bridge and netdev tables, NAT, its count of open connections, the rate limits, and the
+# probe namespace's veth.
+kmod-nft-core
+kmod-nft-nat
+kmod-nft-bridge
+kmod-nft-fib
+kmod-nft-netdev
+kmod-nft-connlimit
+kmod-sched-core
+kmod-sched
+kmod-veth
+kmod-macvlan
+
+# The daemons the HAL runs. OpenWrt's own services of theirs stay off (services-off.txt).
+dnsmasq
+unbound-daemon
+unbound-control
+freeradius3
+freeradius3-common
+freeradius3-mod-always
+freeradius3-mod-expr
+freeradius3-mod-files
+freeradius3-mod-linelog
+freeradius3-utils
+
+# The box's own radio.
+wpad-mbedtls
+-wpad-basic-mbedtls
+iw-full
+-iw
+wireless-regdb
+
+# What the HAL does itself.
+-firewall4
+-nftables
+-odhcp6c
+-odhcpd-ipv6only
+-ppp
+-ppp-mod-pppoe

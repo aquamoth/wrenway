@@ -93,6 +93,8 @@ pub struct Tally {
     failing: bool,
     /// When slots of 5 minutes were last deleted, by the time since the box booted.
     tidied: Option<i64>,
+    /// When the oldest hour a small disk still has started, in seconds since 1970 ([`File::thin`]).
+    oldest: Option<i64>,
 }
 
 impl Tally {
@@ -131,6 +133,7 @@ impl Tally {
             anew: BTreeSet::new(),
             failing: false,
             tidied: None,
+            oldest: None,
         }
     }
 
@@ -235,17 +238,18 @@ impl Tally {
         }
     }
 
-    /// Since when anything is counted, in milliseconds since 1970; `None` while nothing is. What was
-    /// counted since the box booted moves along when its clock is set.
+    /// Since when anything is counted that is still kept, in milliseconds since 1970; `None` while nothing
+    /// is. What was counted since the box booted moves along when its clock is set.
     pub(super) fn counted_since(&self) -> Option<i64> {
         let this_boot = self.last.map(|last| {
             let clock = self.clock.map_or(last, |(clock, _)| clock);
             Span { from: clock.booted() + self.began, until: clock.now }
         });
-        match (self.earlier, this_boot) {
+        let since = match (self.earlier, this_boot) {
             (Some(earlier), Some(now)) if earlier.goes_on_in(&now) => Some(earlier.from.min(now.from)),
             (earlier, now) => now.or(earlier).map(|span| span.from),
-        }
+        };
+        since.map(|since| self.oldest.map_or(since, |oldest| since.max(oldest * 1000)))
     }
 
     /// The number of `counted`'s series, a new one when there is none.
@@ -307,8 +311,9 @@ impl Tally {
         // Now and then, since it looks through them all.
         if self.tidied.is_none_or(|at| (clock.since_boot - at).abs() >= HOUR * 1000) {
             self.tidied = Some(clock.since_boot);
-            match self.file.delete_before(FIVE_MINUTES, before) {
-                Ok(()) => {}
+            let thinned = self.file.delete_before(FIVE_MINUTES, before);
+            match thinned.and_then(|()| self.file.thin(clock.now.div_euclid(1000))) {
+                Ok(oldest) => self.oldest = oldest,
                 Err(e) if File::damaged(&e) => self.start_the_file_over(&e),
                 Err(e) => tracing::warn!("the usage's oldest slots couldn't be deleted: {e}"),
             }

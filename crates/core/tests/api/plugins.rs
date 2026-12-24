@@ -177,6 +177,34 @@ async fn a_box_takes_plugins_once_it_is_activated_and_runs_from_its_own_disk() {
 }
 
 #[tokio::test]
+async fn a_small_box_takes_none_not_even_one_its_configuration_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let plugins = PluginBox::new();
+    {
+        let mut core = TestCore::start_on(&db).await;
+        core.client.save_password(PASSWORD).await;
+        core.post("/api/v1/setup/activate", json!({})).await;
+        core.takes_plugins(&plugins).await;
+        core.post(CHECK, json!({})).await;
+        assert_eq!(core.post(INSTALL, json!({})).await.0, 202);
+        core.stops();
+    }
+
+    // The same configuration on another box, which runs none.
+    let plugins = PluginBox::new();
+    let mut core = TestCore::start_on_with(&db, |hal| hal.set_plugins(false)).await;
+    core.client.sign_in(PASSWORD).await;
+    core.takes_plugins(&plugins).await;
+    a_while().await;
+
+    assert_eq!(core.mock.plugins(), None, "nothing is handed");
+    assert_eq!(in_the_cache(&plugins), 0, "nor fetched");
+    assert_eq!(code(core.post(CHECK, json!({})).await), (409, "no_plugins".into()));
+    assert_eq!(code(core.post("/api/v1/plugins/another/install", json!({})).await), (409, "no_plugins".into()));
+}
+
+#[tokio::test]
 async fn what_cant_be_done_is_refused_and_says_why() {
     let plugins = PluginBox::new();
     let mut core = TestCore::activated().await;

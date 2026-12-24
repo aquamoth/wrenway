@@ -10,7 +10,7 @@
 use crate::{
     readback::files::settings,
     render::mdns::{CONFIG, UNIT},
-    tools,
+    services,
 };
 
 /// What the converger does to the responder's file and unit.
@@ -39,16 +39,16 @@ pub fn plan(config: &str, on_disk: Option<&str>, running: bool) -> Vec<Step> {
 /// Converges the responder to `config`, then reads it back. Fails, saying how it still differs.
 pub async fn converge(config: &str) -> Result<(), String> {
     let on_disk = on_disk()?;
-    for step in plan(config, on_disk.as_deref(), state().await? == "active") {
+    for step in plan(config, on_disk.as_deref(), services::state(UNIT).await? == "active") {
         match step {
             Step::Write => write(config)?,
             Step::Start => {
                 tracing::info!("starting the mDNS responder");
-                tools::run("systemctl", &["start", UNIT]).await?;
+                services::start(UNIT).await?;
             }
             Step::Restart => {
                 tracing::info!("restarting the mDNS responder: the LAN side's interfaces changed");
-                tools::run("systemctl", &["restart", UNIT]).await?;
+                services::restart(UNIT).await?;
             }
         }
     }
@@ -63,7 +63,7 @@ pub async fn converge(config: &str) -> Result<(), String> {
 /// How the responder differs from `config` now: its unit, and its file. Nothing while systemd starts
 /// or stops it on its own (as after a crash), which the next readback looks at again.
 pub async fn drifted(config: &str) -> Result<Vec<String>, String> {
-    let state = state().await?;
+    let state = services::state(UNIT).await?;
     if crate::drift::unit_settling(&state) {
         return Ok(Vec::new());
     }
@@ -79,10 +79,6 @@ pub async fn drifted(config: &str) -> Result<Vec<String>, String> {
         None => differences.push(format!("{CONFIG} is missing")),
     }
     Ok(differences)
-}
-
-async fn state() -> Result<String, String> {
-    Ok(tools::run("systemctl", &["show", "--property=ActiveState", "--value", UNIT]).await?.trim().to_string())
 }
 
 fn on_disk() -> Result<Option<String>, String> {

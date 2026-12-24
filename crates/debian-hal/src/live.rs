@@ -19,6 +19,10 @@ use wrenway_hal::CardProblem;
 /// `/var`, where the box keeps its state.
 pub const VAR: &str = "/var";
 
+/// Where a box on OpenWrt keeps its state: `/var` is in memory there on every box, and what is kept is
+/// on the flash's overlay, over all else.
+pub const OPENWRT: &str = "/etc";
+
 /// The layout a box lays its own disk out with, at its first boot: the image of a box that runs
 /// from the card it was flashed to carries it (a Raspberry Pi's); the install stick's doesn't.
 pub const LAYOUT: &str = "/usr/lib/wrenway/repart.d";

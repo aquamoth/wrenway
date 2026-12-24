@@ -230,7 +230,7 @@ mod linux {
         message.msg_iov = &mut iov;
         message.msg_iovlen = 1;
         message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = size_of_val(&control);
+        message.msg_controllen = size_of_val(&control) as _;
         let length = unsafe { libc::recvmsg(socket.as_raw_fd(), &mut message, 0) };
         if length < 0 {
             let e = io::Error::last_os_error();
@@ -272,12 +272,12 @@ mod linux {
         message.msg_iov = &mut iov;
         message.msg_iovlen = 1;
         message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = unsafe { libc::CMSG_SPACE(size_of::<libc::in_pktinfo>() as u32) } as usize;
+        message.msg_controllen = unsafe { libc::CMSG_SPACE(size_of::<libc::in_pktinfo>() as u32) } as _;
         unsafe {
             let header = libc::CMSG_FIRSTHDR(&message);
             (*header).cmsg_level = libc::IPPROTO_IP;
             (*header).cmsg_type = libc::IP_PKTINFO;
-            (*header).cmsg_len = libc::CMSG_LEN(size_of::<libc::in_pktinfo>() as u32) as usize;
+            (*header).cmsg_len = libc::CMSG_LEN(size_of::<libc::in_pktinfo>() as u32) as _;
             let info = libc::in_pktinfo {
                 ipi_ifindex: interface as libc::c_int,
                 ipi_spec_dst: in_addr(from),
