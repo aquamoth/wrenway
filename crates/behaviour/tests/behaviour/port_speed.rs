@@ -60,10 +60,11 @@ async fn a_ports_byte_counters_rise_with_what_a_client_on_it_sends_and_is_sent()
     let counted = core.port_counters().await.unwrap();
     assert_eq!(counted.iter().map(|c| c.port).collect::<Vec<_>>(), [1, 2, 3], "every port, lowest first");
     let before = port(counted, 2);
-    // It asks who has the box's address, and the box answers; then a ping, 98 bytes on the wire.
+    // A ping is 84 bytes, without the frame's header, which these interfaces don't count. It may first ask
+    // who has the box's address, unless the box asked for the laptop's before and it knows already.
     bed.ping(&laptop, LAN).await;
     let after = port(core.port_counters().await.unwrap(), 2);
 
-    assert!(after.received_bytes >= before.received_bytes + 98, "{before:?} then {after:?}");
+    assert!(after.received_bytes >= before.received_bytes + 84, "{before:?} then {after:?}");
     assert!(after.sent_bytes > before.sent_bytes, "{before:?} then {after:?}");
 }
