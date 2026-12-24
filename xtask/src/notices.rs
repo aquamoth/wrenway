@@ -221,6 +221,12 @@ impl Kind {
     }
 }
 
+/// The name and version of every third-party crate the image's programs are built from, for `target`.
+pub(crate) fn of_the_image(root: &Path, target: &str) -> Result<Vec<(String, String)>, String> {
+    let crates = shipped(root, target, &crate::image::PACKAGES)?;
+    Ok(crates.into_iter().map(|c| (c.name, c.version)).collect())
+}
+
 /// The third-party crates `packages` are built from, for `target`, by name and version.
 fn shipped(root: &Path, target: &str, packages: &[&str]) -> Result<Vec<Crate>, String> {
     from_metadata(&metadata(root, &["--filter-platform", target])?, packages)

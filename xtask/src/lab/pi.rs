@@ -33,35 +33,10 @@ use crate::image::{self, execute};
 mod device_tree;
 pub mod firmware;
 
-/// The kernel the Pi image is built with (`image/raspberry-pi/mkosi.conf`), as its modules
-/// directory names it: the lab's virtio modules are built for it, and load into no other.
-pub const PI_KERNEL: &str = "6.18.65+rpt-rpi-v8";
-
-/// Where Raspberry Pi's archive keeps the kernel's packages and its source.
-const POOL: &str = "https://archive.raspberrypi.com/debian/pool/main/l/linux";
-
-/// What the virtio modules are built from, each checked against the SHA-256 the archive's index
-/// lists for it: Linux as released (Raspberry Pi's changes are a patch beside it that touches none
-/// of the files built), and the kernel's headers packages.
-const SOURCES: [(&str, &str); 5] = [
-    ("linux_6.18.65.orig.tar.xz", "c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d"),
-    (
-        "linux-headers-6.18.65+rpt-common-rpi_6.18.65-1+rpt1_all.deb",
-        "86b94115efd79619cf707f98ad2bc0d0c844ab48eabd07627c2a417a0db63b12",
-    ),
-    (
-        "linux-headers-6.18.65+rpt-rpi-v8_6.18.65-1+rpt1_arm64.deb",
-        "827a367751eb306e467575f583b41fc8f6726c5a1f5814b3c5447dffb9f90985",
-    ),
-    (
-        "linux-kbuild-6.18.65+rpt_6.18.65-1+rpt1_arm64.deb",
-        "c55633ce095d058b7c9e85f9dcb622ff7dca4e7f54333f09720026e00bce311a",
-    ),
-    (
-        "linux-base-6.18.65+rpt-rpi-v8_6.18.65-1+rpt1_arm64.deb",
-        "cf07a2aeae35f80729999b7ae633f66c34ea619ae292670c16429bd9a13a78e8",
-    ),
-];
+/// Raspberry Pi's archive as apt knows it, beside the image's configuration: its address and its key.
+const ARCHIVE: &str = "image/raspberry-pi/mkosi.sandbox";
+const ARCHIVE_SOURCES: &str = "etc/apt/sources.list.d/raspberrypi.sources";
+const ARCHIVE_KEY: &str = "usr/share/keyrings/raspberrypi-archive-keyring.pgp";
 
 /// The container the modules are built in, for arm64: Debian 13, pinned by digest (the behaviour
 /// suite's).
@@ -165,7 +140,6 @@ fn spec(
     let cache = image::cache_dir()?;
     let mkosi = image::mkosi(&cache)?;
     let tools = image::tools_tree(&cache, &mkosi)?;
-    let modules = virtio_modules(lab, &cache)?;
 
     let boot = lab.state.join(format!("{name}.boot"));
     image::remove(&boot)?;
@@ -176,24 +150,9 @@ fn spec(
 
     let lab_initrd = boot.join("lab-initrd");
     let script = lab.root.join("lab/pi/lab-initrd");
-    let made = image::sandbox(&mkosi, &tools)
-        .arg(&script)
-        .arg(&image_initrd)
-        .arg(&modules)
-        .arg(PI_KERNEL)
-        .arg(&lab_initrd)
-        .stdin(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("can't run {}: {e}", script.display()))?;
-    match made.code() {
-        Some(0) => {}
-        Some(3) => {
-            return Err(format!(
-                "the image's kernel isn't {PI_KERNEL}: xtask/src/lab/pi.rs builds the lab's virtio modules for that one"
-            ));
-        }
-        _ => return Err(format!("{} failed ({made})", script.display())),
-    }
+    let asked = image::output(image::sandbox(&mkosi, &tools).arg(&script).arg(&image_initrd))?;
+    let modules = virtio_modules(lab, &cache, asked.trim())?;
+    execute(image::sandbox(&mkosi, &tools).arg(&script).arg(&image_initrd).arg(&modules).arg(&lab_initrd))?;
 
     // `virt`'s own device tree, as QEMU makes it for the box, with what the firmware adds.
     let virt = boot.join("virt.dtb");
@@ -299,59 +258,45 @@ fn card(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
     Ok(card)
 }
 
-/// The virtio modules for [`PI_KERNEL`], and `gpio-pl061` for the power button, built the first time
-/// in a Debian 13 arm64 container (a few minutes) and kept in the cache, named by a hash of what
-/// they are built with (`lab/pi/virtio-modules/`), so a change builds them again: gives their
-/// directory.
-fn virtio_modules(lab: &Lab, cache: &Path) -> Result<PathBuf, String> {
+/// The virtio modules for the kernel `kver`, as its modules directory names it, and `gpio-pl061` for the
+/// power button, built the first time in a Debian 13 arm64 container (a few minutes) and kept in the
+/// cache, named by the kernel and by a hash of what else they are built with (`lab/pi/virtio-modules/`),
+/// so a new kernel or a change builds them again: gives their directory. What they are built from, the
+/// kernel's source and its headers, apt fetches there from Raspberry Pi's archive, and checks against the
+/// index that archive signs.
+fn virtio_modules(lab: &Lab, cache: &Path, kver: &str) -> Result<PathBuf, String> {
     let here = lab.root.join("lab/pi/virtio-modules");
+    let archive = lab.root.join(ARCHIVE);
+    let files = ["Kbuild", "build", "virtio_anchor_mod.c", "pci_host_lab.c"].map(|file| here.join(file));
     let mut inputs = Vec::new();
-    for file in ["Kbuild", "build", "virtio_anchor_mod.c", "pci_host_lab.c"] {
-        inputs.extend(fs::read(here.join(file)).map_err(|e| format!("{}: {e}", here.join(file).display()))?);
+    for file in files.into_iter().chain([ARCHIVE_SOURCES, ARCHIVE_KEY].map(|file| archive.join(file))) {
+        inputs.extend(fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?);
     }
     let digest = ring::digest::digest(&ring::digest::SHA256, &inputs);
     let hash: String = digest.as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect();
-    let dir = cache.join(format!("lab-pi-virtio-{PI_KERNEL}-{hash}"));
+    let dir = cache.join(format!("lab-pi-virtio-{kver}-{hash}"));
     if dir.join("virtio_net.ko.xz").exists() {
         return Ok(dir);
     }
-    say(&format!("building the virtio modules for {PI_KERNEL} (once, a few minutes)"));
-    let sources = cache.join(format!("lab-pi-virtio-{PI_KERNEL}.sources"));
-    fs::create_dir_all(&sources).map_err(|e| format!("{}: {e}", sources.display()))?;
-    for (file, sha256) in SOURCES {
-        let path = sources.join(file);
-        if !path.exists() {
-            let partial = sources.join(format!("{file}.partial"));
-            execute(
-                Command::new("curl")
-                    .args(["--fail", "--silent", "--show-error", "--location", "--output"])
-                    .arg(&partial)
-                    .arg(format!("{POOL}/{file}")),
-            )?;
-            fs::rename(&partial, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let hash: String =
-            ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        if hash != sha256 {
-            let _ = fs::remove_file(&path);
-            return Err(format!("{POOL}/{file} has SHA-256 {hash}, not {sha256}"));
-        }
-    }
-    let partial = cache.join(format!("lab-pi-virtio-{PI_KERNEL}-{hash}.partial"));
+    say(&format!("building the virtio modules for {kver} (once, a few minutes)"));
+    let partial = cache.join(format!("lab-pi-virtio-{kver}-{hash}.partial"));
     image::remove(&partial)?;
     fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let mounted = |from: &Path, to: &str| ["--volume".into(), format!("{}:{to}", from.display())];
     execute(
         image::podman()
             .args(["run", "--rm", "--arch", "arm64"])
-            .arg("--volume")
-            .arg(format!("{}:/src:ro", sources.display()))
-            .arg("--volume")
-            .arg(format!("{}:/here:ro", here.display()))
-            .arg("--volume")
-            .arg(format!("{}:/out", partial.display()))
-            .args([DEBIAN_IMAGE, "/here/build", PI_KERNEL]),
-    )?;
+            .args(mounted(&here, "/here:ro"))
+            .args(mounted(&archive.join(ARCHIVE_SOURCES), &format!("/{ARCHIVE_SOURCES}:ro")))
+            .args(mounted(&archive.join(ARCHIVE_KEY), &format!("/{ARCHIVE_KEY}:ro")))
+            .args(mounted(&partial, "/out"))
+            .args([DEBIAN_IMAGE, "/here/build", kver]),
+    )
+    .map_err(|e| {
+        format!(
+            "{e}\nThe image's kernel is {kver}: when Raspberry Pi's archive no longer has it, build the image again"
+        )
+    })?;
     fs::rename(&partial, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
 }

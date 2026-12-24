@@ -257,6 +257,33 @@ async fn the_router_upgrades_itself_at_night() {
 }
 
 #[tokio::test]
+async fn a_rebuild_of_the_release_the_router_runs_is_taken_the_next_night() {
+    let router = Router::new().await;
+    router.releases.publishes("1.1.0", LONG_AGO).unwrap();
+    router.falls(NIGHT);
+    router.does_nothing().await;
+
+    router.releases.rebuilds("1.1.0", "1.1.0.1").unwrap();
+    router.falls(MORNING);
+    let offered = router.check().await["newest"].clone();
+    assert_eq!((&offered["version"], &offered["compared"]), (&json!("1.1.0.1"), &json!("newer")));
+    router.falls("2030-01-09T03:30:00Z");
+
+    router.upgrade(|job| job["version"] == "1.1.0.1" && job["progress"]["done"] == 70).await;
+    assert_eq!(router.written(), ["wrenway-1.1.0.1-sim.img.zst"]);
+    router.core.mock.finish_upgrade();
+    router.upgrade(ends).await;
+
+    // It failed its trial here. The release still runs, so the next rebuild is tried.
+    router.core.mock.set_firmware(Firmware { withheld: vec!["1.1.0.1".into()], ..on("1.1.0") });
+    router.falls("2030-01-10T03:30:00Z");
+    router.does_nothing().await;
+    router.releases.rebuilds("1.1.0", "1.1.0.2").unwrap();
+    router.falls("2030-01-11T03:30:00Z");
+    router.upgrade(|job| job["version"] == "1.1.0.2" && job["progress"]["done"] == 70).await;
+}
+
+#[tokio::test]
 async fn a_release_just_out_one_that_failed_here_and_one_the_owner_didnt_ask_for_wait() {
     let router = Router::new().await;
     router.releases.publishes("1.2.0", YESTERDAY).unwrap();
@@ -266,6 +293,10 @@ async fn a_release_just_out_one_that_failed_here_and_one_the_owner_didnt_ask_for
     // Days later it is out for long enough, but the router fell back from it.
     router.core.mock.set_firmware(Firmware { withheld: vec!["1.2.0".into()], ..on("1.1.0") });
     router.falls("2030-01-12T03:30:00Z");
+    router.does_nothing().await;
+    // Its rebuild holds the same Wrenway.
+    router.releases.rebuilds("1.2.0", "1.2.0.1").unwrap();
+    router.falls("2030-01-12T04:30:00Z");
     router.does_nothing().await;
 
     router.set(json!({ "automatic": false })).await;
