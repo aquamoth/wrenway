@@ -1,7 +1,8 @@
 # A plugin (docs/design/plugins.md, ADR 0017): its own folder as its root, a user of its own, no
-# capabilities. The HAL points /run/wrenway-hal/plugins/<id> at the version to run, has
-# wrenway-plugins check it, and starts this unit through PID 1, which starts its socket too. Stopping
-# the socket stops both. The link is on /run, so at boot no plugin runs before the HAL has checked it.
+# capabilities. The HAL has wrenway-plugins check the version to run, points
+# /run/wrenway-hal/plugins/<id> at it, and starts this unit through PID 1, which starts its socket too.
+# Stopping the socket stops both. The link is on /run, so at boot no plugin runs before the HAL has
+# checked it.
 [Unit]
 Description=Wrenway plugin %i
 Requires=wrenway-plugin@%i.socket

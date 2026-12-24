@@ -112,10 +112,11 @@ impl DebianHal {
         }
     }
 
-    /// Runs the plugin `id` at `run`'s version: unpacks it first when the store hasn't got it, while the
-    /// version before runs on, then stops that one, points the link at the new one, has every file
-    /// checked, and starts it. A version in the store found damaged is unpacked again, when there is a
-    /// file, and otherwise left out of what the core is told is there, so that it hands one.
+    /// Runs the plugin `id` at `run`'s version: unpacks it first when the store hasn't got it and has
+    /// every file of it checked, all while the version before runs on, then stops that one, points the
+    /// link at the new one and starts it. A version in the store found damaged is unpacked again, when
+    /// there is a file, and otherwise left out of what the core is told is there, so that it hands one:
+    /// whatever is wrong with a version, the one before runs on.
     async fn run_plugin(&self, id: &PluginId, run: &Run) -> Result<(), PluginRefusal> {
         let version = &run.version;
         let mut unpacked = false;
@@ -131,12 +132,14 @@ impl DebianHal {
                 self.list_plugins().await;
                 self.tell_of_plugins();
             }
-            self.stop_plugin(id).await.map_err(failed)?;
-            self.point_link(id, version).map_err(|e| failed(format!("{LINKS}/{id}: {e}")))?;
             let request = Request::Check { id: id.clone(), version: version.clone() };
             let Err(reason) = self.ask_program(&request).await else { break };
-            // Nothing starts it then, not even a call to a socket started by hand.
-            self.remove_link(id).map_err(|e| failed(format!("{LINKS}/{id}: {e}")))?;
+            // One that was stopped behind the HAL's back still has its link, and maybe its socket, a call
+            // to which would start it.
+            let linked = self.plugins().links.get(id) == Some(version);
+            if linked {
+                self.stop_plugin(id).await.map_err(failed)?;
+            }
             match reason {
                 PluginRefusal::Failed => return Err(reason),
                 // It was whole a moment ago: the disk doesn't keep what is written to it.
@@ -144,6 +147,8 @@ impl DebianHal {
                 _ => self.plugins().damaged.insert((id.clone(), version.clone())),
             };
         }
+        self.stop_plugin(id).await.map_err(failed)?;
+        self.point_link(id, version).map_err(|e| failed(format!("{LINKS}/{id}: {e}")))?;
         tracing::info!("starting the plugin {id} {version}");
         // One that can't be started is systemd's to try again, as one that stops: told as restarting.
         if let Err(e) = tools::run("systemctl", &["start", &service(id)]).await {

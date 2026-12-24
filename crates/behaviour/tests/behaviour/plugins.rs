@@ -302,6 +302,34 @@ async fn a_version_damaged_on_the_disk_isnt_started_and_is_unpacked_again_from_a
 
 /// What came of `what`, tried by the probe.
 async fn tries(probe: &Client, what: impl Into<String>) -> String {
+#[tokio::test]
+async fn an_update_damaged_on_the_disk_leaves_the_version_that_runs_alone() {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    let old = bed.download("old", &plugin_files::example("1.0.0")).await;
+    let new = bed.download("new", &plugin_files::example("1.1.0")).await;
+    hand(&core, 1, vec![run("example", "1.0.0", Some(&old))], PluginActivity::Running).await;
+    hand(&core, 2, vec![run("example", "1.1.0", Some(&new))], PluginActivity::Running).await;
+    let states = hand(&core, 3, vec![run("example", "1.0.0", None)], PluginActivity::Running).await;
+    assert_eq!(versions(example(&states)), ["1.0.0", "1.1.0"]);
+    let since = core.heard_so_far();
+
+    bed.damage_plugin("example", "1.1.0").await;
+    core.apply_plugins(Plugins { serial: 4, run: vec![run("example", "1.1.0", None)], erase: vec![] }).await.unwrap();
+
+    // The core reads from it that the new version is to be downloaded again.
+    let states = told(&core, 4, |s| versions(example(s)) == ["1.0.0"]).await;
+    assert_eq!(example_says(&bed, &states).await, "Hello! Started 3 times.", "it was never stopped");
+    let told_since = core.heard_after(since).into_iter().filter_map(|o| o.plugins);
+    let running: Vec<_> = told_since.map(|states| example(&states).running.clone()).collect();
+    assert!(running.iter().all(|version| version.as_deref() == Some("1.0.0")), "{running:?}");
+
+    let states = hand(&core, 5, vec![run("example", "1.1.0", Some(&new))], PluginActivity::Running).await;
+    assert_eq!(example(&states).running.as_deref(), Some("1.1.0"));
+    assert_eq!(example_says(&bed, &states).await, "Hello! Started 4 times.");
+}
+
     let settings = [("try".to_string(), what.into().into())];
     probe.configure(Configuration { settings: settings.into(), ..Configuration::default() }).await.expect("it is told");
     says(probe).await
