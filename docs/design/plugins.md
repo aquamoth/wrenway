@@ -71,7 +71,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 
 1. **The core** decides. It reads the index, downloads a file into its cache directory, and hands the HAL the plugins area: which plugins run, at which version, the file of a version the HAL doesn't have, and which plugins' data to erase. Each hand-over has a number, which the HAL's reports carry, and a plugin that was refused is tried again when the area comes with a new one.
 2. **The HAL** has a program of its own unpack and erase, `wrenway-plugins`, started through PID 1 as the upgrade's is, since the HAL can write nothing on `/var`. The program trusts nothing of the core's: it opens the file once, following no link, checks the signature first, then takes each member only if it is the manifest's next, by name and size, hashing it as it writes. It writes to a folder no plugin runs from, syncs it, and renames it into place. The store is `/var/lib/wrenway-plugins/<id>/<version>/`. Unpacking a version deletes the others, except the one that runs.
-3. **The HAL runs a version** by stopping the plugin, pointing `/run/wrenway-hal/plugins/<id>` at the version's folder, having the program check every file against the signed manifest, and starting it. The link is on `/run`, so after a boot nothing runs before the HAL has checked it.
+3. **The HAL runs a version** by having the program check every file against the signed manifest, then stopping the plugin, pointing `/run/wrenway-hal/plugins/<id>` at the version's folder, and starting it. So a version that turns out damaged never takes down the one that runs. The link is on `/run`, so after a boot nothing runs before the HAL has checked it.
 4. **systemd** runs `wrenway-plugin@<id>.service`, a template in the image: the plugin's folder as its root, a user of its own (`plugin-<id>`), one directory it may write, no capabilities, at most 256 MiB of memory. Of the image it sees the resolver's address and the certificate authorities, nothing else. When it stops it is started again, after a second at first and a minute at most, and never given up. systemd holds its socket meanwhile, so a call waits rather than fails.
 5. **The core talks to the plugin** over that socket, `org.wrenway.Plugin1`, on one connection it keeps until the settings change or it breaks, each call limited to 10 seconds and each answer to 64 KiB:
    - `GetInfo`: its id and version, first on every new connection. Another version than the core expects, started in its place meanwhile, isn't sent this one's settings;
@@ -84,7 +84,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 
 **No plugin holds up the router.** The area is handed last and answered at once; the work goes on beside, and what comes of it is an observation. A plugin that fails, hangs or floods is its own trouble:
 
-- **The disk:** 5% of `/var` is kept for the core and root (`tune2fs -m 5 -g wrenway-hal`), since a core that can't open its store restarts the router. Under 64 MiB free, plugins are stopped. A download starts only when the file and what it unpacks to fit.
+- **The disk:** 5% of `/var` is kept for the core and root (`tune2fs -m 5 -g wrenway-hal`), since a core that can't open its store restarts the router. Under 64 MiB free, plugins are stopped. ext4 keeps no inodes that way, so the HAL tells the core there is no room at all once fewer than 5% of them are left. It looks every 2 seconds, and a plugin that does nothing but make empty files can take the last ones before it is stopped; closing that takes a quota for each plugin (below). A download starts only when the file and what it unpacks to fit.
 - **The memory:** the Raspberry Pi's firmware turns the kernel's memory limits off; its image turns them on again.
 - **The router's own ports:** a plugin can't take RADIUS's, mDNS's or the resolver's (`SocketBindDeny=`), nor connect to the web UI's, where it could guess at passwords (a rule of the firewall's own).
 
@@ -103,6 +103,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 
 - **Adoption plugins.** The adoption drivers are in crates of their own ([ADR 0011](../adr/0011-adoption-drivers-live-in-their-own-crates.md)); moving one out needs a second interface, `Adoption1`, and a way for a plugin to reach a device through the HAL's relays.
 - **Network powers**, and confining a plugin's network (ADR 0017).
+- **A quota on each plugin's data,** in bytes and inodes. systemd sets one from version 258 (`StateDirectoryQuota=`); Debian 13 has 257.
 - **What later plugins need from the firewall:** ways in from the internet with a port registry ([#377](https://github.com/aquamoth/wrenway/issues/377)), runtime sets, an inspect hook, block lists as DNS data, a certificate store.
 - **Third-party plugins**, and the owner approving their keys. A plugin's network must be confined first.
 - **Updating by itself**, and installing from a file.

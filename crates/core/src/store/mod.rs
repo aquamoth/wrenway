@@ -1,5 +1,5 @@
 //! The store: the core's database and the only source of truth. The HAL keeps nothing between
-//! boots.
+//! boots but the plugins it unpacked and their data.
 //!
 //! [`Store`] is the trait the rest of the core uses; [`SqliteStore`] is the implementation, on
 //! SQLite with its C library built in. Inside it, the current state is one JSON document, each

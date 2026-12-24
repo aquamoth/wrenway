@@ -1,30 +1,37 @@
 # The OS's part of a factory reset: it erases what the OS keeps of the household on /var, the DHCP
-# server's leases and the journal. The core erases its own store and certificate, then has the box
-# powered off. The HAL starts it through PID 1 and waits for it, when the core asks; started again,
-# it runs again. The HAL's own sandbox may write neither file, so this unit does it.
+# server's leases, the plugins with what they kept, and the journal. The core erases its own store and
+# certificate, then has the box powered off. The HAL starts it through PID 1 and waits for it, when the
+# core asks; started again, it runs again. The HAL's own sandbox may write none of them, so this unit
+# does it.
 [Unit]
-Description=Wrenway factory reset: erase the leases and the journal
-# Starting it stops the DHCP server first, so that nothing writes the leases back.
-Conflicts=wrenway-dnsmasq.service
-After=wrenway-dnsmasq.service
+Description=Wrenway factory reset: erase the leases, the plugins and the journal
+# Starting it stops the DHCP server and every plugin first, so that nothing writes them back.
+Conflicts=wrenway-dnsmasq.service wrenway-plugins.slice
+After=wrenway-dnsmasq.service wrenway-plugins.slice
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/rm -f /var/lib/misc/dnsmasq.leases
-# Every journal file is archived, then every archived one deleted (each but the one active file):
-# what is logged after it is only the reset itself and the shutdown.
-ExecStart=/usr/bin/journalctl --rotate --vacuum-files=1
+# The leases, the plugins' files (/var/lib/wrenway-plugins) and what each kept (wrenway-plugin-<id>,
+# which systemd has under /var/lib/private, with a link to it): one command, which goes on past what it
+# can't delete, and then fails.
+ExecStart=/usr/bin/find /var/lib -maxdepth 2 ( -path /var/lib/misc/dnsmasq.leases -o -path /var/lib/wrenway-plugin* -o -path /var/lib/private/wrenway-plugin* ) -prune -exec /usr/bin/rm -rf {} +
+# The journal goes even when something above couldn't be deleted (ExecStopPost= runs either way), and the
+# unit still ends as failed. Every journal file is archived, then every archived one deleted (each but
+# the one active file): what is logged after it is only the reset itself and the shutdown.
+ExecStopPost=/usr/bin/journalctl --rotate --vacuum-files=1
 # journalctl vacuums only this machine's journal. A box whose firmware gives no steady machine ID (an
 # empty SMBIOS UUID; plain QEMU without -uuid) has one directory per boot, each of another machine:
 # they go whole. %m is this machine's ID.
-ExecStart=/usr/bin/find /var/log/journal -mindepth 1 -not -path /var/log/journal/%m -not -path /var/log/journal/%m/* -delete
+ExecStopPost=/usr/bin/find /var/log/journal -mindepth 1 -not -path /var/log/journal/%m -not -path /var/log/journal/%m/* -delete
 
-# Writes only the lease file's directory and the journal's.
+# Writes only where the leases and the plugins are, and the journal's directory.
 ProtectSystem=strict
-ReadWritePaths=-/var/lib/misc -/var/log/journal
+ReadWritePaths=/var/lib -/var/log/journal
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
-CapabilityBoundingSet=
+# What a plugin kept is its own user's alone, and only that user or CAP_FOWNER deletes a file in a folder
+# it made sticky, such as a tmp of its own.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER

@@ -2,9 +2,10 @@
 //! `docs/design/hal.md`, and "Where the Debian HAL's parts go" in `docs/development/hal.md`.
 //!
 //! It is a program of its own (`main.rs`), which systemd starts on the core's first connection to
-//! the HAL's socket. It holds no business logic and keeps nothing between boots. When it starts it
-//! changes nothing on the box: after a restart the kernel still holds what it last converged, and
-//! the core hands every area over again.
+//! the HAL's socket. It holds no business logic, and keeps nothing between boots but the plugins it
+//! unpacked and their data, on `/var`, of which none runs before the core names it again. When it
+//! starts it changes nothing on the box: after a restart the kernel still holds what it last converged,
+//! and the core hands every area over again.
 //!
 //! Pure parts, unit-tested on Rust values and recorded tool output:
 //!
@@ -49,6 +50,8 @@
 //!   to each device from the box's address in the device's own subnet.
 //! - [`install`]: what the HAL and the install program (`wrenway-install`) agree on, and their
 //!   decisions: the request, the tools' arguments, the phases as the unit's status, the staging tree.
+//! - [`plugins`]: what the HAL, its program for the plugins (`wrenway-plugins`) and their units agree on,
+//!   the plugins area checked, and what the HAL knows and tells of each plugin.
 //! - [`screen`]: what the box's screen shows of its Wi-Fi: the QR code that joins it, with its name,
 //!   drawn into a PNG, and written where the screen finds it, or taken away.
 //!
@@ -77,8 +80,12 @@
 //! - [`power`]: turning the box off and restarting it, and the OS's part of a factory reset, through
 //!   PID 1.
 //! - [`staging`]: copying the carried snapshot into the install's staging tree, as it is, links too.
+//! - `plugin_store`: the plugins on `/var`: a plugin file unpacked there, a version checked again or
+//!   listed, and a plugin erased (Linux).
 //! - The install program, `wrenway-install` (`src/bin/`): the install itself, in the image's unit.
 //! - The mDNS responder, `wrenway-mdns` (`src/bin/`): its socket, in the image's unit, unprivileged.
+//! - The plugins' program, `wrenway-plugins` (`src/bin/`): the one that writes their store, in the
+//!   image's unit.
 //!
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
@@ -114,6 +121,9 @@ pub mod neighbours;
 pub mod observations;
 #[cfg(target_os = "linux")]
 pub mod packet;
+#[cfg(target_os = "linux")]
+pub mod plugin_store;
+pub mod plugins;
 pub mod ports;
 pub mod power;
 pub mod presence;

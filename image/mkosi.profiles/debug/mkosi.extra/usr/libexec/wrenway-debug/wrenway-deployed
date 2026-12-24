@@ -18,7 +18,7 @@
 set -u
 
 deployed=/var/lib/wrenway-deployed
-programs="wrenway-core wrenway-debian-hal wrenway-install wrenway-mdns wrenway-upgrade"
+programs="wrenway-core wrenway-debian-hal wrenway-install wrenway-mdns wrenway-plugins wrenway-upgrade"
 libexec=/usr/libexec/wrenway
 web=/usr/share/wrenway/web
 # How many times as long each step may take (`apply PATIENCE`).

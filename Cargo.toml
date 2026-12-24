@@ -18,6 +18,7 @@ members = [
     "crates/simulator",
     "crates/debian-hal",
     "crates/behaviour",
+    "crates/behaviour/probe",
     "plugins/example",
     "xtask",
 ]
