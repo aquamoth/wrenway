@@ -41,13 +41,22 @@ pub struct Account {
 /// The fewest characters a password may have.
 pub const MIN_PASSWORD: usize = 12;
 
-/// Whether a password may be used: at least [`MIN_PASSWORD`] characters, any characters at all.
-/// It is taken as typed, spaces included.
+/// The most, so that signing in with it always fits what a sign-in may be (`api::sign_ins`).
+pub const MAX_PASSWORD: usize = 1024;
+
+/// Whether a password may be used: [`MIN_PASSWORD`] to [`MAX_PASSWORD`] characters, any characters at
+/// all. It is taken as typed, spaces included.
 pub fn check_password(password: &str) -> Result<(), Refusal> {
     if password.chars().count() < MIN_PASSWORD {
         return Err(Refusal::invalid(
             "password_too_short",
             format!("A password needs at least {MIN_PASSWORD} characters."),
+        ));
+    }
+    if password.chars().count() > MAX_PASSWORD {
+        return Err(Refusal::invalid(
+            "password_too_long",
+            format!("A password can have at most {MAX_PASSWORD} characters."),
         ));
     }
     Ok(())
@@ -63,5 +72,7 @@ mod tests {
         assert!(check_password("otter-maple1").is_ok());
         assert!(check_password("åäöåäöåäöåäö").is_ok(), "12 characters, 24 bytes");
         assert!(check_password("åäöåäöåäöåä").is_err(), "11 characters, 22 bytes");
+        assert!(check_password(&"å".repeat(1024)).is_ok());
+        assert_eq!(check_password(&"a".repeat(1025)).unwrap_err().code(), "password_too_long");
     }
 }

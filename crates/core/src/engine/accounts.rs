@@ -21,22 +21,44 @@ impl Engine {
         Ok(self.store().state()?.accounts.iter().map(|(id, account)| derive::account(id, account)).collect())
     }
 
-    /// Gives an account a new password. Every session stays signed in.
-    pub async fn change_password(&self, id: &AccountId, password: &str, by: Option<Author>) -> Result<Account, Error> {
+    /// Gives an account a new password, and ends every session of it but the one that changes it
+    /// (`session`, its token), with the sign-ins handed over: a password is changed to shut out whoever
+    /// has the old one. From Activate on it takes the `current` one too: else whoever finds a browser
+    /// signed in could shut the owner out.
+    pub async fn change_password(
+        &self,
+        id: &AccountId,
+        password: &str,
+        current: Option<&str>,
+        by: Option<Author>,
+        session: Option<&str>,
+    ) -> Result<Account, Error> {
         state::check_password(password)?;
-        let account = self.set_password(id, password, format!("Changed the password of {id}"), by).await?;
+        if self.activated()? {
+            let hash = self.store().state()?.accounts.get(id).ok_or_else(|| no_account(id))?.password_hash.clone();
+            let Some(current) = current else {
+                return Err(Refusal::invalid("current_password_needed", "Type the current admin password too.").into());
+            };
+            if !self.password_matches(current, &hash).await {
+                return Err(Refusal::wrong_password().into());
+            }
+        }
+        let account = self.set_password(id, password, format!("Changed the password of {id}"), by, session).await?;
         self.keep_readable(id, password);
+        tracing::info!("the password of account {id} was changed: its other sessions ended");
         Ok(account)
     }
 
     /// Gives account `id` `password`, the one way a password is changed: a change people made, a
-    /// revision from Activate on, with `summary` in History.
+    /// revision from Activate on, with `summary` in History. Its sessions but `session` end with it, before
+    /// anything waits on the HAL, and so do the sign-ins handed over.
     async fn set_password(
         &self,
         id: &AccountId,
         password: &str,
         summary: String,
         by: Option<Author>,
+        session: Option<&str>,
     ) -> Result<Account, Error> {
         if !self.store().state()?.accounts.contains_key(id) {
             return Err(no_account(id).into());
@@ -49,7 +71,13 @@ impl Engine {
         saved.password_hash = hash;
         let account = derive::account(id, saved);
         let change = Change { before: &before, after: &state, summary, by, caller: None, rollback: false };
-        self.make(&mut conn, change, &[], None).await?;
+        self.commit_change(&mut conn, change, &[]).await?;
+        match session {
+            Some(token) => self.store().end_other_sessions_of(id, &credentials::token_hash(token))?,
+            None => self.store().end_sessions_of(id)?,
+        }
+        self.handoffs().retain(|_, handoff| handoff.account != *id);
+        self.finish(&mut conn, &before, &state, None).await?;
         Ok(account)
     }
 
@@ -73,8 +101,7 @@ impl Engine {
     ///   kept, and the answer says so.
     /// - **Reset** gives the root account a new random password, as the owner changing it would: a
     ///   revision from Activate on, by root on the command line, refused while no HAL is connected
-    ///   then, as any change is. Unlike a change the owner makes, every session of root ends, and so
-    ///   does every sign-in handed over: whoever forgot the password signs in again with the new one.
+    ///   then, as any change is. Every session of root ends, and so does every sign-in handed over: whoever forgot the password signs in again with the new one.
     ///   The copy is the new password.
     ///
     /// Either is refused before the admin password is saved.
@@ -109,9 +136,7 @@ impl Engine {
         let password = adoption::admin_password(random::below);
         let by = Author { account: id.clone(), via: Via::Cli };
         let summary = format!("Reset the password of {id} on the box itself, for development");
-        self.set_password(id, &password, summary, Some(by)).await?;
-        self.store().end_sessions_of(id)?;
-        self.handoffs().retain(|_, handoff| handoff.account != *id);
+        self.set_password(id, &password, summary, Some(by), None).await?;
         self.keep_readable(id, &password);
         tracing::warn!("the password of account {id} was reset on the box itself, for development: its sessions ended");
         Ok(password)
@@ -164,7 +189,14 @@ impl Engine {
             self.recover(device, id).await?;
         }
         let (token, token_hash) = credentials::new_session();
-        self.store().add_session(&token_hash, id, device)?;
+        {
+            let mut store = self.store();
+            // The password may have been changed while this one was checked, which ended every session.
+            if store.state()?.accounts.get(id).is_none_or(|account| account.password_hash != hash) {
+                return Err(Refusal::wrong_password().into());
+            }
+            store.add_session(&token_hash, id, device)?;
+        }
         tracing::info!("account {id} signed in {}", on(device));
         Ok(token)
     }

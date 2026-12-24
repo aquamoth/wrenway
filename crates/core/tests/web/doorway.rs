@@ -58,8 +58,9 @@ const PROBES: [(&str, &str); 5] = [
 /// Every request for another host is redirected to the doorway by its name, and never cached.
 async fn redirects_every_probe(web: &TestWeb) {
     let to = format!("http://router.home.arpa:{}/", web.http.port());
+    let device = web.http_client_from([127, 0, 0, 2].into());
     for (host, path) in PROBES {
-        let response = web.http_client().get(web.http_url(path)).header(HOST, host).send().await.unwrap();
+        let response = device.get(web.http_url(path)).header(HOST, host).send().await.unwrap();
 
         assert_eq!(response.status(), 302, "{host}{path}");
         assert_eq!(response.headers()[LOCATION], to.as_str(), "{host}{path}");
@@ -83,6 +84,21 @@ async fn once_activated_a_request_for_another_host_is_still_redirected_to_the_do
     let web = TestWeb::activated().await;
 
     redirects_every_probe(&web).await;
+}
+
+#[tokio::test]
+async fn a_browser_outside_the_home_which_a_plugin_connects_goes_on_by_the_name_it_came_by() {
+    let web = TestWeb::activated().await;
+
+    for host in ["wrenway", "wrenway.example.ts.net", "192.0.2.1", "router.home.arpa"] {
+        // From the box's own address, as every connection a plugin opens.
+        let response = web.http_client().get(web.http_url("/")).header(HOST, host).send().await.unwrap();
+
+        assert_eq!(response.status(), 200, "{host}");
+        let page = response.text().await.unwrap();
+        let open = format!("<a href=\"https://{host}:{}/\">Open</a>", web.https.port());
+        assert!(page.contains(&open), "{host}: {page}");
+    }
 }
 
 #[tokio::test]

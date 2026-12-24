@@ -3,13 +3,16 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::{IpAddr, SocketAddr},
     time::{Duration, Instant},
 };
 
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use wrenway_plugin::{Configuration, Status};
+use wrenway_plugin::{Configuration, MOST_TEXT, Status};
+
+use crate::daemon::TUNNEL;
 
 /// The router's name in the tailnet, which Tailscale makes `wrenway-1` when there is one already.
 const NAME: &str = "wrenway";
@@ -19,6 +22,9 @@ const INTERNET: [&str; 2] = ["0.0.0.0/0", "::/0"];
 
 /// Tailscale's admin console, at the list of machines.
 const ADMIN_CONSOLE: &str = "https://login.tailscale.com/admin/machines";
+
+/// Its page with the rules of the owner's network.
+const ACCESS_RULES: &str = "https://login.tailscale.com/admin/acls/file";
 
 /// How long to wait for a link before asking again.
 const LINK_COMES_WITHIN: Duration = Duration::from_secs(60);
@@ -75,7 +81,8 @@ impl Wanted {
         prefs.as_object().cloned().unwrap_or_default()
     }
 
-    /// The change that makes `now`, tailscaled's preferences, what is wanted; none when they are.
+    /// The next change towards what is wanted from `now`, tailscaled's preferences; none when they are.
+    /// It is started last, so that it never runs with what the owner no longer wants.
     pub fn change(&self, now: &Value) -> Option<Value> {
         let mut change = Map::new();
         for (name, wanted) in self.prefs() {
@@ -89,6 +96,9 @@ impl Wanted {
                 change.insert(format!("{name}Set"), set);
                 change.insert(name, wanted);
             }
+        }
+        if change.keys().any(|name| !name.starts_with("WantRunning")) {
+            change.retain(|name, _| !name.starts_with("WantRunning"));
         }
         (!change.is_empty()).then_some(Value::Object(change))
     }
@@ -135,6 +145,10 @@ struct Own {
     /// and nor may be one that is approved while another machine serves it.
     #[serde(rename = "AllowedIPs")]
     sent: Option<BTreeSet<String>>,
+    /// Where the owner's devices may find it: each of the router's own addresses with the port its tunnels
+    /// use, and what the internet sees of it.
+    #[serde(rename = "Addrs", default)]
+    endpoints: Option<Vec<SocketAddr>>,
     /// Its name in the owner's network, in full: `wrenway.example.ts.net.`
     #[serde(rename = "DNSName", default)]
     name: String,
@@ -149,6 +163,9 @@ struct Own {
 /// What it says of the owner's network.
 #[derive(Debug, Clone, Default, Deserialize)]
 struct Tailnet {
+    /// Its name, which for one person's own is the account's, such as an email address.
+    #[serde(rename = "Name", default)]
+    name: String,
     /// Whether the machines there find each other by name.
     #[serde(rename = "MagicDNSEnabled", default)]
     has_names: bool,
@@ -179,6 +196,18 @@ impl Seen {
         self.own.iter().flat_map(|own| &own.sent).any(|sent| sent.contains(route))
     }
 
+    /// Whether its tunnels use [`TUNNEL`], the port the firewall goes by; none while that isn't known.
+    /// tailscaled takes any where the owner's network has `randomizeClientPort` on. A device at home would
+    /// then get the internet through the router whether its group may have it or not. What the internet sees
+    /// may be another port all the same, so the addresses at home tell.
+    pub fn keeps_its_port(&self) -> Option<bool> {
+        let at_home = |address: &&SocketAddr| matches!(address.ip(), IpAddr::V4(ip) if ip.is_private());
+        let endpoints = self.own.iter().flat_map(|own| &own.endpoints).flatten();
+        let mut kept = endpoints.filter(at_home).map(|address| address.port() == TUNNEL).peekable();
+        kept.peek()?;
+        Some(kept.all(|kept| kept))
+    }
+
     /// Where the owner's devices open the router: its name there, or its address where names are off.
     fn address(&self) -> Option<&str> {
         let own = self.own.as_ref()?;
@@ -201,14 +230,22 @@ pub struct Watch {
     asked: Option<Instant>,
     /// Since when Tailscale isn't reached.
     unreached: Option<Instant>,
+    /// Whether its tunnels were seen to use the port the firewall goes by ([`Seen::keeps_its_port`]).
+    keeps_its_port: bool,
 }
 
 impl Watch {
+    /// What to offer of what the owner chose: home's internet only while the firewall can tell who at
+    /// home takes it.
+    pub fn offered(&self, wanted: &Wanted) -> Wanted {
+        Wanted { exit_node: wanted.exit_node && self.keeps_its_port, ..wanted.clone() }
+    }
+
     /// Whether tailscaled is to be asked for a link to sign in with. It knows itself when the one it has is
     /// too old, so it is asked now and then while there is one too.
     pub fn asks_for_a_link(&mut self, seen: &Seen, now: Instant) -> bool {
         if seen.state != "NeedsLogin" {
-            *self = Watch { unreached: self.unreached, ..Watch::default() };
+            self.asked = None;
             return false;
         }
         let every = if seen.sign_in.is_empty() { LINK_COMES_WITHIN } else { LINK_ASKED_EVERY };
@@ -221,6 +258,7 @@ impl Watch {
 
     /// How it is, for the owner, who chose `wanted`, at `now`, which the box's clock calls `clock`.
     pub fn status(&mut self, seen: &Seen, wanted: &Wanted, now: Instant, clock: Timestamp) -> Status {
+        self.keeps_its_port = seen.keeps_its_port() == Some(true);
         if let Some(status) = settled(seen, wanted, clock) {
             self.unreached = None;
             return status;
@@ -259,12 +297,21 @@ fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     }
     let missing = wanted.subnets.iter().filter(|subnet| !seen.is_sent(subnet));
     let (elsewhere, waiting): (Vec<_>, Vec<_>) = missing.partition(|subnet| seen.is_sent_elsewhere(subnet));
-    let internet = wanted.exit_node && INTERNET.iter().any(|route| !seen.is_sent(route));
+    let port = if wanted.exit_node { seen.keeps_its_port() } else { Some(true) };
+    let internet = wanted.exit_node && port == Some(true) && INTERNET.iter().any(|route| !seen.is_sent(route));
     match (!waiting.is_empty(), internet) {
         (true, true) => return in_tailscale("Approve the router's subnets and exit node in Tailscale"),
         (true, false) => return in_tailscale("Approve the router's subnets in Tailscale"),
         (false, true) => return in_tailscale("Approve the router as exit node in Tailscale"),
         (false, false) => {}
+    }
+    match port {
+        Some(true) => {}
+        Some(false) => {
+            return Status::attention("Turn off randomizeClientPort in Tailscale to use home's internet")
+                .with_link("Open Tailscale", ACCESS_RULES);
+        }
+        None => return Status::well("Connecting"),
     }
     let ends = seen.own.as_ref().and_then(|own| own.ends);
     if let Some(end) = ends.filter(|end| end.duration_since(clock) < TOLD_BEFORE_THE_END) {
@@ -273,10 +320,14 @@ fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     if !elsewhere.is_empty() {
         return Status::well("Connected. Another machine serves the subnets.");
     }
-    match seen.address() {
-        Some(address) => Status::well(format!("Connected. The router is at https://{address}")),
-        None => Status::well("Connected"),
-    }
+    let named = |name: &str| match seen.address() {
+        Some(address) => format!("Connected{name}. The router is at https://{address}"),
+        None => format!("Connected{name}"),
+    };
+    // Whose network it is: everyone in it reaches the router.
+    let tailnet = seen.tailnet.as_ref().map(|tailnet| &tailnet.name).filter(|name| !name.is_empty());
+    let whole = tailnet.map(|name| named(&format!(" to {name}")));
+    Status::well(whole.filter(|text| text.chars().count() <= MOST_TEXT).unwrap_or_else(|| named("")))
 }
 
 #[cfg(test)]
@@ -301,7 +352,7 @@ mod tests {
 
     /// Signed in and online, with the routes `approved`.
     fn running(approved: &[&str]) -> Seen {
-        let own = json!({ "Online": true, "AllowedIPs": approved });
+        let own = json!({ "Online": true, "AllowedIPs": approved, "Addrs": ["192.168.1.1:41641"] });
         seen(json!({ "BackendState": "Running", "AuthURL": "", "HaveNodeKey": true, "Self": own, "Health": null }))
     }
 
@@ -358,7 +409,12 @@ mod tests {
             "AutoUpdate": { "Check": false, "Apply": false },
             "AutoUpdateSet": { "CheckSet": true, "ApplySet": true },
         });
-        assert_eq!(home.change(&now), Some(change));
+        assert_eq!(home.change(&now), Some(change.clone()));
+        now["WantRunning"] = json!(false);
+        assert_eq!(home.change(&now), Some(change), "it isn't started before the rest is as wanted");
+        now = Value::Object(home.prefs());
+        now["WantRunning"] = json!(false);
+        assert_eq!(home.change(&now), Some(json!({ "WantRunning": true, "WantRunningSet": true })));
 
         // tailscaled says null for no routes.
         let mut now = Value::Object(wanted(&[], false).prefs());
@@ -399,6 +455,32 @@ mod tests {
     }
 
     #[test]
+    fn homes_internet_is_offered_only_while_the_tunnels_use_the_port_the_firewall_goes_by() {
+        let own = "100.64.0.1/32";
+        let at = |endpoints: &[&str]| {
+            let own = json!({ "Online": true, "AllowedIPs": [own, "192.0.2.0/24"], "Addrs": endpoints });
+            seen(json!({ "BackendState": "Running", "AuthURL": "", "Self": own }))
+        };
+        // The internet sees what a router in front makes of it.
+        let kept = at(&["192.168.1.1:41641", "203.0.113.5:1025", "[2001:db8::1]:41641"]);
+        let stray = at(&["203.0.113.5:41641", "192.168.1.1:50123", "10.0.0.1:41641"]);
+        let unknown = at(&["203.0.113.5:41641"]);
+        let (mut watch, both) = (Watch::default(), wanted(&["192.0.2.0/24"], true));
+        let groups_alone = wanted(&["192.0.2.0/24"], false);
+        assert_eq!(watch.offered(&both), groups_alone, "not before it is known");
+        for (seen, says, offered) in [
+            (&unknown, "Connecting", &groups_alone),
+            (&kept, "Approve the router as exit node in Tailscale", &both),
+            (&stray, "Turn off randomizeClientPort in Tailscale to use home's internet", &groups_alone),
+            (&kept, "Approve the router as exit node in Tailscale", &both),
+        ] {
+            assert_eq!(watch.status(seen, &both, Instant::now(), today()).text.unwrap(), says);
+            assert_eq!(watch.offered(&both), *offered, "{says}");
+        }
+        assert_eq!(watch.status(&unknown, &groups_alone, Instant::now(), today()).text.unwrap(), "Connected");
+    }
+
+    #[test]
     fn it_says_where_the_router_is_once_connected() {
         let mut seen = seen(json!({
             "BackendState": "Running",
@@ -412,8 +494,10 @@ mod tests {
             "CurrentTailnet": { "Name": "example", "MagicDNSSuffix": "example.ts.net", "MagicDNSEnabled": true },
         }));
         let text = |seen: &Seen| shown(seen, &wanted(&[], false)).1;
-        assert_eq!(text(&seen), "Connected. The router is at https://wrenway-1");
-        seen.tailnet = Some(Tailnet { has_names: false });
+        assert_eq!(text(&seen), "Connected to example. The router is at https://wrenway-1");
+        seen.tailnet.as_mut().unwrap().name = "a".repeat(60);
+        assert_eq!(text(&seen), "Connected. The router is at https://wrenway-1", "too long for one line");
+        seen.tailnet = Some(Tailnet::default());
         assert_eq!(text(&seen), "Connected. The router is at https://100.64.0.1");
     }
 

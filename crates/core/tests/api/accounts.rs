@@ -128,8 +128,10 @@ async fn the_password_is_never_served() {
 }
 
 #[tokio::test]
-async fn a_new_password_replaces_the_old_one_and_keeps_this_browser_signed_in() {
+async fn a_new_password_replaces_the_old_one_and_signs_out_every_browser_but_this_one() {
     let core = TestCore::signed_in().await;
+    let mut lost = core.anonymous();
+    assert_eq!(lost.sign_in(PASSWORD).await.0, 204);
 
     let answer =
         core.patch("/api/v1/accounts/root", json!({ "spec": { "password": "harbor-violet-quartz-meadow-208" } })).await;
@@ -138,6 +140,7 @@ async fn a_new_password_replaces_the_old_one_and_keeps_this_browser_signed_in() 
     assert_eq!(core.anonymous().sign_in(PASSWORD).await.0, 401, "the old password no longer signs in");
     assert_eq!(core.anonymous().sign_in("harbor-violet-quartz-meadow-208").await.0, 204);
     assert_eq!(core.get("/api/v1/setup").await.0, 200, "still signed in");
+    assert_eq!(lost.get("/api/v1/setup").await.0, 401, "signed out");
 }
 
 #[tokio::test]
@@ -169,11 +172,24 @@ async fn a_patch_that_sets_nothing_changes_nothing() {
 }
 
 #[tokio::test]
-async fn once_activated_the_signed_in_owner_still_changes_the_password() {
+async fn once_activated_the_signed_in_owner_still_changes_the_password_with_the_current_one() {
     let core = TestCore::activated().await;
+    let new = json!({ "password": "harbor-violet-quartz-meadow-208" });
+    let refused = async |body| {
+        let (status, refusal) = core.patch("/api/v1/accounts/root", body).await;
+        (status, refusal["code"].as_str().unwrap().to_owned())
+    };
 
-    let answer =
-        core.patch("/api/v1/accounts/root", json!({ "spec": { "password": "harbor-violet-quartz-meadow-208" } })).await;
+    // Else whoever finds a browser signed in could shut the owner out.
+    assert_eq!(refused(json!({ "spec": new })).await, (422, "current_password_needed".into()));
+    let guess = json!({ "spec": new, "current_password": "otter-maple-canyon-ember-418" });
+    for _ in 0..5 {
+        assert_eq!(refused(guess.clone()).await, (401, "wrong_password".into()));
+    }
+    assert_eq!(refused(guess).await, (429, "too_many_passwords".into()));
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    let answer = core.patch("/api/v1/accounts/root", json!({ "spec": new, "current_password": PASSWORD })).await;
 
     assert_eq!(answer, (200, root()));
     assert_eq!(core.anonymous().sign_in("harbor-violet-quartz-meadow-208").await.0, 204);

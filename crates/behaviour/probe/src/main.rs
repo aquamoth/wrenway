@@ -9,6 +9,8 @@
 //! - `hold ADDRESS`: how many of 1,000 TCP connections to a port of its own there, one of the box's
 //!   addresses, are open at once, up to the first that fails;
 //! - `flood ADDRESS`: a UDP datagram to each of its first 10,000 ports, and how many were let pass;
+//! - `tunnel ADDRESS:PORT`: a UDP datagram there from port 41641, a VPN's, and its answer, which has a
+//!   second;
 //! - `log LINE`: a line in the journal, said to be from the behaviour suite itself;
 //! - `resolve NAME`: the name's address, from the resolver the plugin is given;
 //! - `bind udp:PORT`, `bind tcp:PORT`: a port of its own on every address;
@@ -96,6 +98,12 @@ fn tried(what: &str) -> io::Result<String> {
             let socket = UdpSocket::bind("0.0.0.0:0")?;
             let sent = |port: &u16| socket.send_to(b"hello", (at, *port)).is_ok();
             Ok((1..=10_000).filter(sent).count().to_string())
+        }
+        "tunnel" => {
+            let socket = UdpSocket::bind("0.0.0.0:41641")?;
+            socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+            socket.send_to(b"hello", at)?;
+            socket.recv(&mut [0; 8]).map(|_| yes)
         }
         #[cfg(unix)]
         "log" => {

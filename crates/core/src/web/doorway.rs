@@ -22,19 +22,29 @@
 //! Before Activate this is every web address of a captive device; from Activate on the HAL
 //! redirects no one's plain HTTP here, so only the appliance's own names arrive, but the rule is
 //! the same. The REST API and its live updates are never served over plain HTTP.
+//!
+//! **A browser outside the home** comes through a plugin, such as Tailscale's, whose connection is the
+//! box's own. It gets the page for whatever name or address it asked for, and its button stays on that:
+//! it resolves none of the appliance's names, and whoever answers `router.home.arpa` where it is may
+//! be anyone.
 
-use std::{net::IpAddr, sync::Arc};
+use std::{
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    sync::Arc,
+};
 
 use axum::{
     Router,
-    extract::Request,
+    extract::{ConnectInfo, Request, connect_info::Connected},
     http::{
         StatusCode,
         header::{CACHE_CONTROL, CONTENT_TYPE, HOST, LOCATION},
         uri::Authority,
     },
     response::{IntoResponse, Response},
+    serve::IncomingStream,
 };
+use tokio::net::TcpListener;
 
 use super::certificate::{APPLIANCE_NAMES, NAME, NAMES};
 use crate::engine::Engine;
@@ -127,6 +137,28 @@ fn name_to_open(host: Option<&str>, held: &[IpAddr]) -> String {
     }
 }
 
+/// The name to stay on for a browser outside the home that asked for `host`: that name or address. None
+/// for what isn't one.
+fn name_outside(host: Option<&str>) -> Option<String> {
+    let name = host.and_then(name_in)?;
+    if name.parse::<Ipv6Addr>().is_ok() {
+        return Some(format!("[{name}]"));
+    }
+    let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    plain.then_some(name)
+}
+
+/// Whether a connection was opened on the box itself, as every one a plugin opens for a device outside.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FromTheBox(bool);
+
+impl Connected<IncomingStream<'_, TcpListener>> for FromTheBox {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        let from: SocketAddr = *stream.remote_addr();
+        FromTheBox(stream.io().local_addr().is_ok_and(|to| to.ip() == from.ip()))
+    }
+}
+
 /// The host a request asks for: its `Host` header, or the host of an absolute URI. None for an
 /// HTTP/1.0 request that names none.
 fn asked_for(request: &Request) -> Option<String> {
@@ -143,22 +175,22 @@ pub(super) fn router(engine: Arc<Engine>, http_port: u16, https_port: u16) -> Ro
     // Never cached: a browser must not keep showing the doorway for some other site's address, nor
     // the setup page after Activate.
     let headers = [(CONTENT_TYPE, "text/html; charset=utf-8"), (CACHE_CONTROL, "no-store")];
-    Router::new().fallback(move |request: Request| {
+    Router::new().fallback(move |ConnectInfo(FromTheBox(from_the_box)): ConnectInfo<FromTheBox>, request: Request| {
         let lan = engine.lan_address().ok().flatten().map(IpAddr::V4);
         let held: Vec<IpAddr> = engine.held_addresses().into_iter().map(IpAddr::V4).collect();
         let host = asked_for(&request);
+        // A store that can't be read leaves the setup page, whose button leads to HTTPS all the same.
+        let activated = engine.activated().unwrap_or(false);
+        // Before Activate there are no plugins, and what the box itself asks for is a developer's.
+        let outside = if activated && from_the_box { name_outside(host.as_deref()) } else { None };
         let response: Response = match host {
+            _ if let Some(name) = &outside => (headers, page(activated, name, https_port)).into_response(),
             Some(host) if !is_own(&host, lan, &held) => {
                 let to = doorway_address(http_port);
                 let body = format!("<!doctype html><a href=\"{to}\">{to}</a>\n");
                 (StatusCode::FOUND, [(LOCATION, to.clone())], headers, body).into_response()
             }
-            host => {
-                // A store that can't be read leaves the setup page, whose button leads to HTTPS all
-                // the same.
-                let activated = engine.activated().unwrap_or(false);
-                (headers, page(activated, &name_to_open(host.as_deref(), &held), https_port)).into_response()
-            }
+            host => (headers, page(activated, &name_to_open(host.as_deref(), &held), https_port)).into_response(),
         };
         async move { response }
     })
@@ -208,6 +240,22 @@ mod tests {
         assert_eq!(name_to_open(Some("192.168.1.153"), &held), "router.home.arpa");
         assert!(is_own("192.168.1.152", None, &held), "never sent to a name its DNS can't resolve");
         assert!(!is_own("192.168.1.1", None, &held), "the other server's own address isn't the appliance");
+    }
+
+    #[test]
+    fn a_browser_outside_the_home_stays_on_the_name_or_address_it_came_by() {
+        for (host, name) in [
+            ("wrenway", Some("wrenway")),
+            ("Wrenway-1.example.ts.net.:80", Some("wrenway-1.example.ts.net")),
+            ("192.0.2.1", Some("192.0.2.1")),
+            ("[2001:DB8::1]:80", Some("[2001:db8::1]")),
+            ("a'b", None),
+            ("not a host", None),
+            ("", None),
+        ] {
+            assert_eq!(name_outside(Some(host)).as_deref(), name, "{host:?}");
+        }
+        assert_eq!(name_outside(None), None);
     }
 
     #[test]

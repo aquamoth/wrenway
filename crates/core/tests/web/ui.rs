@@ -1,6 +1,6 @@
 //! The built web UI, served as static files from its directory, as an image will ship it.
 
-use reqwest::header::{CACHE_CONTROL, CONTENT_TYPE};
+use reqwest::header::{CACHE_CONTROL, CONTENT_TYPE, X_FRAME_OPTIONS};
 
 use crate::support::{ASSET_JS, ASSET_PATH, INDEX_HTML, TestWeb};
 
@@ -13,6 +13,7 @@ async fn the_built_web_ui_is_served_from_its_directory() {
     let asset = https.get(web.https_url(ASSET_PATH)).send().await.unwrap();
 
     assert_eq!(page.headers()[CONTENT_TYPE], "text/html");
+    assert_eq!(page.headers()[X_FRAME_OPTIONS], "DENY", "in no other page's frame");
     assert_eq!(page.text().await.unwrap(), INDEX_HTML);
     assert_eq!(asset.headers()[CONTENT_TYPE], "text/javascript");
     assert_eq!(asset.text().await.unwrap(), ASSET_JS);

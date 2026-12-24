@@ -39,7 +39,7 @@ async fn the_admin_password_is_kept_readable_as_it_is_saved_and_changed() {
     assert_eq!(kept.read().unwrap().as_deref(), Some(PASSWORD));
     assert_eq!(password(engine.kept_password(Request::Fetch).await), PASSWORD);
 
-    engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", None).await.unwrap();
+    engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", None, None, None).await.unwrap();
     assert_eq!(password(engine.kept_password(Request::Fetch).await), "harbor-violet-quartz-meadow-208");
 }
 
@@ -62,7 +62,10 @@ async fn a_kept_password_that_isnt_the_admin_password_any_more_isnt_answered() {
     let (engine, _mock, kept) = keeping(dir.path()).await;
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.activate(root_on_the_web()).await.unwrap();
-    engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", root_on_the_web()).await.unwrap();
+    engine
+        .change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", Some(PASSWORD), root_on_the_web(), None)
+        .await
+        .unwrap();
 
     // A rollback brings back the password of revision 1, which the copy no longer is.
     let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();

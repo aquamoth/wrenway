@@ -310,6 +310,36 @@ async fn a_file_from_another_box_is_refused_until_the_owner_says_to_go_on() {
 }
 
 #[tokio::test]
+async fn what_takes_the_admin_password_again_is_slowed_as_signing_in_is_and_counts_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = activated_on(dir.path()).await;
+    let reset =
+        async |password: &str| core.client.post("/api/v1/system/factory-reset", json!({ "password": password })).await;
+
+    assert_eq!(core.client.download("not-the-password").await.0, 401);
+    assert_eq!(reset("not-the-password").await.0, 401);
+    assert_eq!(core.client.restore(RESTORE, b"", "not-the-password", None).await.0, 401);
+    assert_eq!(core.anonymous().sign_in("not-the-password").await.0, 401);
+    // One without a password counts too, and answers at once, so the second the next ones wait isn't up.
+    assert_eq!(core.client.post("/api/v1/system/factory-reset", json!({})).await.0, 422);
+
+    // Not even the right one is looked at, on any of them.
+    let mut browser = core.anonymous();
+    let (download, reset, restore, sign_in) = tokio::join!(
+        core.client.download(PASSWORD),
+        reset(PASSWORD),
+        core.client.restore(RESTORE, b"", PASSWORD, None),
+        browser.sign_in(PASSWORD),
+    );
+    assert_eq!((download.0, restore.0, sign_in.0), (429, 429, 429));
+    assert_eq!((reset.0, reset.1["code"].as_str()), (429, Some("too_many_passwords")));
+
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(core.client.download(PASSWORD).await.0, 200);
+    assert_eq!(core.client.download("not-the-password").await.0, 401, "counted afresh");
+}
+
+#[tokio::test]
 async fn before_the_admin_password_anyone_restores_with_the_files_password() {
     let dir = tempfile::tempdir().unwrap();
     let core = TestCore::start_on(&dir.path().join("store.sqlite")).await;

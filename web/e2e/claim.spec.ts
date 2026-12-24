@@ -7,11 +7,12 @@ import { PASSWORD, expect, test, type Testbed } from './testbed'
 const TABLET = '02:00:00:00:00:01'
 const LAPTOP = '02:00:00:00:00:02'
 
-/** Who the simulator was last handed in each access group (the setup group too), and who is black-holed. */
+/** Who the simulator was last handed in each access group (the setup group too), and who is black-holed; null before it was. */
 async function routed(testbed: Testbed) {
   const { reachability } = JSON.parse(await testbed.sim('show')) as {
-    reachability: { groups: { id: string; devices: string[] }[]; black_hole: string[] }
+    reachability: { groups: { id: string; devices: string[] }[]; black_hole: string[] } | null
   }
+  if (!reachability) return null
   return {
     groups: Object.fromEntries(reachability.groups.map((g) => [g.id, g.devices])),
     black_hole: reachability.black_hole,

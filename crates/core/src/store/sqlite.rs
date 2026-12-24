@@ -577,6 +577,11 @@ impl Store for SqliteStore {
         Ok(())
     }
 
+    fn end_other_sessions_of(&mut self, account: &AccountId, token_hash: &str) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM sessions WHERE account = ?1 AND token_hash != ?2", [&account.0, token_hash])?;
+        Ok(())
+    }
+
     fn session_account(&self, token_hash: &str) -> Result<Option<AccountId>, StoreError> {
         let account = self
             .db
