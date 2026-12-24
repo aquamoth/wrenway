@@ -6,7 +6,8 @@
 //!   could be written;
 //! - `call PATH`: a connection to the Unix socket there;
 //! - `connect ADDRESS:PORT`: a TCP connection, which has two seconds;
-//! - `send ADDRESS:PORT`: a UDP datagram, and whether something answers it within two seconds;
+//! - `hold ADDRESS`: how many of 1,000 TCP connections to a port of its own there, one of the box's
+//!   addresses, are open at once, up to the first that fails;
 //! - `flood ADDRESS`: a UDP datagram to each of its first 10,000 ports, and how many were let pass;
 //! - `log LINE`: a line in the journal, said to be from the behaviour suite itself;
 //! - `resolve NAME`: the name's address, from the resolver the plugin is given;
@@ -17,7 +18,7 @@
 
 use std::{
     io,
-    net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
+    net::{IpAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
     process::ExitCode,
     sync::Mutex,
     time::Duration,
@@ -85,13 +86,11 @@ fn tried(what: &str) -> io::Result<String> {
             let at = at.parse().map_err(io::Error::other)?;
             TcpStream::connect_timeout(&at, Duration::from_secs(2)).map(|_| yes)
         }
-        "send" => {
-            let socket = UdpSocket::bind("0.0.0.0:0")?;
-            socket.set_read_timeout(Some(Duration::from_secs(2)))?;
-            socket.set_broadcast(true)?;
-            socket.connect(at)?;
-            socket.send(b"hello")?;
-            socket.recv(&mut [0; 64]).map(|_| yes)
+        "hold" => {
+            let own = TcpListener::bind("0.0.0.0:0")?;
+            let at = (at.parse::<IpAddr>().map_err(io::Error::other)?, own.local_addr()?.port()).into();
+            let open = || Some((TcpStream::connect_timeout(&at, Duration::from_secs(2)).ok()?, own.accept().ok()?));
+            Ok((0..1_000).map_while(|_| open()).collect::<Vec<_>>().len().to_string())
         }
         "flood" => {
             let socket = UdpSocket::bind("0.0.0.0:0")?;

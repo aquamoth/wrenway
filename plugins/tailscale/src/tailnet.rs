@@ -51,10 +51,6 @@ impl Wanted {
         }
     }
 
-    fn nothing(&self) -> bool {
-        self.subnets.is_empty() && !self.exit_node
-    }
-
     /// Whether a subnet to reach isn't sent here.
     pub fn waits_for_a_subnet(&self, seen: &Seen) -> bool {
         seen.is_connected() && self.subnets.iter().any(|subnet| !seen.is_sent(subnet))
@@ -68,8 +64,8 @@ impl Wanted {
             "WantRunning": true,
             "Hostname": NAME,
             "AdvertiseRoutes": routes,
-            // Nothing comes in while nothing was chosen: not to the router's own address there either.
-            "ShieldsUp": self.nothing(),
+            // The router itself is reached whatever is chosen, for the owner to manage it from afar.
+            "ShieldsUp": false,
             // The box's own names and routes stay its own.
             "CorpDNS": false,
             "RouteAll": false,
@@ -118,6 +114,9 @@ pub struct Seen {
     has_signed_in: bool,
     #[serde(rename = "Self")]
     own: Option<Own>,
+    /// The owner's network; none before it is signed in.
+    #[serde(rename = "CurrentTailnet", default)]
+    tailnet: Option<Tailnet>,
     /// What tailscaled finds wrong, in words.
     #[serde(rename = "Health")]
     troubles: Option<Vec<String>>,
@@ -136,9 +135,23 @@ struct Own {
     /// and nor may be one that is approved while another machine serves it.
     #[serde(rename = "AllowedIPs")]
     sent: Option<BTreeSet<String>>,
+    /// Its name in the owner's network, in full: `wrenway.example.ts.net.`
+    #[serde(rename = "DNSName", default)]
+    name: String,
+    /// Its own addresses there, the IPv4 one first.
+    #[serde(rename = "TailscaleIPs")]
+    addresses: Option<Vec<String>>,
     /// When its sign-in ends; none when it doesn't.
     #[serde(rename = "KeyExpiry")]
     ends: Option<Timestamp>,
+}
+
+/// What it says of the owner's network.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Tailnet {
+    /// Whether the machines there find each other by name.
+    #[serde(rename = "MagicDNSEnabled", default)]
+    has_names: bool,
 }
 
 /// What tailscaled says of the other machines in the owner's network.
@@ -164,6 +177,14 @@ impl Seen {
     /// Whether Tailscale sends `route` here.
     fn is_sent(&self, route: &str) -> bool {
         self.own.iter().flat_map(|own| &own.sent).any(|sent| sent.contains(route))
+    }
+
+    /// Where the owner's devices open the router: its name there, or its address where names are off.
+    fn address(&self) -> Option<&str> {
+        let own = self.own.as_ref()?;
+        let name = own.name.split('.').next().filter(|name| !name.is_empty());
+        let has_names = self.tailnet.as_ref().is_some_and(|tailnet| tailnet.has_names);
+        name.filter(|_| has_names).or_else(|| own.addresses.iter().flatten().next().map(String::as_str))
     }
 
     /// Whether Tailscale sends `subnet` to another machine.
@@ -249,13 +270,13 @@ fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     if let Some(end) = ends.filter(|end| end.duration_since(clock) < TOLD_BEFORE_THE_END) {
         return in_tailscale(&format!("The sign-in ends on {}", end.to_zoned(TimeZone::UTC).strftime("%-d %B")));
     }
-    Status::well(if !elsewhere.is_empty() {
-        "Connected. Another machine serves the subnets."
-    } else if wanted.nothing() {
-        "Connected. Choose what to reach."
-    } else {
-        "Connected"
-    })
+    if !elsewhere.is_empty() {
+        return Status::well("Connected. Another machine serves the subnets.");
+    }
+    match seen.address() {
+        Some(address) => Status::well(format!("Connected. The router is at https://{address}")),
+        None => Status::well("Connected"),
+    }
 }
 
 #[cfg(test)]
@@ -302,17 +323,17 @@ mod tests {
     }
 
     #[test]
-    fn tailscaled_is_set_to_what_was_chosen_and_nothing_comes_in_before() {
-        for (chosen, routes, shields_up) in [
-            (wanted(&[], false), json!([]), true),
-            (wanted(&["192.0.2.0/24"], false), json!(["192.0.2.0/24"]), false),
-            (wanted(&[], true), json!(["0.0.0.0/0", "::/0"]), false),
+    fn tailscaled_is_set_to_what_was_chosen_and_always_lets_the_owner_in() {
+        for (chosen, routes) in [
+            (wanted(&[], false), json!([])),
+            (wanted(&["192.0.2.0/24"], false), json!(["192.0.2.0/24"])),
+            (wanted(&[], true), json!(["0.0.0.0/0", "::/0"])),
         ] {
             let prefs = json!({
                 "WantRunning": true,
                 "Hostname": "wrenway",
                 "AdvertiseRoutes": routes,
-                "ShieldsUp": shields_up,
+                "ShieldsUp": false,
                 "CorpDNS": false,
                 "RouteAll": false,
                 "AutoUpdate": { "Check": false, "Apply": false },
@@ -344,7 +365,7 @@ mod tests {
         now["AdvertiseRoutes"] = Value::Null;
         assert_eq!(wanted(&[], false).change(&now), None);
         let change = wanted(&["192.0.2.0/24"], false).change(&now).unwrap();
-        assert_eq!((&change["AdvertiseRoutesSet"], &change["ShieldsUpSet"]), (&json!(true), &json!(true)));
+        assert_eq!(change, json!({ "AdvertiseRoutes": ["192.0.2.0/24"], "AdvertiseRoutesSet": true }));
     }
 
     #[test]
@@ -363,7 +384,7 @@ mod tests {
         assert_eq!(shown(&machine, &home), approve("Approve the router in Tailscale"));
 
         let own = "100.64.0.1/32";
-        assert_eq!(shown(&running(&[own]), &wanted(&[], false)), well("Connected. Choose what to reach."));
+        assert_eq!(shown(&running(&[own]), &wanted(&[], false)), well("Connected"));
         assert_eq!(shown(&running(&[own]), &home), approve("Approve the router's subnets in Tailscale"));
         assert_eq!(shown(&running(&[own]), &both), approve("Approve the router's subnets and exit node in Tailscale"));
         assert_eq!(
@@ -375,6 +396,25 @@ mod tests {
         let mut locked = running(&[own, "192.0.2.0/24"]);
         locked.troubles = Some(vec!["this node is locked out by tailnet lock".into()]);
         assert_eq!(shown(&locked, &home), approve("Sign the router for the tailnet lock"));
+    }
+
+    #[test]
+    fn it_says_where_the_router_is_once_connected() {
+        let mut seen = seen(json!({
+            "BackendState": "Running",
+            "AuthURL": "",
+            "Self": {
+                "Online": true,
+                "AllowedIPs": ["100.64.0.1/32"],
+                "DNSName": "wrenway-1.example.ts.net.",
+                "TailscaleIPs": ["100.64.0.1", "2001:db8::1"],
+            },
+            "CurrentTailnet": { "Name": "example", "MagicDNSSuffix": "example.ts.net", "MagicDNSEnabled": true },
+        }));
+        let text = |seen: &Seen| shown(seen, &wanted(&[], false)).1;
+        assert_eq!(text(&seen), "Connected. The router is at https://wrenway-1");
+        seen.tailnet = Some(Tailnet { has_names: false });
+        assert_eq!(text(&seen), "Connected. The router is at https://100.64.0.1");
     }
 
     #[test]

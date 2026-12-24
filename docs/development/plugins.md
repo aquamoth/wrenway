@@ -111,4 +111,4 @@ headscale nodes approve-routes -i 1 -r 192.0.2.0/24
 headscale nodes expire -i 1 -e 2030-01-03T10:00:00Z                         # when the sign-in ends
 ```
 
-`plugin` needs `tailscaled` beside it, as in the packed plugin's folder, headscale needs a certificate the plugin's computer trusts, and the device outside runs Tailscale's own command with `--login-server` and `--accept-routes`. What a device outside must not reach is worth trying on a box or in the behaviour suite's container, where the firewall's rule is: the router's address at home, its address in the tailnet, and a group that wasn't chosen.
+`plugin` needs `tailscaled` beside it, as in the packed plugin's folder, headscale needs a certificate the plugin's computer trusts, and the device outside runs Tailscale's own command with `--login-server` and `--accept-routes`. Worth trying from the device outside: the router's web UI at its address in the tailnet, whatever is chosen, and at its address in a chosen group; and that a group that wasn't chosen can't be reached.

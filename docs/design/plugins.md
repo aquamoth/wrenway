@@ -90,26 +90,19 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 - **The memory:** the Raspberry Pi's firmware turns the kernel's memory limits off; its image turns them on again.
 - **The connections:** all plugins together have at most 4096 open through the firewall, so none fills the table that the whole home's connections are in. A rule of the firewall's own drops the rest.
 - **The log:** they write to a journal of their own, of 8 MiB, so none pushes out the router's.
-- **The router's own services:** a plugin can't take the ports of RADIUS, mDNS or the resolver (`SocketBindDeny=`), and it reaches no address of the router's own, loopback included, but the resolver's (a rule of the firewall's own, below).
+- **The router's own services:** a plugin can't take the ports of RADIUS, mDNS or the resolver (`SocketBindDeny=`), and all plugins together have at most 256 connections open to the router itself (below).
 
-**The rule on the router's own addresses.** A plugin that lets devices outside in, as Tailscale's does, makes their connections itself, so to the router they come from the router. tailscaled hands what comes to its own address in the owner's network on to `127.0.0.1`, and has no setting against it, and the router has an address in every chosen subnet. So without a rule every service here is open to them: the web UI, RADIUS, and what listens on loopback because only the box itself should reach it. The rule is by the plugins' group and by what the kernel holds for its own:
+**What this guards against is a plugin that goes wrong, not one that means harm** (the owner's decision). A plugin is signed with the release key, as the router's own programs are, and a hostile one on the home's network is as bad as any hostile device there. So a plugin may reach the router as a device at home may: its web UI, behind the admin password, and its resolver. That is what lets the owner manage the home from afar: tailscaled hands what comes to the router's address in the owner's network on to `127.0.0.1`, and the router has an address in every chosen subnet. What is limited is how much a plugin may use:
 
 ```
 chain output {
 	type filter hook output priority filter; policy accept;
 	meta skgid wrenway-plugins ct state new ct count over 4096 drop
-	meta skgid wrenway-plugins fib daddr type { local, broadcast } jump from_a_plugin
-}
-chain from_a_plugin {
-	ip daddr 127.0.0.2 meta l4proto { tcp, udp } th dport 53 accept
-	meta l4proto tcp reject with tcp reset
-	reject with icmpx admin-prohibited
+	meta skgid wrenway-plugins fib daddr type local meta l4proto tcp ct state new ct count over 256 drop
 }
 ```
 
-- **The resolver** answers plugins on `127.0.0.2`, which their own `resolv.conf` names. On `127.0.0.1` it would answer whoever is outside too. The owner's own devices may still ask for the home's names through tailscaled itself, which answers them whatever is chosen.
-- **Broadcast** is in it so that nothing outside can call to a whole subnet at once.
-- **It refuses rather than drops,** so that a wrong address fails at once.
+- **256 connections to the router itself,** since the core may have 1024 files open, and one that can't open another serves nobody.
 - **A ping** from a plugin needs no privilege: the image lets every group ping (`net.ipv4.ping_group_range`).
 
 ## Settings and the web UI
@@ -126,11 +119,11 @@ chain from_a_plugin {
 ## Left for later
 
 - **Adoption plugins.** The adoption drivers are in crates of their own ([ADR 0011](../adr/0011-adoption-drivers-live-in-their-own-crates.md)); moving one out needs a second interface, `Adoption1`, and a way for a plugin to reach a device through the HAL's relays.
-- **Network powers**, and confining a plugin's network (ADR 0017). [Tailscale's plugin](../plugins/tailscale.md) needs none: tailscaled runs without a network device. A VPN that carries an access group's traffic *out* does: a namespace with a device the HAL makes, a way for a group's traffic into it, the group's DNS through it, and nothing going around it when it is down.
+- **Network powers** (ADR 0017). [Tailscale's plugin](../plugins/tailscale.md) needs none: tailscaled runs without a network device. A VPN that carries an access group's traffic *out* does: a namespace with a device the HAL makes, a way for a group's traffic into it, the group's DNS through it, and nothing going around it when it is down.
 - **A quota on each plugin's data,** in bytes and inodes. systemd sets one from version 258 (`StateDirectoryQuota=`); Debian 13 has 257.
 - **A word to a plugin before Remove,** so that it can sign the router out where the owner signed it in. Tailscale's leaves a machine in the owner's list, which the owner deletes there.
 - **The devices outside in the web UI.** What comes in through Tailscale is the router's own traffic, in no access group.
 - **What later plugins need from the firewall:** ways in from the internet with a port registry ([#377](https://github.com/aquamoth/wrenway/issues/377)), runtime sets, an inspect hook, block lists as DNS data, a certificate store.
-- **Third-party plugins**, and the owner approving their keys. A plugin's network must be confined first.
+- **Third-party plugins**, and the owner approving their keys. Whether what guards against mistakes is enough for them is decided then.
 - **Updating by itself**, together with the router ([#399](https://github.com/aquamoth/wrenway/issues/399)), and installing from a file.
 - **A plugin's data in a backup** of everything ([#400](https://github.com/aquamoth/wrenway/issues/400)).

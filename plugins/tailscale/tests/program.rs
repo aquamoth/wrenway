@@ -233,8 +233,9 @@ fn configuration(set: Value) -> Configuration {
 
 /// The status of a tailscaled that is signed in, with the routes `approved`.
 fn signed_in(approved: &[&str]) -> Value {
-    let own = json!({ "Online": true, "AllowedIPs": approved });
-    json!({ "BackendState": "Running", "AuthURL": "", "HaveNodeKey": true, "Self": own, "Health": null })
+    let own = json!({ "Online": true, "AllowedIPs": approved, "DNSName": "wrenway.example.ts.net." });
+    let tailnet = json!({ "MagicDNSEnabled": true });
+    json!({ "BackendState": "Running", "AuthURL": "", "HaveNodeKey": true, "Self": own, "CurrentTailnet": tailnet })
 }
 
 /// Asks the owner for what is done in Tailscale's admin console.
@@ -247,19 +248,19 @@ async fn the_owner_signs_in_and_chooses_what_to_reach() {
     let plugin = Plugin::start().await;
     // Its client takes no plugin but the one its manifest names, and sends it its settings first.
     plugin.shows(Status::attention("Not signed in").with_link("Sign in", "https://example.com/a/1")).await;
-    assert_eq!((plugin.pref("WantRunning"), plugin.pref("ShieldsUp")), (json!(true), json!(true)));
+    assert_eq!((plugin.pref("WantRunning"), plugin.pref("ShieldsUp")), (json!(true), json!(false)));
     assert_eq!(plugin.tailscaled().told, ["PATCH prefs", "POST login-interactive"]);
 
     // Nothing tells it that the owner did: it looks every few seconds.
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32"]);
-    plugin.shows(Status::well("Connected. Choose what to reach.")).await;
+    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
 
     plugin.set(json!({ "groups": ["home"] })).await;
     plugin.shows(approve("Approve the router's subnets in Tailscale")).await;
-    assert_eq!((plugin.pref("AdvertiseRoutes"), plugin.pref("ShieldsUp")), (json!(["192.0.2.0/24"]), json!(false)));
+    assert_eq!(plugin.pref("AdvertiseRoutes"), json!(["192.0.2.0/24"]));
 
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
-    plugin.shows(Status::well("Connected")).await;
+    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
 }
 
 #[tokio::test]
@@ -275,21 +276,21 @@ async fn another_machine_may_serve_the_subnets() {
 async fn a_tailscaled_that_cant_be_set_as_wanted_is_a_problem() {
     let plugin = Plugin::start().await;
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
-    plugin.shows(Status::well("Connected. Choose what to reach.")).await;
+    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
     let problem = Status::problem("Tailscale can't be set up");
 
     plugin.tailscaled().refuses = "PATCH prefs";
     plugin.set(json!({ "groups": ["home"] })).await;
     plugin.shows(problem.clone()).await;
     plugin.tailscaled().refuses = "";
-    plugin.shows(Status::well("Connected")).await;
+    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
 
     // A later tailscaled may have another name for it.
-    plugin.tailscaled().passes_over = "ShieldsUp";
+    plugin.tailscaled().passes_over = "AdvertiseRoutes";
     plugin.set(json!({})).await;
     plugin.shows(problem.clone()).await;
     plugin.tailscaled().passes_over = "";
-    plugin.shows(Status::well("Connected. Choose what to reach.")).await;
+    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
 
     plugin.tailscaled().status = json!({ "State": "Running" });
     plugin.shows(problem).await;

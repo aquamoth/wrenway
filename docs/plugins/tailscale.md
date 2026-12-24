@@ -1,13 +1,14 @@
 # Tailscale
 
-Reach home from your own phone and computers, wherever they are. The plugin makes the router a machine in your [Tailscale](https://tailscale.com) network, so you need an account there, and Tailscale's app on each device you take along. No port is opened towards the internet.
+Reach home, and manage your router, from your own phone and computers, wherever they are. The plugin makes the router a machine in your [Tailscale](https://tailscale.com) network, so you need an account there, and Tailscale's app on each device you take along. No port is opened towards the internet.
 
 ## Set it up
 
 1. **Settings › Plugins › Tailscale › Install.**
 2. **Sign in** opens Tailscale. Sign in with the account your devices use. The router appears there as `wrenway`.
-3. **Reach these from outside:** choose the access groups. None is chosen at first, and then nothing at home can be reached.
-4. **Approve** what you chose. The plugin says so, with a link to Tailscale's list of machines: open `wrenway` there, then **Edit route settings**, and tick what is new. Tailscale asks again when you choose another group.
+3. **Manage the router from outside:** open `https://wrenway` on a device with Tailscale, and sign in with the admin password. The plugin shows the address, which is another if you already had a machine called `wrenway`. The browser warns about the router's certificate the first time, as it did at home.
+4. **Reach these from outside:** choose the access groups. None is chosen at first, and then only the router can be reached.
+5. **Approve** what you chose. The plugin says so, with a link to Tailscale's list of machines: open `wrenway` there, then **Edit route settings**, and tick what is new. Tailscale asks again when you choose another group.
 
 Then open what you want by its address, such as `192.0.2.20`. A device needs nothing set up, except one with Linux, which takes the home's addresses after `tailscale set --accept-routes`.
 
@@ -22,9 +23,8 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 | Not signed in, or Signed out | **Sign in** |
 | Approve the router, its subnets, or it as exit node | **Open Tailscale**, and approve it |
 | Sign the router for the tailnet lock | Sign it from a device that may: you turned Tailscale's tailnet lock on |
-| Connected. Choose what to reach. | Choose an access group, or the exit node |
 | The sign-in ends on a date | **Open Tailscale**, and **Disable key expiry** for `wrenway` |
-| Connected | |
+| Connected. The router is at https://wrenway | Open that address outside, to manage the router |
 | Connected. Another machine serves the subnets. | Nothing: they are reached through that machine. The router takes over when it is gone, once its subnets are approved |
 | Can't reach Tailscale | See whether the internet works. Devices already connected may go on for a while |
 | Tailscale doesn't answer | Wait: it is started again by itself |
@@ -32,8 +32,8 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 
 ## What can be reached, and what can't
 
-- **Only the chosen groups' addresses.** An access group that isn't chosen can't be reached, whatever Tailscale's own rules say: the router refuses it.
-- **Not the router itself:** not its web UI, on its address at home or its address in Tailscale. Change its settings at home.
+- **Of the home, only the chosen groups' addresses.** An access group that isn't chosen can't be reached, whatever Tailscale's own rules say: the router refuses it.
+- **The router itself,** always: its web UI, with the admin password, at its address in Tailscale and at its address in a chosen group.
 - **Switches and access points** have their addresses in the group the infrastructure is in. Choose that group, and their pages can be reached too.
 - **With the exit node** a device reaches the internet, and of the home still only the chosen groups.
 - **Who may:** the devices of your Tailscale network, as its access rules say. By default that is all of them, and those of anyone you shared the router with.
