@@ -30,6 +30,7 @@ mod deadline;
 mod devices;
 mod error;
 pub mod events;
+mod floor_plans;
 mod groups;
 mod icons;
 mod infrastructure;
@@ -125,6 +126,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(plugins::routes())
         .merge(wifi::routes())
         .merge(traffic::routes())
+        .merge(floor_plans::routes())
         .merge(events::routes())
         // One count for all that takes the admin password.
         .layer(axum::Extension(Arc::new(sign_ins::SignIns::default())))

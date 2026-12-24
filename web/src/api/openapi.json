@@ -1159,6 +1159,213 @@
         }
       }
     },
+    "/api/v1/floor-plans": {
+      "get": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Read the floor plans and where items are placed. The live topic `floor_plans` goes on from it.",
+        "operationId": "get_floor_plans",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorPlans"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Change the floor plans, and where items are placed: each list is replaced whole. It is no revision:\nit is neither in History nor in the configuration file. Only the root account may.",
+        "operationId": "update_floor_plans",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FloorPlansUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorPlans"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Something can't be drawn there (`invalid_floor_plans`), or a plan names an image the router doesn't have (`no_such_image`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/floor-plans/images": {
+      "post": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Upload an image for a floor plan: a PNG, a JPEG or a WebP of at most 10 MB and 16 megapixels, as the\nrequest's body. The router decodes it, turns it upright as its Exif says, and keeps an image of at\nmost 2400 pixels a side that it encoded itself. The upload alone changes nothing: a `PATCH` then\nnames it in a plan. One no plan names is removed a day later, at the next upload. Only the root\naccount may.",
+        "operationId": "upload_floor_plan_image",
+        "requestBody": {
+          "description": "The image, as its bytes",
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "$ref": "#/components/schemas/Image"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "$ref": "#/components/schemas/Image"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "$ref": "#/components/schemas/Image"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The image, kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorPlanImage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The image is larger than 10 MB (`too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It is no PNG, JPEG or WebP image (`not_an_image`), it doesn't decode (`unreadable_image`), or it has more than 16 megapixels (`too_many_pixels`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/floor-plans/images/{hash}": {
+      "get": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "A floor plan's image, by its hash. Its name is its content, so it is cached for good.",
+        "operationId": "get_floor_plan_image",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "description": "The image's hash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/Image"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "$ref": "#/components/schemas/Image"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The router has no such image (`no_such_image`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/groups": {
       "get": {
         "tags": [
@@ -5004,6 +5211,78 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_FloorPlans": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "The home's floor plans, drawn behind the network map, and where items are placed on the map (#419).\nThere is one, for the whole home. It is no part of the configuration: it is in no revision and in no\nconfiguration file.\n\nPositions are in the map's own units, x to the right and y down, with the router at 0,0 while it isn't\nplaced. A device's icon is 38 units across.",
+                  "required": [
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "spec": {
+                      "$ref": "#/components/schemas/FloorPlansSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/FloorPlansStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "The home's floor plans, drawn behind the network map, and where items are placed on the map (#419).\nThere is one, for the whole home. It is no part of the configuration: it is in no revision and in no\nconfiguration file.\n\nPositions are in the map's own units, x to the right and y down, with the router at 0,0 while it isn't\nplaced. A device's icon is 38 units across.",
+                "required": [
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "spec": {
+                    "$ref": "#/components/schemas/FloorPlansSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/FloorPlansStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_Group": {
         "oneOf": [
           {
@@ -7109,6 +7388,169 @@
         },
         "additionalProperties": false
       },
+      "FloorPlan": {
+        "type": "object",
+        "description": "A floor plan: a floor, or another building.",
+        "required": [
+          "id",
+          "image",
+          "x",
+          "y",
+          "width",
+          "turns"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Its id, which the client picks: 1 to 64 letters, digits, `-` and `_`.",
+            "example": "ground-floor"
+          },
+          "image": {
+            "type": "string",
+            "description": "Its image: the hash that `POST /floor-plans/images` answered."
+          },
+          "turns": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many quarter turns clockwise it is turned, 0 to 3.",
+            "maximum": 3,
+            "minimum": 0
+          },
+          "width": {
+            "type": "number",
+            "format": "double",
+            "description": "How wide the image is drawn, before it is turned. Its height follows."
+          },
+          "x": {
+            "type": "number",
+            "format": "double",
+            "description": "Where its middle is."
+          },
+          "y": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FloorPlanImage": {
+        "type": "object",
+        "description": "An image of a floor plan, as the router keeps it: one it encoded itself, at most 2400 pixels a side.",
+        "required": [
+          "id",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The SHA-256 of what is kept, in lowercase hex: where it is served, `GET /floor-plans/images/{hash}`."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its size in pixels.",
+            "minimum": 0
+          }
+        }
+      },
+      "FloorPlans": {
+        "type": "object",
+        "description": "The home's floor plans, drawn behind the network map, and where items are placed on the map (#419).\nThere is one, for the whole home. It is no part of the configuration: it is in no revision and in no\nconfiguration file.\n\nPositions are in the map's own units, x to the right and y down, with the router at 0,0 while it isn't\nplaced. A device's icon is 38 units across.",
+        "required": [
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/FloorPlansSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/FloorPlansStatus"
+          }
+        }
+      },
+      "FloorPlansSpec": {
+        "type": "object",
+        "required": [
+          "plans",
+          "places"
+        ],
+        "properties": {
+          "places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Place"
+            },
+            "description": "Where items are placed. An item with no place here sits by what it hangs off."
+          },
+          "plans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FloorPlan"
+            },
+            "description": "The plans, each drawn over those before it."
+          }
+        }
+      },
+      "FloorPlansSpecPatch": {
+        "type": "object",
+        "description": "A change to the floor plans: each list as it is to be, whole. One left out stays as it is.",
+        "properties": {
+          "places": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Place"
+            }
+          },
+          "plans": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/FloorPlan"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "FloorPlansStatus": {
+        "type": "object",
+        "required": [
+          "images"
+        ],
+        "properties": {
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FloorPlanImage"
+            },
+            "description": "The images the plans name."
+          }
+        }
+      },
+      "FloorPlansUpdate": {
+        "type": "object",
+        "description": "A change to the floor plans.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/FloorPlansSpecPatch"
+          }
+        },
+        "additionalProperties": false
+      },
       "Group": {
         "type": "object",
         "description": "An access group: a named set of devices that share the same network rules. Every device is in\nexactly one.",
@@ -8899,6 +9341,97 @@
           "end"
         ]
       },
+      "Place": {
+        "type": "object",
+        "description": "Where an item is placed.",
+        "required": [
+          "item",
+          "x",
+          "y"
+        ],
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/PlacedItem"
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The plan it sticks to, by id; null for a spot on the map itself."
+          },
+          "x": {
+            "type": "number",
+            "format": "double",
+            "description": "On a plan, how far from its image's left edge, as a part of its width (0 to 1), before the plan is\nturned. Otherwise where on the map."
+          },
+          "y": {
+            "type": "number",
+            "format": "double",
+            "description": "On a plan, how far from its image's top edge, as a part of its height (0 to 1), before the plan is\nturned. Otherwise where on the map."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PlacedItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The device's id."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "device"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The appliance, a switch, an access point or an inferred switch.",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The item's id."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "infrastructure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Where the internet comes into the home.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "internet"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What is placed."
+      },
       "Plugin": {
         "type": "object",
         "description": "A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is\n`status.stage`, with the fields that go with it: a client works out nothing by itself.",
@@ -10635,6 +11168,27 @@
             ]
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_FloorPlans"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "floor_plans"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
             "type": "object",
             "description": "The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,\nsubscribed or not. It is no topic: nobody subscribes to it.",
             "required": [
@@ -10876,7 +11430,8 @@
           "traffic",
           "port_traffic",
           "plugins",
-          "plugin_offers"
+          "plugin_offers",
+          "floor_plans"
         ]
       },
       "TrafficHistory": {

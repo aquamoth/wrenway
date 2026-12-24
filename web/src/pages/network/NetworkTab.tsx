@@ -17,23 +17,34 @@
 // (devices/moving.ts); one still on an old IP (#321) says that, orange (mark.ts). First boot's
 // Your network step draws the same map (setup/scan/ScanStep.tsx).
 //
+// Arrange, beside the funnel, lets the owner put the home's floor plans behind the map and drag items to
+// where they are (#419, ArrangeMap.tsx). Meanwhile Done and Cancel stand in its place: Done saves it all
+// at once, Cancel drops it. The filters pick what is drawn there too; what they leave out stays placed.
+//
 // The Internet, the router and each switch and access point have a dot before their names that says
 // whether they are reachable, live (the Internet while the WAN's lease reaches it, the router while
 // this page reaches it, the rest while the appliance sees them). While this page can't reach the
 // appliance nothing else can be known, so the other dots turn grey.
-import { useMemo, useState } from 'react'
-import type { Wan } from '../../api/client'
+import { useMemo, useState, type ReactNode } from 'react'
+import { api, type Wan } from '../../api/client'
 import { useLive, useReachable } from '../../api/live'
+import { write } from '../../api/write'
 import { DeviceSheet } from '../../devices/DeviceSheet'
 import type { TabProps } from '../../daily/tab'
 import type { Target } from '../../infrastructure/follow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
+import { cx } from '../../ui/cx'
+import { blocked, useSend } from '../../ui/send'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
+import { Spinner } from '../../ui/Spinner'
+import { ArrangeMap } from './ArrangeMap'
+import { arrange, useDraft } from './arranging'
 import type { Reach } from './art'
 import { useFilter } from './filter'
 import { Funnel } from './Filters'
 import { useMark } from './mark'
 import { NetworkMap } from './NetworkMap'
+import type { FloorPlans } from './plans'
 import { keyOf, ROUTER, tree, type Node } from './tree'
 
 export function NetworkTab({ go }: TabProps) {
@@ -42,6 +53,8 @@ export function NetworkTab({ go }: TabProps) {
   const links = useLive('links')
   const anomalies = useLive('anomalies')
   const devices = useLive('devices')
+  const floorPlans = useLive('floor_plans')?.[0]
+  const draft = useDraft()
   const mark = useMark()
   const reached = useReachable()
   const openSheet = useOpenSheet()
@@ -66,15 +79,49 @@ export function NetworkTab({ go }: TabProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="mt-6 mb-3 flex items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold">Network</h1>
+        <h1 className="flex-1 text-2xl font-bold">Network</h1>
+        {draft ? <Finish draft={draft} /> : floorPlans && <HeadButton onClick={() => arrange(() => floorPlans)}>Arrange</HeadButton>}
         <Funnel />
       </div>
       {/* From edge to edge of the window, whatever the column's width. */}
       <div className="relative min-h-64 flex-1" style={{ marginInline: 'calc(50% - 50vw)' }}>
         {/* Nothing until the appliance has said. */}
-        {wan && root && <NetworkMap root={root} reach={reach} internet={known(internet(wan))} mark={mark} onOpen={onOpen} focus={focus} />}
+        {wan && root && floorPlans && (draft ? <ArrangeMap root={root} draft={draft} reach={reach} internet={known(internet(wan))} mark={mark} /> : <NetworkMap root={root} reach={reach} internet={known(internet(wan))} mark={mark} onOpen={onOpen} focus={focus} floorPlans={floorPlans} />)}
       </div>
     </div>
+  )
+}
+
+/** What ends the arranging: Done saves it, Cancel drops it. */
+function Finish({ draft }: { draft: FloorPlans }) {
+  const { hint, pending, send } = useSend()
+  const save = async () => {
+    const { data } = await write(api.PATCH('/api/v1/floor-plans', { body: { spec: draft.spec } }))
+    if (data) arrange(() => undefined)
+  }
+  return (
+    <>
+      <HeadButton onClick={() => arrange(() => undefined)}>Cancel</HeadButton>
+      <HeadButton primary why={hint} busy={!!pending} onClick={() => send('done', save)}>
+        Done
+      </HeadButton>
+    </>
+  )
+}
+
+/** A button beside the funnel; `why` a tap does nothing now, if it doesn't. */
+function HeadButton({ onClick, primary, why, busy, children }: { onClick: () => void; primary?: boolean; why?: string; busy?: boolean; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      {...blocked(why)}
+      aria-busy={busy || undefined}
+      onClick={onClick}
+      className={cx('flex min-h-11 items-center gap-2 rounded-full px-4 font-semibold shadow-md', primary ? (why ? 'bg-slate-300 text-white' : 'bg-blue-600 text-white active:bg-blue-700') : 'bg-white text-blue-600 active:bg-slate-50')}
+    >
+      {children}
+      {busy && <Spinner />}
+    </button>
   )
 }
 

@@ -28,7 +28,7 @@ pub const MARKER: &str = "factory-reset";
 
 /// The core's files a factory reset erases: the store, with the files SQLite keeps beside it, and
 /// the certificate and its private key, which are kept next to it too, the revert notice
-/// ([`crate::revert_notice`]), the usage ([`crate::usage`]), and the admin password a debug image keeps
+/// ([`crate::revert_notice`]), the usage ([`crate::usage`]), the floor plans ([`crate::floor_plans`]), and the admin password a debug image keeps
 /// readable ([`crate::kept_password`]). Anything else in the directory (a log, say) is left alone.
 #[derive(Debug, Clone)]
 pub struct Files {
@@ -63,6 +63,11 @@ impl Files {
         self.usage_dir().join(crate::usage::FILE)
     }
 
+    /// The floor plans' own file ([`crate::floor_plans`]).
+    pub fn floor_plans(&self) -> PathBuf {
+        self.dir().join(crate::floor_plans::FILE)
+    }
+
     fn usage_dir(&self) -> &Path {
         self.usage.as_deref().unwrap_or_else(|| self.dir())
     }
@@ -91,7 +96,9 @@ impl Files {
         // The revert notice is of the old owner's setup too, and so is the admin password a debug
         // image keeps readable (ADR 0008).
         let others = certificate::FILES.into_iter().chain([crate::revert_notice::FILE, crate::kept_password::FILE]);
-        let beside = sqlite.iter().map(String::as_str).chain(others).map(|name| self.dir().join(name));
+        let plans: Vec<String> = crate::floor_plans::files().collect();
+        let names = sqlite.iter().chain(&plans).map(String::as_str).chain(others);
+        let beside = names.map(|name| self.dir().join(name));
         for file in beside.chain(crate::usage::files().map(|name| self.usage_dir().join(name))) {
             match std::fs::remove_file(&file) {
                 Ok(()) => {}
@@ -179,13 +186,14 @@ mod tests {
     use super::*;
 
     /// A store's directory with a store, SQLite's files, the certificate and its key, the usage
-    /// and one set aside, a revert notice, and a log.
+    /// and one set aside, the floor plans, a revert notice, and a log.
     fn place() -> (tempfile::TempDir, Files) {
         let dir = tempfile::tempdir().unwrap();
         let files = ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm", "certificate.pem", "private-key.pem"];
         let usage =
             ["traffic.sqlite", "traffic.sqlite-wal", "traffic.sqlite.unreadable", "traffic.sqlite.unreadable-wal"];
-        for name in files.into_iter().chain(usage).chain([crate::revert_notice::FILE]) {
+        let plans = ["floor-plans.sqlite", "floor-plans.sqlite-wal", "floor-plans.sqlite.unreadable"];
+        for name in files.into_iter().chain(usage).chain(plans).chain([crate::revert_notice::FILE]) {
             std::fs::write(dir.path().join(name), "of the old owner").unwrap();
         }
         std::fs::write(dir.path().join("core.log"), "a log").unwrap();

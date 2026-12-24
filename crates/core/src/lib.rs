@@ -39,6 +39,9 @@
 //! - [`traffic`]: what each port carried between two readings of its byte counters (pure).
 //! - [`usage`]: what everything sent and received, kept over time in a file of its own beside the
 //!   store (ADR 0018).
+//! - [`floor_plans`]: the home's floor plans behind the network map, and where items are placed on it,
+//!   in a file of their own beside the store (ADR 0020).
+//! - [`own_file`]: what the SQLite files beside the store have in common.
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
 //! - [`configuration`]: the configuration file, the router's whole setup encrypted with the admin
@@ -68,6 +71,7 @@ pub mod disks;
 pub mod engine;
 pub mod factory_reset;
 mod fetching;
+pub mod floor_plans;
 pub mod group_addressing;
 pub mod hal_link;
 pub mod kept_password;
@@ -77,6 +81,7 @@ pub mod lldp;
 pub mod locating;
 pub mod moves;
 pub mod observations;
+pub mod own_file;
 pub mod plan;
 pub mod plugins;
 pub mod radius;
