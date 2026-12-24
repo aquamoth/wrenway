@@ -36,7 +36,7 @@ What a plugin is, how an owner gets one, and how it runs. First settled by [Gril
 | The version it runs was withdrawn | "1.1.0 was withdrawn" | **Update to 1.2.0**, once there is one |
 | No longer on offer | "No longer updated", and its successor if it has one | |
 
-Its settings are under that, and **Remove**, confirmed by "Its data is erased." (its settings stay in History).
+Under that are the steps that set it up, for a plugin that has any (below), then its settings, and **Remove**, confirmed by "Its data is erased." (its settings stay in History).
 
 Only the root account installs, updates and removes, once the router is activated and runs from its own disk. Any owner changes a plugin's settings.
 
@@ -97,9 +97,9 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 4. **The core talks to the plugin** over that socket, `org.wrenway.Plugin1`, on one connection it keeps until the settings change or it breaks, each call limited to 10 seconds and each answer to 64 KiB:
    - `GetInfo`: its id and version, first on every new connection. Another version than the core expects, started in its place meanwhile, isn't sent this one's settings;
    - `Configure`: the settings, once that is answered. What the core wrote to a plugin that hangs or is starting stays in its socket and is read in no order, so settings sent there could win over newer ones;
-   - `Status`: whether it is well, what to show, and a link if the owner has something to do.
+   - `Status`: whether it is well, what to show, a link if the owner has something to do, and the steps that set it up.
 
-   What it says is shown to a signed-in owner, so the core takes one line of at most 100 characters, without control characters, and only `https` links, whose host the page shows.
+   What it says is shown to a signed-in owner, so the core takes lines of at most 100 characters, without control characters, at most 20 steps, each with at most 5 lines on how, and only `https` links, whose host the page shows.
 
 **What is true where.** The configuration says which plugins are wanted. The store on the disk says what is there. The core's own table is only a preference (the last version that passed its trial here), a version not to offer again, and what Remove still has to erase. One loop in the core compares the three at every change, and starts again from them after any restart, so there is no state it can't leave.
 
@@ -131,6 +131,15 @@ chain output {
 **The plugin declares its settings and the core does the rest:** draws them, checks them, keeps them, and offers them over the REST API and, later, the MCP server. A setting has a name, a label, a kind (a switch, a text, a choice, or a set of access groups) and a default. The core stores what the owner changed, as given. A plugin is sent only the settings its version knows, and the default of any the owner never changed, so going back to the version before finds everything as it was. A set of access groups is sent as those groups' names and subnets, and the core tells a plugin nothing of the others. It could still find their subnets by itself, in the router's own routes, until its network is confined (below).
 
 **No plugin's code runs in the browser.** A script from the router's own address would act with the owner's session. A plugin whose settings don't fit in such a list needs a page of its own, which is decided with the first one that does.
+
+## Steps
+
+A plugin that is set up in several places, as a VPN is, tells its **steps** with its status ([#402](https://github.com/aquamoth/wrenway/issues/402)): every one of them, in order, done or to do. The sheet lists them under **Set up**, for as long as the plugin runs, so nothing comes and goes when one is done.
+
+- **The next one** is the first that isn't done. It alone shows how, a line for each thing to press or choose, by the names the owner finds there. Its button is the status's link, the sheet's main one.
+- **A step that is done says what came of it,** such as "Home can be reached from outside", with a link to try it with. One that is undone again, as when another access group is chosen, is the next one again.
+- **They are the plugin's word,** worked out from what it sees each time it is asked: nobody ticks a step off, and the core keeps none.
+- **A router from before them** shows the status alone, so its text and link must do without the steps.
 
 ## Versions
 

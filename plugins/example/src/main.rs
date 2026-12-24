@@ -16,7 +16,7 @@ use std::{
 };
 
 use tokio::io::AsyncWriteExt;
-use wrenway_plugin::{Configuration, Info, Plugin, Status, async_trait};
+use wrenway_plugin::{Configuration, Info, Plugin, Status, Step, async_trait};
 
 const ID: &str = "example";
 
@@ -45,7 +45,14 @@ impl Plugin for Example {
     async fn status(&self) -> Status {
         let configuration = self.configuration.lock().expect("the configuration's lock").clone();
         if configuration.switch("sign_in") {
-            return Status::attention("Waiting for you to sign in").with_link("Sign in", "https://example.com/sign-in");
+            let greets = match configuration.groups("groups").is_empty() {
+                true => Step::to_do("Choose who to greet", ["Tap the access groups under Greets, below."]),
+                false => Step::done("Those chosen are greeted").with_link("See it", "https://example.com/greeted"),
+            };
+            let sign_in = Step::to_do("Sign in at example.com", ["Use any account.", "Press Continue."]);
+            return Status::attention("Waiting for you to sign in")
+                .with_link("Sign in", "https://example.com/sign-in")
+                .with_steps(vec![greets, sign_in]);
         }
         let greeted: Vec<&str> = configuration.groups("groups").iter().map(|g| g.name.as_str()).collect();
         let greeted = match greeted.split_last() {

@@ -164,7 +164,24 @@ pub struct PluginSays {
     /// In a few words: one line of at most 100 characters, the plugin's own. Text, never markup.
     #[schema(required = true, example = "Connected")]
     pub text: Option<String>,
-    /// Where the owner goes to do what it asks for.
+    /// Where the owner goes to do what it asks for: the next of `steps`, where it has any.
+    #[schema(required = true)]
+    pub link: Option<PluginLink>,
+    /// What the owner does to set it up, in order, at most 20: the first that isn't `done` is the next
+    /// one. Empty for a plugin that has none.
+    pub steps: Vec<PluginStep>,
+}
+
+/// One step of setting a plugin up, in the plugin's own words. Text, never markup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PluginStep {
+    /// What to do, or once it is done what came of it: one line of at most 100 characters.
+    #[schema(example = "Approve Home in Tailscale")]
+    pub text: String,
+    pub done: bool,
+    /// How it is done, at most 5 such lines: to show while it is the next one.
+    pub how: Vec<String>,
+    /// Where the owner sees that it works.
     #[schema(required = true)]
     pub link: Option<PluginLink>,
 }

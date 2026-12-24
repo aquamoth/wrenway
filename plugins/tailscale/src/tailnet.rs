@@ -3,14 +3,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     time::{Duration, Instant},
 };
 
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use wrenway_plugin::{Configuration, MOST_TEXT, Status};
+use wrenway_plugin::{Configuration, Group, MOST_TEXT, Status, Step};
 
 use crate::daemon::TUNNEL;
 
@@ -20,11 +20,15 @@ const NAME: &str = "wrenway";
 /// The routes that make it an exit node: all of the internet.
 const INTERNET: [&str; 2] = ["0.0.0.0/0", "::/0"];
 
-/// Tailscale's admin console, at the list of machines.
+/// Tailscale's admin console, at the list of machines. A machine's own page is under it, by its IPv4 address
+/// there, as Tailscale's own web client links to it (`client/web` in its source).
 const ADMIN_CONSOLE: &str = "https://login.tailscale.com/admin/machines";
 
 /// Its page with the rules of the owner's network.
 const ACCESS_RULES: &str = "https://login.tailscale.com/admin/acls/file";
+
+/// The most characters of the subnets to approve that are named one by one: a line has more than them.
+const MOST_NAMED: usize = MOST_TEXT - 24;
 
 /// How long to wait for a link before asking again.
 const LINK_COMES_WITHIN: Duration = Duration::from_secs(60);
@@ -42,30 +46,31 @@ const REACHED_WITHIN: Duration = Duration::from_secs(30);
 /// What the owner chose.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Wanted {
-    /// The subnets of the access groups to reach from outside.
-    subnets: BTreeSet<String>,
+    /// The access groups to reach from outside.
+    groups: Vec<Group>,
     /// Whether the owner's devices may use home's internet.
     exit_node: bool,
 }
 
 impl Wanted {
     pub fn of(configuration: &Configuration) -> Self {
-        let groups = configuration.groups("groups").iter();
-        Wanted {
-            subnets: groups.flat_map(|group| group.subnets.iter().cloned()).collect(),
-            exit_node: configuration.switch("exit_node"),
-        }
+        Wanted { groups: configuration.groups("groups").to_vec(), exit_node: configuration.switch("exit_node") }
+    }
+
+    /// The subnets of the access groups to reach, each once.
+    fn subnets(&self) -> BTreeSet<&str> {
+        self.groups.iter().flat_map(|group| &group.subnets).map(String::as_str).collect()
     }
 
     /// Whether a subnet to reach isn't sent here.
     pub fn waits_for_a_subnet(&self, seen: &Seen) -> bool {
-        seen.is_connected() && self.subnets.iter().any(|subnet| !seen.is_sent(subnet))
+        seen.is_connected() && self.subnets().iter().any(|subnet| !seen.is_sent(subnet))
     }
 
     /// tailscaled's preferences that this plugin decides.
     fn prefs(&self) -> Map<String, Value> {
-        let internet = INTERNET.iter().filter(|_| self.exit_node).map(|route| route.to_string());
-        let routes: Vec<String> = self.subnets.iter().cloned().chain(internet).collect();
+        let internet = INTERNET.into_iter().filter(|_| self.exit_node);
+        let routes: Vec<&str> = self.subnets().into_iter().chain(internet).collect();
         let prefs = json!({
             "WantRunning": true,
             "Hostname": NAME,
@@ -191,6 +196,11 @@ impl Seen {
         self.state == "Running" && self.own.as_ref().is_some_and(|own| own.online)
     }
 
+    /// Whether the owner's network has Tailscale's tailnet lock on, and nobody signed this machine for it.
+    fn is_locked_out(&self) -> bool {
+        self.troubles.iter().flatten().any(|text| text.contains("locked out"))
+    }
+
     /// Whether Tailscale sends `route` here.
     fn is_sent(&self, route: &str) -> bool {
         self.own.iter().flat_map(|own| &own.sent).any(|sent| sent.contains(route))
@@ -208,12 +218,27 @@ impl Seen {
         Some(kept.all(|kept| kept))
     }
 
+    /// The router's name in the owner's network.
+    fn name(&self) -> &str {
+        let name = self.own.as_ref().and_then(|own| own.name.split('.').next());
+        name.filter(|name| !name.is_empty()).unwrap_or(NAME)
+    }
+
     /// Where the owner's devices open the router: its name there, or its address where names are off.
     fn address(&self) -> Option<&str> {
         let own = self.own.as_ref()?;
-        let name = own.name.split('.').next().filter(|name| !name.is_empty());
-        let has_names = self.tailnet.as_ref().is_some_and(|tailnet| tailnet.has_names);
-        name.filter(|_| has_names).or_else(|| own.addresses.iter().flatten().next().map(String::as_str))
+        let has_names = !own.name.is_empty() && self.tailnet.as_ref().is_some_and(|tailnet| tailnet.has_names);
+        if has_names { Some(self.name()) } else { own.addresses.iter().flatten().next().map(String::as_str) }
+    }
+
+    /// The router's own page in Tailscale's admin console, or the list of machines while its address there
+    /// isn't known.
+    fn page(&self) -> String {
+        let addresses = self.own.iter().flat_map(|own| &own.addresses).flatten();
+        match addresses.filter_map(|address| address.parse::<Ipv4Addr>().ok()).next() {
+            Some(address) => format!("{ADMIN_CONSOLE}/{address}"),
+            None => ADMIN_CONSOLE.into(),
+        }
     }
 
     /// Whether Tailscale sends `subnet` to another machine.
@@ -258,6 +283,11 @@ impl Watch {
 
     /// How it is, for the owner, who chose `wanted`, at `now`, which the box's clock calls `clock`.
     pub fn status(&mut self, seen: &Seen, wanted: &Wanted, now: Instant, clock: Timestamp) -> Status {
+        self.summary(seen, wanted, now, clock).with_steps(steps(seen, wanted))
+    }
+
+    /// The same without its steps.
+    fn summary(&mut self, seen: &Seen, wanted: &Wanted, now: Instant, clock: Timestamp) -> Status {
         self.keeps_its_port = seen.keeps_its_port() == Some(true);
         if let Some(status) = settled(seen, wanted, clock) {
             self.unreached = None;
@@ -272,9 +302,120 @@ impl Watch {
     }
 }
 
-/// Opens Tailscale's admin console, where the owner does what `text` says.
-fn in_tailscale(text: &str) -> Status {
-    Status::attention(text).with_link("Open Tailscale", ADMIN_CONSOLE)
+/// What of the wanted isn't there yet, once it is signed in and Tailscale is reached.
+struct Missing<'a> {
+    /// The subnets that wait for the owner to approve them.
+    subnets: Vec<&'a str>,
+    /// Those that another machine serves.
+    elsewhere: Vec<&'a str>,
+    /// Whether home's internet waits for the owner to approve it.
+    internet: bool,
+    /// Whether the tunnels keep their port, where home's internet is wanted; none while that isn't known.
+    port: Option<bool>,
+}
+
+impl<'a> Missing<'a> {
+    fn of(seen: &Seen, wanted: &'a Wanted) -> Self {
+        let missing = wanted.subnets().into_iter().filter(|subnet| !seen.is_sent(subnet));
+        let (elsewhere, subnets) = missing.partition(|subnet| seen.is_sent_elsewhere(subnet));
+        let port = if wanted.exit_node { seen.keeps_its_port() } else { Some(true) };
+        let internet = wanted.exit_node && port == Some(true) && INTERNET.iter().any(|route| !seen.is_sent(route));
+        Missing { subnets, elsewhere, internet, port }
+    }
+
+    /// What there is to approve, as the owner finds it at Tailscale; none when there is nothing.
+    fn to_approve(&self) -> Option<String> {
+        let exit_node = self.internet.then_some("the exit node");
+        let named = in_words(self.subnets.iter().copied().chain(exit_node))?;
+        let short = Some(named).filter(|named| named.len() <= MOST_NAMED);
+        short.or_else(|| in_words(["all of its subnets"].into_iter().chain(exit_node)))
+    }
+}
+
+/// `items` as they are listed in a sentence; none when there are none.
+fn in_words<'a>(items: impl Iterator<Item = &'a str>) -> Option<String> {
+    let items: Vec<&str> = items.collect();
+    let (last, others) = items.split_last()?;
+    Some(if others.is_empty() { last.to_string() } else { format!("{} and {last}", others.join(", ")) })
+}
+
+/// How the owner approves `what`, on the router's page in Tailscale's admin console.
+fn approving(seen: &Seen, what: &str) -> [String; 2] {
+    [format!("On the page of {}, press Edit route settings.", seen.name()), format!("Tick {what}, and save.")]
+}
+
+/// The steps from signing in to reaching home, each done or to do. While Tailscale isn't reached, what is
+/// done says no more than that, for nothing at home can be reached then.
+fn steps(seen: &Seen, wanted: &Wanted) -> Vec<Step> {
+    let connected = seen.is_connected();
+    let missing = Missing::of(seen, wanted);
+    let how = missing.to_approve().filter(|_| connected).map(|what| approving(seen, &what));
+    let approve = |text: String| Step::to_do(text, how.iter().flatten());
+
+    let sign_in = "Sign in";
+    let mut steps = vec![match seen.address().filter(|_| connected) {
+        _ if seen.state == "NeedsLogin" || !seen.has_signed_in => {
+            Step::to_do(sign_in, ["Use the account your own devices use."])
+        }
+        Some(address) => Step::done("The router can be reached from outside").with_link("Try it", web(address)),
+        None => Step::done(sign_in),
+    }];
+    if seen.state == "NeedsMachineAuth" {
+        steps.push(Step::to_do("Approve the router in Tailscale", [format!("Press Approve, in the menu of {NAME}.")]));
+    }
+    if connected && seen.is_locked_out() {
+        steps.push(Step::to_do("Sign the router for the tailnet lock", ["Sign it from a device that may."]));
+    }
+
+    let choose = "Choose what to reach from outside";
+    let has_chosen = !wanted.groups.is_empty() || wanted.exit_node;
+    steps.push(if has_chosen { Step::done(choose) } else { Step::to_do(choose, ["Tap the access groups, below."]) });
+    if !has_chosen {
+        steps.push(Step::to_do("Approve it in Tailscale", [""; 0]));
+    }
+    for group in &wanted.groups {
+        let name = &group.name;
+        let is_any = |of: &[&str]| group.subnets.iter().any(|subnet| of.contains(&subnet.as_str()));
+        steps.push(if is_any(&missing.subnets) {
+            approve(format!("Approve {name} in Tailscale"))
+        } else if !connected {
+            Step::done(format!("Approve {name} in Tailscale"))
+        } else if is_any(&missing.elsewhere) {
+            Step::done(format!("{name} is reached through another machine"))
+        } else {
+            let reached = Step::done(format!("{name} can be reached from outside, by IP address"));
+            match group.subnets.first().and_then(|subnet| router_in(subnet)) {
+                Some(address) => reached.with_link("Try it", web(address)),
+                None => reached,
+            }
+        });
+    }
+    if wanted.exit_node {
+        steps.push(match missing.port {
+            Some(false) => Step::to_do(
+                "Turn off randomizeClientPort in Tailscale",
+                ["Take randomizeClientPort out of the access rules, and save."],
+            ),
+            Some(true) if !missing.internet && connected => {
+                Step::done(format!("Home's internet can be used: choose {} as exit node", seen.name()))
+            }
+            Some(true) if !missing.internet => Step::done("Approve home's internet in Tailscale"),
+            Some(true) => approve("Approve home's internet in Tailscale".into()),
+            None => Step::to_do("Approve home's internet in Tailscale", [""; 0]),
+        });
+    }
+    steps
+}
+
+/// The page of the router's web UI at `address`.
+fn web(address: impl std::fmt::Display) -> String {
+    format!("https://{address}")
+}
+
+/// The router's own address in `subnet`, its first ([`Group::subnets`]).
+fn router_in(subnet: &str) -> Option<Ipv4Addr> {
+    let network: Ipv4Addr = subnet.split('/').next()?.parse().ok()?;
+    Some(Ipv4Addr::from(u32::from(network).checked_add(1)?))
 }
 
 /// How it is, unless it is on its way to Tailscale.
@@ -284,7 +425,9 @@ fn settled(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Option<Status> {
             let text = if seen.has_signed_in { "Signed out" } else { "Not signed in" };
             Some(Status::attention(text).with_link("Sign in", seen.sign_in.as_str()))
         }
-        "NeedsMachineAuth" => Some(in_tailscale("Approve the router in Tailscale")),
+        "NeedsMachineAuth" => {
+            Some(Status::attention("Approve the router in Tailscale").with_link("Open Tailscale", ADMIN_CONSOLE))
+        }
         "Running" if seen.is_connected() => Some(connected(seen, wanted, clock)),
         _ => None,
     }
@@ -292,20 +435,16 @@ fn settled(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Option<Status> {
 
 /// How it is once it is signed in and Tailscale is reached: the first thing the owner has to do, if any.
 fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
-    if seen.troubles.iter().flatten().any(|text| text.contains("locked out")) {
-        return in_tailscale("Sign the router for the tailnet lock");
+    // Done on the router's page at Tailscale.
+    let at_tailscale = |text: &str| Status::attention(text).with_link("Open Tailscale", seen.page());
+    if seen.is_locked_out() {
+        return at_tailscale("Sign the router for the tailnet lock");
     }
-    let missing = wanted.subnets.iter().filter(|subnet| !seen.is_sent(subnet));
-    let (elsewhere, waiting): (Vec<_>, Vec<_>) = missing.partition(|subnet| seen.is_sent_elsewhere(subnet));
-    let port = if wanted.exit_node { seen.keeps_its_port() } else { Some(true) };
-    let internet = wanted.exit_node && port == Some(true) && INTERNET.iter().any(|route| !seen.is_sent(route));
-    match (!waiting.is_empty(), internet) {
-        (true, true) => return in_tailscale("Approve the router's subnets and exit node in Tailscale"),
-        (true, false) => return in_tailscale("Approve the router's subnets in Tailscale"),
-        (false, true) => return in_tailscale("Approve the router as exit node in Tailscale"),
-        (false, false) => {}
+    let missing = Missing::of(seen, wanted);
+    if let Some(what) = missing.to_approve() {
+        return at_tailscale(&format!("Approve {what} in Tailscale"));
     }
-    match port {
+    match missing.port {
         Some(true) => {}
         Some(false) => {
             return Status::attention("Turn off randomizeClientPort in Tailscale to use home's internet")
@@ -315,13 +454,16 @@ fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     }
     let ends = seen.own.as_ref().and_then(|own| own.ends);
     if let Some(end) = ends.filter(|end| end.duration_since(clock) < TOLD_BEFORE_THE_END) {
-        return in_tailscale(&format!("The sign-in ends on {}", end.to_zoned(TimeZone::UTC).strftime("%-d %B")));
+        return at_tailscale(&format!("The sign-in ends on {}", end.to_zoned(TimeZone::UTC).strftime("%-d %B")));
     }
-    if !elsewhere.is_empty() {
+    if !missing.elsewhere.is_empty() {
         return Status::well("Connected. Another machine serves the subnets.");
     }
-    let named = |name: &str| match seen.address() {
-        Some(address) => format!("Connected{name}. The router is at https://{address}"),
+    let is_all = wanted.groups.is_empty() && !wanted.exit_node;
+    let named = |name: &str| match seen.address().map(web) {
+        Some(address) if is_all => format!("Connected{name}. Only the router can be reached, at {address}"),
+        Some(address) => format!("Connected{name}. The router is at {address}"),
+        None if is_all => format!("Connected{name}. Only the router can be reached."),
         None => format!("Connected{name}"),
     };
     // Whose network it is: everyone in it reaches the router.
@@ -363,6 +505,19 @@ mod tests {
     /// What the box's clock says in these tests.
     fn today() -> Timestamp {
         "2026-12-24T18:00:00Z".parse().unwrap()
+    }
+
+    /// The steps at once: `✓` before one that is done, and after each what says how, or what its link leads to.
+    fn listed(seen: &Seen, wanted: &Wanted) -> Vec<String> {
+        let status = Watch::default().status(seen, wanted, Instant::now(), today());
+        assert_eq!(status.clone().shown(), status, "the core shows it as it is");
+        let step = |step: Step| {
+            let mark = if step.done { "✓ " } else { "" };
+            let more = step.how.into_iter().chain(step.link.map(|link| link.url));
+            let more: Vec<String> = more.map(|more| format!(" | {more}")).collect();
+            format!("{mark}{}{}", step.text, more.concat())
+        };
+        status.steps.into_iter().map(step).collect()
     }
 
     /// What is shown at once.
@@ -440,18 +595,98 @@ mod tests {
         assert_eq!(shown(&machine, &home), approve("Approve the router in Tailscale"));
 
         let own = "100.64.0.1/32";
-        assert_eq!(shown(&running(&[own]), &wanted(&[], false)), well("Connected"));
-        assert_eq!(shown(&running(&[own]), &home), approve("Approve the router's subnets in Tailscale"));
-        assert_eq!(shown(&running(&[own]), &both), approve("Approve the router's subnets and exit node in Tailscale"));
-        assert_eq!(
-            shown(&running(&[own, "192.0.2.0/24"]), &both),
-            approve("Approve the router as exit node in Tailscale")
-        );
+        assert_eq!(shown(&running(&[own]), &wanted(&[], false)), well("Connected. Only the router can be reached."));
+        assert_eq!(shown(&running(&[own]), &home), approve("Approve 192.0.2.0/24 in Tailscale"));
+        assert_eq!(shown(&running(&[own]), &both), approve("Approve 192.0.2.0/24 and the exit node in Tailscale"));
+        assert_eq!(shown(&running(&[own, "192.0.2.0/24"]), &both), approve("Approve the exit node in Tailscale"));
         assert_eq!(shown(&running(&[own, "192.0.2.0/24", "0.0.0.0/0", "::/0"]), &both), well("Connected"));
 
         let mut locked = running(&[own, "192.0.2.0/24"]);
         locked.troubles = Some(vec!["this node is locked out by tailnet lock".into()]);
         assert_eq!(shown(&locked, &home), approve("Sign the router for the tailnet lock"));
+    }
+
+    #[test]
+    fn the_owner_is_led_from_signing_in_to_reaching_home() {
+        let wants = |groups: &[(&str, &str)], exit_node| Wanted {
+            groups: groups
+                .iter()
+                .map(|(name, subnet)| Group {
+                    id: name.to_lowercase(),
+                    name: name.to_string(),
+                    subnets: vec![subnet.to_string()],
+                })
+                .collect(),
+            exit_node,
+        };
+        let connected = |approved: &[&str]| {
+            let mut seen = running(approved);
+            let own = seen.own.as_mut().unwrap();
+            (own.name, own.addresses) = ("wrenway.example.ts.net.".into(), Some(vec!["100.64.0.1".into()]));
+            seen.tailnet = Some(Tailnet { name: "example".into(), has_names: true });
+            seen
+        };
+        let (nothing, home) = (wants(&[], false), wants(&[("Home", "192.0.2.0/24")], false));
+        let sign_in = "Sign in | Use the account your own devices use.";
+        let choose = "Choose what to reach from outside | Tap the access groups, below.";
+        let chosen = "✓ Choose what to reach from outside";
+        let router = "✓ The router can be reached from outside | https://wrenway";
+        let home_reached = "✓ Home can be reached from outside, by IP address | https://192.0.2.1";
+        let press = "On the page of wrenway, press Edit route settings.";
+
+        let new = waiting_to_sign_in("https://example.com/a/1");
+        assert_eq!(listed(&new, &nothing), [sign_in, choose, "Approve it in Tailscale"]);
+        assert_eq!(listed(&connected(&[]), &nothing), [router, choose, "Approve it in Tailscale"]);
+        let approve = format!("Approve Home in Tailscale | {press} | Tick 192.0.2.0/24, and save.");
+        assert_eq!(listed(&connected(&[]), &home), [router, chosen, &approve]);
+        assert_eq!(listed(&connected(&["192.0.2.0/24"]), &home), [router, chosen, home_reached]);
+
+        // What is chosen later is approved again, and is all ticked at once.
+        let all = wants(&[("Home", "192.0.2.0/24"), ("Kids", "198.51.100.0/24")], true);
+        let how = format!("{press} | Tick 198.51.100.0/24 and the exit node, and save.");
+        assert_eq!(
+            listed(&connected(&["192.0.2.0/24"]), &all),
+            [
+                router,
+                chosen,
+                home_reached,
+                &format!("Approve Kids in Tailscale | {how}"),
+                &format!("Approve home's internet in Tailscale | {how}"),
+            ]
+        );
+        let approved = connected(&["192.0.2.0/24", "198.51.100.0/24", "0.0.0.0/0", "::/0"]);
+        assert_eq!(listed(&approved, &all)[4], "✓ Home's internet can be used: choose wrenway as exit node");
+        let page = Watch::default().status(&connected(&[]), &home, Instant::now(), today()).link.unwrap().url;
+        assert_eq!(page, "https://login.tailscale.com/admin/machines/100.64.0.1");
+
+        // While Tailscale isn't reached, nothing is said to be.
+        let mut offline = connected(&["192.0.2.0/24"]);
+        offline.own.as_mut().unwrap().online = false;
+        assert_eq!(listed(&offline, &home), ["✓ Sign in", chosen, "✓ Approve Home in Tailscale"]);
+        offline.own.as_mut().unwrap().sent = None;
+        assert_eq!(listed(&offline, &home), ["✓ Sign in", chosen, "Approve Home in Tailscale"]);
+    }
+
+    #[test]
+    fn a_step_is_there_for_all_that_the_owner_is_asked_for() {
+        let home = wanted(&["192.0.2.0/24"], false);
+        let mut seen = seen(json!({ "BackendState": "NeedsMachineAuth", "AuthURL": "", "HaveNodeKey": true }));
+        let machine = "Approve the router in Tailscale | Press Approve, in the menu of wrenway.";
+        assert_eq!(listed(&seen, &home)[1], machine);
+        seen = running(&["192.0.2.0/24"]);
+        seen.troubles = Some(vec!["this node is locked out by tailnet lock".into()]);
+        assert_eq!(listed(&seen, &home)[1], "Sign the router for the tailnet lock | Sign it from a device that may.");
+        seen = running(&["192.0.2.0/24"]);
+        seen.own.as_mut().unwrap().endpoints = Some(vec!["192.168.1.1:50123".parse().unwrap()]);
+        let port =
+            "Turn off randomizeClientPort in Tailscale | Take randomizeClientPort out of the access rules, and save.";
+        assert_eq!(listed(&seen, &wanted(&["192.0.2.0/24"], true))[3], port);
+
+        // So many that a line doesn't hold them.
+        let many: Vec<String> = (0..9).map(|n| format!("192.168.{}.0/24", 100 + n)).collect();
+        let many = wanted(&many.iter().map(String::as_str).collect::<Vec<_>>(), true);
+        assert_eq!(shown(&running(&[]), &many).1, "Approve all of its subnets and the exit node in Tailscale");
+        assert!(listed(&running(&[]), &many)[2].ends_with(" | Tick all of its subnets and the exit node, and save."));
     }
 
     #[test]
@@ -470,9 +705,9 @@ mod tests {
         assert_eq!(watch.offered(&both), groups_alone, "not before it is known");
         for (seen, says, offered) in [
             (&unknown, "Connecting", &groups_alone),
-            (&kept, "Approve the router as exit node in Tailscale", &both),
+            (&kept, "Approve the exit node in Tailscale", &both),
             (&stray, "Turn off randomizeClientPort in Tailscale to use home's internet", &groups_alone),
-            (&kept, "Approve the router as exit node in Tailscale", &both),
+            (&kept, "Approve the exit node in Tailscale", &both),
         ] {
             assert_eq!(watch.status(seen, &both, Instant::now(), today()).text.unwrap(), says);
             assert_eq!(watch.offered(&both), *offered, "{says}");
@@ -494,11 +729,15 @@ mod tests {
             "CurrentTailnet": { "Name": "example", "MagicDNSSuffix": "example.ts.net", "MagicDNSEnabled": true },
         }));
         let text = |seen: &Seen| shown(seen, &wanted(&[], false)).1;
-        assert_eq!(text(&seen), "Connected to example. The router is at https://wrenway-1");
+        assert_eq!(text(&seen), "Connected to example. Only the router can be reached, at https://wrenway-1");
+        assert_eq!(shown(&seen, &wanted(&["192.0.2.0/24"], false)).1, "Approve 192.0.2.0/24 in Tailscale");
         seen.tailnet.as_mut().unwrap().name = "a".repeat(60);
-        assert_eq!(text(&seen), "Connected. The router is at https://wrenway-1", "too long for one line");
+        let short = "Connected. Only the router can be reached, at https://wrenway-1";
+        assert_eq!(text(&seen), short, "too long for one line");
         seen.tailnet = Some(Tailnet::default());
-        assert_eq!(text(&seen), "Connected. The router is at https://100.64.0.1");
+        assert_eq!(text(&seen), "Connected. Only the router can be reached, at https://100.64.0.1");
+        seen.own.as_mut().unwrap().sent = Some(["192.0.2.0/24".to_string()].into());
+        assert_eq!(shown(&seen, &wanted(&["192.0.2.0/24"], false)).1, "Connected. The router is at https://100.64.0.1");
     }
 
     #[test]
@@ -516,7 +755,7 @@ mod tests {
         assert_eq!(shown(&near, &home), told("The sign-in ends on 7 January"));
         let near = ending(&[], "2027-01-03T08:00:00Z");
         assert_eq!(shown(&near, &wanted(&[], false)), told("The sign-in ends on 3 January"));
-        assert_eq!(shown(&near, &home), told("Approve the router's subnets in Tailscale"));
+        assert_eq!(shown(&near, &home), told("Approve 192.0.2.0/24 in Tailscale"));
     }
 
     #[test]
@@ -537,12 +776,9 @@ mod tests {
             shown(&served, &home),
             (Health::Well, "Connected. Another machine serves the subnets.".into(), None)
         );
-        assert_eq!(text(&served, &both), "Approve the router's subnets in Tailscale", "one is served by nobody");
-        assert_eq!(text(&served, &wanted(&["192.0.2.0/24"], true)), "Approve the router as exit node in Tailscale");
-        assert_eq!(
-            text(&with_another(&[], json!(["198.51.100.0/24"])), &home),
-            "Approve the router's subnets in Tailscale"
-        );
+        assert_eq!(text(&served, &both), "Approve 198.51.100.0/24 in Tailscale", "one is served by nobody");
+        assert_eq!(text(&served, &wanted(&["192.0.2.0/24"], true)), "Approve the exit node in Tailscale");
+        assert_eq!(text(&with_another(&[], json!(["198.51.100.0/24"])), &home), "Approve 192.0.2.0/24 in Tailscale");
 
         let here = with_another(&["192.0.2.0/24"], json!(null));
         assert!(!home.waits_for_a_subnet(&here));
@@ -571,10 +807,10 @@ mod tests {
         // Nor is there a link to sign in with, then.
         let starting = seen(json!({ "BackendState": "Starting", "AuthURL": "" }));
         for seen in [offline, waiting_to_sign_in(""), starting] {
-            assert_eq!(watch.status(&seen, &home, start, today()), Status::well("Connecting"), "{seen:?}");
-            let later = watch.status(&seen, &home, start + REACHED_WITHIN, today());
+            assert_eq!(watch.summary(&seen, &home, start, today()), Status::well("Connecting"), "{seen:?}");
+            let later = watch.summary(&seen, &home, start + REACHED_WITHIN, today());
             assert_eq!(later, Status::problem("Can't reach Tailscale"), "{seen:?}");
-            let back = watch.status(&running(&["192.0.2.0/24"]), &home, start + REACHED_WITHIN, today());
+            let back = watch.summary(&running(&["192.0.2.0/24"]), &home, start + REACHED_WITHIN, today());
             assert_eq!(back, Status::well("Connected"));
         }
     }

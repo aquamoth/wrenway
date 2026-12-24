@@ -49,7 +49,7 @@ use serde_json::Value;
 
 pub use client::{CALL_TIME_LIMIT, CallError, Client, MOST_ANSWER};
 pub use server::{Plugin, listen, run, serve};
-pub use shown::{MOST_TEXT, MOST_URL};
+pub use shown::{MOST_HOW, MOST_STEPS, MOST_TEXT, MOST_URL};
 pub use wrenway_varlink::{Endpoint, Listener};
 
 /// The version of the interface a plugin built with this crate speaks, as its manifest says it.
@@ -116,7 +116,7 @@ pub struct Group {
     pub id: String,
     // Its name, as the owner reads it.
     pub name: String,
-    // Its devices' subnets now, as in `192.0.2.0/24`.
+    // Its devices' subnets now, as in `192.0.2.0/24`. The router has the first address of each.
     pub subnets: Vec<String>,
 }
 
@@ -131,12 +131,16 @@ pub struct Status {
     // Where the owner goes to do what the plugin needs: `Sign in`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Link>,
+    // What the owner does to set it up, in order, those done included; none for a plugin that needs
+    // nothing done. The first that isn't done is the next one, and `link` is its button.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
 }
 
 impl Status {
     /// All is well, and `text` says how.
     pub fn well(text: impl Into<String>) -> Self {
-        Status { health: Health::Well, text: Some(text.into()), link: None }
+        Status { health: Health::Well, text: Some(text.into()), link: None, steps: vec![] }
     }
 
     /// The owner has something to do, and `text` says what.
@@ -152,6 +156,43 @@ impl Status {
     /// The same, with a link the owner follows.
     pub fn with_link(self, label: impl Into<String>, url: impl Into<String>) -> Self {
         Status { link: Some(Link { label: label.into(), url: url.into() }), ..self }
+    }
+
+    /// The same, with the steps to set it up.
+    pub fn with_steps(self, steps: Vec<Step>) -> Self {
+        Status { steps, ..self }
+    }
+}
+
+/// One step of setting a plugin up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Step {
+    // What to do, or once it is done what came of it: `Approve Home in Tailscale`. One line, as the
+    // status's text.
+    pub text: String,
+    pub done: bool,
+    // How it is done, a line for each thing to press or choose: shown while it is the next one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub how: Vec<String>,
+    // Where the owner sees that it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
+}
+
+impl Step {
+    /// The owner has `text` to do, `how` says.
+    pub fn to_do<H: Into<String>>(text: impl Into<String>, how: impl IntoIterator<Item = H>) -> Self {
+        Step { text: text.into(), done: false, how: how.into_iter().map(Into::into).collect(), link: None }
+    }
+
+    /// It is done, and `text` says what came of it.
+    pub fn done(text: impl Into<String>) -> Self {
+        Step { text: text.into(), done: true, how: vec![], link: None }
+    }
+
+    /// The same, with a link the owner tries it with.
+    pub fn with_link(self, label: impl Into<String>, url: impl Into<String>) -> Self {
+        Step { link: Some(Link { label: label.into(), url: url.into() }), ..self }
     }
 }
 

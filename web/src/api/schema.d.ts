@@ -3740,6 +3740,11 @@ export interface components {
             health: components["schemas"]["PluginHealth"];
             link: components["schemas"]["PluginLink"] | null;
             /**
+             * @description What the owner does to set it up, in order, at most 20: the first that isn't `done` is the next
+             *     one. Empty for a plugin that has none.
+             */
+            steps: components["schemas"]["PluginStep"][];
+            /**
              * @description In a few words: one line of at most 100 characters, the plugin's own. Text, never markup.
              * @example Connected
              */
@@ -3861,6 +3866,18 @@ export interface components {
              *     from an index the router reached since it started.
              */
             withdrawn: boolean;
+        };
+        /** @description One step of setting a plugin up, in the plugin's own words. Text, never markup. */
+        PluginStep: {
+            done: boolean;
+            /** @description How it is done, at most 5 such lines: to show while it is the next one. */
+            how: string[];
+            link: components["schemas"]["PluginLink"] | null;
+            /**
+             * @description What to do, or once it is done what came of it: one line of at most 100 characters.
+             * @example Approve Home in Tailscale
+             */
+            text: string;
         };
         PluginSuccessor: {
             id: string;

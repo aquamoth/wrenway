@@ -17,6 +17,7 @@ Copy `plugins/example` to `plugins/<id>`, and add it to `members` and `default-m
 - **`Cargo.toml`**: a package of any name, with one program of the same name. Its version is the plugin's: raise it for every version published.
 - **`plugin.json`**: the plugin's id, which is the folder's name, its name and one-line summary as the owner reads them, the version of the plugin interface it speaks (`wrenway_plugin::INTERFACE`), what it needs of the router ([below](#what-it-needs)), and its settings. The core draws and checks them; the plugin only gets their values.
 - **The program** implements the `Plugin` trait (`crates/plugin`) and calls `run`. It keeps what it must remember in the folder `STATE_DIRECTORY` names, the only one it may write. A version leaves that data readable to the versions before it: test the new version, then the old, on the same folder.
+- **A plugin that needs something done elsewhere,** such as a sign-in, tells its steps with its status (`Step`; [`design/plugins.md`](../design/plugins.md#steps)). The example has some while **Ask me to sign in** is on.
 - **Rust alone.** The program is built static for musl, and there is no C compiler for arm64 in the container, so a crate that builds C code (`ring`) doesn't build.
 - **`downloads.json`**, only when it brings third-party programs (below).
 
@@ -108,7 +109,7 @@ cargo xtask plugin example --as 1.2.0 --misbehave crash     # deploy: the update
 
 1. In `downloads.json`, change the version, and the SHA-256 of both archives (`https://pkgs.tailscale.com/stable/<archive>.sha256`). Raise the plugin's own version.
 2. Write the licences again: `plugins/tailscale/licences/render-licences path/to/tailscaled`.
-3. Read what changed in tailscaled's flags, in `feature/` (what `src/daemon.rs` leaves out by name), in what it starts with (`ipn/conf.go`), in the preferences and the status fields `src/tailnet.rs` names (`ipn/prefs.go`, and `Status` and `PeerStatus` in `ipn/ipnstate`), in what `wgengine/netstack` does with a connection to the router's own address, and in how it takes its port (`wgengine/userspace.go`, `wgengine/magicsock`): the firewall goes by 41641, and the plugin offers no exit node on another. A preference it no longer knows, or a status without what it always said, shows as "Tailscale can't be set up".
+3. Read what changed in tailscaled's flags, in `feature/` (what `src/daemon.rs` leaves out by name), in what it starts with (`ipn/conf.go`), in the preferences and the status fields `src/tailnet.rs` names (`ipn/prefs.go`, and `Status` and `PeerStatus` in `ipn/ipnstate`), in what `wgengine/netstack` does with a connection to the router's own address, in how a machine's page in the admin console is addressed (`client/web`, `AdminLink`), and in how it takes its port (`wgengine/userspace.go`, `wgengine/magicsock`): the firewall goes by 41641, and the plugin offers no exit node on another. A preference it no longer knows, or a status without what it always said, shows as "Tailscale can't be set up".
 4. Try it as below: the new version, then the old, on the same data.
 
 **Try it without an account,** with [headscale](https://github.com/juanfont/headscale), a control server of one's own, in a throwaway network. `WRENWAY_TAILSCALE_CONTROL`, which nothing sets on a router, names it:

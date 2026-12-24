@@ -1,12 +1,18 @@
 //! What a plugin says, as a signed-in owner may see it. A plugin that was taken over must not be able
-//! to write anything but its one line, nor lead the owner anywhere but to a site whose name they see.
+//! to write anything but plain lines, nor lead the owner anywhere but to a site whose name they see.
 
 use std::net::Ipv4Addr;
 
-use crate::{Link, Status};
+use crate::{Link, Status, Step};
 
 /// The most characters of a plugin's text, or of its link's label, that are shown.
 pub const MOST_TEXT: usize = 100;
+
+/// The most steps that are shown.
+pub const MOST_STEPS: usize = 20;
+
+/// The most lines of how a step is done that are shown.
+pub const MOST_HOW: usize = 5;
 
 /// The longest address a link may have, in bytes.
 pub const MOST_URL: usize = 2048;
@@ -20,20 +26,42 @@ const MOST_LABEL: usize = 63;
 const MOST_MARKS: usize = 4;
 
 impl Status {
-    /// This status as the owner may see it: the text and the link's label one line each, of at most
-    /// [`MOST_TEXT`] characters, and the link only when it leads to a site over HTTPS. What is left of
-    /// neither isn't there. [`Client::status`](crate::Client::status) answers it this way.
+    /// This status as the owner may see it: each text and link's label one line, of at most
+    /// [`MOST_TEXT`] characters, a link only when it leads to a site over HTTPS, and at most
+    /// [`MOST_STEPS`] steps. What nothing is left of isn't there.
+    /// [`Client::status`](crate::Client::status) answers it this way.
     pub fn shown(self) -> Status {
-        let link = self.link.and_then(|link| {
-            let label = line(&link.label);
-            let taken = !label.is_empty() && link.host().is_some();
-            taken.then_some(Link { label, ..link })
-        });
-        Status { health: self.health, text: self.text.map(|t| line(&t)).filter(|t| !t.is_empty()), link }
+        Status {
+            health: self.health,
+            text: self.text.and_then(|text| words(&text)),
+            link: self.link.and_then(Link::shown),
+            steps: self.steps.into_iter().filter_map(Step::shown).take(MOST_STEPS).collect(),
+        }
     }
 }
 
+impl Step {
+    fn shown(self) -> Option<Step> {
+        Some(Step {
+            text: words(&self.text)?,
+            done: self.done,
+            how: self.how.iter().filter_map(|how| words(how)).take(MOST_HOW).collect(),
+            link: self.link.and_then(Link::shown),
+        })
+    }
+}
+
+/// `text` as one line ([`line`]); none when nothing of it shows.
+fn words(text: &str) -> Option<String> {
+    Some(line(text)).filter(|line| !line.is_empty())
+}
+
 impl Link {
+    fn shown(self) -> Option<Link> {
+        self.host()?;
+        Some(Link { label: words(&self.label)?, ..self })
+    }
+
     /// The site it leads to, as the page shows it beside the link; none of an address the core doesn't
     /// take: one that isn't `https`, is longer than [`MOST_URL`], has a user name in it (`https://a@b`
     /// reads as if it led to `a`), or has a character or a host that a browser might read otherwise.
@@ -255,5 +283,23 @@ mod tests {
         assert_eq!(shown.link, None, "a link with nothing to press");
         let shown = Status::well("Fine").with_link("Sign\nin", "https://example.com").shown();
         assert_eq!(shown.link.unwrap().label, "Sign in");
+    }
+
+    #[test]
+    fn a_step_is_shown_as_plainly_as_the_rest_and_there_are_only_so_many() {
+        let proper = Status::well("Fine").with_steps(vec![
+            Step::done("Home can be reached").with_link("Try it", "https://192.0.2.1"),
+            Step::to_do("Approve it", ["Press Edit.", "Tick 192.0.2.0/24."]),
+        ]);
+        assert_eq!(proper.clone().shown(), proper);
+
+        let odd = Step::to_do("Tick\nit\u{202e}", ["\u{200b}", "Press\tSave"]).with_link("Go", "javascript:alert(1)");
+        let nothing = Step::done("\u{202e}\n");
+        let shown = Status::well("Fine").with_steps(vec![nothing, odd]).shown().steps;
+        assert_eq!(shown, [Step::to_do("Tick it", ["Press Save"])]);
+
+        let many = vec![Step::to_do("Again", vec!["Press it"; MOST_HOW + 1]); MOST_STEPS + 1];
+        let shown = Status::well("Fine").with_steps(many).shown().steps;
+        assert_eq!((shown.len(), shown[0].how.len()), (MOST_STEPS, MOST_HOW));
     }
 }

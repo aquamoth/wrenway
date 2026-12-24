@@ -28,7 +28,7 @@ const plugin = (status: Partial<Status> = {}, installed = true): Plugin => ({
     ...status,
   },
 })
-const says = (health: 'well' | 'attention' | 'problem', text: string | null) => plugin({ says: { health, text, link: null } })
+const says = (health: 'well' | 'attention' | 'problem', text: string | null) => plugin({ says: { health, text, link: null, steps: [] } })
 const onOffer = (status: Partial<Status> = {}) => plugin({ stage: 'on_offer', version: null, ...status }, false)
 
 describe('stateLine', () => {

@@ -17,7 +17,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
 };
-use wrenway_plugin::{Client, Configuration, Endpoint, Group, Info, Status};
+use wrenway_plugin::{Client, Configuration, Endpoint, Group, Info, Status, Step};
 use wrenway_plugin_file::{Source, settings};
 
 /// Stands in for tailscaled: it notes what it was started with, each part ended by a zero as the kernel
@@ -102,9 +102,10 @@ impl Plugin {
         self.client.configure(configuration(set)).await.unwrap();
     }
 
-    /// Waits until it shows `expected`, which it must come to by itself.
+    /// Waits until it shows `expected`, but for its steps, which it must come to by itself.
     async fn shows(&self, expected: Status) {
-        until(&format!("{expected:?}"), async || self.client.status().await == Ok(expected.clone())).await;
+        let shown = async || self.client.status().await.map(|status| status.with_steps(vec![]));
+        until(&format!("{expected:?}"), async || shown().await == Ok(expected.clone())).await;
     }
 
     fn tailscaled(&self) -> MutexGuard<'_, Tailscaled> {
@@ -256,14 +257,19 @@ async fn the_owner_signs_in_and_chooses_what_to_reach() {
 
     // Nothing tells it that the owner did: it looks every few seconds.
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32"]);
-    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
+    let alone = "Connected to example.com. Only the router can be reached, at https://wrenway";
+    plugin.shows(Status::well(alone)).await;
 
     plugin.set(json!({ "groups": ["home"] })).await;
-    plugin.shows(approve("Approve the router's subnets in Tailscale")).await;
+    plugin.shows(approve("Approve 192.0.2.0/24 in Tailscale")).await;
     assert_eq!(plugin.pref("AdvertiseRoutes"), json!(["192.0.2.0/24"]));
 
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
     plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
+    let steps = plugin.client.status().await.unwrap().steps;
+    let reached = Step::done("Home can be reached from outside, by IP address");
+    assert_eq!(steps.last(), Some(&reached.with_link("Try it", "https://192.0.2.1")));
+    assert!(steps.iter().all(|step| step.done), "{steps:?}");
 }
 
 #[tokio::test]
@@ -279,7 +285,7 @@ async fn another_machine_may_serve_the_subnets() {
 async fn a_tailscaled_that_cant_be_set_as_wanted_is_a_problem() {
     let plugin = Plugin::start().await;
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
-    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. Only the router can be reached, at https://wrenway")).await;
     let problem = Status::problem("Tailscale can't be set up");
 
     plugin.tailscaled().refuses = "AdvertiseRoutes";
@@ -295,7 +301,7 @@ async fn a_tailscaled_that_cant_be_set_as_wanted_is_a_problem() {
     plugin.shows(problem.clone()).await;
     assert_eq!(plugin.pref("WantRunning"), json!(false));
     plugin.tailscaled().passes_over = "";
-    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. Only the router can be reached, at https://wrenway")).await;
     assert_eq!(plugin.pref("WantRunning"), json!(true));
 
     plugin.tailscaled().status = json!({ "State": "Running" });
