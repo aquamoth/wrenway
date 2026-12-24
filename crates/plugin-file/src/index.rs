@@ -28,6 +28,9 @@ pub struct Listed {
     pub summary: String,
     /// Its versions, one entry per platform. None of a plugin that is no longer made.
     pub versions: Vec<ListedVersion>,
+    /// The files of versions withdrawn, whose names are never used again. A router passes over them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<String>,
     /// The plugin that took its place, for one no longer made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<PluginId>,
@@ -155,6 +158,7 @@ mod tests {
                         version("2.0.0", Platform::Arm64, 2),
                         version("1.11.0", Platform::X86_64, 1),
                     ],
+                    withdrawn: vec!["example-1.12.0-arm64.wrenway-plugin".into()],
                     replaced_by: None,
                 },
                 Listed {
@@ -162,6 +166,7 @@ mod tests {
                     name: "Old example".into(),
                     summary: "Said hello.".into(),
                     versions: vec![],
+                    withdrawn: vec![],
                     replaced_by: Some("example".parse().unwrap()),
                 },
             ],

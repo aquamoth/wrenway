@@ -9,7 +9,9 @@
 #                            (wrenway-deployed.service), so an installed box keeps it
 #   wrenway-deployed apply [PATIENCE]
 #                            takes a deploy on its input (a gzipped tar: libexec/<program> for each
-#                            program, and web/), and runs the HAL and the core on it. On any step
+#                            program, web/, and plugins/ if there are any), and runs the HAL and the
+#                            core on it. With plugins/, the core takes its plugins from there
+#                            (wrenway-core.service.d/wrenway-debug.conf). On any step
 #                            that fails it says which, and puts back what the box ran. Each step may
 #                            take PATIENCE times as long (1 by default): the hands-on lab's
 #                            Raspberry Pi box runs under emulation.
@@ -126,6 +128,10 @@ apply() {
             exit 1
         fi
     done
+    # Part of the deploy, so it goes and comes back with it.
+    if [ -d "$new/plugins" ]; then
+        echo "WRENWAY_PLUGINS_FROM=--plugins-from $deployed/plugins" >"$new/core.env"
+    fi
     chmod -R u=rwX,go=rX "$new"
     chmod 0755 "$new"/libexec/*
 

@@ -1,0 +1,87 @@
+# Plugins
+
+How to write a plugin, pack it, and try it on a box. What a plugin is and how it runs is in [`design/plugins.md`](../design/plugins.md); publishing one is in [`release.md`](release.md#plugins).
+
+```sh
+cargo xtask plugin                  # every plugin under plugins/, for both platforms, into target/plugins/
+cargo xtask plugin example          # one
+cargo xtask plugin --arch arm64     # for one platform: x86-64 or arm64
+```
+
+It needs Linux, rootless podman, as building the image does, and `curl` and `tar`. The first run makes the container it builds in, about a minute with it; after that a run takes seconds.
+
+## Write one
+
+Copy `plugins/example` to `plugins/<id>`, and add it to `members` and `default-members` in the repository's `Cargo.toml`. In the folder:
+
+- **`Cargo.toml`**: a package of any name, with one program of the same name. Its version is the plugin's: raise it for every version published.
+- **`plugin.json`**: the plugin's id, which is the folder's name, its name and one-line summary as the owner reads them, the version of the plugin interface it speaks (`wrenway_plugin::INTERFACE`), and its settings. The core draws and checks them; the plugin only gets their values.
+- **The program** implements the `Plugin` trait (`crates/plugin`) and calls `run`. It keeps what it must remember in the folder `STATE_DIRECTORY` names, the only one it may write. A version leaves that data readable to the versions before it: test the new version, then the old, on the same folder.
+- **Rust alone.** The program is built static for musl, and there is no C compiler for arm64 in the container, so a crate that builds C code (`ring`) doesn't build.
+- **`downloads.json`**, only when it brings third-party programs (below).
+
+By hand, without a box: `cargo run -p wrenway-plugin-example -- --listen unix:/tmp/example.sock`, then `varlinkctl call unix:/tmp/example.sock org.wrenway.Plugin1.GetInfo '{}'`.
+
+## Third-party programs
+
+`downloads.json` lists the archives a plugin takes programs from:
+
+```json
+[
+  {
+    "name": "Example Tool 1.2.0 (MIT)",
+    "licence": "licences/example-tool.txt",
+    "x86-64": {
+      "url": "https://example.com/tool_1.2.0_amd64.tgz",
+      "sha256": "<64 hex digits>",
+      "take": { "tool_1.2.0_amd64/tool": "tool" }
+    },
+    "arm64": {
+      "url": "https://example.com/tool_1.2.0_arm64.tgz",
+      "sha256": "<64 hex digits>",
+      "take": { "tool_1.2.0_arm64/tool": "tool" }
+    }
+  }
+]
+```
+
+- Each archive is a tar archive, compressed in any way `tar` knows. It is fetched once, checked against its SHA-256, and kept in `~/.cache/wrenway/plugin-downloads/`.
+- `take` names each file wanted, and where it goes in the plugin's root folder: the program above is `/tool` as the plugin runs. A program stays one by its mode in the archive.
+- `name`, and the text in the file `licence` of the plugin's folder, go into the plugin's third-party notices.
+- The programs must be static too. Packing fails for one that isn't, or that is for the other platform.
+
+## What packing does
+
+1. It builds the program in a container with Rust on Debian 13, pinned by digest, so the same source gives the same bytes on any computer.
+2. It puts the plugin's root folder together: `plugin`, `third-party-notices.txt` (every crate in the program, musl, and what `downloads.json` brings; a licence that isn't on the list in `xtask/src/notices.rs` fails it), and the third-party programs.
+3. It packs that into `<id>-<version>-<platform>.wrenway-plugin`, signed with the development key, and opens and unpacks the file as a router does.
+4. It writes `index.tar`, the index of what this run packed. Its serial number is the time, so a box always takes a later one.
+
+`target/plugins/` holds what the last run packed and nothing else. Delete it to go back to none.
+
+## Try it on a box
+
+A debug image takes files signed with the development key. In the hands-on lab, or on a board ([`lab.md`](lab.md)):
+
+```sh
+cargo xtask plugin example
+cargo xtask lab deploy              # or `cargo xtask board deploy <host>`
+```
+
+The deploy takes `target/plugins/` along, the files for the box's platform, when it is there. The box's core then takes its plugins from there and not from the project's releases (`--plugins-from`, which takes a folder or an `https` address), until a deploy without plugins. Install it on the Settings tab, under **Plugins**.
+
+**Try an update** with the example, which can pass for another version, or a broken one:
+
+```sh
+cargo xtask plugin example                                  # 1.0.0: deploy, and install it
+cargo xtask plugin example --as 1.1.0                       # deploy: Update to 1.1.0
+cargo xtask plugin example --as 1.2.0 --misbehave crash     # deploy: the update fails, and 1.1.0 runs again
+```
+
+`--misbehave` takes `crash` (it stops as it starts), `hang` (it answers nothing) or `flood` (it answers without end). An update is on trial for a minute.
+
+**What needs a new image.** A deploy carries programs, the web UI and plugins, never the image's own files. So these need `cargo xtask image --debug` and `cargo xtask lab reset`, or a new image written to the board:
+
+- a change to a systemd unit, such as how `wrenway-plugin@.service` confines a plugin, to a user or group, or to the firewall at boot;
+- a new program of the HAL's or the core's, since a deployed program goes over one the image has;
+- a box whose image is from before plugins: it takes the deploy, and has nothing to run a plugin with.

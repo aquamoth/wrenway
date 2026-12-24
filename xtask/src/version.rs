@@ -223,6 +223,7 @@ mod tests {
             ("v1.2.3.4", None),
             ("v01.2", None),
             ("1.2", None),
+            ("plugins", None),
         ] {
             assert_eq!(tag_minor(tag), minor, "{tag}");
         }

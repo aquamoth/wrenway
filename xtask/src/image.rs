@@ -78,6 +78,15 @@ RUN apt-get update -q \\
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
 ";
 
+/// The container a plugin's program is built in, for both platforms (`plugin.rs`): [`RUST_IMAGE`] with
+/// Rust's musl targets, which bring musl itself, so the program is static. Rust's own linker links for
+/// arm64, so there is no C cross compiler: a plugin is Rust alone.
+const PLUGIN_CONTAINERFILE: &str = "\
+FROM docker.io/library/rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7
+RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+";
+
 /// What an image is for: the first platform, or the Raspberry Pi 5 (ADR 0013).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Platform {
@@ -468,22 +477,7 @@ fn programs(root: &Path, cache: &Path, tree: &Path, platform: Platform) -> Resul
 /// link against the image's glibc, into [`programs_dir`]. `lab deploy` builds them with it too, so
 /// its programs are the image's.
 pub(crate) fn programs_build(root: &Path, cache: &Path) -> Result<Command, String> {
-    let target = root.join("target/trixie");
-    let registry = cache.join("cargo-registry");
-    for dir in [&target, &registry] {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let mut command = podman();
-    command
-        .args(["run", "--rm", "--workdir", "/src"])
-        .arg("--volume")
-        .arg(format!("{}:/src:ro", root.display()))
-        .arg("--volume")
-        .arg(format!("{}:/target", target.display()))
-        .arg("--volume")
-        .arg(format!("{}:/usr/local/cargo/registry", registry.display()))
-        .args(["--env", "CARGO_PROFILE_RELEASE_STRIP=debuginfo", RUST_IMAGE])
-        .args(["cargo", "build", "--release", "--locked", "--target-dir", "/target"]);
+    let mut command = rust_build(root, cache, &root.join("target/trixie"), RUST_IMAGE)?;
     for package in PACKAGES {
         command.args(["-p", package]);
     }
@@ -495,22 +489,57 @@ pub(crate) fn programs_build(root: &Path, cache: &Path) -> Result<Command, Strin
 /// [`CROSS_CONTAINERFILE`], built first if it isn't there yet. `lab deploy` builds them with it for
 /// the lab's Raspberry Pi box.
 pub(crate) fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command, String> {
-    let digest = ring::digest::digest(&ring::digest::SHA256, CROSS_CONTAINERFILE.as_bytes());
+    let image = container(root, "rust-arm64", CROSS_CONTAINERFILE, "cross-compiles for arm64")?;
+    let mut command = rust_build(root, cache, &root.join("target/trixie-arm64"), &image)?;
+    command.args(["--target", "aarch64-unknown-linux-gnu"]);
+    for package in PACKAGES {
+        command.args(["-p", package]);
+    }
+    Ok(command)
+}
+
+/// The command that builds a plugin's program, the package `package`, for each of `targets`, in a
+/// container of [`PLUGIN_CONTAINERFILE`], into [`plugin_program`]. One plugin at a time: Cargo gives
+/// packages built together each other's features, and a plugin's bytes would then depend on which others
+/// were built with it.
+pub(crate) fn plugin_build(root: &Path, cache: &Path, package: &str, targets: &[&str]) -> Result<Command, String> {
+    let image = container(root, "rust-musl", PLUGIN_CONTAINERFILE, "builds plugins")?;
+    let mut command = rust_build(root, cache, &root.join("target/musl"), &image)?;
+    command.args(["-p", package]);
+    for target in targets {
+        command.args(["--target", target]);
+    }
+    Ok(command)
+}
+
+/// Where [`plugin_build`] leaves the program of `package`.
+pub(crate) fn plugin_program(root: &Path, package: &str, target: &str) -> PathBuf {
+    root.join("target/musl").join(target).join("release").join(package)
+}
+
+/// The container image `localhost/wrenway-<name>`, built from `containerfile` if it isn't there yet,
+/// and named by a hash of that text too, so a change builds it again. Gives its name.
+fn container(root: &Path, name: &str, containerfile: &str, does: &str) -> Result<String, String> {
+    let digest = ring::digest::digest(&ring::digest::SHA256, containerfile.as_bytes());
     let hash: String = digest.as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect();
-    let image = format!("localhost/wrenway-rust-arm64:{hash}");
+    let image = format!("localhost/wrenway-{name}:{hash}");
     let exists = podman().args(["image", "exists", &image]).stdout(Stdio::null()).status();
     if !exists.is_ok_and(|status| status.success()) {
-        step("building the container that cross-compiles for arm64 (once)");
-        let dir = root.join("target/image-build/rust-arm64");
+        step(&format!("building the container that {does} (once)"));
+        let dir = root.join("target/image-build").join(name);
         remove(&dir)?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        std::fs::write(dir.join("Containerfile"), CROSS_CONTAINERFILE)
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::write(dir.join("Containerfile"), containerfile).map_err(|e| format!("{}: {e}", dir.display()))?;
         execute(podman().args(["build", "--quiet", "--tag", &image]).arg(&dir))?;
     }
-    let target = root.join("target/trixie-arm64");
+    Ok(image)
+}
+
+/// `cargo build --release` of the checkout in the container image `image`, into `target`, with the
+/// crates kept in the cache: which packages follow.
+fn rust_build(root: &Path, cache: &Path, target: &Path, image: &str) -> Result<Command, String> {
     let registry = cache.join("cargo-registry");
-    for dir in [&target, &registry] {
+    for dir in [target, &registry] {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let mut command = podman();
@@ -522,20 +551,8 @@ pub(crate) fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command,
         .arg(format!("{}:/target", target.display()))
         .arg("--volume")
         .arg(format!("{}:/usr/local/cargo/registry", registry.display()))
-        .args(["--env", "CARGO_PROFILE_RELEASE_STRIP=debuginfo", &image])
-        .args([
-            "cargo",
-            "build",
-            "--release",
-            "--locked",
-            "--target",
-            "aarch64-unknown-linux-gnu",
-            "--target-dir",
-            "/target",
-        ]);
-    for package in PACKAGES {
-        command.args(["-p", package]);
-    }
+        .args(["--env", "CARGO_PROFILE_RELEASE_STRIP=debuginfo", image])
+        .args(["cargo", "build", "--release", "--locked", "--target-dir", "/target"]);
     Ok(command)
 }
 
@@ -857,6 +874,25 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A program one of the packages gains is shipped, and `wrenway-deployed` binds it too.
+    #[test]
+    fn every_program_of_the_packages_is_shipped_and_deployed() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let metadata = notices::metadata(root, &["--no-deps"]).unwrap();
+        let packages = metadata["packages"].as_array().unwrap().iter();
+        let targets = packages
+            .filter(|p| PACKAGES.contains(&p["name"].as_str().unwrap()))
+            .flat_map(|p| p["targets"].as_array().unwrap());
+        let mut programs: Vec<&str> =
+            targets.filter(|t| t["kind"][0] == "bin").map(|t| t["name"].as_str().unwrap()).collect();
+        programs.sort();
+        assert_eq!(programs, PROGRAMS);
+
+        let script = "image/mkosi.profiles/debug/mkosi.extra/usr/libexec/wrenway-debug/wrenway-deployed";
+        let script = std::fs::read_to_string(root.join(script)).unwrap();
+        assert!(script.contains(&format!("\nprograms=\"{}\"\n", PROGRAMS.join(" "))));
     }
 
     /// A repart definition's settings, its comments left out, but for `except`.
