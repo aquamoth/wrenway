@@ -41,7 +41,7 @@ pub enum Ring {
 }
 
 impl Ring {
-    /// The ring `version` belongs to, by its suffix as the project's releases are named
+    /// The ring the release `version` belongs to, by its suffix as the project's releases are named
     /// (`docs/development/release.md`): `0.2.0`, `0.2.7-nightly.20300107`, `0.2.7-canary`. `None` for
     /// any other: a release candidate, or a build of someone's own.
     pub fn of(version: &str) -> Option<Ring> {

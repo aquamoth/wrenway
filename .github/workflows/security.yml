@@ -1,0 +1,187 @@
+name: Security
+
+# Every day: the newest release of each ring that misses a security fix, in Debian's packages,
+# Raspberry Pi's kernel or Wrenway's own crates and web packages, is built again with it and published
+# (docs/development/release.md, "Rebuilds with security fixes"). Before that, Dependabot's pull requests
+# that are green are merged, so main has the fixes too. What can't be done without somebody goes in one
+# issue, which the next good run closes. By hand: gh workflow run security.yml.
+#
+# Around midday UTC, at the latest in the evening when GitHub is late: before the night in which
+# routers update themselves.
+on:
+  schedule:
+    - cron: "43 11 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security
+
+jobs:
+  # GitHub stops schedules in a repository where nothing happened for 60 days, and fixes come then too.
+  awake:
+    name: Stay on
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/security.yml/enable"
+
+  dependabot:
+    name: Dependabot
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      checks: read
+      contents: write
+      pull-requests: write
+      statuses: read
+    outputs:
+      stuck: ${{ steps.merge.outputs.stuck }}
+    steps:
+      - id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          stuck=()
+          merged=
+          # Its own pull requests, by its own signed commits, that change nothing but what the project
+          # depends on, and passed CI and the image builds.
+          only='^(Cargo\.lock|([a-z0-9-]+/)*Cargo\.toml|web/package\.json|web/pnpm-lock\.yaml)$'
+          fields=number,url,headRefOid,mergeable,updatedAt,files,statusCheckRollup
+          gh pr list --app dependabot --base main --state open --json "$fields" > prs.json
+          for number in $(jq '.[].number' prs.json); do
+            pr=$(jq -c --argjson number "$number" '.[] | select(.number == $number)' prs.json)
+            url=$(jq -r .url <<< "$pr")
+            its_own=$(gh api "repos/$GH_REPO/pulls/$number/commits" \
+              --jq 'all(.[]; .author.login == "dependabot[bot]" and .commit.verification.verified)')
+            if [ "$its_own" != true ] || jq -r '.files[].path' <<< "$pr" | grep -qvE "$only"; then
+              stuck+=("$url changes more than the lock files and what they lock: somebody has to read it.")
+              continue
+            fi
+            checks=$(jq -r '[.statusCheckRollup[] | select(.__typename == "CheckRun")] |
+              if any(.[]; .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "SKIPPED", "NEUTRAL") | not)) then "failed"
+              elif any(.[]; .status != "COMPLETED") then "running"
+              elif (["Quick suites", "Behaviour suite", "End-to-end tests", "Build / Start (x86-64)"] -
+                [.[] | select(.conclusion == "SUCCESS").name]) == [] then "passed"
+              else "missing" end' <<< "$pr")
+            waits=$(jq -r '(now - (.updatedAt | fromdate)) / 86400 | floor' <<< "$pr")
+            echo "$url: $checks, $(jq -r .mergeable <<< "$pr"), untouched for $waits days"
+            if [ "$checks" = failed ]; then
+              stuck+=("$url doesn't pass its checks: the code has to change with it.")
+            elif [ "$checks" = passed ] && [ "$(jq -r .mergeable <<< "$pr")" = MERGEABLE ]; then
+              gh pr merge "$number" --merge --delete-branch --match-head-commit "$(jq -r .headRefOid <<< "$pr")"
+              merged=true
+            elif [ "$waits" -ge 2 ]; then
+              # Dependabot updates one that conflicts by itself, and checks end within hours.
+              stuck+=("$url can't be merged: its checks are $checks, and GitHub says it is $(jq -r .mergeable <<< "$pr").")
+            fi
+          done
+          # A merge made here starts no workflow.
+          if [ -n "$merged" ]; then
+            gh workflow run ci.yml --ref main
+            gh workflow run canary.yml --ref main
+            sleep 20
+          fi
+          printf '%s\n' "${stuck[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))' | sed 's/^/stuck=/' | tee -a "$GITHUB_OUTPUT"
+
+  look:
+    name: Look
+    needs: dependabot
+    if: always() && !cancelled() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      rebuilds: ${{ steps.look.outputs.rebuilds }}
+      stuck: ${{ steps.look.outputs.stuck }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - name: cargo audit
+        run: command -v cargo-audit || cargo install cargo-audit --locked
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo xtask security look security
+          jq -r '"rebuilds=\(.rebuilds | tojson)", "stuck=\(.stuck | tojson)"' security/plan.json >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: security
+          path: security/
+
+  rebuild:
+    name: ${{ matrix.release.version }}
+    needs: look
+    if: always() && needs.look.result == 'success' && needs.look.outputs.rebuilds != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.look.outputs.rebuilds) }}
+    uses: ./.github/workflows/rebuild.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ matrix.release.tag }}
+      sha: ${{ matrix.release.sha }}
+      version: ${{ matrix.release.version }}
+      packages: ${{ matrix.release.packages }}
+      code: ${{ matrix.release.code }}
+    secrets:
+      WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
+      WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
+
+  report:
+    name: Report
+    needs: [awake, dependabot, look, rebuild]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STUCK: ${{ needs.look.outputs.stuck }}
+          STUCK_DEPENDABOT: ${{ needs.dependabot.outputs.stuck }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Security fixes that didn't get out by themselves"
+          label=security-fixes
+          failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure") | "- [\(.name)](\(.html_url)) failed."')
+          stuck=$(printf '%s\n%s\n' "${STUCK:-[]}" "${STUCK_DEPENDABOT:-[]}" | jq -r '.[] | "- \(.)"')
+          known=$(gh issue list --label "$label" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$failed$stuck" ]; then
+            [ -z "$known" ] || gh issue close "$known" --comment "[Today's run]($RUN) got everything out."
+            exit 0
+          fi
+          cat > body.md <<EOF
+          The [daily security run]($RUN) couldn't get these out by itself (docs/development/release.md, "Rebuilds with security fixes"):
+
+          $failed
+          $stuck
+
+          The next run that gets everything out closes this issue. To start one: \`gh workflow run security.yml\`.
+          EOF
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
+          gh label create "$label" --color B60205 --force \
+            --description "A security fix that needs somebody: opened and closed by the daily run"
+          if [ -n "$known" ]; then
+            gh issue edit "$known" --body-file body.md
+          else
+            gh issue create --title "$title" --label "$label" --label ready-for-agent --body-file body.md
+          fi

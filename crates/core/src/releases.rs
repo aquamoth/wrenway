@@ -12,7 +12,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use wrenway_upgrade_file::{Trust, box_name, compare, file_name_for};
+use wrenway_upgrade_file::{Trust, box_name, compare, file_name_for, version_in};
 
 pub use crate::fetching::Trouble;
 use crate::{
@@ -73,7 +73,8 @@ pub struct Source {
     trust: Trust,
 }
 
-/// A release of one ring.
+/// A release of one ring. Its files are of the build it was published with and of its rebuilds: the same
+/// Wrenway on packages with their security fixes, `0.2.0.1` after `0.2.0`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
@@ -93,10 +94,13 @@ pub struct File {
     pub sha256: Option<String>,
 }
 
-/// The newest release of a ring for one router.
+/// The newest version of a ring for one router.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Newest {
     pub version: String,
+    /// The release it is a build of: its own version, but for a rebuild's.
+    pub release: String,
+    /// When that release was.
     pub published_at: jiff::Timestamp,
     pub file: File,
 }
@@ -235,25 +239,42 @@ fn read(list: &[u8]) -> Result<Vec<Release>, serde_json::Error> {
     Ok(listed.into_iter().filter_map(release).collect())
 }
 
-/// The newest of `releases` in `ring` that has a file for a router called `takes` in its upgrade files'
-/// names.
+/// The newest version of `ring` among `releases` that has a file for a router called `takes` in its upgrade
+/// files' names.
 pub fn newest(releases: &[Release], ring: Ring, takes: &str) -> Option<Newest> {
     if takes.is_empty() {
         return None;
     }
-    let for_it = releases.iter().filter(|release| release.ring == ring).filter_map(|release| {
-        let name = file_name_for(&release.version, takes);
-        let file = release.files.iter().find(|file| file.name == name)?.clone();
-        Some(Newest { version: release.version.clone(), published_at: release.published_at, file })
+    let builds = releases.iter().filter(|release| release.ring == ring).flat_map(|release| {
+        release.files.iter().filter_map(|file| {
+            let version = version_in(&file.name, takes).filter(|version| is_build_of(version, &release.version))?;
+            Some(Newest {
+                version: version.to_owned(),
+                release: release.version.clone(),
+                published_at: release.published_at,
+                file: file.clone(),
+            })
+        })
     });
-    for_it.max_by(|a, b| compare(&a.version, &b.version))
+    builds.max_by(|a, b| compare(&a.version, &b.version))
 }
 
-/// Whether a router that runs `running` takes `newest`, of `ring`, by itself at `now`: it is newer, none
-/// of the versions `withheld`, and has been out long enough.
+/// Whether `version` is a build of `release`: the one it was published with, or a rebuild, which has a
+/// number more.
+fn is_build_of(version: &str, release: &str) -> bool {
+    let rebuild = |rest: &str| rest.strip_prefix('.').is_some_and(|n| n.parse::<u64>().is_ok());
+    version.strip_prefix(release).is_some_and(|rest| rest.is_empty() || rebuild(rest))
+}
+
+/// Whether a router that runs `running` takes `newest`, of `ring`, by itself at `now`: it is newer, its
+/// release has been out long enough, and the router didn't fall back from it (`withheld`). One that fell
+/// back from a release altogether, and so runs another, takes none of its rebuilds either: they hold the
+/// same Wrenway.
 pub fn takes_by_itself(newest: &Newest, ring: Ring, running: &str, withheld: &[String], now: jiff::Timestamp) -> bool {
     let out = ring != Ring::Stable || now.duration_since(newest.published_at) >= STABLE_WAITS;
-    out && compare(&newest.version, running) == Ordering::Greater && !withheld.contains(&newest.version)
+    let runs_it = is_build_of(running, &newest.release);
+    let fell_back = |version: &String| *version == newest.version || !runs_it && is_build_of(version, &newest.release);
+    out && compare(&newest.version, running) == Ordering::Greater && !withheld.iter().any(fell_back)
 }
 
 /// Whether the router may update itself at `now`, the time at home.
@@ -346,6 +367,42 @@ mod tests {
 
         let canary = newest(&releases, Ring::Canary, "rpi5").unwrap();
         assert!(takes_by_itself(&canary, Ring::Canary, "0.2.8-canary", &[], canary.published_at));
+    }
+
+    #[test]
+    fn a_rebuild_is_a_newer_version_of_the_release_it_is_a_file_of() {
+        let files = |versions: &[&str]| -> Vec<String> { versions.iter().map(|v| file_name_for(v, "rpi5")).collect() };
+        let release = |version: &str, builds: &[&str]| {
+            let names = files(builds);
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            listed(&format!("v{version}"), "2030-01-04T10:00:00Z", &names)
+        };
+        let list = json!([
+            release("0.2.0", &["0.2.0", "0.2.0.1", "0.2.0.10", "0.2.0.9", "0.3.0", "0.2.0.x", "0.2.01"]),
+            release("0.1.0", &["0.1.0", "0.1.0.11"]),
+            release("0.2.7-nightly.20300106", &["0.2.7-nightly.20300106", "0.2.7-nightly.20300106.1"]),
+            release("0.2.8-canary", &["0.2.8-canary", "0.2.8-canary.2"]),
+        ]);
+        let releases = read(list.to_string().as_bytes()).unwrap();
+        let newest = |ring| newest(&releases, ring, "rpi5").unwrap();
+
+        let stable = newest(Ring::Stable);
+        assert_eq!((stable.version.as_str(), stable.release.as_str()), ("0.2.0.10", "0.2.0"));
+        assert_eq!(stable.file.name, "wrenway-0.2.0.10-rpi5.img.zst");
+        assert_eq!(newest(Ring::Nightly).version, "0.2.7-nightly.20300106.1");
+        assert_eq!(newest(Ring::Canary).version, "0.2.8-canary.2");
+
+        let takes = |running, withheld: &[&str], now: &str| {
+            let withheld: Vec<String> = withheld.iter().map(|v| v.to_string()).collect();
+            takes_by_itself(&stable, Ring::Stable, running, &withheld, now.parse().unwrap())
+        };
+        let now = "2030-01-07T10:00:00Z";
+        assert!(takes("0.2.0", &[], now), "the release was three days ago, whenever the rebuild was");
+        assert!(!takes("0.2.0.9", &[], "2030-01-07T09:59:59Z"));
+        assert!(!takes("0.1.0", &["0.2.0"], now), "the router fell back from the release");
+        assert!(!takes("0.1.0", &["0.2.0.9"], now), "from a rebuild of it");
+        assert!(takes("0.2.0", &["0.2.0.9"], now), "it runs the release: the next rebuild may do");
+        assert!(!takes("0.2.0", &["0.2.0.10"], now), "but not the one it fell back from");
     }
 
     #[tokio::test]

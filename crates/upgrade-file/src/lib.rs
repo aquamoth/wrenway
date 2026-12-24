@@ -89,6 +89,13 @@ pub fn file_name_for(version: &str, box_name: &str) -> String {
     format!("wrenway-{version}-{box_name}.{EXTENSION}")
 }
 
+/// The version that the file called `name` brings to a box called `box_name`, when it is an upgrade file
+/// for one: [`file_name_for`], the other way.
+pub fn version_in<'a>(name: &'a str, box_name: &str) -> Option<&'a str> {
+    let rest = name.strip_prefix("wrenway-")?.strip_suffix(EXTENSION)?.strip_suffix('.')?;
+    rest.strip_suffix(box_name)?.strip_suffix('-')
+}
+
 /// What an upgrade file holds, as its manifest says it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -861,6 +868,11 @@ mod tests {
     fn names_say_the_version_the_platform_and_a_debug_build() {
         assert_eq!(file_name("0.2.0", RPI5, SHIPPED), "wrenway-0.2.0-rpi5.img.zst");
         assert_eq!(file_name("0.2.0", X86_64, DEBUG), "wrenway-0.2.0-x86-64-debug.img.zst");
+        assert_eq!(version_in("wrenway-0.2.0-rpi5.img.zst", "rpi5"), Some("0.2.0"));
+        assert_eq!(version_in("wrenway-0.2.7-canary.1-x86-64.img.zst", "x86-64"), Some("0.2.7-canary.1"));
+        for other in ["wrenway-0.2.0-x86-64-debug.img.zst", "wrenway-0.2.0-rpi5.manifest", "SHA256SUMS"] {
+            assert_eq!(version_in(other, "x86-64"), None, "{other}");
+        }
     }
 
     #[test]

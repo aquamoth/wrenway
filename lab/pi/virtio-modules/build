@@ -2,15 +2,32 @@
 # Builds the virtio modules (and virt's GPIO controller's and PCIe host's) for Raspberry Pi's
 # kernel, in a Debian 13 arm64 container (rootless podman, under the user-mode emulator), for
 # `cargo xtask lab up --pi` and `cargo xtask upgrade-test --pi` (xtask/src/lab/pi.rs).
-#   /src   the kernel's source (linux_<version>.orig.tar.xz) and its headers packages, read-only
 #   /here  this directory, read-only
+#   /etc/apt/sources.list.d/raspberrypi.sources and its key: Raspberry Pi's archive, as the image has it
 #   /out   where the modules go, compressed as the kernel's own are (xz)
-# The kernel's version, as its modules directory names it, is the first argument.
+# The kernel's version, as its modules directory names it, is the first argument. Its headers packages and
+# its source come from Raspberry Pi's archive by apt, which checks them against the archive's signed
+# index; Raspberry Pi's changes are a patch beside the source that touches none of the files built.
 set -eu
 kver=$1
+cat > /etc/apt/preferences.d/raspberrypi.pref <<EOF
+Package: *
+Pin: origin archive.raspberrypi.com
+Pin-Priority: -1
+
+Package: linux-headers-* linux-kbuild-* linux-base-*rpi-v8 src:linux
+Pin: origin archive.raspberrypi.com
+Pin-Priority: 500
+EOF
+cat /etc/apt/sources.list.d/raspberrypi.sources > /etc/apt/sources.list.d/raspberrypi-source.sources
+sed -i 's/^Types: deb$/Types: deb-src/' /etc/apt/sources.list.d/raspberrypi-source.sources
+# The base image has no certificates; apt checks the archive's signature.
 apt-get update -q
-DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends make gcc-14 kmod xz-utils /src/*.deb
-mkdir /build
+version=$(apt-cache show "linux-headers-$kver" | sed -n 's/^Version: //p' | head -n 1)
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends make gcc-14 kmod xz-utils \
+    "linux-headers-$kver=$version"
+mkdir /src /build
+(cd /src && apt-get source -q --download-only "linux=$version")
 cp /here/Kbuild /here/virtio_anchor_mod.c /here/pci_host_lab.c /build/
 # Only the files the modules are built from, out of the whole source.
 tar --extract --file /src/linux_*.orig.tar.xz --directory /build --strip-components=1 --wildcards \
