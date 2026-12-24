@@ -765,7 +765,8 @@ export interface paths {
         /**
          * Install a plugin, in the newest version that fits. It is a change like any other, in the history; the
          *     router then fetches, unpacks and starts it by itself, and `status.stage` says how far it is, which a
-         *     subscriber to `plugins` hears. A plugin that is installed already stays as it is.
+         *     subscriber to `plugins` hears. One that is installed already stays so, and
+         *     what couldn't be fetched or used (`refused`) is tried again.
          */
         post: operations["install_plugin"];
         delete?: never;
@@ -3472,6 +3473,12 @@ export interface components {
              * @description How far installing or updating has come, 0 to 100, its trial included. Null at every other stage.
              */
             percent: number | null;
+            /**
+             * @description Why the plugin can't be installed or updated just now, in the words it would be refused with; null
+             *     while it can, or there is nothing to install or update to.
+             * @example There isn't enough room on the router's disk.
+             */
+            ruled_out: string | null;
             says: components["schemas"]["PluginSays"] | null;
             /**
              * @description Every setting of the version here, in the order to show them: none while the router has no
@@ -3487,6 +3494,7 @@ export interface components {
             summary: string;
             /** @description The version on its way: being installed, or updated to and on trial. Null otherwise. */
             to: string | null;
+            undone: components["schemas"]["PluginUndone"] | null;
             /**
              * @description The newer version `POST /plugins/{id}/update` brings, for the button; null when there is none.
              * @example 1.2.0
@@ -3508,6 +3516,17 @@ export interface components {
             id: string;
             name: string;
         };
+        /** @description An update that ended before its version ever ran. */
+        PluginUndone: {
+            /** @example 1.2.0 */
+            version: string;
+            why: components["schemas"]["PluginUndoneWhy"];
+        };
+        /**
+         * @description Why an update ended before its version ever ran.
+         * @enum {string}
+         */
+        PluginUndoneWhy: "not_fetched" | "no_room" | "not_usable";
         /** @description A change to a plugin: the settings to change. Settings left out stay as they are. */
         PluginUpdate: {
             spec: components["schemas"]["PluginSpecPatch"];

@@ -62,6 +62,14 @@ pub struct PluginStatus {
     /// The version whose update didn't work, so that `version` runs again: until a newer one has.
     #[schema(required = true)]
     pub failed: Option<String>,
+    /// The last update that ended before its version ever ran: `version` runs on, and `update` offers that
+    /// one still. Null once it is asked for again, or the router restarts.
+    #[schema(required = true)]
+    pub undone: Option<PluginUndone>,
+    /// Why the plugin can't be installed or updated just now, in the words it would be refused with; null
+    /// while it can, or there is nothing to install or update to.
+    #[schema(required = true, example = "There isn't enough room on the router's disk.")]
+    pub ruled_out: Option<String>,
     /// What the plugin says of itself, at the stage `running`; null at every other.
     #[schema(required = true)]
     pub says: Option<PluginSays>,
@@ -98,7 +106,8 @@ pub enum PluginStage {
     Withdrawn,
     /// No version of it fits this Wrenway: it needs a newer one.
     NeedsNewerWrenway,
-    /// The only version there is couldn't be used: its file isn't what it should be.
+    /// The only version there is couldn't be used: its file isn't what it should be. `POST
+    /// /plugins/{id}/install` tries it again.
     Refused,
     /// There isn't room for it: it is stopped, or not installed, until there is.
     DiskFull,
@@ -116,6 +125,26 @@ pub enum PluginWait {
     WrenwayTrial,
     /// The router's hardware, which the appliance can't reach just now.
     Hardware,
+}
+
+/// An update that ended before its version ever ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PluginUndone {
+    #[schema(example = "1.2.0")]
+    pub version: String,
+    pub why: PluginUndoneWhy,
+}
+
+/// Why an update ended before its version ever ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginUndoneWhy {
+    /// Its file couldn't be fetched.
+    NotFetched,
+    /// There wasn't room for it on the disk.
+    NoRoom,
+    /// Its file isn't what it should be, or the box couldn't run it.
+    NotUsable,
 }
 
 /// What a plugin says of itself.

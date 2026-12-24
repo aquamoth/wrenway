@@ -1959,7 +1959,7 @@
         "tags": [
           "plugins"
         ],
-        "summary": "Install a plugin, in the newest version that fits. It is a change like any other, in the history; the\nrouter then fetches, unpacks and starts it by itself, and `status.stage` says how far it is, which a\nsubscriber to `plugins` hears. A plugin that is installed already stays as it is.",
+        "summary": "Install a plugin, in the newest version that fits. It is a change like any other, in the history; the\nrouter then fetches, unpacks and starts it by itself, and `status.stage` says how far it is, which a\nsubscriber to `plugins` hears. One that is installed already stays so, and\nwhat couldn't be fetched or used (`refused`) is tried again.",
         "operationId": "install_plugin",
         "parameters": [
           {
@@ -8090,6 +8090,8 @@
           "percent",
           "update",
           "failed",
+          "undone",
+          "ruled_out",
           "says",
           "withdrawn",
           "successor",
@@ -8116,6 +8118,14 @@
             "format": "int32",
             "description": "How far installing or updating has come, 0 to 100, its trial included. Null at every other stage.",
             "minimum": 0
+          },
+          "ruled_out": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the plugin can't be installed or updated just now, in the words it would be refused with; null\nwhile it can, or there is nothing to install or update to.",
+            "example": "There isn't enough room on the router's disk."
           },
           "says": {
             "oneOf": [
@@ -8160,6 +8170,17 @@
               "null"
             ],
             "description": "The version on its way: being installed, or updated to and on trial. Null otherwise."
+          },
+          "undone": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginUndone",
+                "description": "The last update that ended before its version ever ran: `version` runs on, and `update` offers that\none still. Null once it is asked for again, or the router restarts."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "update": {
             "type": [
@@ -8208,6 +8229,32 @@
             "type": "string"
           }
         }
+      },
+      "PluginUndone": {
+        "type": "object",
+        "description": "An update that ended before its version ever ran.",
+        "required": [
+          "version",
+          "why"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "example": "1.2.0"
+          },
+          "why": {
+            "$ref": "#/components/schemas/PluginUndoneWhy"
+          }
+        }
+      },
+      "PluginUndoneWhy": {
+        "type": "string",
+        "description": "Why an update ended before its version ever ran.",
+        "enum": [
+          "not_fetched",
+          "no_room",
+          "not_usable"
+        ]
       },
       "PluginUpdate": {
         "type": "object",

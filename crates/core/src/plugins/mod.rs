@@ -25,7 +25,7 @@ pub use source::{DEFAULT_SOURCE, Source};
 
 use crate::{
     refusal::Refusal,
-    resources::PluginSetting,
+    resources::{PluginSetting, PluginUndoneWhy},
     state::{Plugin, PluginId, PluginSpecPatch, PluginVersion, State},
     store::KeptPlugin,
 };
@@ -115,6 +115,8 @@ pub struct Live {
     /// index comes, or the owner asks for the update again. In memory alone: the file may have been
     /// damaged on its way, and the next be whole.
     pub refused: BTreeMap<PluginId, PluginVersion>,
+    /// The last update of each plugin that ended before its version ever ran, until it is asked for again.
+    pub undone: BTreeMap<PluginId, Undone>,
     /// What went wrong and is tried again later.
     pub later: BTreeMap<PluginId, Later>,
     /// What each plugin that runs last said of itself.
@@ -138,6 +140,13 @@ impl Update {
     pub fn to(version: PluginVersion) -> Self {
         Update { version, here: None, since: None, tried: 0 }
     }
+}
+
+/// An update that ended before its version ever ran. The version before runs on, and this one stays on offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undone {
+    pub version: PluginVersion,
+    pub why: PluginUndoneWhy,
 }
 
 /// A plugin file on its way.
@@ -309,11 +318,61 @@ impl Live {
         }
     }
 
+    /// Has the update of plugin `id` go to the newest version there is now, which is what the owner asked
+    /// for: another index may have come since. It ends when none is newer. Whether that changed it.
+    pub fn update_to_newest(&mut self, id: &PluginId, kept: Option<&KeptPlugin>) -> bool {
+        let Some(update) = self.updates.get(id) else { return false };
+        let newest = self.preferred(id, kept).and_then(|here| self.newer(id, &here, kept));
+        let newest = newest.map(|listed| listed.version.clone());
+        if newest.as_ref() == Some(&update.version) {
+            return false;
+        }
+        tracing::info!(
+            "plugin {id} is updated to {}, not {}: the index changed",
+            newest.as_ref().map_or("nothing", |v| v.as_str()),
+            update.version
+        );
+        match newest {
+            Some(version) => drop(self.updates.insert(id.clone(), Update::to(version))),
+            None => drop(self.updates.remove(id)),
+        }
+        true
+    }
+
+    /// The update of plugin `id` ends for `why`, if one is under way: its version never ran, so it stays on
+    /// offer, and the one before runs on. Whether there was one.
+    pub fn undo_update(&mut self, id: &PluginId, why: PluginUndoneWhy) -> bool {
+        let Some(Update { version, .. }) = self.updates.remove(id) else { return false };
+        self.undone.insert(id.clone(), Undone { version, why });
+        true
+    }
+
+    /// Whether the file of `listed` may be asked for now: Wrenway isn't on trial, and there is room.
+    pub fn may_fetch(&self, listed: &ListedVersion) -> Result<(), Refusal> {
+        self.wrenway_settled()?;
+        match !self.full && self.room_for(listed) {
+            true => Ok(()),
+            false => Err(Refusal::conflict("no_room", "There isn't enough room on the router's disk.")),
+        }
+    }
+
+    /// Refuses whatever changes a plugin's files while Wrenway itself is on trial.
+    pub fn wrenway_settled(&self) -> Result<(), Refusal> {
+        match self.wrenway_on_trial {
+            Some(true) => Err(Refusal::conflict(
+                "on_trial",
+                "The router just started a new version of Wrenway. Try again in a few minutes.",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Whatever was going on with plugin `id` is over: it is removed, or no longer in the configuration.
     pub fn drop_plugin(&mut self, id: &PluginId) {
         self.updates.remove(id);
         self.fetches.remove(id);
         self.refused.remove(id);
+        self.undone.remove(id);
         self.later.remove(id);
         self.answers.remove(id);
     }
@@ -338,14 +397,14 @@ impl Known {
         if self.runs_live {
             return Err(Refusal::conflict("live", "Install Wrenway on the router's own disk first."));
         }
-        self.wrenway_settled()?;
+        self.live.wrenway_settled()?;
         match self.live.offer(id) {
             Offer::Unknown => Err(Refusal::conflict("no_list", "The list of plugins couldn't be fetched yet.")),
             Offer::Withdrawn => Err(crate::state::no_plugin(id.as_str())),
             Offer::TooNew => Err(Refusal::conflict("needs_newer_wrenway", "Upgrade Wrenway first.")),
             Offer::Version(listed) => match self.live.preferred(id, self.kept.get(id)) {
                 Some(_) => Ok(()),
-                None => self.room(listed),
+                None => self.live.may_fetch(listed),
             },
         }
     }
@@ -362,30 +421,13 @@ impl Known {
         if self.live.updates.contains_key(id) {
             return Ok(None);
         }
-        self.wrenway_settled()?;
+        self.live.wrenway_settled()?;
         let kept = self.kept.get(id);
         let here = self.live.preferred(id, kept);
         let newer = here.and_then(|here| self.live.newer(id, &here, kept));
         let newer = newer.ok_or_else(|| Refusal::conflict("no_update", "There is no newer version."))?;
-        self.room(newer)?;
+        self.live.may_fetch(newer)?;
         Ok(Some(newer.version.clone()))
-    }
-
-    fn wrenway_settled(&self) -> Result<(), Refusal> {
-        match self.live.wrenway_on_trial {
-            Some(true) => Err(Refusal::conflict(
-                "on_trial",
-                "The router just started a new version of Wrenway. Try again in a few minutes.",
-            )),
-            _ => Ok(()),
-        }
-    }
-
-    fn room(&self, listed: &ListedVersion) -> Result<(), Refusal> {
-        match !self.live.full && self.live.room_for(listed) {
-            true => Ok(()),
-            false => Err(Refusal::conflict("no_room", "There isn't enough room on the router's disk.")),
-        }
     }
 }
 
@@ -535,6 +577,22 @@ pub(crate) mod tests {
             let newer = live.newer(&id("example"), &version(running), Some(&kept)).map(|v| v.version.to_string());
             assert_eq!(newer.as_deref(), offered, "{running} runs, {failed:?} failed");
         }
+    }
+
+    #[test]
+    fn an_update_goes_to_the_newest_version_or_ends_when_there_is_none() {
+        let mut live = Live::default();
+        live.hears(told(&["1.0.0"], Some("1.0.0"), PluginActivity::Running));
+        live.updates.insert(id("example"), Update::to(version("1.1.0")));
+        let mut with = |versions| {
+            live.index = index(versions);
+            let changed = live.update_to_newest(&id("example"), Some(&kept(Some("1.0.0"), None)));
+            (changed, live.updates.get(&id("example")).map(|update| update.version.to_string()))
+        };
+        assert_eq!(with(vec![listed("1.1.0", 1)]), (false, Some("1.1.0".into())));
+        assert_eq!(with(vec![listed("1.1.0", 1), listed("1.2.0", 1)]), (true, Some("1.2.0".into())));
+        assert_eq!(with(vec![]), (true, None));
+        assert_eq!(with(vec![]), (false, None));
     }
 
     #[test]

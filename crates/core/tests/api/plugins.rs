@@ -79,6 +79,15 @@ fn in_the_cache(plugins: &PluginBox) -> usize {
     std::fs::read_dir(&plugins.cache).unwrap().count()
 }
 
+/// Takes the file of `version` off the server: where it was, and where it is now.
+fn set_aside(plugins: &PluginBox, version: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let folder = plugins.published.folder();
+    let file = std::fs::read_dir(folder).unwrap().flatten().find(|f| f.file_name().to_str().unwrap().contains(version));
+    let (file, aside) = (file.unwrap().path(), folder.join("aside"));
+    std::fs::rename(&file, &aside).unwrap();
+    (file, aside)
+}
+
 #[tokio::test]
 async fn a_plugin_is_installed_set_up_updated_and_removed() {
     let plugins = PluginBox::new();
@@ -96,7 +105,7 @@ async fn a_plugin_is_installed_set_up_updated_and_removed() {
             "summary": "Says hello, and counts how many times it has started.",
             "stage": "on_offer",
             "waits_for": null, "version": null, "to": null, "percent": null, "update": null, "failed": null,
-            "says": null, "withdrawn": false, "successor": null, "settings": []
+            "undone": null, "ruled_out": null, "says": null, "withdrawn": false, "successor": null, "settings": []
         }
     });
     assert_eq!(list, json!({ "items": [on_offer], "offers": "known" }));
@@ -190,7 +199,10 @@ async fn what_cant_be_done_is_refused_and_says_why() {
     plugins.host.has_free(64 << 20);
     core.get_until("/api/v1/plugins", |_| plugins.host.states().free_bytes == Some(64 << 20)).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(code(core.post(INSTALL, json!({})).await), (409, "no_room".into()));
+    let refusal = core.post(INSTALL, json!({})).await;
+    let ruled_out = core.get(EXAMPLE).await.1["status"]["ruled_out"].clone();
+    assert_eq!(ruled_out, refusal.1["message"], "it says so before");
+    assert_eq!(code(refusal), (409, "no_room".into()));
     plugins.host.has_free(1 << 30);
     core.get_until("/api/v1/plugins", |_| plugins.host.states().free_bytes == Some(1 << 30)).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -253,19 +265,24 @@ async fn an_update_the_box_cant_run_is_undone_and_stays_on_offer() {
     let stops_and_fails = |fails: bool| plugins.host.fails_to_start(&id(), fails);
     // It says so until the update is given up.
     let has_no_room = |fails: bool| plugins.host.refuses(&id(), fails.then_some(PluginRefusal::NoSpace));
-    let boxes: [(&str, &dyn Fn(bool)); 3] =
-        [("fails", &fails), ("has no room", &has_no_room), ("stops the one before first", &stops_and_fails)];
-    for (what, fails) in boxes {
+    type Fails<'a> = &'a dyn Fn(bool);
+    let boxes: [(&str, Fails, &str); 3] = [
+        ("fails", &fails, "not_usable"),
+        ("has no room", &has_no_room, "no_room"),
+        ("stops the one before first", &stops_and_fails, "not_usable"),
+    ];
+    for (what, fails, why) in boxes {
         fails(true);
         assert_eq!(core.post(UPDATE, json!({})).await.1["status"]["stage"], "updating", "a box that {what}");
         let back = runs(&core, "1.0.0").await;
         assert_eq!((&back["update"], &back["failed"]), (&json!("1.1.0"), &json!(null)), "a box that {what}");
+        assert_eq!(back["undone"], json!({ "version": "1.1.0", "why": why }), "a box that {what}");
         core.get_until(LIST, |_| in_the_cache(&plugins) == 0).await;
         fails(false);
     }
 
     assert_eq!(core.post(UPDATE, json!({})).await.0, 202);
-    runs(&core, "1.1.0").await;
+    assert_eq!(runs(&core, "1.1.0").await["undone"], json!(null));
 }
 
 #[tokio::test]
@@ -279,6 +296,7 @@ async fn an_update_whose_download_is_damaged_ends_and_can_be_had_once_it_is_whol
     core.post(UPDATE, json!({})).await;
     let back = runs(&core, "1.0.0").await;
     assert_eq!((&back["update"], &back["failed"]), (&json!("1.1.0"), &json!(null)), "it never ran");
+    assert_eq!(back["undone"], json!({ "version": "1.1.0", "why": "not_usable" }));
 
     // The same byte again: it is whole.
     plugins.published.damages("1.1.0").unwrap();
@@ -287,31 +305,29 @@ async fn an_update_whose_download_is_damaged_ends_and_can_be_had_once_it_is_whol
 }
 
 #[tokio::test]
-async fn an_update_that_waits_for_the_internet_goes_to_the_newest_or_ends_and_clients_hear_it() {
+async fn an_update_that_cant_be_fetched_ends_and_can_be_had_once_it_is_there() {
     let plugins = PluginBox::new();
     let core = installed(&plugins).await;
     let mut live = core.live().await;
     live.subscribe("plugins").await;
-    // Listed, but gone from the server.
-    for file in std::fs::read_dir(plugins.published.folder()).unwrap().flatten() {
-        if ["1.1.0", "1.2.0"].iter().any(|v| file.file_name().to_str().unwrap().contains(v)) {
-            std::fs::remove_file(file.path()).unwrap();
-        }
-    }
     plugins.published.lists(&up_to("1.1.0")).unwrap();
     core.post(CHECK, json!({})).await;
+    // Listed, but gone from the server.
+    let (file, aside) = set_aside(&plugins, "1.1.0");
+
     core.post(UPDATE, json!({})).await;
-    live.next_where(|m| m["item"]["status"]["to"] == "1.1.0" && m["item"]["status"]["waits_for"] == "internet").await;
+    let ended = live.next_where(|m| m["item"]["status"]["undone"] != json!(null)).await;
+    let back = &ended["item"]["status"];
+    assert_eq!((&back["stage"], &back["version"]), (&json!("running"), &json!("1.0.0")), "it ran on");
+    assert_eq!((&back["update"], &back["failed"]), (&json!("1.1.0"), &json!(null)));
+    assert_eq!(back["undone"], json!({ "version": "1.1.0", "why": "not_fetched" }));
+    assert_eq!(back["says"]["text"], "Hello. Started once.");
 
-    plugins.published.lists(&up_to("1.2.0")).unwrap();
-    core.post(CHECK, json!({})).await;
-    live.next_where(|m| m["item"]["status"]["to"] == "1.2.0").await;
-
-    plugins.published.lists(&Listing::Withdrawn).unwrap();
-    core.post(CHECK, json!({})).await;
-    let ended = live.next_where(|m| m["item"]["status"]["stage"] == "running").await;
-    let status = &ended["item"]["status"];
-    assert_eq!((&status["version"], &status["to"]), (&json!("1.0.0"), &json!(null)));
+    std::fs::rename(&aside, &file).unwrap();
+    a_while().await;
+    assert_eq!(core.get(EXAMPLE).await.1["status"]["version"], "1.0.0", "not until the owner asks again");
+    core.post(UPDATE, json!({})).await;
+    assert_eq!(runs(&core, "1.1.0").await["undone"], json!(null));
 }
 
 #[tokio::test]
@@ -504,18 +520,19 @@ async fn a_file_that_cant_be_used_is_refused_and_not_fetched_over_and_over() {
     core.get_until(LIST, |_| in_the_cache(&plugins) == 0).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     at(&core, "refused").await;
-    // It is still the owner's to remove.
-    assert_eq!(core.delete(EXAMPLE).await.0, 204);
+    // Asked for again, it is fetched again: this time whole, by the same byte once more.
+    plugins.published.damages("1.0.0").unwrap();
+    a_while().await;
+    at(&core, "refused").await;
+    assert_eq!(core.post(INSTALL, json!({})).await.0, 202);
+    runs(&core, "1.0.0").await;
 }
 
 #[tokio::test]
 async fn a_download_without_the_internet_waits_and_goes_on_by_itself() {
     let plugins = PluginBox::new();
     let core = with_the_list(&plugins).await;
-    let folder = plugins.published.folder();
-    let file = std::fs::read_dir(folder).unwrap().flatten().find(|f| f.file_name().to_str().unwrap().contains("1.0.0"));
-    let (file, aside) = (file.unwrap().path(), folder.join("aside"));
-    std::fs::rename(&file, &aside).unwrap();
+    let (file, aside) = set_aside(&plugins, "1.0.0");
 
     core.post(INSTALL, json!({})).await;
     assert_eq!(at(&core, "waiting").await["waits_for"], "internet");
@@ -575,7 +592,9 @@ async fn while_wrenway_is_on_trial_nothing_of_the_plugins_changes() {
     core.post(CHECK, json!({})).await;
     core.get_until(LIST, |_| core.mock.calls().contains(&wrenway_hal::mock::Call::Firmware)).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(code(core.post(INSTALL, json!({})).await), (409, "on_trial".into()));
+    let refusal = core.post(INSTALL, json!({})).await;
+    assert_eq!(core.get(EXAMPLE).await.1["status"]["ruled_out"], refusal.1["message"], "it says so before");
+    assert_eq!(code(refusal), (409, "on_trial".into()));
 
     // A restore during the trial names one: it waits for the trial's end.
     core.client.restore("/api/v1/system/restore", &file, PASSWORD, None).await;

@@ -14,7 +14,7 @@ use crate::{
     plugins::{Live, Offer, Trouble},
     resources::{
         Plugin, PluginHealth, PluginLink, PluginSays, PluginSetting, PluginSpec, PluginStage, PluginStatus,
-        PluginSuccessor, PluginWait,
+        PluginSuccessor, PluginUndone, PluginWait,
     },
     state::{self, GroupId, PluginId, PluginVersion, State},
     store::KeptPlugin,
@@ -87,6 +87,13 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
         }
     });
     let newer = here.filter(|_| set.is_some() && update.is_none()).and_then(|here| live.newer(id, here, kept));
+    let undone = newer.and_then(|listed| live.undone.get(id).filter(|undone| undone.version == listed.version));
+    let refused = match (stage, offer, newer) {
+        // One whose files are here still needs none.
+        (PluginStage::OnOffer, Offer::Version(_), _) if version.is_some() => live.wrenway_settled(),
+        (PluginStage::OnOffer, Offer::Version(listed), _) | (_, _, Some(listed)) => live.may_fetch(listed),
+        _ => Ok(()),
+    };
     let withdrawn = set.is_some() && offer == Offer::Withdrawn;
     let successor = listed.filter(|_| withdrawn).and_then(|listed| listed.replaced_by.as_ref()).and_then(|id| {
         let listed = live.index.as_ref()?.plugin(id)?;
@@ -114,6 +121,8 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
                 .and_then(|k| k.failed.as_ref())
                 .filter(|_| set.is_some() && !underway)
                 .map(PluginVersion::to_string),
+            undone: undone.map(|undone| PluginUndone { version: undone.version.to_string(), why: undone.why }),
+            ruled_out: refused.err().map(|refusal| refusal.message().to_owned()),
             says: answer.filter(|_| stage == PluginStage::Running).and_then(|answer| answer.said.as_ref()).map(says),
             withdrawn,
             successor,
@@ -259,6 +268,7 @@ mod tests {
             Answer, Fetch, Update,
             tests::{id, index, listed, on_disk, told, version},
         },
+        resources::PluginUndoneWhy,
         state::Plugin as Installed,
     };
 
@@ -302,11 +312,6 @@ mod tests {
             ("no list", Facts { offer: Offer::Unknown, answered: Some(true), ..there }, (Running, None)),
             ("withdrawn", Facts { offer: Offer::Withdrawn, answered: Some(true), ..there }, (Running, None)),
             ("updating", Facts { updating: true, fetching: true, answered: Some(true), ..there }, (Updating, None)),
-            (
-                "an update without the internet",
-                Facts { updating: true, later: Some(Trouble::Internet), ..there },
-                (Updating, Some(Internet)),
-            ),
             (
                 "an update without room",
                 Facts { updating: true, fetching: true, later: Some(Trouble::Room), ..there },
@@ -396,6 +401,42 @@ mod tests {
         let since = Some(tokio::time::Instant::now());
         live.updates.insert(example.clone(), Update { since, tried: 30, ..Update::to(version("1.1.0")) });
         assert_eq!(shown(&live), Some(65));
+    }
+
+    #[test]
+    fn an_update_that_never_ran_is_told_of_while_it_is_on_offer() {
+        let mut live = running("1.0.0");
+        let example = id("example");
+        live.updates.insert(example.clone(), Update::to(version("1.1.0")));
+        assert!(live.undo_update(&example, PluginUndoneWhy::NotFetched));
+        let shown = |live: &Live| plugin(&state(json!({})), &BTreeMap::new(), live, &example).unwrap().status;
+        let undone = PluginUndone { version: "1.1.0".into(), why: PluginUndoneWhy::NotFetched };
+        assert_eq!((shown(&live).update.as_deref(), shown(&live).undone), (Some("1.1.0"), Some(undone)));
+
+        live.index = index(vec![listed("1.2.0", 1)]);
+        assert_eq!((shown(&live).update.as_deref(), shown(&live).undone), (Some("1.2.0"), None));
+    }
+
+    #[test]
+    fn what_would_be_refused_is_ruled_out() {
+        let mut live = running("1.0.0");
+        let ruled_out = |live: &Live, state: &State| {
+            plugin(state, &BTreeMap::new(), live, &id("example")).unwrap().status.ruled_out
+        };
+        let (new, there) = (State::default(), state(json!({})));
+        assert_eq!((ruled_out(&live, &new), ruled_out(&live, &there)), (None, None));
+
+        let room = "There isn't enough room on the router's disk.";
+        live.told.as_mut().unwrap().free_bytes = Some(64 << 20);
+        assert_eq!(ruled_out(&live, &there).as_deref(), Some(room));
+        assert_eq!(ruled_out(&live, &new), None, "its files are here");
+        live.told.as_mut().unwrap().plugins.clear();
+        assert_eq!(ruled_out(&live, &new).as_deref(), Some(room));
+
+        live.wrenway_on_trial = Some(true);
+        assert!(ruled_out(&live, &new).unwrap().starts_with("The router just started a new version"));
+        live.index = index(vec![]);
+        assert_eq!(ruled_out(&live, &there), None, "there is nothing to update to");
     }
 
     #[test]

@@ -82,7 +82,8 @@ async fn get_plugin(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -
 
 /// Install a plugin, in the newest version that fits. It is a change like any other, in the history; the
 /// router then fetches, unpacks and starts it by itself, and `status.stage` says how far it is, which a
-/// subscriber to `plugins` hears. A plugin that is installed already stays as it is.
+/// subscriber to `plugins` hears. One that is installed already stays so, and
+/// what couldn't be fetched or used (`refused`) is tried again.
 #[utoipa::path(
     post,
     path = "/plugins/{id}/install",

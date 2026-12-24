@@ -26,7 +26,7 @@ use crate::{
         reconcile::{self, Plan, Trial},
         source,
     },
-    resources::Plugin,
+    resources::{Plugin, PluginUndoneWhy},
     state::{PluginId, PluginSpecPatch, PluginVersion, no_plugin},
     store::KeptPlugin,
 };
@@ -136,14 +136,21 @@ impl Engine {
     }
 
     /// Installs plugin `id`: a change like any other, after which the task fetches it. Installed already,
-    /// it stays as it is. Only the root account may (403 `root_only`); what else refuses it is
-    /// [`Known::may_install`]'s to say.
+    /// it stays so, and what couldn't be fetched or used is tried again. Only the root account may (403
+    /// `root_only`); what else refuses it is [`Known::may_install`]'s to say.
     pub async fn install_plugin(&self, id: &PluginId, by: Option<Author>) -> Result<Plugin, Error> {
         the_root(by.clone(), "install plugins")?;
-        // Asked for anew: what went wrong before is tried again at once.
-        self.live_plugins().later.remove(id);
+        // Asked for anew: what went wrong before is tried again at once, a file that couldn't be used too.
+        {
+            let mut live = self.live_plugins();
+            live.later.remove(id);
+            live.refused.remove(id);
+        }
         let install = Operation::InstallPlugin { id: id.clone() };
-        self.write(install, by, None, |engine, _, now| engine.plugin_in(now, id)).await
+        let plugin = self.write(install, by, None, |engine, _, now| engine.plugin_in(now, id)).await;
+        // One installed already is no change, so nothing else wakes the task.
+        self.plugins_changed();
+        plugin
     }
 
     /// Changes settings of plugin `id`: it is sent them at once.
@@ -176,6 +183,7 @@ impl Engine {
             let mut live = self.live_plugins();
             live.later.remove(id);
             live.refused.remove(id);
+            live.undone.remove(id);
             live.updates.insert(id.clone(), Update::to(version));
         }
         self.plugins_changed();
@@ -317,6 +325,7 @@ impl Engine {
             live.updates.keys().cloned().collect::<Vec<_>>(),
             live.fetches.keys().cloned().collect(),
             live.refused.keys().cloned().collect(),
+            live.undone.keys().cloned().collect(),
             live.later.keys().cloned().collect(),
             live.answers.keys().cloned().collect(),
         ]
@@ -374,6 +383,9 @@ impl Engine {
                 }
                 Trial::Undone(why) => {
                     tracing::warn!("plugin {id} isn't updated to {version}: {why}. The version before runs on");
+                    let no_room = live.refusal(&id) == Some(wrenway_hal::PluginRefusal::NoSpace);
+                    let why = if no_room { PluginUndoneWhy::NoRoom } else { PluginUndoneWhy::NotUsable };
+                    live.undo_update(&id, why);
                 }
             }
             live.updates.remove(&id);
@@ -640,25 +652,13 @@ impl Engine {
             if live.fetches.contains_key(&id) {
                 continue;
             }
-            // Another index may have come since the owner asked: the update goes to the newest version now,
-            // which is what they asked for, and ends when none is newer.
-            if let Some(update) = live.updates.get(&id) {
-                let was = kept.get(&id);
-                let newest = live.preferred(&id, was).and_then(|here| live.newer(&id, &here, was));
-                let newest = newest.map(|listed| listed.version.clone());
-                if newest.as_ref() != Some(&update.version) {
-                    tracing::info!(
-                        "plugin {id} is updated to {}, not {}: the index changed",
-                        newest.as_ref().map_or("nothing", |v| v.as_str()),
-                        update.version
-                    );
-                    // Clients hear of it either way.
+            if live.updates.contains_key(&id) {
+                if live.update_to_newest(&id, kept.get(&id)) {
+                    // Clients hear of it.
                     self.plugins_changed();
-                    let Some(version) = newest else {
-                        live.updates.remove(&id);
-                        continue;
-                    };
-                    live.updates.insert(id.clone(), Update::to(version));
+                }
+                if !live.updates.contains_key(&id) {
+                    continue;
                 }
             }
             if let Some(later) = live.later.get(&id).filter(|later| later.at > now) {
@@ -671,6 +671,11 @@ impl Engine {
                 _ => continue,
             };
             if !live.room_for(&listed) {
+                if live.undo_update(&id, PluginUndoneWhy::NoRoom) {
+                    tracing::warn!("there is no room for {}: the version before runs on", listed.file);
+                    self.plugins_changed();
+                    continue;
+                }
                 let later = Later::after(live.later.get(&id), Trouble::Room, now, setup.timing.again);
                 tracing::warn!("there is no room for {}: it is tried again in {:?}", listed.file, later.waited);
                 next = next.min(later.at);
@@ -729,14 +734,19 @@ impl Engine {
                 live.refused.insert(id.clone(), version.clone());
                 // Another file may be listed since: with a newer index it is tried again.
                 live.index_asked = true;
-                // An update ends there, and stays on offer: the version itself never ran, so one damaged
-                // download, whoever damaged it, doesn't keep the owner from it.
-                live.updates.remove(id);
+                // The version itself never ran, so one damaged download, whoever damaged it, doesn't keep the
+                // owner from the update.
+                live.undo_update(id, PluginUndoneWhy::NotUsable);
                 return;
             }
             source::Trouble::Unreachable(why) => (Trouble::Internet, why),
             source::Trouble::Failed(why) => (Trouble::Failed, why),
         };
+        // The version before runs on meanwhile, so an update waits for nothing: the owner asks again.
+        if live.undo_update(id, PluginUndoneWhy::NotFetched) {
+            tracing::warn!("plugin {id} {version} couldn't be fetched: {}. The version before runs on", trouble.1);
+            return;
+        }
         let later = Later::after(live.later.get(id), trouble.0, Instant::now(), setup.timing.again);
         tracing::warn!(
             "plugin {id} {version} couldn't be fetched: {}. It is tried again in {:?}",
