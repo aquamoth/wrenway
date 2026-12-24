@@ -189,22 +189,17 @@ fn plugins(root: &Path) -> Result<Vec<Plugin>, String> {
     Ok(plugins)
 }
 
-/// The plugins of `all` that are packed: those named, or every one, but the example in an official build.
+/// The plugins of `all` that are packed: those named, or every one, but the example in an official build:
+/// none, while the example is the only one, whose index lists nothing.
 fn chosen(all: Vec<Plugin>, wanted: &Wanted) -> Result<Vec<Plugin>, String> {
     if let Some(missing) = wanted.ids.iter().find(|id| !all.iter().any(|p| p.source.id == **id)) {
         return Err(format!("there is no plugin plugins/{missing}"));
     }
-    let chosen: Vec<Plugin> = all
-        .into_iter()
-        .filter(|p| match wanted.ids.is_empty() {
-            true => !(wanted.official && p.source.id.as_str() == EXAMPLE),
-            false => wanted.ids.contains(&p.source.id),
-        })
-        .collect();
-    if chosen.is_empty() {
-        return Err("there is no plugin to publish: the example never is".into());
-    }
-    Ok(chosen)
+    let is_packed = |p: &Plugin| match wanted.ids.is_empty() {
+        true => !(wanted.official && p.source.id.as_str() == EXAMPLE),
+        false => wanted.ids.contains(&p.source.id),
+    };
+    Ok(all.into_iter().filter(is_packed).collect())
 }
 
 /// What signs the files, and whom a router that takes them trusts.
@@ -467,7 +462,7 @@ mod tests {
             downloads: vec![],
         };
         assert_eq!(chosen(vec![example()], &parse("").unwrap()).unwrap().len(), 1);
-        assert!(chosen(vec![example()], &parse("--official").unwrap()).unwrap_err().contains("never is"));
+        assert!(chosen(vec![example()], &parse("--official").unwrap()).unwrap().is_empty());
         assert!(chosen(vec![example()], &parse("words").unwrap()).unwrap_err().contains("plugins/words"));
     }
 
