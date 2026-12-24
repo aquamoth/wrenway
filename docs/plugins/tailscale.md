@@ -34,7 +34,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 ## What can be reached, and what can't
 
 - **Of the home, only the chosen groups' addresses.** An access group that isn't chosen can't be reached, whatever Tailscale's own rules say: the router refuses it.
-- **The router itself,** always, at its address in Tailscale and at its address in a chosen group: its web UI, with the admin password, and its DNS, which tells the names of the devices at home.
+- **The router itself,** always, at its address in Tailscale and at its address in a chosen group: its web UI, with the admin password, and its DNS, which looks up names on the internet.
 - **Switches and access points** that you trust are on the Infrastructure network, which can't be chosen: their pages can't be reached from outside. One you don't trust is reached as any device in its group.
 - **With the exit node** a device reaches the internet, and of the home still only the chosen groups.
 - **Who may:** the devices of your Tailscale network, as its access rules say. By default that is all of them, and those of everyone you invited. Someone you only **shared** the router with reaches the router, but no group, and home's internet only if you allowed that when sharing. To let only some in, change the access rules in Tailscale.
@@ -50,7 +50,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 
 - **At home, a device outside looks like the router.** It is in no access group, so no schedule or pause of the home applies to it, and what it does isn't told apart from the router's own traffic. They all look the same, too: while one keeps trying wrong passwords, none of them can sign in. Remove it in Tailscale's list of machines. A browser that is signed in goes on, and nobody at home waits.
 - **At home, Tailscale is no way around the internet being off.** A device whose group has no internet, or has it off now, can't use the router as its exit node either.
-- **Names such as `nas.home.arpa` don't work outside,** unless the device uses the exit node. Use addresses.
+- **What is at home is opened by its address:** the router's DNS has no names for the devices there.
 - **TCP, UDP and ping only.** What finds devices by asking the whole home, such as casting or a printer that is looked for, doesn't work.
 - **It reaches in, not out:** nothing at home can start a connection to a device outside.
 - **It takes the router's processor** to encrypt, so a small box is slower through it than without. Well over a hundred downloads left paused at once can fill the plugin's memory: it then starts again by itself, and connections through it are cut.

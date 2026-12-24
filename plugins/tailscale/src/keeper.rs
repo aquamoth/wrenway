@@ -105,9 +105,7 @@ impl Keeper {
             return Ok(Status::well("Connecting"));
         }
         let offered = watch.offered(wanted);
-        if let Some(change) = offered.change(&prefs)
-            && let Err(e) = self.change(&offered, &change).await
-        {
+        if let Err(e) = self.set(&offered, prefs).await {
             // Else it went on with what was chosen before, such as a group that no longer is.
             return Err(match e {
                 ApiError::NoAnswer(_) => Trouble::Api(e),
@@ -128,13 +126,17 @@ impl Keeper {
         Ok(watch.status(&seen, wanted, now, Timestamp::now()))
     }
 
-    async fn change(&self, wanted: &Wanted, change: &Value) -> Result<(), ApiError> {
-        let prefs = self.tailscaled.tell("PATCH", "prefs", Some(change)).await?;
-        // It passes over a preference it doesn't know, and still says that all is well.
-        match wanted.change(&prefs) {
-            Some(left) => Err(ApiError::Strange(format!("it doesn't take {left}"))),
-            None => Ok(()),
+    /// Makes `prefs`, tailscaled's preferences, what is wanted.
+    async fn set(&self, wanted: &Wanted, mut prefs: Value) -> Result<(), ApiError> {
+        while let Some(change) = wanted.change(&prefs) {
+            prefs = self.tailscaled.tell("PATCH", "prefs", Some(&change)).await?;
+            // It passes over a preference it doesn't know, and still says that all is well.
+            let left = wanted.change(&prefs).unwrap_or_default();
+            if left.as_object().is_some_and(|left| left.keys().any(|name| !change[name].is_null())) {
+                return Err(ApiError::Strange(format!("it doesn't take {left}")));
+            }
         }
+        Ok(())
     }
 
     /// Whether tailscaled stops: it stays signed in, and serves nobody.

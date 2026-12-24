@@ -252,7 +252,7 @@ async fn the_owner_signs_in_and_chooses_what_to_reach() {
     // Its client takes no plugin but the one its manifest names, and sends it its settings first.
     plugin.shows(Status::attention("Not signed in").with_link("Sign in", "https://example.com/a/1")).await;
     assert_eq!((plugin.pref("WantRunning"), plugin.pref("ShieldsUp")), (json!(true), json!(false)));
-    assert_eq!(plugin.tailscaled().told, ["PATCH prefs", "POST login-interactive"]);
+    assert_eq!(plugin.tailscaled().told, ["PATCH prefs", "PATCH prefs", "POST login-interactive"]);
 
     // Nothing tells it that the owner did: it looks every few seconds.
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32"]);

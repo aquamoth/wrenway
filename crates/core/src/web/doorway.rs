@@ -29,7 +29,7 @@
 //! be anyone.
 
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Arc,
 };
 
@@ -141,6 +141,9 @@ fn name_to_open(host: Option<&str>, held: &[IpAddr]) -> String {
 /// for what isn't one.
 fn name_outside(host: Option<&str>) -> Option<String> {
     let name = host.and_then(name_in)?;
+    if name.parse::<Ipv6Addr>().is_ok() {
+        return Some(format!("[{name}]"));
+    }
     let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
     plain.then_some(name)
 }
@@ -245,6 +248,7 @@ mod tests {
             ("wrenway", Some("wrenway")),
             ("Wrenway-1.example.ts.net.:80", Some("wrenway-1.example.ts.net")),
             ("192.0.2.1", Some("192.0.2.1")),
+            ("[2001:DB8::1]:80", Some("[2001:db8::1]")),
             ("a'b", None),
             ("not a host", None),
             ("", None),

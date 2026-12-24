@@ -81,7 +81,8 @@ impl Wanted {
         prefs.as_object().cloned().unwrap_or_default()
     }
 
-    /// The change that makes `now`, tailscaled's preferences, what is wanted; none when they are.
+    /// The next change towards what is wanted from `now`, tailscaled's preferences; none when they are.
+    /// It is started last, so that it never runs with what the owner no longer wants.
     pub fn change(&self, now: &Value) -> Option<Value> {
         let mut change = Map::new();
         for (name, wanted) in self.prefs() {
@@ -95,6 +96,9 @@ impl Wanted {
                 change.insert(format!("{name}Set"), set);
                 change.insert(name, wanted);
             }
+        }
+        if change.keys().any(|name| !name.starts_with("WantRunning")) {
+            change.retain(|name, _| !name.starts_with("WantRunning"));
         }
         (!change.is_empty()).then_some(Value::Object(change))
     }
@@ -399,7 +403,12 @@ mod tests {
             "AutoUpdate": { "Check": false, "Apply": false },
             "AutoUpdateSet": { "CheckSet": true, "ApplySet": true },
         });
-        assert_eq!(home.change(&now), Some(change));
+        assert_eq!(home.change(&now), Some(change.clone()));
+        now["WantRunning"] = json!(false);
+        assert_eq!(home.change(&now), Some(change), "it isn't started before the rest is as wanted");
+        now = Value::Object(home.prefs());
+        now["WantRunning"] = json!(false);
+        assert_eq!(home.change(&now), Some(json!({ "WantRunning": true, "WantRunningSet": true })));
 
         // tailscaled says null for no routes.
         let mut now = Value::Object(wanted(&[], false).prefs());
