@@ -13,6 +13,9 @@
 // refuse is `ruledOut` (docs/design/interaction.md: Ruled out, not refused): grayed out the same
 // way, doing nothing, with the reason as its tooltip and accessible description.
 //
+// One that opens a page elsewhere, such as a plugin's Sign in, is a `link`: it opens in a new tab, and its
+// label ends with where it leads.
+//
 // Two that say much the same of an item, such as a switch's Move to the Black hole and Untrust, are
 // `half`: side by side, under the others that stay, so a bar of several stays low (#364).
 import { Spinner } from './Spinner'
@@ -37,6 +40,8 @@ export type Action = {
   local?: boolean
   /** `go`: filled green, which only the final Activate is; `danger`: filled red, which only the last step of a factory reset or a restore is, and a confirmation dialog's action. */
   tone?: 'go' | 'danger'
+  /** It opens this address in a new tab, and sends the router nothing. The page there learns nothing of this one. */
+  link?: { url: string; host: string }
   /** It shares a line with the next such action, in smaller text. */
   half?: boolean
 }
@@ -48,6 +53,13 @@ export function ActionBar({ actions }: { actions: Action[] }) {
     const sends = !a.local && (!!a.onClick || !!a.form)
     const why = a.ruledOut ?? (sends ? hint : undefined)
     const busy = a.pending || pending === a.label
+    if (a.link) {
+      return (
+        <a key={a.link.url} href={a.link.url} target="_blank" rel="noopener noreferrer" className={cx('flex w-full items-center justify-center px-4 text-center [overflow-wrap:anywhere]', look(a))}>
+          {`${a.label} · ${a.link.host}`}
+        </a>
+      )
+    }
     return (
       <button
         key={a.label}
@@ -65,15 +77,7 @@ export function ActionBar({ actions }: { actions: Action[] }) {
           if (sends) send(a.label, a.onClick)
           else void a.onClick()
         }}
-        className={cx(
-          'w-full font-semibold',
-          a.primary
-            ? cx(
-                'min-h-14 rounded-2xl text-lg font-bold text-white disabled:bg-slate-300',
-                why ? 'cursor-not-allowed bg-slate-300' : a.tone === 'go' ? 'bg-emerald-600 active:bg-emerald-700' : a.tone === 'danger' ? 'bg-red-600 active:bg-red-700' : 'bg-blue-600 active:bg-blue-700',
-              )
-            : cx('min-h-11 rounded-xl text-blue-600 disabled:opacity-40', a.half && 'text-sm', why ? 'cursor-not-allowed opacity-40' : 'active:bg-blue-50'),
-        )}
+        className={cx('w-full', look(a, why))}
       >
         {a.label}
         {busy && <Spinner className="ml-2" />}
@@ -88,5 +92,18 @@ export function ActionBar({ actions }: { actions: Action[] }) {
       {halves.length > 0 && <div className="grid auto-cols-fr grid-flow-col gap-2">{halves.map(button)}</div>}
       {group(true).map(button)}
     </div>
+  )
+}
+
+/** How an action looks: the primary filled, every other blue text; pale while a tap is ruled out (`why`). */
+function look(a: Action, why?: string) {
+  return cx(
+    'font-semibold',
+    a.primary
+      ? cx(
+          'min-h-14 rounded-2xl text-lg font-bold text-white disabled:bg-slate-300',
+          why ? 'cursor-not-allowed bg-slate-300' : a.tone === 'go' ? 'bg-emerald-600 active:bg-emerald-700' : a.tone === 'danger' ? 'bg-red-600 active:bg-red-700' : 'bg-blue-600 active:bg-blue-700',
+        )
+      : cx('min-h-11 rounded-xl text-blue-600 disabled:opacity-40', a.half && 'text-sm', why ? 'cursor-not-allowed opacity-40' : 'active:bg-blue-50'),
   )
 }

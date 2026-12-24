@@ -16,15 +16,17 @@ import { useFitText } from './fitText'
 import { Eye } from './PasswordField'
 import { blocked, useSend } from './send'
 
-export function InlineField({ label, value, save, maxLength, className, secret = false, inputMode }: {
+export function InlineField({ label, value, save, maxLength, className, secret = false, optional = false, inputMode }: {
   label: string
   /** The appliance's value. */
   value: string
-  /** Saves a new, non-empty value; resolves `false` when the appliance refused it. */
+  /** Saves a new value, never an empty one unless `optional`; resolves `false` when the appliance refused it. */
   save: (value: string) => Promise<boolean>
   maxLength?: number
   className?: string
   secret?: boolean
+  /** Empty is a value too, and is saved. */
+  optional?: boolean
   /** The keyboard a phone shows for it, such as `numeric` for a number. */
   inputMode?: 'numeric' | 'decimal'
 }) {
@@ -37,8 +39,8 @@ export function InlineField({ label, value, save, maxLength, className, secret =
   useFitText(secret ? input : NO_FIELD, draft, shown)
   const pending = useRef<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const latest = useRef({ value, save, secret })
-  latest.current = { value, save, secret }
+  const latest = useRef({ value, save, secret, optional })
+  latest.current = { value, save, secret, optional }
 
   // Follow the appliance's value, unless the person is typing.
   useEffect(() => {
@@ -50,7 +52,7 @@ export function InlineField({ label, value, save, maxLength, className, secret =
     const typed = pending.current
     const next = latest.current.secret ? typed : typed?.trim()
     pending.current = null
-    if (!next?.trim() || next === latest.current.value) return
+    if (next == null || next === latest.current.value || !(next.trim() || latest.current.optional)) return
     latest.current.save(next).then((ok) => setFailed(!ok), () => setFailed(true))
   }, [])
 
@@ -85,7 +87,7 @@ export function InlineField({ label, value, save, maxLength, className, secret =
           editing.current = false
           flush()
           // An empty field isn't a value: show the appliance's again.
-          if (!draft.trim()) setDraft(latest.current.value)
+          if (!draft.trim() && !optional) setDraft(latest.current.value)
         }}
         onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
         className={cx('min-h-12 w-full min-w-0 bg-transparent text-xl font-semibold outline-none', secret && 'font-mono', hint && 'cursor-not-allowed text-slate-400')}
