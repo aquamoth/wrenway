@@ -178,4 +178,4 @@ cargo run -q -p wrenway-simulator -- plugin-list 1.1.0     # a newer version is 
 cargo run -q -p wrenway-simulator -- plugin hangs          # the plugin no longer answers
 ```
 
-`POST /api/v1/plugins/check` asks for the list again. The other commands are in [`simulator.md`](simulator.md). Tests: `cargo test -p wrenway-core plugins` (the pure parts, the store, and `crates/core/tests/api/plugins.rs` over the whole journey, with `wrenway_fakes::plugins`: what is published, and a box that unpacks and runs it), `cargo test -p wrenway-simulator plugin`, and `web/e2e/plugins.spec.ts`.
+`POST /api/v1/plugins/check` asks for the list again. The other commands are in [`simulator.md`](simulator.md). Tests: `cargo test -p wrenway-core plugins` (the pure parts, the store, and `crates/core/tests/api/plugins.rs` over the whole journey, with `wrenway_fakes::plugins`: what is published, and a box that unpacks and runs it), `cargo test -p wrenway-simulator plugin`, and `web/e2e/plugins.spec.ts`, the same journey in the web UI too ([`web-ui.md`](web-ui.md), "Plugins in the web UI").

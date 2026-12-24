@@ -19,8 +19,8 @@ What a plugin is, how an owner gets one, and how it runs. First settled by [Gril
 | On offer | | **Install** |
 | Installing or updating | the percent | |
 | Running | what the plugin says of itself, such as "Connected" | |
-| Something to do | what the plugin asks for, such as **Sign in**, a link | |
-| A newer version | | **Update to 1.2.0** |
+| Something to do | what the plugin asks for, such as "Waiting for you to sign in" | its link, such as **Sign in · example.com** |
+| A newer version | | **Update to 1.2.0**, a text button beside such a link |
 | Installed, but its files aren't here (after a restore) | "Waiting for the internet" | |
 | It keeps failing | "Not working", red | |
 | No version fits this Wrenway | "Needs a newer Wrenway" | |
