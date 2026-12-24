@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::{IpAddr, SocketAddr},
     time::{Duration, Instant},
 };
 
@@ -10,6 +11,8 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use wrenway_plugin::{Configuration, MOST_TEXT, Status};
+
+use crate::daemon::TUNNEL;
 
 /// The router's name in the tailnet, which Tailscale makes `wrenway-1` when there is one already.
 const NAME: &str = "wrenway";
@@ -19,6 +22,9 @@ const INTERNET: [&str; 2] = ["0.0.0.0/0", "::/0"];
 
 /// Tailscale's admin console, at the list of machines.
 const ADMIN_CONSOLE: &str = "https://login.tailscale.com/admin/machines";
+
+/// Its page with the rules of the owner's network.
+const ACCESS_RULES: &str = "https://login.tailscale.com/admin/acls/file";
 
 /// How long to wait for a link before asking again.
 const LINK_COMES_WITHIN: Duration = Duration::from_secs(60);
@@ -135,6 +141,10 @@ struct Own {
     /// and nor may be one that is approved while another machine serves it.
     #[serde(rename = "AllowedIPs")]
     sent: Option<BTreeSet<String>>,
+    /// Where the owner's devices may find it: each of the router's own addresses with the port its tunnels
+    /// use, and what the internet sees of it.
+    #[serde(rename = "Addrs", default)]
+    endpoints: Option<Vec<SocketAddr>>,
     /// Its name in the owner's network, in full: `wrenway.example.ts.net.`
     #[serde(rename = "DNSName", default)]
     name: String,
@@ -182,6 +192,16 @@ impl Seen {
         self.own.iter().flat_map(|own| &own.sent).any(|sent| sent.contains(route))
     }
 
+    /// Whether its tunnels use another port than [`TUNNEL`], which the firewall goes by: tailscaled takes
+    /// any where the owner's network has `randomizeClientPort` on. A device at home would then get the
+    /// internet through the router whether its group may have it or not. What the internet sees may be
+    /// another port all the same, so the addresses at home tell.
+    pub fn strays(&self) -> bool {
+        let at_home = |address: &&SocketAddr| matches!(address.ip(), IpAddr::V4(ip) if ip.is_private());
+        let endpoints = self.own.iter().flat_map(|own| &own.endpoints).flatten();
+        endpoints.filter(at_home).any(|address| address.port() != TUNNEL)
+    }
+
     /// Where the owner's devices open the router: its name there, or its address where names are off.
     fn address(&self) -> Option<&str> {
         let own = self.own.as_ref()?;
@@ -204,14 +224,22 @@ pub struct Watch {
     asked: Option<Instant>,
     /// Since when Tailscale isn't reached.
     unreached: Option<Instant>,
+    /// Whether its tunnels used another port ([`Seen::strays`]).
+    strays: bool,
 }
 
 impl Watch {
+    /// What to offer of what the owner chose: not home's internet while the firewall couldn't tell who at
+    /// home takes it.
+    pub fn offered(&self, wanted: &Wanted) -> Wanted {
+        Wanted { exit_node: wanted.exit_node && !self.strays, ..wanted.clone() }
+    }
+
     /// Whether tailscaled is to be asked for a link to sign in with. It knows itself when the one it has is
     /// too old, so it is asked now and then while there is one too.
     pub fn asks_for_a_link(&mut self, seen: &Seen, now: Instant) -> bool {
         if seen.state != "NeedsLogin" {
-            *self = Watch { unreached: self.unreached, ..Watch::default() };
+            self.asked = None;
             return false;
         }
         let every = if seen.sign_in.is_empty() { LINK_COMES_WITHIN } else { LINK_ASKED_EVERY };
@@ -224,6 +252,7 @@ impl Watch {
 
     /// How it is, for the owner, who chose `wanted`, at `now`, which the box's clock calls `clock`.
     pub fn status(&mut self, seen: &Seen, wanted: &Wanted, now: Instant, clock: Timestamp) -> Status {
+        self.strays = seen.strays();
         if let Some(status) = settled(seen, wanted, clock) {
             self.unreached = None;
             return status;
@@ -262,12 +291,17 @@ fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     }
     let missing = wanted.subnets.iter().filter(|subnet| !seen.is_sent(subnet));
     let (elsewhere, waiting): (Vec<_>, Vec<_>) = missing.partition(|subnet| seen.is_sent_elsewhere(subnet));
-    let internet = wanted.exit_node && INTERNET.iter().any(|route| !seen.is_sent(route));
+    let strays = wanted.exit_node && seen.strays();
+    let internet = wanted.exit_node && !strays && INTERNET.iter().any(|route| !seen.is_sent(route));
     match (!waiting.is_empty(), internet) {
         (true, true) => return in_tailscale("Approve the router's subnets and exit node in Tailscale"),
         (true, false) => return in_tailscale("Approve the router's subnets in Tailscale"),
         (false, true) => return in_tailscale("Approve the router as exit node in Tailscale"),
         (false, false) => {}
+    }
+    if strays {
+        return Status::attention("Turn off randomizeClientPort in Tailscale to use home's internet")
+            .with_link("Open Tailscale", ACCESS_RULES);
     }
     let ends = seen.own.as_ref().and_then(|own| own.ends);
     if let Some(end) = ends.filter(|end| end.duration_since(clock) < TOLD_BEFORE_THE_END) {
@@ -403,6 +437,26 @@ mod tests {
         let mut locked = running(&[own, "192.0.2.0/24"]);
         locked.troubles = Some(vec!["this node is locked out by tailnet lock".into()]);
         assert_eq!(shown(&locked, &home), approve("Sign the router for the tailnet lock"));
+    }
+
+    #[test]
+    fn homes_internet_isnt_offered_while_the_tunnels_use_another_port_than_the_firewall_goes_by() {
+        let own = "100.64.0.1/32";
+        let at = |endpoints: &[&str]| {
+            let own = json!({ "Online": true, "AllowedIPs": [own, "192.0.2.0/24"], "Addrs": endpoints });
+            seen(json!({ "BackendState": "Running", "AuthURL": "", "Self": own }))
+        };
+        // The internet sees what a router in front makes of it.
+        assert!(!at(&["192.168.1.1:41641", "203.0.113.5:1025", "[2001:db8::1]:41641"]).strays());
+        assert!(!at(&[]).strays() && !running(&[own]).strays(), "not known yet");
+
+        let (mut watch, both) = (Watch::default(), wanted(&["192.0.2.0/24"], true));
+        assert_eq!(watch.offered(&both), both);
+        let status = watch.status(&at(&["203.0.113.5:41641", "192.168.1.1:50123"]), &both, Instant::now(), today());
+        assert_eq!(status.text.unwrap(), "Turn off randomizeClientPort in Tailscale to use home's internet");
+        assert_eq!(watch.offered(&both), wanted(&["192.0.2.0/24"], false), "the groups are");
+        watch.status(&at(&["192.168.1.1:41641"]), &both, Instant::now(), today());
+        assert_eq!(watch.offered(&both), both);
     }
 
     #[test]

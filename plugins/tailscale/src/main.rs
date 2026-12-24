@@ -45,28 +45,26 @@ async fn plugin() -> std::process::ExitCode {
     };
     // The plugin's own folder: its root on the router, and wherever the program is in development.
     let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or("/".into());
-    let (mut tailscaled, socket) = match daemon::start(&folder, &state) {
-        Ok(started) => started,
-        Err(e) => {
-            eprintln!("can't start tailscaled: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
     let control = std::env::var(CONTROL).ok();
-    let keeper = Arc::new(keeper::Keeper::new(local_api::LocalApi::new(socket), control));
-    tokio::select! {
-        ended = wrenway_plugin::run(keeper::Tailscale(keeper.clone())) => ended,
-        status = tailscaled.wait() => {
-            match status {
+    let keeper = Arc::new(keeper::Keeper::new(local_api::LocalApi::new(daemon::socket()), control));
+    let tailscaled = async {
+        // It runs as it was last set, so not before what the owner wants now is known.
+        keeper.told().await;
+        let mut tailscaled = match daemon::start(&folder, &state) {
+            Ok(started) => started,
+            Err(e) => return tracing::error!("can't start tailscaled: {e}"),
+        };
+        tokio::select! {
+            status = tailscaled.wait() => match status {
                 Ok(status) => tracing::error!("tailscaled ended: {status}"),
                 Err(e) => tracing::error!("tailscaled is lost: {e}"),
-            }
-            ExitCode::FAILURE
+            },
+            () = keeper.keep() => tracing::error!("tailscaled is given up, and started again"),
         }
-        () = keeper.keep() => {
-            tracing::error!("tailscaled doesn't answer: starting it again");
-            ExitCode::FAILURE
-        }
+    };
+    tokio::select! {
+        ended = wrenway_plugin::run(keeper::Tailscale(keeper.clone())) => ended,
+        () = tailscaled => ExitCode::FAILURE,
     }
 }
 

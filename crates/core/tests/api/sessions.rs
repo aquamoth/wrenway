@@ -135,7 +135,7 @@ async fn after_five_wrong_passwords_not_even_the_right_one_is_looked_at_until_a_
 async fn a_sign_in_far_larger_than_a_password_isnt_read() {
     let core = TestCore::signed_in().await;
 
-    let (status, refusal) = core.anonymous().sign_in(&"x".repeat(5000)).await;
+    let (status, refusal) = core.anonymous().sign_in(&"x".repeat(20_000)).await;
 
     assert_eq!((status, refusal["code"].as_str()), (413, Some("too_large")));
 }

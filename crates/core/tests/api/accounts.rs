@@ -172,11 +172,24 @@ async fn a_patch_that_sets_nothing_changes_nothing() {
 }
 
 #[tokio::test]
-async fn once_activated_the_signed_in_owner_still_changes_the_password() {
+async fn once_activated_the_signed_in_owner_still_changes_the_password_with_the_current_one() {
     let core = TestCore::activated().await;
+    let new = json!({ "password": "harbor-violet-quartz-meadow-208" });
+    let refused = async |body| {
+        let (status, refusal) = core.patch("/api/v1/accounts/root", body).await;
+        (status, refusal["code"].as_str().unwrap().to_owned())
+    };
 
-    let answer =
-        core.patch("/api/v1/accounts/root", json!({ "spec": { "password": "harbor-violet-quartz-meadow-208" } })).await;
+    // Else whoever finds a browser signed in could shut the owner out.
+    assert_eq!(refused(json!({ "spec": new })).await, (422, "current_password_needed".into()));
+    let guess = json!({ "spec": new, "current_password": "otter-maple-canyon-ember-418" });
+    for _ in 0..5 {
+        assert_eq!(refused(guess.clone()).await, (401, "wrong_password".into()));
+    }
+    assert_eq!(refused(guess).await, (429, "too_many_passwords".into()));
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    let answer = core.patch("/api/v1/accounts/root", json!({ "spec": new, "current_password": PASSWORD })).await;
 
     assert_eq!(answer, (200, root()));
     assert_eq!(core.anonymous().sign_in("harbor-violet-quartz-meadow-208").await.0, 204);

@@ -1603,7 +1603,7 @@ export interface components {
         };
         AccountSpecPatch: {
             /**
-             * @description A new password: at least 12 characters. The appliance keeps only a hash of it.
+             * @description A new password: 12 to 1024 characters. The appliance keeps only a hash of it.
              * @example harbor-violet-quartz-meadow-208
              */
             password?: string | null;
@@ -1615,6 +1615,11 @@ export interface components {
         AccountStatus: Record<string, never>;
         /** @description A change to an account: the fields of its `spec` to change. */
         AccountUpdate: {
+            /**
+             * @description The admin password as it is now, which a new one takes from Activate on.
+             * @example otter-maple-canyon-ember-417
+             */
+            current_password?: string | null;
             spec: components["schemas"]["AccountSpecPatch"];
         };
         /** @description The admin password the router gave a switch it adopted. */
@@ -3428,7 +3433,7 @@ export interface components {
         };
         NewAccountSpec: {
             /**
-             * @description The admin password: at least 12 characters. The appliance keeps only a hash of it.
+             * @description The admin password: 12 to 1024 characters. The appliance keeps only a hash of it.
              * @example otter-maple-canyon-ember-417
              */
             password: string;
@@ -4921,6 +4926,15 @@ export interface operations {
                     "application/json": components["schemas"]["Account"];
                 };
             };
+            /** @description The current password is wrong (`wrong_password`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4929,8 +4943,17 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The password can't be used, such as one that is too short */
+            /** @description The password can't be used, such as one that is too short, or the current one is needed too (`current_password_needed`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -118,6 +118,16 @@
               }
             }
           },
+          "401": {
+            "description": "The current password is wrong (`wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -128,7 +138,17 @@
             }
           },
           "422": {
-            "description": "The password can't be used, such as one that is too short",
+            "description": "The password can't be used, such as one that is too short, or the current one is needed too (`current_password_needed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3959,7 +3979,7 @@
               "string",
               "null"
             ],
-            "description": "A new password: at least 12 characters. The appliance keeps only a hash of it.",
+            "description": "A new password: 12 to 1024 characters. The appliance keeps only a hash of it.",
             "example": "harbor-violet-quartz-meadow-208"
           }
         },
@@ -3976,6 +3996,14 @@
           "spec"
         ],
         "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The admin password as it is now, which a new one takes from Activate on.",
+            "example": "otter-maple-canyon-ember-417"
+          },
           "spec": {
             "$ref": "#/components/schemas/AccountSpecPatch"
           }
@@ -8060,7 +8088,7 @@
         "properties": {
           "password": {
             "type": "string",
-            "description": "The admin password: at least 12 characters. The appliance keeps only a hash of it.",
+            "description": "The admin password: 12 to 1024 characters. The appliance keeps only a hash of it.",
             "example": "otter-maple-canyon-ember-417"
           },
           "time_zone": {

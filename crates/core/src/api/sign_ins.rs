@@ -83,8 +83,9 @@ impl SignIns {
     }
 }
 
-/// The most a sign-in's body may be, and how long it may take to arrive: it holds a password.
-const MOST_BYTES: usize = 4096;
+/// The most a sign-in's body may be, and how long it may take to arrive. It holds the longest password
+/// there is, each of its characters written in JSON as two escapes of six bytes.
+const MOST_BYTES: usize = 16 * 1024;
 const ARRIVES_WITHIN: Duration = Duration::from_secs(10);
 
 /// Lets a request on once its whole body is here, refused when it is large or slow.

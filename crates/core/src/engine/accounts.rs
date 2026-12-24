@@ -23,15 +23,26 @@ impl Engine {
 
     /// Gives an account a new password, and ends every session of it but the one that changes it
     /// (`session`, its token), with the sign-ins handed over: a password is changed to shut out whoever
-    /// has the old one.
+    /// has the old one. From Activate on it takes the `current` one too: else whoever finds a browser
+    /// signed in could shut the owner out.
     pub async fn change_password(
         &self,
         id: &AccountId,
         password: &str,
+        current: Option<&str>,
         by: Option<Author>,
         session: Option<&str>,
     ) -> Result<Account, Error> {
         state::check_password(password)?;
+        if self.activated()? {
+            let hash = self.store().state()?.accounts.get(id).ok_or_else(|| no_account(id))?.password_hash.clone();
+            let Some(current) = current else {
+                return Err(Refusal::invalid("current_password_needed", "Type the current admin password too.").into());
+            };
+            if !self.password_matches(current, &hash).await {
+                return Err(Refusal::wrong_password().into());
+            }
+        }
         let account = self.set_password(id, password, format!("Changed the password of {id}"), by).await?;
         match session {
             Some(token) => self.store().end_other_sessions_of(id, &credentials::token_hash(token))?,
@@ -177,7 +188,14 @@ impl Engine {
             self.recover(device, id).await?;
         }
         let (token, token_hash) = credentials::new_session();
-        self.store().add_session(&token_hash, id, device)?;
+        {
+            let mut store = self.store();
+            // The password may have been changed while this one was checked, which ended every session.
+            if store.state()?.accounts.get(id).is_none_or(|account| account.password_hash != hash) {
+                return Err(Refusal::wrong_password().into());
+            }
+            store.add_session(&token_hash, id, device)?;
+        }
         tracing::info!("account {id} signed in {}", on(device));
         Ok(token)
     }

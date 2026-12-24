@@ -32,10 +32,9 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
     OpenApiRouter::new()
         .routes(routes!(list_accounts, create_account))
         .routes(routes!(update_account))
-        .routes(
-            routes!(sign_in).layer(Extension(Arc::new(SignIns::default()))).layer(middleware::from_fn(small_and_soon)),
-        )
+        .routes(routes!(sign_in).layer(middleware::from_fn(small_and_soon)))
         .routes(routes!(hand_off))
+        .layer(Extension(Arc::new(SignIns::default())))
 }
 
 /// Every account.
@@ -54,7 +53,7 @@ pub struct NewAccount {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewAccountSpec {
-    /// The admin password: at least 12 characters. The appliance keeps only a hash of it.
+    /// The admin password: 12 to 1024 characters. The appliance keeps only a hash of it.
     #[schema(example = "otter-maple-canyon-ember-417")]
     pub password: String,
     /// The time zone of the browser that saves it, by its IANA name: the appliance tells the time of
@@ -144,13 +143,9 @@ async fn sign_in(
     Json(sign_in): Json<SignIn>,
 ) -> Result<(StatusCode, [(axum::http::HeaderName, String); 1]), Rejection> {
     let id = AccountId(id);
+    sign_ins.try_from(caller.address, Instant::now())?;
     let token = match (&sign_in.password, &sign_in.handoff) {
-        (Some(password), None) => {
-            sign_ins.try_from(caller.address, Instant::now())?;
-            let token = engine.sign_in(&id, password, caller.device.as_ref()).await?;
-            sign_ins.right_from(caller.address);
-            token
-        }
+        (Some(password), None) => engine.sign_in(&id, password, caller.device.as_ref()).await?,
         (None, Some(handoff)) => engine.sign_in_handed(&id, handoff, caller.device.as_ref())?,
         _ => {
             return Err(
@@ -158,6 +153,7 @@ async fn sign_in(
             );
         }
     };
+    sign_ins.right_from(caller.address);
     signed_in_with(&engine, &caller, &headers).await;
     Ok((StatusCode::NO_CONTENT, [(SET_COOKIE, session::set_cookie(&token))]))
 }
@@ -221,12 +217,16 @@ async fn hand_off(
 #[serde(deny_unknown_fields)]
 pub struct AccountUpdate {
     pub spec: AccountSpecPatch,
+    /// The admin password as it is now, which a new one takes from Activate on.
+    #[serde(default)]
+    #[schema(example = "otter-maple-canyon-ember-417")]
+    pub current_password: Option<String>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSpecPatch {
-    /// A new password: at least 12 characters. The appliance keeps only a hash of it.
+    /// A new password: 12 to 1024 characters. The appliance keeps only a hash of it.
     #[serde(default)]
     #[schema(example = "harbor-violet-quartz-meadow-208")]
     pub password: Option<String>,
@@ -242,12 +242,16 @@ pub struct AccountSpecPatch {
     request_body = AccountUpdate,
     responses(
         (status = 200, description = "The account, changed", body = Account),
+        (status = 401, description = "The current password is wrong (`wrong_password`)", body = ApiError),
         (status = 404, body = ApiError),
-        (status = 422, description = "The password can't be used, such as one that is too short", body = ApiError)
+        (status = 422, description = "The password can't be used, such as one that is too short, or the current one is needed too (`current_password_needed`)", body = ApiError),
+        (status = 429, description = "Too many wrong passwords came from this address (`too_many_passwords`)", body = ApiError)
     )
 )]
 async fn update_account(
     State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    Extension(sign_ins): Extension<Arc<SignIns>>,
     Path(id): Path<String>,
     by: Option<Extension<Author>>,
     headers: HeaderMap,
@@ -257,7 +261,15 @@ async fn update_account(
     match &update.spec.password {
         Some(password) => {
             let by = by.map(|Extension(author)| author);
-            Ok(Json(engine.change_password(&id, password, by, session::token(&headers)).await?))
+            let current = update.current_password.as_deref();
+            if current.is_some() {
+                sign_ins.try_from(caller.address, Instant::now())?;
+            }
+            let account = engine.change_password(&id, password, current, by, session::token(&headers)).await?;
+            if current.is_some() {
+                sign_ins.right_from(caller.address);
+            }
+            Ok(Json(account))
         }
         None => Ok(Json(engine.account(&id)?)),
     }
