@@ -23,7 +23,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 | Not signed in, or Signed out | **Sign in** |
 | Approve the router, its subnets, or it as exit node | **Open Tailscale**, and approve it |
 | Sign the router for the tailnet lock | Sign it from a device that may: you turned Tailscale's tailnet lock on |
-| Turn off randomizeClientPort in Tailscale to use home's internet | **Open Tailscale**, and take `randomizeClientPort` (or `randomize-client-port`) out of the access rules. While it is on, the router can't tell who at home would take the internet through it, so it isn't offered; the rest works. If it isn't there, restart the router |
+| Turn off randomizeClientPort in Tailscale to use home's internet | **Open Tailscale**, and take `randomizeClientPort` (or `randomize-client-port`) out of the access rules. While it is on, the router can't tell who at home would take the internet through it, so it isn't offered, from half a minute after it was turned on at the latest; the rest works. If it isn't there, restart the router |
 | The sign-in ends on a date | **Open Tailscale**, and **Disable key expiry** for `wrenway` |
 | Connected to example.com. The router is at https://wrenway | Open that address outside, to manage the router. If the network isn't yours, **Remove** the plugin |
 | Connected. Another machine serves the subnets. | Nothing: they are reached through that machine. The router takes over when it is gone, once its subnets are approved |
@@ -33,7 +33,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 
 ## What can be reached, and what can't
 
-- **Of the home, only the chosen groups' addresses.** An access group that isn't chosen can't be reached, whatever Tailscale's own rules say: the router refuses it.
+- **Of the home, only the chosen groups' addresses.** An access group that isn't chosen can't be reached, whatever Tailscale's own rules say: the router refuses it. A device you move out of a chosen group can be reached until it takes its new address.
 - **The router itself,** always, at its address in Tailscale and at its address in a chosen group: its web UI, with the admin password, and its DNS, which looks up names on the internet.
 - **Switches and access points** that you trust are on the Infrastructure network, which can't be chosen: their pages can't be reached from outside. One you don't trust is reached as any device in its group.
 - **With the exit node** a device reaches the internet, and of the home still only the chosen groups.
@@ -43,12 +43,12 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 
 ## A device is lost
 
-1. Outside: remove it in Tailscale's list of machines. It is out within seconds.
+1. Outside: remove it in Tailscale's list of machines. It is out within seconds, or, if Tailscale's service is down just then, once it is back. If the router's web UI was open on it, change the admin password too, which signs it out: there is no page for that yet, only the REST API (`PATCH /api/v1/accounts/root`).
 2. At home: move it to the Black hole.
 
 ## Limits
 
-- **At home, a device outside looks like the router.** It is in no access group, so no schedule or pause of the home applies to it, and what it does isn't told apart from the router's own traffic. They all look the same, too: while one keeps trying wrong passwords, none of them can sign in. Remove it in Tailscale's list of machines. A browser that is signed in goes on, and nobody at home waits.
+- **At home, a device outside looks like the router.** It is in no access group, so no schedule or pause of the home applies to it, and what it does isn't told apart from the router's own traffic. They all look the same, too: while one keeps trying wrong passwords, none of them can sign in. Remove it in Tailscale's list of machines. A browser that is signed in goes on, but for what asks for the password again, and nobody at home waits.
 - **At home, Tailscale is no way around the internet being off.** A device whose group has no internet, or has it off now, can't use the router as its exit node either.
 - **What is at home is opened by its address:** the router's DNS has no names for the devices there.
 - **TCP, UDP and ping only.** What finds devices by asking the whole home, such as casting or a printer that is looked for, doesn't work.
