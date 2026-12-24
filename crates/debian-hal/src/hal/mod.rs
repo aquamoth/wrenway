@@ -361,7 +361,8 @@ impl Hal for DebianHal {
     /// Each port's byte counters, from its NIC's kernel statistics: a port whose NIC is gone has none.
     async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
         let counted = |port: &Port| {
-            let (received_bytes, sent_bytes) = interfaces::counters(&self.sysfs, port.interface.as_ref()?)?;
+            let cable = interfaces::under(&self.sysfs, port.interface.as_ref()?);
+            let (received_bytes, sent_bytes) = interfaces::counters(&self.sysfs, &cable)?;
             Some(PortCounters { port: port.number, received_bytes, sent_bytes })
         };
         Ok(self.ports().iter().filter_map(counted).collect())

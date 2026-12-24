@@ -134,8 +134,11 @@ pub fn network(files: &BTreeMap<String, String>, link: &str) -> Option<Network> 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Seen {
     pub name: String,
+    /// Whether it is up, and the link it is on with it.
     pub up: bool,
     pub carrier: bool,
+    /// The link it is on: a VLAN's bridge, or the built-in switch's port under one of the box's.
+    pub on: Option<String>,
     pub master: Option<String>,
     /// Its IPv4 addresses that don't end, in the kernel's order.
     pub addresses: Vec<Address>,
@@ -152,6 +155,7 @@ pub fn seen(json: &str) -> Result<Vec<Seen>, String> {
         ifname: String,
         #[serde(default)]
         flags: Vec<String>,
+        link: Option<String>,
         master: Option<String>,
         #[serde(default)]
         addr_info: Vec<Info>,
@@ -178,7 +182,7 @@ pub fn seen(json: &str) -> Result<Vec<Seen>, String> {
         .into_iter()
         .map(|l| {
             let has = |flag: &str| l.flags.iter().any(|f| f == flag);
-            let (up, carrier) = (has("UP"), has("LOWER_UP"));
+            let (up, carrier) = (has("UP") && !has("M-DOWN"), has("LOWER_UP"));
             let (addresses, ending) = l
                 .addr_info
                 .iter()
@@ -195,6 +199,7 @@ pub fn seen(json: &str) -> Result<Vec<Seen>, String> {
                 addresses: addresses_of(addresses),
                 ending: addresses_of(ending),
                 name: l.ifname,
+                on: l.link,
                 master: l.master,
             }
         })
@@ -234,6 +239,7 @@ pub fn plan(network: &Network, seen: &Seen, carried: &[Membership]) -> Plan {
         }));
     }
     if !seen.up {
+        plan.ip.extend(seen.on.iter().map(|on| format!("link set dev {on} up")));
         plan.ip.push(format!("link set dev {name} up"));
     }
     // The bridge itself, or a port in it: VLAN 1 is the bridge's default, and there already unless
@@ -400,7 +406,10 @@ pub async fn follow_carrier() {
     loop {
         every.tick().await;
         let before = std::mem::replace(&mut there, numbers());
-        let new = new_links(&before, &there);
+        let mut new = new_links(&before, &there);
+        // What the HAL makes itself, it configures as it makes it.
+        let made = devices(&tools::networkd_files().unwrap_or_default());
+        new.retain(|link| made.iter().all(|device| device.name() != *link));
         if !new.is_empty()
             && let Err(e) = reconfigure(&new).await
         {
@@ -435,6 +444,18 @@ pub async fn follow_carrier() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_port_whose_switch_port_is_down_is_down_and_both_are_brought_up() {
+        let listed = r#"[{"ifname":"port-lan1","link":"lan1","flags":["NO-CARRIER","BROADCAST","UP","M-DOWN"],
+                          "master":"lan","addr_info":[]}]"#;
+        let served = Network { bridge: Some("lan".into()), ..Network::default() };
+
+        let port = seen(listed).unwrap().remove(0);
+
+        assert!(!port.up && !port.carrier, "{port:?}");
+        assert_eq!(plan(&served, &port, &[UNTAGGED]).ip, ["link set dev lan1 up", "link set dev port-lan1 up"]);
+    }
 
     #[test]
     fn a_nic_plugged_in_again_under_its_name_is_a_new_link() {

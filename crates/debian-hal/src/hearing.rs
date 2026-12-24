@@ -87,9 +87,13 @@ pub enum Frame {
 impl Hearing {
     /// Which interface is which port, which are the box's own Wi-Fi, and the box's own hardware
     /// addresses, by the `links` listed now. `radio` names the interfaces of the box's own radio
-    /// ([`crate::interfaces::radio`]): one in the LAN bridge serves a Wi-Fi.
+    /// ([`crate::interfaces::radio`]): one in the LAN bridge serves a Wi-Fi. A frame comes in on the
+    /// link a port is on before it comes in on the port, so that link is the port too.
     pub fn links(&mut self, ports: &[Port], radio: &BTreeSet<String>, links: &[ip::Link]) {
-        let place = |l: &ip::Link| match ports.iter().find(|p| p.interface.as_ref() == Some(&l.name)) {
+        let on_top =
+            |l: &ip::Link| links.iter().find(|upper| upper.on.as_ref() == Some(&l.name)).map(|upper| &upper.name);
+        let is = |p: &Port, l: &ip::Link| p.interface.as_ref().is_some_and(|i| *i == l.name || Some(i) == on_top(l));
+        let place = |l: &ip::Link| match ports.iter().find(|p| is(p, l)) {
             Some(port) => Some(Place::Port(port.number)),
             None => (radio.contains(&l.name) && l.master.as_deref() == Some(BRIDGE)).then_some(Place::Wifi),
         };
@@ -295,6 +299,7 @@ mod tests {
             index,
             name: name.into(),
             hardware_address: Some(address.into()),
+            on: None,
             master: master.map(String::from),
             ipv4: Vec::new(),
             ending: Vec::new(),
@@ -472,6 +477,7 @@ mod tests {
             index,
             name: "probe0".into(),
             hardware_address: Some("02:00:00:00:09:01".into()),
+            on: None,
             master: Some("lan".into()),
             ipv4: Vec::new(),
             ending: Vec::new(),
@@ -480,6 +486,20 @@ mod tests {
         hearing.links(&ports(), &BTreeSet::new(), &links);
 
         assert_eq!(hearing.frame(index, hw("02:00:00:00:01:31")), Frame::NoPort);
+    }
+
+    #[test]
+    fn a_frame_is_heard_on_the_port_when_it_comes_in_on_the_switchs_port_under_it() {
+        let mut links = ip::links(LINKS).unwrap();
+        let under = links.iter().map(|l| l.index).max().unwrap() + 1;
+        links.iter_mut().find(|l| l.name == "wp2").unwrap().on = Some("lan2".into());
+        links.push(ip::Link { index: under, name: "lan2".into(), on: None, master: None, ..links[0].clone() });
+        let mut hearing = Hearing::default();
+        hearing.links(&ports(), &BTreeSet::new(), &links);
+
+        assert_eq!(hearing.frame(under, hw("02:00:00:00:01:21")), Frame::New);
+        assert_eq!(hearing.frame(index("wp2"), hw("02:00:00:00:01:21")), Frame::Known, "the same frame, on the port");
+        assert_eq!(hearing.report().addresses, [HeardAddress::on_port("02:00:00:00:01:21", 2)]);
     }
 
     #[test]

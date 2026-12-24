@@ -176,7 +176,7 @@ impl Testbed {
                 let booted = async {
                     // The tools' container first: it is the box's own on Debian.
                     Os::Debian.wait_booted(&lab).await?;
-                    exec(&lab, &ports_unplugged()).await?;
+                    exec(&lab, &ports_unplugged(os)).await?;
                     match os {
                         Os::Debian => Ok(()),
                         Os::OpenWrt => {
@@ -339,12 +339,8 @@ impl Drop for Testbed {
 }
 
 /// Shell lines that make the box's ports, their cables leading nowhere.
-fn ports_unplugged() -> String {
-    let mut script = String::from("set -e\nip netns add unplugged\n");
-    for n in PORTS {
-        script.push_str(&format!("ip link add wp{n} type veth peer name cable{n} netns unplugged\n"));
-    }
-    script
+fn ports_unplugged(os: Os) -> String {
+    format!("set -e\nip netns add unplugged\n{}", os.ports_made("unplugged"))
 }
 
 /// Removes a box's containers and its socket directory: what is in the box's network namespace first.

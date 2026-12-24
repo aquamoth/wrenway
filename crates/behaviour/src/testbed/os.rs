@@ -85,6 +85,36 @@ impl Os {
         }
     }
 
+    /// Shell lines that make every port of the box, their cables in the namespace `to`. The cables' ends
+    /// are made one after the other, so each has the number it has on Debian: an OpenWrt switch at the
+    /// other end takes its own port of that number for the one under its port.
+    pub(super) fn ports_made(self, to: &str) -> String {
+        let lines = PORTS.map(|n| self.port_made(n, to));
+        let nth = |i| lines.iter().filter_map(move |made| made.lines().nth(i));
+        nth(0).chain(nth(1)).map(|line| format!("{line}\n")).collect()
+    }
+
+    /// Shell lines that make the box's port `n`, the far end of its cable in the namespace `to`: a NIC
+    /// of its own on Debian. On OpenWrt a port of a built-in switch, `swN`, with the HAL's port on top
+    /// of it, as the HAL makes it on such a box: the kernel has no switch to try it with.
+    pub(super) fn port_made(self, n: u32, to: &str) -> String {
+        match self {
+            Os::Debian => format!("ip link add wp{n} type veth peer name cable{n} netns {to}\n"),
+            Os::OpenWrt => format!(
+                "ip link add sw{n} type veth peer name cable{n} netns {to}\n\
+                 ip link add link sw{n} name wp{n} type macvlan mode passthru\n"
+            ),
+        }
+    }
+
+    /// Shell lines that take port `n` out of the box, its cable with it.
+    pub(super) fn port_taken_out(self, n: u32) -> String {
+        match self {
+            Os::Debian => format!("ip link del wp{n}\n"),
+            Os::OpenWrt => format!("ip link del sw{n}\n"),
+        }
+    }
+
     /// Restarts the HAL, as an update of it would.
     pub(super) fn restart_hal(self) -> String {
         match self {

@@ -229,8 +229,9 @@ impl Testbed {
     pub async fn plug_nic_back_to_isp(&self, port: u32) {
         self.run(&format!(
             "set -e\n\
-             ip link add wp{port} type veth peer name cable{port} netns unplugged\n\
-             systemctl stop wrenway-isp-dhcp\n"
+             {}\
+             systemctl stop wrenway-isp-dhcp\n",
+            self.os.port_made(port, "unplugged")
         ))
         .await;
         self.isp_into(port).await;

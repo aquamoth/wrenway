@@ -8,6 +8,7 @@
 //! - [`leases`]: the DHCP server's leases, followed in its lease file: OpenWrt's dnsmasq has no D-Bus.
 //! - [`log`]: what the daemons log, from logd.
 //! - [`radio`]: an interface for each radio, which OpenWrt makes none of by itself.
+//! - [`switch_ports`]: the ports of a switch built into the box, kept from switching by themselves.
 //! - [`power`]: turning the box off, restarting it, and the OS's part of a factory reset.
 
 pub mod dhcp_client;
@@ -17,3 +18,4 @@ pub mod log;
 pub mod power;
 pub mod procd;
 pub mod radio;
+pub mod switch_ports;

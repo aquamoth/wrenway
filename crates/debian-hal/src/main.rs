@@ -34,7 +34,7 @@ mod linux {
     use wrenway_debian_hal::{
         box_id, drift,
         hal::DebianHal,
-        interfaces, internet, live, platform,
+        interfaces, internet, live, openwrt, platform,
         ports::{Nic, Port, PortTable},
         presence, render, systemd,
         timerfd::Timerfd,
@@ -102,6 +102,11 @@ mod linux {
         // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
         // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
         let runtime = std::env::var_os("RUNTIME_DIRECTORY").map(PathBuf::from);
+        if platform::openwrt()
+            && let Err(e) = openwrt::switch_ports::make_missing(Path::new(interfaces::SYSFS)).await
+        {
+            tracing::warn!("a port of the box's switch is missing: {e}");
+        }
         let ports = runtime.as_ref().map(|dir| dir.join("ports.conf"));
         let hal = DebianHal::new(table(&cli.ports, ports.as_deref())?, interfaces::SYSFS);
         let hal = {
