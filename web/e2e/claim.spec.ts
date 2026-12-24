@@ -61,3 +61,32 @@ test('the device that saves the password gets internet in Home, the other stays 
   await expect.poll(() => routed(testbed)).toEqual({ groups: { ...nobody, home: [TABLET], setup: [LAPTOP] }, black_hole: [] })
   expect(await drivenBy(testbed)).toBe(tabletId)
 })
+
+test('Set up pressed before the page has its claim’s answer moves on, and the late answer doesn’t bring Welcome back', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.device(TABLET, 'tablet')
+  const page = await testbed.phone({ device: TABLET })
+  // The router answers the claim at once; the page gets the answer only when the test says so.
+  await page.addInitScript(() => {
+    const send = window.fetch
+    window.fetch = async (...request) => {
+      const response = await send(...request)
+      if (response.url.endsWith('/setup/takeover')) await new Promise((late) => addEventListener('late', late, { once: true }))
+      return response
+    }
+  })
+  const claimed = page.waitForResponse('**/api/v1/setup/takeover')
+  await page.goto('/')
+  await claimed
+  await page.getByRole('button', { name: 'Set up' }).click()
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+
+  await page.evaluate(() => new Promise((drawn) => {
+    dispatchEvent(new Event('late'))
+    setTimeout(drawn, 200)
+  }))
+
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  await page.getByRole('button', { name: 'Continue without internet' }).click()
+  await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
+})
