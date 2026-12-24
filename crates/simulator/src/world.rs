@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wrenway_fakes::releases::Published as Releases;
+use wrenway_fakes::{makers::Makers, releases::Published as Releases};
 
 use crate::{control::snmp::Answering, plugins::SimPlugins, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
@@ -87,6 +87,7 @@ pub const ZYXEL_NWA_HOSTNAME: &str = "NWA50AX-PRO";
 struct ZyxelUnit {
     hardware_address: String,
     address: Ipv4Addr,
+    unit: wrenway_fakes::zyxel_nwa::ZyxelNwa,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -97,6 +98,23 @@ impl std::fmt::Debug for ZyxelUnit {
             .field("address", &self.address)
             .finish()
     }
+}
+
+/// How long an OpenWrt switch or a Zyxel NWA it runs restarts for an upgrade (#416): long enough to see,
+/// and for the core, which asks every 5 seconds whether it is back, to miss it.
+const UPGRADES_IN: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How an upgrade of a switch or an access point the simulator runs goes wrong (#416).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpgradeGoes {
+    /// It doesn't.
+    Well,
+    /// It refuses the image.
+    Refused,
+    /// It restarts on the version it had.
+    Back,
+    /// It never answers again, until it is told to go well.
+    Broken,
 }
 
 /// An OpenWrt switch the simulator runs (`openwrt`, #213): the fake, where it listens on the
@@ -169,6 +187,8 @@ pub struct World {
     plugins: std::sync::OnceLock<SimPlugins>,
     /// The releases of Wrenway it publishes (`run --releases`).
     releases: std::sync::OnceLock<Releases>,
+    /// What the makers of switches and access points publish (`run --device-firmware`).
+    makers: std::sync::OnceLock<Makers>,
 }
 
 #[derive(Debug)]
@@ -410,6 +430,7 @@ impl World {
             power: watch::channel(Power::On).0,
             plugins: std::sync::OnceLock::new(),
             releases: std::sync::OnceLock::new(),
+            makers: std::sync::OnceLock::new(),
         }
     }
 
@@ -837,6 +858,7 @@ impl World {
                 let listener = tokio::net::TcpListener::bind((address, self.switch_web.0)).await?;
                 // A real one puts its changes back within 90 seconds unless confirmed; the fake too.
                 let switch = wrenway_fakes::openwrt::OpenWrt::first_boot().keeping_time();
+                switch.restarts_in(UPGRADES_IN);
                 let task = tokio::spawn(switch.clone().serve_https(listener));
                 let (world, item) = (Arc::downgrade(self), hardware_address.to_string());
                 switch.on_management(move |vlan| {
@@ -912,6 +934,7 @@ impl World {
                 let address = Ipv4Addr::from(u32::from(FIRST_ZYXEL_NWA_ADDRESS) + n);
                 let listener = tokio::net::TcpListener::bind((address, self.access_point_ssh)).await?;
                 let unit = wrenway_fakes::zyxel_nwa::ZyxelNwa::factory(label, n as u8 + 1);
+                unit.restarts_in(UPGRADES_IN);
                 let task = tokio::spawn(unit.clone().serve(listener));
                 let (world, item) = (Arc::downgrade(self), hardware_address.to_string());
                 unit.on_management(move |vlan| {
@@ -919,7 +942,7 @@ impl World {
                         world.zyxel_nwa_moved(&item, vlan);
                     }
                 });
-                let at = ZyxelUnit { hardware_address: hardware_address.to_string(), address, task };
+                let at = ZyxelUnit { hardware_address: hardware_address.to_string(), address, unit, task };
                 self.lock().zyxel_nwa.push(at);
                 address
             }
@@ -1695,6 +1718,48 @@ impl World {
     /// The releases of Wrenway it publishes; `None` before it has a folder for them.
     pub fn releases(&self) -> Option<&Releases> {
         self.releases.get()
+    }
+
+    /// What the makers of switches and access points publish is in `folder` from now on, nothing at first.
+    pub fn publishes_device_firmware(&self, folder: &std::path::Path) -> std::io::Result<()> {
+        let _ = self.makers.set(Makers::in_folder(folder)?);
+        Ok(())
+    }
+
+    /// What the makers publish; `None` before it has a folder for it.
+    pub fn makers(&self) -> Option<&Makers> {
+        self.makers.get()
+    }
+
+    /// How the next upgrades of the OpenWrt switch or the Zyxel NWA `item` go: `false` when the
+    /// simulator runs no such one.
+    pub fn upgrade_goes(&self, item: &str, goes: UpgradeGoes) -> bool {
+        use wrenway_fakes::{openwrt, zyxel_nwa};
+        let inner = self.lock();
+        if let Some(openwrt) = inner.openwrt.iter().find(|o| o.hardware_address.eq_ignore_ascii_case(item)) {
+            use openwrt::Fault::{BrokenByUpgrade, KeepsOldFirmware, RefusesImage};
+            for fault in [BrokenByUpgrade, KeepsOldFirmware, RefusesImage] {
+                openwrt.switch.heal(fault);
+            }
+            match goes {
+                UpgradeGoes::Well => {}
+                UpgradeGoes::Refused => openwrt.switch.fail_at(RefusesImage),
+                UpgradeGoes::Back => openwrt.switch.fail_at(KeepsOldFirmware),
+                UpgradeGoes::Broken => openwrt.switch.fail_at(BrokenByUpgrade),
+            }
+            return true;
+        }
+        let Some(nwa) = inner.zyxel_nwa.iter().find(|u| u.hardware_address.eq_ignore_ascii_case(item)) else {
+            return false;
+        };
+        nwa.unit.heal();
+        match goes {
+            UpgradeGoes::Well => {}
+            UpgradeGoes::Refused => nwa.unit.fail_at(zyxel_nwa::Fault::RefusesImage),
+            UpgradeGoes::Back => nwa.unit.fail_at(zyxel_nwa::Fault::KeepsOldFirmware),
+            UpgradeGoes::Broken => nwa.unit.fail_at(zyxel_nwa::Fault::BrokenByUpgrade),
+        }
+        true
     }
 
     /// An upgrade starts, from a stick's `file` or from one the core fetched, by its path: refused as a

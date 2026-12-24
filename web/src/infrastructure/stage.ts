@@ -66,6 +66,7 @@ export function setupLine(item: Infrastructure): SetupLine {
     case 'unadopted':
       return { tone: 'plain', text: 'Un-adopted' }
     case 'adopted': {
+      if (item.status.adoption?.upgrade?.upgrading) return { tone: 'busy', text: 'Upgrading…' }
       if (adoptedCheckFailed(item)) return { tone: 'bad', text: `Check failed · ${checkFailed(item)}` }
       const ports = item.status.adoption?.ports
       const line = ports && portsLine(ports)

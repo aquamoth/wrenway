@@ -1925,7 +1925,7 @@
           "infrastructure"
         ],
         "summary": "Look up whether an adopted switch or access point has newer firmware (#416), as its sheet opens: at\nits maker's site, unless that was read a moment ago. It answers with the item, what was found in\n`status.adoption.upgrade`, within 5 seconds; what takes longer live subscribers hear once it came.\nOne that isn't adopted, or is offline, is answered as it is.",
-        "operationId": "check_firmware",
+        "operationId": "check_device_firmware",
         "parameters": [
           {
             "name": "id",
@@ -2028,7 +2028,7 @@
         ],
         "summary": "Upgrade the firmware of an adopted switch or access point (#416): the router fetches the version from\nits maker, checks that it is the file the maker names, and has the device install it. The device\nrestarts, and what is connected to it is offline meanwhile; it keeps its settings and the admin\npassword the router gave it.",
         "description": "It runs on by itself as a job (`kind` `upgrade_device`, followed on the `jobs` topic), step by step\n(`status.steps`), and is done once the device is back on that version and passed its check. One that\nfails says why (`status.error`, and `status.adoption.upgrade.failure` on the item), and may be tried\nagain.",
-        "operationId": "upgrade",
+        "operationId": "upgrade_device",
         "parameters": [
           {
             "name": "id",
@@ -6722,6 +6722,10 @@
           "unreachable": {
             "type": "boolean",
             "description": "Its maker's site couldn't be read the last time: what is told is from before."
+          },
+          "upgrading": {
+            "type": "boolean",
+            "description": "It is being upgraded now, by the job `job`."
           }
         }
       },

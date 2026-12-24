@@ -160,6 +160,11 @@ export class Testbed {
     return path.resolve(this.out, 'releases')
   }
 
+  /** Where the simulator publishes the makers' firmware, and the core looks for it (`device-firmware`). */
+  get deviceFirmware() {
+    return path.resolve(this.out, 'device-firmware')
+  }
+
   /** A simulator, then a core connected to it. */
   async start() {
     await this.startSimulator()
@@ -172,7 +177,7 @@ export class Testbed {
    */
   async startSimulator(options: string[] = []) {
     const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
-    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), '--plugins', this.plugins, '--releases', this.releases, ...this.switchWebPorts, ...options]
+    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), '--plugins', this.plugins, '--releases', this.releases, '--device-firmware', this.deviceFirmware, ...this.switchWebPorts, ...options]
     await this.sockets.held?.release()
     this.simulator = this.spawn('wrenway-sim', ['--socket', this.sockets.hal, '--control', this.sockets.control, ...run], log)
     await until('the simulator', this.sockets.controlAnswers)
@@ -648,7 +653,7 @@ export class Testbed {
     const snmp = ['--snmp-port', String(this.snmpPort), ...this.switchWebPorts]
     // A plugin's update is on trial for a moment, not a minute.
     const plugins = ['--plugins-from', this.plugins, '--plugin-trial', '2']
-    const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...snmp, ...plugins, '--releases-from', this.releases], log)
+    const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...snmp, ...plugins, '--releases-from', this.releases, '--device-firmware-from', this.deviceFirmware], log)
     core.once('exit', (code) => {
       if (code !== 4 || this.core !== core) return
       const start = () => void (this.core = this.spawnCore())

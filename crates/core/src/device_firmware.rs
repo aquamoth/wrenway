@@ -211,6 +211,7 @@ pub fn annotate(
         };
         let shown = DeviceUpgrade {
             newer: newer.map(|r| NewerFirmware { version: r.version.clone(), installs: r.installs }),
+            upgrading: upgrading.is_some(),
             unreachable: found.is_some_and(|found| found.unreachable),
             failure,
             job: upgrading.or_else(|| ended.map(|(job, _)| job.clone())),

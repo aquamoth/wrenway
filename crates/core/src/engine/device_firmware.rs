@@ -52,6 +52,9 @@ pub struct Timing {
     pub poll: Duration,
     /// How long it may take to be back on its new version: a GS1900 writes its flash for minutes.
     pub back_within: Duration,
+    /// How long it must have kept answering on another version, after it went, to be back on that one: one
+    /// that writes its flash may miss a question before it restarts.
+    pub settled: Duration,
     /// How long after it refused its password it is asked again: it may still be starting.
     pub password_again: Duration,
     /// How long it may take to pass its check once it is back.
@@ -63,6 +66,7 @@ impl Timing {
         fresh: Duration::from_secs(10 * 60),
         poll: Duration::from_secs(5),
         back_within: Duration::from_secs(15 * 60),
+        settled: Duration::from_secs(2 * 60),
         password_again: Duration::from_secs(30),
         check_within: Duration::from_secs(2 * 60),
     };
@@ -196,12 +200,20 @@ impl Engine {
             }
             adoptions.firmware.get(&device.id).cloned().unwrap_or_default()
         };
-        let same = device.running.is_none() || known.running == device.running;
+        let running = match &device.running {
+            Some(running) => Some(running.clone()),
+            // Just adopted, and not read since.
+            None => {
+                let read = tokio::time::timeout(READ_WITHIN, device.driver.read(&device.reach, &device.creds)).await;
+                read.ok().and_then(|read| read.reading).and_then(|reading| reading.firmware)
+            }
+        };
+        let same = running.is_none() || known.running == running;
         if same && !known.unreachable && known.came.is_some_and(|came| came.elapsed() < setup.timing.fresh) {
             return;
         }
-        let running = device.running.as_deref();
-        let found = device.driver.firmware_news(&device.reach, &device.creds, &device.model, running, &setup.makers);
+        let (reach, creds) = (&device.reach, &device.creds);
+        let found = device.driver.firmware_news(reach, creds, &device.model, running.as_deref(), &setup.makers);
         let found = match found.await {
             Ok(news) => {
                 Found { running: news.running, newer: news.newer, came: Some(Instant::now()), unreachable: false }
@@ -211,7 +223,7 @@ impl Engine {
                 let unreachable = matches!(e, FirmwareTrouble::Internet(_));
                 match same {
                     true => Found { unreachable, ..known },
-                    false => Found { running: device.running.clone(), unreachable, ..Found::default() },
+                    false => Found { running, unreachable, ..Found::default() },
                 }
             }
         };
@@ -445,6 +457,8 @@ impl Engine {
     ) -> Result<(std::net::Ipv4Addr, String), Failed> {
         let until = Instant::now() + setup.timing.back_within;
         let (mut gone, mut refusals) = (false, 0);
+        // Since when it has answered on another version, after it went.
+        let mut other: Option<Instant> = None;
         loop {
             tokio::time::sleep(setup.timing.poll).await;
             // Its lease may have changed.
@@ -458,13 +472,16 @@ impl Engine {
                 ReadAuth::Own => match runs {
                     Some(runs) if firmware_token(&runs) == version => return Ok((at, runs)),
                     Some(runs) if gone => {
-                        return Err(Failed::on_it(format!("it is back on {}", firmware_token(&runs))));
+                        if other.get_or_insert_with(Instant::now).elapsed() >= setup.timing.settled {
+                            return Err(Failed::on_it(format!("it is back on {}", firmware_token(&runs))));
+                        }
+                        None
                     }
                     // Not gone down yet.
                     _ => None,
                 },
                 ReadAuth::NoAnswer(_) => {
-                    gone = true;
+                    (gone, other) = (true, None);
                     None
                 }
                 ReadAuth::Refused(_) | ReadAuth::Factory => Some(ShutOut::Refused),

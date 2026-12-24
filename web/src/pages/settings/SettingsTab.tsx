@@ -14,7 +14,8 @@
 //   writes, and the router restarts into it, the upgrade's own page is shown in place of the tabs
 //   (system/UpgradePage.tsx). Home says the same in its firmware cards (pages/home/FirmwareCards.tsx),
 //   but for a new release. Then what is set for it (#399): which releases it follows (Stable, Nightly
-//   or Canary), and Automatic updates, for the router and its plugins.
+//   or Canary), and Automatic updates, for the router, its plugins and the
+//   switches and access points it adopted.
 // - **The everyday rows** next: Download configuration, Restart, Wi-Fi country on a box with a
 //   radio of its own (#274), Plugins, which opens the list of them (#368, plugins/PluginsSheet.tsx; not on
 //   a router that takes none: one on the stick, or a small box), and Traffic in, Mbit/s or MB/s, which this device alone keeps (#341,

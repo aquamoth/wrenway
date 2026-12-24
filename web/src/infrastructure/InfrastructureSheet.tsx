@@ -5,7 +5,8 @@
 // 1. Its port panel, where it has more than one port for a cable (PortPanel, #172), so a cable
 //    followed to it shows the port it arrives on.
 // 2. What needs attention, if anything does: before Activate, that it hands out addresses on the LAN
-//    (#318); why its adoption, its ports or its Wi-Fi failed; and its faults (ItemAnomalies).
+//    (#318); why its adoption, its ports, its Wi-Fi or its upgrade failed; and its faults
+//    (ItemAnomalies).
 // 3. Its details (Details): how it is set up, where it is, and the user and the admin password it
 //    takes, once the router adopted it.
 // 4. The limitations the household may live with, each until it is accepted.
@@ -22,7 +23,8 @@
 //   check has passed; then its steps stay within reach.
 // - **Adopted**: Un-adopt alone, which asks first. The router is in control of it, so it is neither to
 //   be untrusted nor sent to the Black hole. A check that failed on one whose ports the router doesn't
-//   keep itself is made again here.
+//   keep itself is made again here, and newer firmware is installed from here (Upgrade.tsx, #416).
+//   While it is upgraded, how far that is, and nothing else.
 // - **Un-adopted**: Adopt again, as it is, or its hand-setup steps.
 // - **In the Black hole**: the way out.
 //
@@ -56,6 +58,7 @@ import { radioLine } from '../wifi/radioLine'
 import { Adopt, Adopting } from './Adopt'
 import { CheckSettings } from './CheckSettings'
 import { DetailList, Details } from './Details'
+import { installable } from './details'
 import { HandSetupSheet } from './HandSetupSheet'
 import { isLimitation, isNotSetUp, ItemAnomalies } from './ItemAnomalies'
 import { ItemLinks } from './ItemLinks'
@@ -64,6 +67,7 @@ import { PortPanel } from './PortPanel'
 import { portsLine } from './portsLine'
 import { adoptedCheckFailed, isBeforeSetUp, stageOf } from './stage'
 import { Trust } from './Trust'
+import { Upgrade, useNewerFirmware } from './Upgrade'
 import { WifiClients } from './WifiClients'
 import { Address } from '../ui/CopyButton'
 
@@ -80,6 +84,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
   const [unadopting, setUnadopting] = useState(false)
   const openSheet = useOpenSheet()
   const item = infrastructure?.find((i) => i.id === id)
+  useNewerFirmware(id, open && item?.status.adoption?.state === 'adopted')
   if (!item) return null
   if (!isSetUpByHand(item)) return <WorkedOutSheet item={item} open={open} onClose={onClose} onSettings={onSettings} port={port} follow={follow} />
 
@@ -139,7 +144,16 @@ function foot(item: Infrastructure, { blocker, steps, unadopt }: { blocker?: Inf
     case 'failed':
       return adoption?.retry ? { bar: <Adopt item={item} />, actions: [byHand(), ...keepOut] } : { actions: [byHand(true), ...keepOut] }
     case 'adopted':
-      return { bar: adoptedCheckFailed(item) ? <CheckSettings item={item} /> : undefined, actions: [{ label: 'Un-adopt', local: true, onClick: unadopt }] }
+      if (adoption?.upgrade?.upgrading) return { bar: <Upgrade item={item} />, actions: [] }
+      return {
+        bar: (adoptedCheckFailed(item) || installable(item)) && (
+          <div className="space-y-3">
+            {adoptedCheckFailed(item) && <CheckSettings item={item} />}
+            <Upgrade item={item} />
+          </div>
+        ),
+        actions: [{ label: 'Un-adopt', local: true, onClick: unadopt }],
+      }
     case 'unadopted':
       return { actions: [{ label: 'Adopt again', onClick: () => change(item, { adopted: true }) }, done, ...keepOut] }
     case 'by_hand': {
@@ -168,6 +182,7 @@ function Attention({ item }: { item: Infrastructure }) {
       )}
       {ports?.tone === 'failed' && <p className={FAILED}>{ports.text}</p>}
       {radio?.tone === 'failed' && <p className={FAILED}>{radio.text}</p>}
+      {stage === 'adopted' && adoption?.upgrade?.failure && <p className={FAILED}>{adoption.upgrade.failure}</p>}
     </>
   )
 }

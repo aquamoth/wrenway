@@ -121,6 +121,7 @@ pub const DEVICES_SOON: DeviceFirmwareTiming = DeviceFirmwareTiming {
     fresh: Duration::ZERO,
     poll: Duration::from_millis(25),
     back_within: Duration::from_secs(3),
+    settled: Duration::from_millis(100),
     password_again: Duration::from_millis(25),
     check_within: Duration::from_secs(2),
 };

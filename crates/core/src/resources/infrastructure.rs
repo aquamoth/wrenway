@@ -471,6 +471,9 @@ pub struct Adoption {
 pub struct DeviceUpgrade {
     /// The version the router offers: null while it knows of none, or can't look for its model.
     pub newer: Option<NewerFirmware>,
+    /// It is being upgraded now, by the job `job`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub upgrading: bool,
     /// Its maker's site couldn't be read the last time: what is told is from before.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unreachable: bool,

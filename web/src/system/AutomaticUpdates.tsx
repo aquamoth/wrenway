@@ -1,4 +1,5 @@
-// The switch for whether the router and its plugins update by themselves, at night
+// The switch for whether the router, its plugins and the switches and access points it adopted (#416)
+// update by themselves, at night
 // (docs/design/upgrades.md), on the Settings tab and on setup's last step.
 import { usePending } from '../ui/pending'
 import { useSend } from '../ui/send'

@@ -21,8 +21,8 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(check))
         .routes(routes!(watch))
         .routes(routes!(adopt))
-        .routes(routes!(check_firmware))
-        .routes(routes!(upgrade))
+        .routes(routes!(check_device_firmware))
+        .routes(routes!(upgrade_device))
         .routes(routes!(admin_password))
 }
 
@@ -252,7 +252,7 @@ async fn adopt(
         (status = 404, body = ApiError)
     )
 )]
-async fn check_firmware(
+async fn check_device_firmware(
     State(engine): State<Arc<Engine>>,
     Path(id): Path<String>,
 ) -> Result<Json<Infrastructure>, Rejection> {
@@ -290,7 +290,7 @@ pub struct DeviceUpgradeRequest {
         (status = 422, description = "The router didn't adopt it (`not_adopted`), it is offline (`offline`), there is no such version for the router to install on it (`no_such_version`), or no HAL is connected (`no_hal`)", body = ApiError)
     )
 )]
-async fn upgrade(
+async fn upgrade_device(
     State(engine): State<Arc<Engine>>,
     by: Option<Extension<Author>>,
     Path(id): Path<String>,

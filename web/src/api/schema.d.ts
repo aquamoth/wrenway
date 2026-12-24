@@ -683,7 +683,7 @@ export interface paths {
          *     `status.adoption.upgrade`, within 5 seconds; what takes longer live subscribers hear once it came.
          *     One that isn't adopted, or is offline, is answered as it is.
          */
-        post: operations["check_firmware"];
+        post: operations["check_device_firmware"];
         delete?: never;
         options?: never;
         head?: never;
@@ -730,7 +730,7 @@ export interface paths {
          *     fails says why (`status.error`, and `status.adoption.upgrade.failure` on the item), and may be tried
          *     again.
          */
-        post: operations["upgrade"];
+        post: operations["upgrade_device"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2707,6 +2707,8 @@ export interface components {
             newer?: components["schemas"]["NewerFirmware"] | null;
             /** @description Its maker's site couldn't be read the last time: what is told is from before. */
             unreachable?: boolean;
+            /** @description It is being upgraded now, by the job `job`. */
+            upgrading?: boolean;
         };
         /** @description The version to upgrade a switch or an access point to. */
         DeviceUpgradeRequest: {
@@ -6568,7 +6570,7 @@ export interface operations {
             };
         };
     };
-    check_firmware: {
+    check_device_firmware: {
         parameters: {
             query?: never;
             header?: never;
@@ -6640,7 +6642,7 @@ export interface operations {
             };
         };
     };
-    upgrade: {
+    upgrade_device: {
         parameters: {
             query?: never;
             header?: never;
