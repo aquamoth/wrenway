@@ -43,10 +43,6 @@ impl DebianHal {
             tracing::warn!("the kernel's memory controller is off: nothing limits a plugin's memory");
         }
         *self.plugins() = fresh();
-        let memory = self.plugins().memory_mib;
-        if let Some(memory) = memory {
-            hold_to_memory(SLICE, memory).await;
-        }
         self.list_plugins().await;
         let looking = async {
             loop {
@@ -60,14 +56,21 @@ impl DebianHal {
 
     /// Converges the plugins each time the core hands the area, and again every [`AGAIN_AFTER`]. A newer
     /// area, or none as a factory reset takes it back, drops whatever is under way, a plugin being
-    /// unpacked too: what is to stop stops at once, and the rest is begun again.
+    /// unpacked too: what is to stop stops at once, and the rest is begun again. The first area has all the
+    /// plugins together held to their memory, before any of them starts.
     async fn converge_plugins_as_handed(&self) {
         let mut handed = self.plugins_handed.subscribe();
+        let mut held = false;
         loop {
             let wanted = handed.borrow_and_update().clone();
             let work = async {
                 if let Some(wanted) = wanted {
                     let _at_work = self.plugins_at_work.lock().await;
+                    let memory = self.plugins().memory_mib.filter(|_| !held);
+                    if let Some(memory) = memory {
+                        hold_to_memory(SLICE, memory).await;
+                        held = true;
+                    }
                     self.converge_plugins(&wanted).await;
                 }
                 tokio::time::sleep(AGAIN_AFTER).await;

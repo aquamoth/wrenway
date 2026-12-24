@@ -8,6 +8,7 @@
 #![cfg(target_os = "linux")]
 
 use std::{
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -35,6 +36,15 @@ fn table(dir: &Path) -> String {
     let path = dir.join("ports.conf");
     std::fs::write(&path, TABLE).unwrap();
     path.to_str().unwrap().into()
+}
+
+/// The `PATH` with a `systemctl` in `dir` before this computer's own, which only writes what it is asked
+/// in `dir`'s `asked`.
+fn path_with_a_systemctl_that_only_notes(dir: &Path) -> String {
+    let systemctl = dir.join("systemctl");
+    std::fs::write(&systemctl, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", dir.join("asked").display())).unwrap();
+    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", dir.display(), std::env::var("PATH").unwrap())
 }
 
 /// The handshake, once the HAL answers on `socket`.
@@ -79,11 +89,12 @@ async fn it_answers_on_the_socket_systemd_hands_over_with_the_ports_of_its_table
 }
 
 #[tokio::test]
-async fn started_by_hand_it_binds_its_own_socket_and_a_sigterm_stops_it_with_0() {
+async fn started_by_hand_it_binds_its_own_socket_asks_nothing_of_systemd_and_a_sigterm_stops_it_with_0() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("hal.sock");
     let child = Command::new(HAL)
         .args(["--socket", socket.to_str().unwrap(), "--ports", &table(dir.path())])
+        .env("PATH", path_with_a_systemctl_that_only_notes(dir.path()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -99,6 +110,9 @@ async fn started_by_hand_it_binds_its_own_socket_and_a_sigterm_stops_it_with_0()
     assert!(killed.success());
     assert_eq!(exit.code(), Some(0));
     assert!(!socket.exists(), "a socket it bound itself is its own to remove");
+    // On a developer's computer each such call asks for their password.
+    let asked = std::fs::read_to_string(dir.path().join("asked")).unwrap_or_default();
+    assert_eq!(asked, "", "no core handed it anything yet");
 }
 
 #[test]
