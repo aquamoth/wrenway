@@ -42,6 +42,7 @@ enum Order {
     Apply(Plugins),
     Behave(PluginId, Option<Program>),
     Refuse(PluginId, Option<PluginRefusal>),
+    FailToStart(PluginId, bool),
     Free(u64),
     Boot,
     Erase,
@@ -62,6 +63,7 @@ impl Host {
             plugins: BTreeMap::new(),
             behaves: BTreeMap::new(),
             refuses: BTreeMap::new(),
+            fails_to_start: BTreeSet::new(),
         };
         let thread = thread::Builder::new().name("plugins".into());
         thread.spawn(move || work.run(&taken)).expect("a thread");
@@ -100,6 +102,12 @@ impl Host {
         self.order(Order::Refuse(id.clone(), why));
     }
 
+    /// The box fails at each new version of plugin `id` once it has unpacked it and stopped the one that
+    /// ran; or does so no more.
+    pub fn fails_to_start(&self, id: &PluginId, fails: bool) {
+        self.order(Order::FailToStart(id.clone(), fails));
+    }
+
     /// `bytes` are free on the plugins' disk.
     pub fn has_free(&self, bytes: u64) {
         self.order(Order::Free(bytes));
@@ -132,6 +140,7 @@ struct Work {
     plugins: BTreeMap<PluginId, Kept>,
     behaves: BTreeMap<PluginId, Program>,
     refuses: BTreeMap<PluginId, PluginRefusal>,
+    fails_to_start: BTreeSet<PluginId>,
 }
 
 /// One plugin on the box.
@@ -189,6 +198,8 @@ impl Work {
             }
             Order::Refuse(id, Some(why)) => drop(self.refuses.insert(id, why)),
             Order::Refuse(id, None) => drop(self.refuses.remove(&id)),
+            Order::FailToStart(id, true) => drop(self.fails_to_start.insert(id)),
+            Order::FailToStart(id, false) => drop(self.fails_to_start.remove(&id)),
             Order::Free(bytes) => self.free = bytes,
             Order::Boot => {
                 self.area = None;
@@ -282,8 +293,15 @@ impl Work {
                 }
             }
             let runs = self.plugins.get(&id).and_then(|p| p.runs.as_ref()).is_some_and(|r| r.version == version);
-            if !runs {
-                self.runs(&id, version.clone());
+            // It doesn't fail at one it ran before.
+            let fails = self.fails_to_start.contains(&id) && run.file.is_some();
+            match self.plugins.get_mut(&id) {
+                Some(plugin) if fails => {
+                    plugin.runs = None;
+                    (plugin.state, plugin.reason) = (Some(PluginActivity::Refused), Some(PluginRefusal::Failed));
+                }
+                _ if !runs => self.runs(&id, version.clone()),
+                _ => {}
             }
         }
     }
