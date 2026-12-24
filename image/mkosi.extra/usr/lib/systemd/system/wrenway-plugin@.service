@@ -39,7 +39,8 @@ StateDirectory=wrenway-plugin-%i
 StateDirectoryMode=0700
 UMask=0077
 
-# A plugin goes before the core when the box runs out of memory.
+# The most a plugin that doesn't say may use: the HAL sets what each says in its manifest as it starts it,
+# and holds the slice to what they may use together. A plugin goes before the core when the box runs out.
 MemoryMax=256M
 OOMScoreAdjust=500
 # A journal of the plugins' own (journalctl --namespace=wrenway-plugins), small: whatever a plugin logs

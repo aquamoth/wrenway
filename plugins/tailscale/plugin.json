@@ -2,7 +2,8 @@
   "id": "tailscale",
   "name": "Tailscale",
   "summary": "Reach home from the devices in your Tailscale network, wherever they are.",
-  "interface": 1,
+  "interface": 2,
+  "needs": { "memory": { "usual_mib": 64, "most_mib": 256 } },
   "settings": [
     { "name": "groups", "label": "Reach these from outside", "kind": "groups", "default": [] },
     { "name": "exit_node", "label": "Use home's internet from outside", "kind": "switch", "default": false }

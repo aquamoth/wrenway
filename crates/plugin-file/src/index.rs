@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use wrenway_upgrade_file::{Reader, Trust, Writer};
 
 use crate::{
-    INDEX, INDEX_PURPOSE, INDEX_SIGNATURE, MOST_FILE, MOST_UNPACKED, Platform, PluginId, Refusal, Version,
+    INDEX, INDEX_PURPOSE, INDEX_SIGNATURE, MOST_FILE, MOST_UNPACKED, Needs, Platform, PluginId, Refusal, Version,
     check_sha256, check_words, file_name, parse, read_signed, write_signed,
 };
 
@@ -43,6 +43,9 @@ pub struct ListedVersion {
     pub platform: Platform,
     /// The version of the plugin interface it speaks.
     pub interface: u32,
+    /// What it needs of the router, as its manifest says it.
+    #[serde(default, skip_serializing_if = "Needs::are_none")]
+    pub needs: Needs,
     /// Its file's name, beside the index: always the one [`file_name`] gives.
     pub file: String,
     /// The file's size, in bytes.
@@ -90,12 +93,24 @@ impl Index {
 }
 
 impl Listed {
-    /// The newest version for `platform` that speaks one of `interfaces`: the one the router installs. One
-    /// that `failed` there is taken only when there is no other.
-    pub fn newest(&self, platform: Platform, interfaces: &[u32], failed: Option<&Version>) -> Option<&ListedVersion> {
-        self.versions
-            .iter()
-            .filter(|v| platform != Platform::Other && v.platform == platform && interfaces.contains(&v.interface))
+    /// The versions for a box of `platform` that is `hardware`.
+    pub fn for_box(&self, platform: Platform, hardware: &[String]) -> impl Iterator<Item = &ListedVersion> {
+        let here = move |v: &&ListedVersion| platform != Platform::Other && v.platform == platform;
+        self.versions.iter().filter(here).filter(move |v| v.needs.is_for(hardware))
+    }
+
+    /// The newest version for a box of `platform` that is `hardware`, of those that speak one of
+    /// `interfaces` and need nothing this Wrenway doesn't know: the one the router installs. One that
+    /// `failed` there is taken only when there is no other.
+    pub fn newest(
+        &self,
+        platform: Platform,
+        hardware: &[String],
+        interfaces: &[u32],
+        failed: Option<&Version>,
+    ) -> Option<&ListedVersion> {
+        self.for_box(platform, hardware)
+            .filter(|v| interfaces.contains(&v.interface) && v.needs.are_known())
             .max_by_key(|v| (Some(&v.version) != failed, &v.version))
     }
 }
@@ -135,6 +150,7 @@ mod tests {
             version,
             platform,
             interface,
+            needs: Needs::default(),
             size: 1000,
             unpacked: 3000,
             sha256: "ab".repeat(32),
@@ -201,7 +217,7 @@ mod tests {
         let example = index.plugin(&"example".parse().unwrap()).unwrap();
         let but = |platform, interfaces: &[u32], failed: Option<&str>| {
             let failed = failed.map(|v| v.parse().unwrap());
-            example.newest(platform, interfaces, failed.as_ref()).map(|v| v.version.to_string())
+            example.newest(platform, &[], interfaces, failed.as_ref()).map(|v| v.version.to_string())
         };
         let newest = |platform, interfaces: &[u32]| but(platform, interfaces, None);
         assert_eq!(newest(Platform::Arm64, &[1]).unwrap(), "1.10.0", "by number, and 2.0.0 speaks another interface");
@@ -211,8 +227,23 @@ mod tests {
         assert_eq!(but(Platform::Arm64, &[1], Some("1.10.0")).unwrap(), "1.9.0", "one that failed is passed over");
         assert_eq!(but(Platform::Arm64, &[1], Some("1.9.0")).unwrap(), "1.10.0");
         assert_eq!(but(Platform::X86_64, &[1], Some("1.11.0")).unwrap(), "1.11.0", "unless it is the only one");
-        assert_eq!(index.plugins[1].newest(Platform::Arm64, &[1], None), None, "no longer made");
+        assert_eq!(index.plugins[1].newest(Platform::Arm64, &[], &[1], None), None, "no longer made");
         assert_eq!(index.plugin(&"unknown".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn a_version_for_other_hardware_or_with_a_need_not_known_is_passed_over() {
+        let mut index = index();
+        let needs = |json: Value| -> Needs { serde_json::from_value(json).unwrap() };
+        index.plugins[0].versions[2].needs = needs(json!({ "hardware": ["raspberry-pi"] }));
+        let newest = |index: &Index, hardware: &[&str]| {
+            let hardware: Vec<String> = hardware.iter().map(|kind| kind.to_string()).collect();
+            index.plugins[0].newest(Platform::Arm64, &hardware, &[1, 2], None).map(|v| v.version.to_string())
+        };
+        assert_eq!(newest(&index, &["raspberry-pi"]).unwrap(), "2.0.0");
+        assert_eq!(newest(&index, &[]).unwrap(), "1.10.0");
+        index.plugins[0].versions[2].needs = needs(json!({ "graphics": true }));
+        assert_eq!(newest(&index, &["raspberry-pi"]).unwrap(), "1.10.0");
     }
 
     #[test]
@@ -290,6 +321,6 @@ mod tests {
         json["plugins"][0]["versions"][0]["file"] = json!("example-1.9.0-riscv64.wrenway-plugin");
         let read = read_index(&signed(&json, INDEX_PURPOSE, &key)[..], &trust(&key)).unwrap();
         assert_eq!(read.plugins[0].versions[0].platform, Platform::Other);
-        assert_eq!(read.plugins[0].newest(Platform::Other, &[1], None), None);
+        assert_eq!(read.plugins[0].newest(Platform::Other, &[], &[1], None), None);
     }
 }

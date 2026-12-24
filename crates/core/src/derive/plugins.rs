@@ -11,7 +11,7 @@ use wrenway_plugin_file::{
 };
 
 use crate::{
-    plugins::{Known, Live, Offer, Trouble},
+    plugins::{Known, Live, Offer, Trouble, memory},
     resources::{
         Plugin, PluginHealth, PluginLink, PluginSays, PluginSetting, PluginSpec, PluginStage, PluginStatus,
         PluginSuccessor, PluginUndone, PluginWait,
@@ -34,10 +34,11 @@ pub fn plugins(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live
 /// Plugin `id` as clients see it; `None` when it is neither installed nor on offer.
 pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live, id: &PluginId) -> Option<Plugin> {
     let set = state.plugins.get(id);
+    let shares = live.shares(state.plugins.keys(), kept);
     let kept = kept.get(id);
     let listed = live.index.as_ref().and_then(|index| index.plugin(id));
     let offer = live.offer(id, kept);
-    if set.is_none() && matches!(offer, Offer::Unknown | Offer::Withdrawn) {
+    if set.is_none() && matches!(offer, Offer::Unknown | Offer::Withdrawn | Offer::OtherHardware) {
         return None;
     }
 
@@ -56,6 +57,7 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
         true => stage(&Facts {
             connected: live.told.is_some(),
             full: live.full,
+            fits: shares.lacks(id).is_none(),
             wrenway_on_trial: live.wrenway_on_trial == Some(true),
             on_disk: version.is_some(),
             updating: update.is_some(),
@@ -95,13 +97,21 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
     });
     let newer = here.filter(|_| set.is_some() && update.is_none()).and_then(|here| live.newer(id, here, kept));
     let undone = newer.and_then(|listed| live.undone.get(id).filter(|undone| undone.version == listed.version));
-    let refused = match (stage, offer, newer) {
-        // One whose files are here still needs none.
-        (PluginStage::OnOffer, Offer::Version(_), _) if version.is_some() => live.wrenway_settled(),
-        (PluginStage::OnOffer, Offer::Version(listed), _) | (_, _, Some(listed)) => live.may_fetch(listed),
+    let refused = match (stage, offer, newer, &version) {
+        (PluginStage::NeedsMemory, ..) => shares.lacks(id).map(memory::no_memory).map_or(Ok(()), Err),
+        // One whose files are here still needs no room.
+        (PluginStage::OnOffer, Offer::Version(_), _, Some(version)) => live.may_run(id, version, &shares),
+        (PluginStage::OnOffer, Offer::Version(listed), ..) | (_, _, Some(listed), _) => {
+            live.may_take(id, listed, &shares)
+        }
         _ => Ok(()),
     };
-    let withdrawn = set.is_some() && offer == Offer::Withdrawn;
+    // One that runs on, though nothing newer is for this router, isn't updated any more either.
+    let withdrawn = match offer {
+        Offer::Withdrawn => set.is_some(),
+        Offer::OtherHardware => set.is_some() && version.is_some(),
+        _ => false,
+    };
     let successor = listed.filter(|_| withdrawn).and_then(|listed| listed.replaced_by.as_ref()).and_then(|id| {
         let listed = live.index.as_ref()?.plugin(id)?;
         Some(PluginSuccessor { id: id.clone(), name: listed.name.clone() })
@@ -158,6 +168,8 @@ pub(crate) struct Facts<'a> {
     pub connected: bool,
     /// The plugins' disk is full, so none runs.
     pub full: bool,
+    /// There is memory for it beside the others.
+    pub fits: bool,
     pub wrenway_on_trial: bool,
     /// A version is on the disk that this core can run.
     pub on_disk: bool,
@@ -194,6 +206,9 @@ pub(crate) fn stage(facts: &Facts) -> (PluginStage, Option<PluginWait>) {
     if facts.full {
         return (DiskFull, None);
     }
+    if !facts.fits {
+        return (NeedsMemory, None);
+    }
     if facts.updating {
         return (Updating, wait);
     }
@@ -222,6 +237,7 @@ pub(crate) fn stage(facts: &Facts) -> (PluginStage, Option<PluginWait>) {
     match facts.offer {
         Offer::Unknown => (Waiting, Some(PluginWait::Internet)),
         Offer::Withdrawn => (Withdrawn, None),
+        Offer::OtherHardware => (OtherHardware, None),
         Offer::TooNew => (NeedsNewerWrenway, None),
         Offer::Version(_) if facts.unusable => (Refused, None),
         Offer::Version(_) if wait.is_some() => (Waiting, wait),
@@ -297,6 +313,7 @@ mod tests {
         Facts {
             connected: true,
             full: false,
+            fits: true,
             wrenway_on_trial: false,
             on_disk: true,
             updating: false,
@@ -326,6 +343,8 @@ mod tests {
             ("no HAL", Facts { connected: false, answered: Some(true), ..there }, (Starting, Some(Hardware))),
             ("full disk", Facts { full: true, answered: Some(true), ..there }, (DiskFull, None)),
             ("full disk, no files", Facts { full: true, ..gone }, (DiskFull, None)),
+            ("no memory", Facts { fits: false, answered: Some(true), ..there }, (NeedsMemory, None)),
+            ("no memory, no files", Facts { fits: false, ..gone }, (NeedsMemory, None)),
             ("its files fail", Facts { refusal: Some(PluginRefusal::Failed), ..there }, (NotWorking, None)),
             ("no room to run", Facts { refusal: Some(PluginRefusal::NoSpace), ..there }, (DiskFull, None)),
             // It runs on while there is no list, no version that fits or none at all.
@@ -352,6 +371,7 @@ mod tests {
             ("no room to fetch", Facts { later: Some(Trouble::Room), ..gone }, (DiskFull, None)),
             ("the box failed", Facts { later: Some(Trouble::Failed), ..gone }, (NotWorking, None)),
             ("no files, withdrawn", Facts { offer: Offer::Withdrawn, ..gone }, (Withdrawn, None)),
+            ("none for this router", Facts { offer: Offer::OtherHardware, ..gone }, (OtherHardware, None)),
             ("none fits", Facts { offer: Offer::TooNew, ..gone }, (NeedsNewerWrenway, None)),
             ("its file is damaged", Facts { unusable: true, ..gone }, (Refused, None)),
         ] {
@@ -467,16 +487,22 @@ mod tests {
         let (new, there) = (State::default(), state(json!({})));
         assert_eq!((ruled_out(&live, &new), ruled_out(&live, &there)), (None, None));
 
-        let room = "There isn't enough room on the router's disk.";
+        let room = "Needs 1 MB more disk.";
         live.told.as_mut().unwrap().free_bytes = Some(64 << 20);
         assert_eq!(ruled_out(&live, &there).as_deref(), Some(room));
         assert_eq!(ruled_out(&live, &new), None, "its files are here");
         live.told.as_mut().unwrap().plugins.clear();
         assert_eq!(ruled_out(&live, &new).as_deref(), Some(room));
 
+        let memory = "Needs 56 MB more memory.";
+        live.told.as_mut().unwrap().memory_mib = Some(200);
+        assert_eq!(ruled_out(&live, &new).as_deref(), Some(memory), "a plugin that doesn't say needs 256");
+        assert_eq!(ruled_out(&live, &there).as_deref(), Some(memory), "it is installed, and doesn't run");
+
         live.wrenway_on_trial = Some(true);
         assert!(ruled_out(&live, &new).unwrap().starts_with("The router just started a new version"));
         live.index = index(vec![]);
+        live.told.as_mut().unwrap().memory_mib = None;
         assert_eq!(ruled_out(&live, &there), None, "there is nothing to update to");
     }
 

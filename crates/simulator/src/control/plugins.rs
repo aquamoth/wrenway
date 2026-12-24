@@ -1,5 +1,5 @@
 //! `org.wrenway.simulator.Plugins`: the example plugin the simulator publishes and runs: what is on offer,
-//! how it behaves, and the room on the disk.
+//! how it behaves, and the room and memory there are.
 
 use std::sync::Arc;
 
@@ -20,7 +20,8 @@ pub struct Done {
 
 #[zlink::interface("org.wrenway.simulator.Plugins", types = [PluginRefusal])]
 impl PluginsInterface {
-    /// The index lists `listing` from now on: a version, for the example up to that one; `newer-wrenway`,
+    /// The index lists `listing` from now on: a version, for the example up to that one; `others`, the
+    /// example, one that takes more memory and one for a Raspberry Pi; `newer-wrenway`,
     /// each version needs a newer Wrenway; `withdrawn`, another plugin took its place; or `unreachable`,
     /// there is no index. The core hears it when it next asks.
     async fn list(&self, listing: String) -> Result<Done, PluginsError> {
@@ -54,6 +55,12 @@ impl PluginsInterface {
         self.plugins()?.host.has_free(u64::from(mib) << 20);
         done(format!("the plugins' disk has {mib} MiB free"))
     }
+
+    /// The plugins may use `mib` MiB of memory together.
+    async fn memory(&self, mib: u32) -> Result<Done, PluginsError> {
+        self.plugins()?.host.has_memory(mib);
+        done(format!("the plugins have {mib} MiB of memory"))
+    }
 }
 
 impl PluginsInterface {
@@ -73,6 +80,7 @@ pub trait PluginsProxy {
     async fn behave(&mut self, program: Option<&str>) -> zlink::Result<Result<Done, PluginsError>>;
     async fn refuse(&mut self, why: Option<PluginRefusal>) -> zlink::Result<Result<Done, PluginsError>>;
     async fn room(&mut self, mib: u32) -> zlink::Result<Result<Done, PluginsError>>;
+    async fn memory(&mut self, mib: u32) -> zlink::Result<Result<Done, PluginsError>>;
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

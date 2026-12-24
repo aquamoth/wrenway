@@ -40,6 +40,8 @@ describe('stateLine', () => {
     expect(line({ stage: 'starting' })).toEqual({ tone: 'busy', text: 'Starting…' })
     expect(line({ stage: 'not_working' })).toEqual({ tone: 'bad', text: 'Not working' })
     expect(line({ stage: 'withdrawn' })).toEqual({ tone: 'bad', text: 'No longer available' })
+    expect(line({ stage: 'other_hardware' })).toEqual({ tone: 'bad', text: 'Not for this router' })
+    expect(line({ stage: 'needs_memory', ruled_out: 'Needs 40 MB more memory.' })).toEqual({ tone: 'attention', text: 'Needs 40 MB more memory.' })
     expect(line({ stage: 'needs_newer_wrenway' })).toEqual({ tone: 'attention', text: 'Needs a newer Wrenway' })
     expect(line({ stage: 'refused' })).toEqual({ tone: 'bad', text: "The file couldn't be used" })
     expect(line({ stage: 'disk_full' })).toEqual({ tone: 'bad', text: 'The disk is full' })
@@ -81,8 +83,9 @@ describe('versionLine', () => {
 })
 
 describe('rowLine', () => {
-  it('says what one that isn’t installed does, or that it needs a newer Wrenway', () => {
+  it('says what one that isn’t installed does, or why it can’t be', () => {
     expect(rowLine(onOffer())).toEqual({ tone: 'plain', text: 'Says hello.' })
+    expect(rowLine(onOffer({ ruled_out: 'Needs 40 MB more memory.' }))).toEqual({ tone: 'attention', text: 'Needs 40 MB more memory.' })
     expect(rowLine(onOffer({ stage: 'needs_newer_wrenway' })).text).toBe('Needs a newer Wrenway')
   })
 
@@ -118,6 +121,7 @@ describe('mainAction', () => {
   it('says why it is ruled out, unless the state says so', () => {
     expect(ruledOutLine(onOffer({ ruled_out: 'Not now.' }))).toBe('Not now.')
     expect(ruledOutLine(plugin({ stage: 'disk_full', update: '1.2.0', ruled_out: 'Not now.' }))).toBeNull()
+    expect(ruledOutLine(plugin({ stage: 'needs_memory', ruled_out: 'Needs 40 MB more memory.' }))).toBeNull()
     expect(ruledOutLine(plugin())).toBeNull()
   })
 })

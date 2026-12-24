@@ -18,6 +18,9 @@ What a plugin is, how an owner gets one, and how it runs. First settled by [Gril
 | State | The value shown | Button |
 | --- | --- | --- |
 | On offer | | **Install** |
+| On offer, without the memory or the disk for it | "Needs 40 MB more memory." or "Needs 20 MB more disk." | **Install**, ruled out |
+| Installed, and it no longer fits in the memory (after a restore) | "Needs 40 MB more memory." | |
+| Installed, and made for other hardware (after a restore) | "Not for this router", red | |
 | Installing or updating | the percent | |
 | Running | what the plugin says of itself, such as "Connected" | |
 | Something to do | what the plugin asks for, such as "Waiting for you to sign in" | its link, such as **Sign in · example.com** |
@@ -42,6 +45,7 @@ Only the root account installs, updates and removes, once the router is activate
 - **The configuration says which plugins there are, and their settings.** Installing, removing and changing a setting are changes like any other: in History, in a rollback, in the configuration file. So a restored router fetches its plugins again by itself, one by one, and keeps trying until it has them.
 - **The version is not in the configuration,** as Wrenway's own isn't. A rollback never changes a plugin's version.
 - **The newest version that fits is installed,** but for one whose trial failed on this router, while there is another: so a restored router doesn't fetch what didn't work. Updates are the owner's, by the button, or come by themselves at night ([#399](https://github.com/aquamoth/wrenway/issues/399), ["Releases and automatic updates"](upgrades.md#releases-and-automatic-updates)): one at a time, each tried once a night.
+- **The router offers only what it can run** ([#404](https://github.com/aquamoth/wrenway/issues/404); "What a plugin needs", below). A plugin for another processor or other hardware isn't listed. One there is no memory or disk for is, with how much it lacks: removing another makes room.
 - **An update is on trial for a minute.** If the plugin doesn't start, stops, or doesn't answer in that time, the version before is started again, and the update is offered again only when there is a newer one. A version that never ran, since it couldn't be fetched, its file was damaged on the way or the box couldn't run it in five minutes, hasn't failed: the update ends, the version before runs, and the update stays on offer for the owner to try again. The version on trial is remembered nowhere: a restart in that minute returns to the version before.
 - **A plugin the configuration doesn't name is stopped, and nothing of it is erased.** So a rollback past its installation, or a window that reverts, costs nothing: when it is back, it runs at once.
 - **A plugin's own data** (such as the identity it signed in with) is erased by **Remove** and by a factory reset alone. Remove erases once no confirm window is open, so a Remove that is reverted loses nothing, and a plugin installed again before that has its data still. The data isn't in the configuration file: after a restore onto another router, or an install from the stick, the owner signs in again. A router that isn't activated yet has no owner, so it erases every plugin it finds: one that a factory reset couldn't erase, or that of an older Wrenway didn't know of.
@@ -54,16 +58,30 @@ Only the root account installs, updates and removes, once the router is activate
 
 `<id>-<version>-<platform>.wrenway-plugin`, for `x86-64` or `arm64`: a tar archive compressed with Zstandard, of
 
-1. `manifest.json`: the format (1), the plugin's id, name, one-line summary, version, platform, the version of the plugin interface it speaks, its settings (below), and every file: its path, size, SHA-256 and whether it is a program;
+1. `manifest.json`: the format (1), the plugin's id, name, one-line summary, version, platform, the version of the plugin interface it speaks, what it needs of the router (below), its settings (below), and every file: its path, size, SHA-256 and whether it is a program;
 2. `manifest.sig`: an Ed25519 signature of `wrenway-plugin-v1`, a newline and the manifest's bytes;
 3. `signers.md`: the signers file its build carried, as in an upgrade file;
 4. the files, in the manifest's order. One is the program `plugin`.
 
-**The plugin index** is `index.tar`: `index.json`, `index.sig` (the same, over `wrenway-plugin-index-v1`, a newline and the index) and `signers.md`. It lists each plugin's name, summary, versions (platform, interface, file, size, SHA-256), the files of versions withdrawn, whose names are never used again, and, for one no longer made, its successor, and has a serial number: a router refuses an index older than the newest it has seen.
+**The plugin index** is `index.tar`: `index.json`, `index.sig` (the same, over `wrenway-plugin-index-v1`, a newline and the index) and `signers.md`. It lists each plugin's name, summary, versions (platform, interface, needs, file, size, SHA-256), the files of versions withdrawn, whose names are never used again, and, for one no longer made, its successor, and has a serial number: a router refuses an index older than the newest it has seen.
 
 Both are assets of one permanent release in the project's repository, tagged `plugins`, and so are the plugin files. The release keys sign them ([ADR 0014](../adr/0014-upgrades-are-signed-files-tried-once-by-the-platforms-own-boot.md)); a development image takes the development key too. The router checks a plugin's own signature, so where a file came from doesn't matter. Nothing signed expires, as with upgrades: a router that has seen no newer index takes an old one.
 
 An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a user, and systemd's names end at 31). A version is three numbers with an optional pre-release. A file's path is relative, of plain names, and none of the folders systemd makes at the root (`dev`, `etc`, `proc`, `root`, `run`, `sys`, `tmp`, `usr`, `var`).
+
+## What a plugin needs
+
+```json
+"needs": { "memory": { "usual_mib": 64, "most_mib": 256 }, "hardware": ["raspberry-pi"] }
+```
+
+- **Memory:** what it takes in ordinary use, which the router sets aside for it, and the most it may use, which the HAL holds it to. A plugin of interface 1 can't say, and counts for 256 MiB of both. A declared number can be wrong: so it is measured before a plugin is published ([`development/plugins.md`](../development/plugins.md#what-it-needs)), and the limit protects the router.
+- **The memory for all plugins** is what the router has less 640 MiB, for Wrenway and the household's connections: Wrenway used 423 on a Raspberry Pi with three devices. The HAL works it out, tells the core, and holds all plugins together to it. Each installed plugin takes its ordinary use of it, or its update's while that is more.
+- **One that doesn't fit isn't installed, and an update that doesn't isn't made:** both are ruled out, with how much is lacking, and the version before runs on.
+- **An installed one may no longer fit,** as when a configuration is restored on a smaller router. It stays in the configuration, is neither fetched nor run, says what it lacks, and runs by itself once there is memory. Those that run come first, then those whose files are here, then the rest, by id. The owner sets no order, and no memory.
+- **Hardware:** the boxes it is for, any one of them, by names the HAL gives its own box. There is one name, `raspberry-pi`; each is a family of boxes, and is added to the HAL with the first plugin that asks for it. Without any it is for every box. What a plugin may read of the hardware is settled with the first that needs it.
+- **A need the router doesn't know isn't met:** the version counts as one for a newer Wrenway.
+- **The disk** isn't declared: the index has the size of the file and of what it unpacks to.
 
 ## How it runs
 
@@ -75,7 +93,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 
 1. **The core** decides. It reads the index, downloads a file into its cache directory, and hands the HAL the plugins area: which plugins run, at which version, the file of a version the HAL doesn't have, and which plugins' data to erase. Each hand-over has a number, which the HAL's reports carry, and a plugin that was refused is tried again when the area comes with a new one.
 2. **The HAL** unpacks a version, checks every file of it against the signed manifest each time before it runs, starts, stops and erases, and trusts nothing of the core's: the signature is its own to check. A version that turns out damaged never takes down the one that runs. How the Debian HAL does it is in [`hal.md`](hal.md#plugins).
-3. **systemd** runs each as a service from a template in the image: the plugin's folder as its root, a user of its own (`plugin-<id>`), one directory it may write, no capabilities, at most 256 MiB of memory. Of the image it sees the resolver's address and the certificate authorities, nothing else. When it stops it is started again, and never given up. systemd holds its socket meanwhile, so a call waits rather than fails.
+3. **systemd** runs each as a service from a template in the image: the plugin's folder as its root, a user of its own (`plugin-<id>`), one directory it may write, no capabilities, at most the memory its manifest says. Of the image it sees the resolver's address and the certificate authorities, nothing else. When it stops it is started again, and never given up. systemd holds its socket meanwhile, so a call waits rather than fails.
 4. **The core talks to the plugin** over that socket, `org.wrenway.Plugin1`, on one connection it keeps until the settings change or it breaks, each call limited to 10 seconds and each answer to 64 KiB:
    - `GetInfo`: its id and version, first on every new connection. Another version than the core expects, started in its place meanwhile, isn't sent this one's settings;
    - `Configure`: the settings, once that is answered. What the core wrote to a plugin that hangs or is starting stays in its socket and is read in no order, so settings sent there could win over newer ones;
@@ -88,7 +106,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 **No plugin holds up the router.** The area is handed last and answered at once; the work goes on beside, and what comes of it is an observation. A plugin that fails, hangs or floods is its own trouble:
 
 - **The disk:** 5% of `/var` is kept for the core and root (`tune2fs -m 5 -g wrenway-hal`), since a core that can't open its store restarts the router. Under 64 MiB free, plugins are stopped. ext4 keeps no inodes that way, so the HAL tells the core there is no room at all once fewer than 5% of them are left. It looks every 2 seconds, and a plugin that does nothing but make empty files can take the last ones before it is stopped; closing that takes a quota for each plugin (below). A download starts only when the file and what it unpacks to fit.
-- **The memory:** the Raspberry Pi's firmware turns the kernel's memory limits off; its image turns them on again.
+- **The memory:** each plugin is held to the most it says it may use, and all together to what the router has for them (above). The Raspberry Pi's firmware turns the kernel's memory limits off; its image turns them on again.
 - **The connections:** all plugins together have at most 4096 open through the firewall, so none fills the table that the whole home's connections are in. A rule of the firewall's own drops the rest.
 - **The log:** they write to a journal of their own, of 8 MiB, so none pushes out the router's.
 - **The router's own services:** a plugin can't take the ports of RADIUS, mDNS or the resolver (`SocketBindDeny=`), and all plugins together have at most 256 connections open to the router itself (below).
@@ -116,13 +134,14 @@ chain output {
 
 ## Versions
 
-- **The plugin interface** has one version, 1. Within it there are only additions that an older router or plugin passes over: new optional fields and new calls. A new kind of setting, or a new way for a plugin to be (`Health`), raises the version, for an older router couldn't read either. A router offers the versions it knows; the index tells which a plugin needs, and one that doesn't fit isn't offered.
-- **After an upgrade of Wrenway** a plugin whose interface version is gone is fetched again in one that fits, by itself. A plugin needs nothing else of the image, so nothing else ties the two. The first Wrenway that drops an interface version must, before it is installed, fetch the versions that fit and name the plugins that have none: not built, since only version 1 exists ([#409](https://github.com/aquamoth/wrenway/issues/409)).
+- **The plugin interface** is at version 2: version 1, and a manifest that says what the plugin needs, which a router of version 1 would pass over. Within a version there are only additions that an older router or plugin passes over: new optional fields and new calls. A new kind of setting or of need, or a new way for a plugin to be (`Health`), raises the version, for an older router couldn't read either. A router offers the versions it knows; the index tells which a plugin needs, and one that doesn't fit isn't offered.
+- **After an upgrade of Wrenway** a plugin whose interface version is gone is fetched again in one that fits, by itself. A plugin needs nothing else of the image, so nothing else ties the two. The first Wrenway that drops an interface version must, before it is installed, fetch the versions that fit and name the plugins that have none: not built, since every version there was is still taken ([#409](https://github.com/aquamoth/wrenway/issues/409)).
 
 ## Left for later
 
 - **Adoption plugins.** The adoption drivers are in crates of their own ([ADR 0011](../adr/0011-adoption-drivers-live-in-their-own-crates.md)); moving one out needs a second interface, `Adoption1`, and a way for a plugin to reach a device through the HAL's relays.
 - **Network powers** (ADR 0017). [Tailscale's plugin](../plugins/tailscale.md) needs none: tailscaled runs without a network device. A VPN that carries an access group's traffic *out* does: a namespace with a device the HAL makes, a way for a group's traffic into it, the group's DNS through it, and nothing going around it when it is down.
+- **Several builds of a plugin for one processor,** of which the router takes the largest that fits ([#412](https://github.com/aquamoth/wrenway/issues/412)): built with the first plugin that has them.
 - **A quota on each plugin's data,** in bytes and inodes. systemd sets one from version 258 (`StateDirectoryQuota=`); Debian 13 has 257.
 - **A word to a plugin before Remove,** so that it can sign the router out where the owner signed it in. Tailscale's leaves a machine in the owner's list, which the owner deletes there.
 - **The devices outside in the web UI.** What comes in through Tailscale is the router's own traffic, in no access group.

@@ -8,7 +8,8 @@ use std::{
 };
 
 use wrenway_plugin_file::{
-    FAST, FORMAT, INDEX_FILE, Index, Listed, ListedVersion, PROGRAM, Platform, PluginId, Source, pack, write_index,
+    FAST, FORMAT, INDEX_FILE, Index, Listed, ListedVersion, PROGRAM, Platform, PluginId, Source, pack, read_index,
+    write_index,
 };
 use wrenway_upgrade_file::{KEYS, Trust, new_key, public_key};
 
@@ -21,11 +22,21 @@ pub const VERSIONS: [(&str, Program); 3] =
 /// What `plugins/example` is made from.
 const EXAMPLE: &str = include_str!("../../../../plugins/example/plugin.json");
 
+/// Another plugin, which takes much more memory: beside the example it fits in no small router.
+pub const BELLS: &str = r#"{ "id": "bells", "name": "Bells", "summary": "Rings every hour.", "interface": 2,
+    "needs": { "memory": { "usual_mib": 100, "most_mib": 200 } } }"#;
+
+/// A plugin for a Raspberry Pi alone. It has no file: it is there to be listed, or not.
+const FAN: &str = r#"{ "id": "fan", "name": "Fan", "summary": "Keeps a Raspberry Pi cool.", "interface": 2,
+    "needs": { "memory": { "usual_mib": 10, "most_mib": 20 }, "hardware": ["raspberry-pi"] } }"#;
+
 /// What the index says of the example plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listing {
     /// Its versions up to this one.
     UpTo(String),
+    /// Its first version, and two other plugins: [`BELLS`], and one for a Raspberry Pi alone.
+    Others,
     /// Every version speaks a plugin interface of a later Wrenway's.
     NewerWrenway,
     /// No longer made, and another plugin took its place.
@@ -39,13 +50,14 @@ impl FromStr for Listing {
 
     fn from_str(s: &str) -> Result<Self, String> {
         match s {
+            "others" => Ok(Listing::Others),
             "newer-wrenway" => Ok(Listing::NewerWrenway),
             "withdrawn" => Ok(Listing::Withdrawn),
             "unreachable" => Ok(Listing::Unreachable),
             version if VERSIONS.iter().any(|(v, _)| *v == version) => Ok(Listing::UpTo(version.into())),
             _ => {
                 let versions = VERSIONS.map(|(version, _)| version).join(", ");
-                Err(format!("what is on offer is one of {versions}, newer-wrenway, withdrawn, unreachable"))
+                Err(format!("what is on offer is one of {versions}, others, newer-wrenway, withdrawn, unreachable"))
             }
         }
     }
@@ -57,13 +69,15 @@ pub struct Published {
     folder: PathBuf,
     key: Vec<u8>,
     versions: Vec<ListedVersion>,
+    /// The version of [`BELLS`].
+    bells: ListedVersion,
     /// The number of the last index.
     serial: Mutex<u64>,
 }
 
 impl Published {
     /// Makes `folder`, emptied first when a run before left it, with every version of the example plugin,
-    /// on offer up to the first.
+    /// on offer up to the first, and of the others.
     pub fn in_folder(folder: &Path) -> io::Result<Published> {
         fs::create_dir_all(folder)?;
         let keys = folder.join(KEYS);
@@ -76,18 +90,21 @@ impl Published {
         fs::create_dir(&keys)?;
         let key = new_key();
         fs::write(keys.join("example"), public_key(&key).map_err(io::Error::other)?)?;
-        let mut versions = vec![];
-        for (version, program) in VERSIONS {
+        let packed = |source: &str, version: &str, program: Program| -> io::Result<ListedVersion> {
             fs::create_dir(&packing)?;
             write_program(&packing.join(PROGRAM), &program.to_string())?;
             let version = version.parse().map_err(io::Error::other)?;
-            let source: Source = serde_json::from_str(EXAMPLE)?;
+            let source = Source::read(source.as_bytes()).map_err(io::Error::other)?;
             let name = wrenway_plugin_file::file_name(&source.id, &version, Platform::here());
             let file = fs::File::create(folder.join(name))?;
-            versions.push(pack(&source, &version, Platform::here(), &packing, &key, b"", FAST, file)?.listed());
+            let packed = pack(&source, &version, Platform::here(), &packing, &key, b"", FAST, file)?;
             fs::remove_dir_all(&packing)?;
-        }
-        let published = Published { folder: folder.into(), key, versions, serial: Mutex::new(now()) };
+            Ok(packed.listed())
+        };
+        let versions = VERSIONS.iter().map(|(version, program)| packed(EXAMPLE, version, *program));
+        let versions = versions.collect::<io::Result<_>>()?;
+        let bells = packed(BELLS, "1.0.0", Program::Works)?;
+        let published = Published { folder: folder.into(), key, versions, bells, serial: Mutex::new(now()) };
         published.lists(&Listing::UpTo(VERSIONS[0].0.into()))?;
         Ok(published)
     }
@@ -109,6 +126,7 @@ impl Published {
                 let last = self.versions.iter().position(|v| v.version.as_str() == last).unwrap_or_default();
                 (self.versions[..=last].to_vec(), None)
             }
+            Listing::Others => (self.versions[..1].to_vec(), None),
             Listing::NewerWrenway => {
                 (self.versions.iter().map(|v| ListedVersion { interface: 99, ..v.clone() }).collect(), None)
             }
@@ -127,6 +145,21 @@ impl Published {
             replaced_by,
         };
         let mut plugins = vec![listed];
+        if *listing == Listing::Others {
+            let fan: Source = serde_json::from_str(FAN)?;
+            let file = wrenway_plugin_file::file_name(&fan.id, &self.bells.version, Platform::here());
+            let first = ListedVersion { file, needs: fan.needs.clone(), ..self.bells.clone() };
+            for (source, version) in [(serde_json::from_str::<Source>(BELLS)?, self.bells.clone()), (fan, first)] {
+                plugins.push(Listed {
+                    id: source.id,
+                    name: source.name,
+                    summary: source.summary,
+                    versions: vec![version],
+                    withdrawn: vec![],
+                    replaced_by: None,
+                });
+            }
+        }
         if *listing == Listing::Withdrawn {
             // It has no file here: installing it only says that it can't be fetched.
             let first = ListedVersion {
@@ -166,6 +199,12 @@ impl Published {
     /// The index as it is now, its file's bytes.
     pub fn index(&self) -> io::Result<Vec<u8>> {
         fs::read(self.folder.join(INDEX_FILE))
+    }
+
+    /// The plugins the index lists now.
+    pub fn offered(&self) -> io::Result<Vec<Listed>> {
+        let index = read_index(&self.index()?[..], &self.trust()).map_err(io::Error::other)?;
+        Ok(index.plugins)
     }
 
     /// Damages the file of `version`, as a server that was broken into might: a byte in its

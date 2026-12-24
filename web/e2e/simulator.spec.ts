@@ -45,7 +45,7 @@ test('a device reported from the command line is in Home before Activate, and th
     live: false,
     disks: [],
     installed_on: null,
-    plugin_states: { plugins: [], free_bytes: 2 ** 30 },
+    plugin_states: { plugins: [], free_bytes: 2 ** 30, memory_mib: 4096, hardware: [] },
   })
 })
 

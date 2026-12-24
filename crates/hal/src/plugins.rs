@@ -22,6 +22,13 @@ pub struct PluginStates {
     // what is kept for the core isn't counted. None when the HAL can't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_bytes: Option<u64>,
+    // The memory the plugins may use together, in MiB (contract version 54): what the box has, less
+    // what the HAL keeps for Wrenway and the household's connections. None when the HAL can't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u32>,
+    // What the box is, by the names a plugin may ask for in its manifest: `raspberry-pi`.
+    #[serde(default)]
+    pub hardware: Vec<String>,
 }
 
 /// One plugin, as the HAL has it.
@@ -63,6 +70,10 @@ pub struct PluginOnDisk {
     pub name: String,
     // What it does, in one line.
     pub summary: String,
+    // What it needs of the router, as its manifest has it (`crates/plugin-file`'s `Needs`); null when it
+    // says nothing. The HAL holds it to the memory it may use.
+    #[serde(default)]
+    pub needs: Value,
     // The settings it declares, each as its manifest has it (`crates/plugin-file`'s `Setting`). The
     // HAL reads nothing into them.
     #[serde(default)]

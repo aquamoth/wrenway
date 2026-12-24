@@ -3800,7 +3800,7 @@ export interface components {
          * @description How a plugin is, for the owner.
          * @enum {string}
          */
-        PluginStage: "on_offer" | "installing" | "updating" | "starting" | "running" | "not_working" | "waiting" | "withdrawn" | "needs_newer_wrenway" | "refused" | "disk_full";
+        PluginStage: "on_offer" | "installing" | "updating" | "starting" | "running" | "not_working" | "waiting" | "withdrawn" | "other_hardware" | "needs_newer_wrenway" | "refused" | "disk_full" | "needs_memory";
         /** @description What the appliance knows of a plugin. Only the appliance writes it. */
         PluginStatus: {
             /** @description The version whose update didn't work, so that `version` runs again: until a newer one has. */
@@ -3816,9 +3816,9 @@ export interface components {
              */
             percent: number | null;
             /**
-             * @description Why the plugin can't be installed or updated just now, in the words it would be refused with; null
-             *     while it can, or there is nothing to install or update to.
-             * @example There isn't enough room on the router's disk.
+             * @description Why the plugin can't be installed or updated just now, in the words it would be refused with, or, at
+             *     `needs_memory`, why it doesn't run; null while it can, or there is nothing to install or update to.
+             * @example Needs 40 MB more memory.
              */
             ruled_out: string | null;
             says: components["schemas"]["PluginSays"] | null;
@@ -6846,7 +6846,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It can't be installed now: the router isn't set up (`not_activated`), runs from the install stick (`live`), is a small box (`no_plugins`), or has Wrenway itself on trial (`on_trial`); the list of what is on offer didn't come yet (`no_list`); no version fits this Wrenway (`needs_newer_wrenway`); or the disk has no room (`no_room`) */
+            /** @description It can't be installed now: the router isn't set up (`not_activated`), runs from the install stick (`live`), is a small box (`no_plugins`), or has Wrenway itself on trial (`on_trial`); the list of what is on offer didn't come yet (`no_list`); no version fits this Wrenway (`needs_newer_wrenway`); or there isn't enough memory for it beside the other plugins (`no_memory`), or disk (`no_room`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6895,7 +6895,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It can't be updated: it isn't installed (`not_installed`), there is no newer version (`no_update`), Wrenway itself is on trial (`on_trial`), or the disk has no room (`no_room`) */
+            /** @description It can't be updated: it isn't installed (`not_installed`), there is no newer version (`no_update`), Wrenway itself is on trial (`on_trial`), or it needs more memory (`no_memory`) or disk (`no_room`) than there is */
             409: {
                 headers: {
                     [name: string]: unknown;

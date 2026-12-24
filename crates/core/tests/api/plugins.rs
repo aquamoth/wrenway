@@ -82,7 +82,10 @@ fn in_the_cache(plugins: &PluginBox) -> usize {
 /// Takes the file of `version` off the server: where it was, and where it is now.
 fn set_aside(plugins: &PluginBox, version: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let folder = plugins.published.folder();
-    let file = std::fs::read_dir(folder).unwrap().flatten().find(|f| f.file_name().to_str().unwrap().contains(version));
+    let file = std::fs::read_dir(folder)
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_str().unwrap().contains(&format!("example-{version}")));
     let (file, aside) = (file.unwrap().path(), folder.join("aside"));
     std::fs::rename(&file, &aside).unwrap();
     (file, aside)
@@ -720,4 +723,89 @@ async fn what_a_former_owners_plugins_left_is_erased_before_the_router_has_anoth
     core.post(CHECK, json!({})).await;
     core.post(INSTALL, json!({})).await;
     assert_eq!(runs(&core, "1.0.0").await["says"]["text"], "Hello. Started once.");
+}
+
+/// The plugins on offer or installed, by id, each with its stage and what rules it out.
+fn listed(list: &Value) -> Vec<(&str, &str, Option<&str>)> {
+    let items = list["items"].as_array().unwrap().iter();
+    items
+        .map(|item| {
+            let of = |field: &str| item["status"][field].as_str();
+            (item["id"].as_str().unwrap(), of("stage").unwrap(), of("ruled_out"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_router_with_little_memory_says_what_a_plugin_lacks_and_takes_it_once_another_is_removed() {
+    const BELLS: &str = "/api/v1/plugins/bells/install";
+    let plugins = PluginBox::new();
+    plugins.host.has_memory(110);
+    let core = installed(&plugins).await;
+    plugins.published.lists(&Listing::Others).unwrap();
+
+    // The example has 20 MiB of it, and Bells takes 100. The third is for a Raspberry Pi.
+    let (_, list) = core.post(CHECK, json!({})).await;
+    let lacks = "Needs 10 MB more memory.";
+    assert_eq!(listed(&list), [("example", "running", None), ("bells", "on_offer", Some(lacks))]);
+    let refused = core.post(BELLS, json!({})).await;
+    assert_eq!(refused.1["message"], lacks);
+    assert_eq!(code(refused), (409, "no_memory".into()));
+    assert_eq!(code(core.post("/api/v1/plugins/fan/install", json!({})).await), (404, "no_such_plugin".into()));
+
+    assert_eq!(core.delete(EXAMPLE).await.0, 204);
+    assert_eq!(core.post(BELLS, json!({})).await.0, 202);
+    core.get_until("/api/v1/plugins/bells", |p| p["status"]["stage"] == "running").await;
+    let (_, list) = core.get(LIST).await;
+    assert_eq!(listed(&list), [("bells", "running", None), ("example", "on_offer", Some(lacks))]);
+}
+
+#[tokio::test]
+async fn an_installed_plugin_that_no_longer_fits_stays_installed_and_runs_once_it_does() {
+    let plugins = PluginBox::new();
+    plugins.published.lists(&Listing::Others).unwrap();
+    let core = installed(&plugins).await;
+    assert_eq!(core.post("/api/v1/plugins/bells/install", json!({})).await.0, 202);
+    core.get_until("/api/v1/plugins/bells", |p| p["status"]["stage"] == "running").await;
+
+    // As on a smaller router that the configuration was restored on.
+    plugins.host.has_memory(110);
+    let short = at(&core, "needs_memory").await;
+    assert_eq!((&short["ruled_out"], &short["says"]), (&json!("Needs 10 MB more memory."), &json!(null)));
+    let stopped = |p: &wrenway_hal::PluginState| p.id != "example" || p.running.is_none();
+    core.get_until(LIST, |_| plugins.host.states().plugins.iter().all(stopped)).await;
+    assert_eq!(core.get(EXAMPLE).await.1["spec"]["installed"], json!(true));
+
+    plugins.host.has_memory(120);
+    runs(&core, "1.0.0").await;
+}
+
+#[tokio::test]
+async fn an_update_that_needs_more_memory_than_there_is_isnt_made_and_says_why() {
+    let plugins = PluginBox::new();
+    plugins.host.has_memory(110);
+    let core = installed(&plugins).await;
+    let mut index = plugins.published.offered().unwrap();
+    let mut larger = index[0].versions[0].clone();
+    larger.version = "1.1.0".parse().unwrap();
+    larger.file = larger.file.replace("1.0.0", "1.1.0");
+    larger.needs = wrenway_plugin_file::Memory { usual_mib: 150, most_mib: 150 }.into();
+    index[0].versions.push(larger);
+    plugins.published.publishes(index).unwrap();
+    core.post(CHECK, json!({})).await;
+
+    let shown = runs(&core, "1.0.0").await;
+    assert_eq!((&shown["update"], &shown["ruled_out"]), (&json!("1.1.0"), &json!("Needs 40 MB more memory.")));
+    assert_eq!(code(core.post(UPDATE, json!({})).await), (409, "no_memory".into()));
+    assert_eq!(runs(&core, "1.0.0").await["says"], shown["says"], "it runs on");
+}
+
+#[tokio::test]
+async fn a_plugin_for_other_hardware_is_listed_only_where_it_runs() {
+    let plugins = PluginBox::new();
+    plugins.host.is_hardware(&["raspberry-pi"]);
+    plugins.published.lists(&Listing::Others).unwrap();
+    let core = with_the_list(&plugins).await;
+    let (_, list) = core.get(LIST).await;
+    assert_eq!(listed(&list).iter().map(|(id, ..)| *id).collect::<Vec<_>>(), ["bells", "example", "fan"]);
 }

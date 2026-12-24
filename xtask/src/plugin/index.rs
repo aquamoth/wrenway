@@ -132,6 +132,7 @@ mod tests {
             version: version.parse().unwrap(),
             platform,
             interface: 1,
+            needs: Default::default(),
             file: file_name(&id.parse().unwrap(), &version.parse().unwrap(), platform),
             size: 100,
             unpacked: 200,

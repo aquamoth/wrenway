@@ -15,12 +15,24 @@ It needs Linux, rootless podman, as building the image does, and `curl` and `tar
 Copy `plugins/example` to `plugins/<id>`, and add it to `members` and `default-members` in the repository's `Cargo.toml`. In the folder:
 
 - **`Cargo.toml`**: a package of any name, with one program of the same name. Its version is the plugin's: raise it for every version published.
-- **`plugin.json`**: the plugin's id, which is the folder's name, its name and one-line summary as the owner reads them, the version of the plugin interface it speaks (`wrenway_plugin::INTERFACE`), and its settings. The core draws and checks them; the plugin only gets their values.
+- **`plugin.json`**: the plugin's id, which is the folder's name, its name and one-line summary as the owner reads them, the version of the plugin interface it speaks (`wrenway_plugin::INTERFACE`), what it needs of the router ([below](#what-it-needs)), and its settings. The core draws and checks them; the plugin only gets their values.
 - **The program** implements the `Plugin` trait (`crates/plugin`) and calls `run`. It keeps what it must remember in the folder `STATE_DIRECTORY` names, the only one it may write. A version leaves that data readable to the versions before it: test the new version, then the old, on the same folder.
 - **Rust alone.** The program is built static for musl, and there is no C compiler for arm64 in the container, so a crate that builds C code (`ring`) doesn't build.
 - **`downloads.json`**, only when it brings third-party programs (below).
 
 By hand, without a box: `cargo run -p wrenway-plugin-example -- --listen unix:/tmp/example.sock`, then `varlinkctl call unix:/tmp/example.sock org.wrenway.Plugin1.GetInfo '{}'`.
+
+## What it needs
+
+`needs` in `plugin.json` says how much memory the plugin takes, all its programs together, in MiB: `usual_mib` in ordinary use, which the router sets aside for it, and `most_mib`, which it is held to and ended above. `hardware` names the boxes it is for, any one of them (`raspberry-pi`); leave it out for one that runs on all. What a router does with them is in [`design/plugins.md`](../design/plugins.md#what-a-plugin-needs).
+
+**Measure the memory before publishing,** on a box, with the plugin set up and at what it is for (for a VPN, eight downloads through it at once):
+
+```sh
+systemctl show -p MemoryCurrent -p MemoryPeak wrenway-plugin@example
+```
+
+Set `usual_mib` somewhat above what it takes then, and `most_mib` so that a bad moment doesn't end it. Tailscale took 32 MiB idle and 45 with eight downloads at once, and says 64 and 256.
 
 ## Third-party programs
 

@@ -23,6 +23,7 @@
 mod file;
 mod index;
 mod manifest;
+mod needs;
 pub mod settings;
 
 use std::{
@@ -39,6 +40,7 @@ use wrenway_upgrade_file::{Reader, Writer};
 pub use file::{FAST, HARDEST, Opened, Packed, manifest_in, open, open_for, pack, verify_folder};
 pub use index::{Index, Listed, ListedVersion, read_index, write_index};
 pub use manifest::{File, Manifest, Source};
+pub use needs::{Memory, Needs};
 pub use settings::{Choice, Kind, Setting};
 
 /// The format of both files that this crate writes and reads.
@@ -183,7 +185,7 @@ macro_rules! checked_text {
 checked_text!(PluginId);
 checked_text!(Version);
 
-/// What a plugin is built for: a processor, for its programs need nothing else of the router.
+/// What a plugin is built for: a processor. What else it needs of the router is in its [`Needs`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Platform {
     #[serde(rename = "x86-64")]
