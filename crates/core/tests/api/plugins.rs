@@ -120,7 +120,7 @@ async fn a_plugin_is_installed_set_up_updated_and_removed() {
     assert_eq!((status, installing["status"]["stage"].as_str()), (202, Some("installing")), "{installing}");
     assert_eq!((&installing["status"]["to"], &installing["status"]["percent"]), (&json!("1.0.0"), &json!(0)));
     let heard = live.next_where(|m| m["item"]["status"]["stage"] == "running").await;
-    let says = json!({ "health": "well", "text": "Hello. Started once.", "link": null });
+    let says = json!({ "health": "well", "text": "Hello. Started once.", "link": null, "steps": [] });
     assert_eq!((&heard["kind"], &heard["item"]["status"]["says"]), (&json!("changed"), &says));
     // The HAL has it, so its file is deleted.
     core.get_until(LIST, |_| in_the_cache(&plugins) == 0).await;
@@ -134,7 +134,16 @@ async fn a_plugin_is_installed_set_up_updated_and_removed() {
     let asks = json!({
         "health": "attention",
         "text": "Waiting for you to sign in",
-        "link": { "label": "Sign in", "url": "https://example.com/sign-in", "host": "example.com" }
+        "link": { "label": "Sign in", "url": "https://example.com/sign-in", "host": "example.com" },
+        "steps": [
+            {
+                "text": "Those chosen are greeted",
+                "done": true,
+                "how": [],
+                "link": { "label": "See it", "url": "https://example.com/greeted", "host": "example.com" }
+            },
+            { "text": "Sign in at example.com", "done": false, "how": ["Use any account.", "Press Continue."], "link": null }
+        ]
     });
     core.get_until(EXAMPLE, |p| p["status"]["says"] == asks).await;
     core.patch(EXAMPLE, json!({ "spec": { "settings": { "sign_in": null } } })).await;

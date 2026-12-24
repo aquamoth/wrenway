@@ -8994,7 +8994,8 @@
         "required": [
           "health",
           "text",
-          "link"
+          "link",
+          "steps"
         ],
         "properties": {
           "health": {
@@ -9004,12 +9005,19 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PluginLink",
-                "description": "Where the owner goes to do what it asks for."
+                "description": "Where the owner goes to do what it asks for: the next of `steps`, where it has any."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginStep"
+            },
+            "description": "What the owner does to set it up, in order, at most 20: the first that isn't `done` is the next\none. Empty for a plugin that has none."
           },
           "text": {
             "type": [
@@ -9271,6 +9279,44 @@
           "withdrawn": {
             "type": "boolean",
             "description": "Whether it is installed and no longer on offer: it runs on, but is no longer updated. Told only\nfrom an index the router reached since it started."
+          }
+        }
+      },
+      "PluginStep": {
+        "type": "object",
+        "description": "One step of setting a plugin up, in the plugin's own words. Text, never markup.",
+        "required": [
+          "text",
+          "done",
+          "how",
+          "link"
+        ],
+        "properties": {
+          "done": {
+            "type": "boolean"
+          },
+          "how": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "How it is done, at most 5 such lines: to show while it is the next one."
+          },
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginLink",
+                "description": "Where the owner sees that it works."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "What to do, or once it is done what came of it: one line of at most 100 characters.",
+            "example": "Approve Home in Tailscale"
           }
         }
       },

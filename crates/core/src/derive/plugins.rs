@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use wrenway_hal::{PluginActivity, PluginOnDisk, PluginRefusal};
-use wrenway_plugin::{Configuration, Health, Status};
+use wrenway_plugin::{Configuration, Health, Link, Status};
 use wrenway_plugin_file::{
     Listed,
     settings::{self, Setting, effective},
@@ -13,7 +13,7 @@ use wrenway_plugin_file::{
 use crate::{
     plugins::{Known, Live, Offer, Trouble, memory},
     resources::{
-        Plugin, PluginHealth, PluginLink, PluginSays, PluginSetting, PluginSpec, PluginStage, PluginStatus,
+        Plugin, PluginHealth, PluginLink, PluginSays, PluginSetting, PluginSpec, PluginStage, PluginStatus, PluginStep,
         PluginSuccessor, PluginUndone, PluginWait,
     },
     state::{self, GroupId, PluginId, PluginVersion, State},
@@ -253,10 +253,18 @@ fn says(status: &Status) -> PluginSays {
             Health::Problem => PluginHealth::Problem,
         },
         text: status.text.clone(),
-        link: status.link.as_ref().and_then(|link| {
-            Some(PluginLink { label: link.label.clone(), url: link.url.clone(), host: link.host()?.to_string() })
-        }),
+        link: status.link.as_ref().and_then(link),
+        steps: status.steps.iter().map(step).collect(),
     }
+}
+
+fn step(step: &wrenway_plugin::Step) -> PluginStep {
+    let link = step.link.as_ref().and_then(link);
+    PluginStep { text: step.text.clone(), done: step.done, how: step.how.clone(), link }
+}
+
+fn link(link: &Link) -> Option<PluginLink> {
+    Some(PluginLink { label: link.label.clone(), url: link.url.clone(), host: link.host()?.to_string() })
 }
 
 /// The settings a version on the disk declares, as the HAL told them. It took them from a signed
@@ -298,6 +306,8 @@ pub fn plugin_configuration(state: &State, declared: &[Setting], set: &state::Pl
 
 #[cfg(test)]
 mod tests {
+    use wrenway_plugin::Step;
+
     use super::*;
     use crate::{
         plugins::{
@@ -395,7 +405,12 @@ mod tests {
     #[test]
     fn a_plugin_that_runs_says_so_and_the_update_is_on_offer() {
         let mut live = running("1.0.0");
+        let steps = vec![
+            Step::done("Home can be reached").with_link("Try it", "https://192.0.2.1"),
+            Step::to_do("Sign in", ["Use your own account."]),
+        ];
         let said = Status::attention("Waiting for you to sign in").with_link("Sign in", "https://example.com/in");
+        let said = said.with_steps(steps);
         live.answers.insert(id("example"), Answer { version: version("1.0.0"), said: Some(said) });
 
         let shown = plugin(&state(json!({})), &BTreeMap::new(), &live, &id("example")).unwrap().status;
@@ -405,6 +420,9 @@ mod tests {
         let says = shown.says.unwrap();
         assert_eq!(says.health, PluginHealth::Attention);
         assert_eq!(says.link.unwrap().host, "example.com");
+        let [reached, sign_in] = &says.steps[..] else { panic!("{:?}", says.steps) };
+        assert_eq!((reached.done, reached.link.as_ref().unwrap().host.as_str()), (true, "192.0.2.1"));
+        assert_eq!((sign_in.done, &sign_in.how[..]), (false, &["Use your own account.".to_string()][..]));
     }
 
     #[test]

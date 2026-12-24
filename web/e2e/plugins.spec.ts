@@ -282,6 +282,28 @@ test('a plugin that asks for the owner has a link to go on with, in a tab of its
   await expect(foot(page)).toHaveText(['Update to 1.1.0', 'Remove'])
 })
 
+test('a plugin that is set up in steps lists them, ticks them off, and says how the next one is done', async ({ testbed }) => {
+  const page = await installed(testbed)
+  const setUp = sheet(page).getByRole('region', { name: 'Set up' })
+  const steps = setUp.getByRole('listitem')
+  await expect(setUp).toHaveCount(0)
+  await sheet(page).getByRole('switch', { name: 'Ask me to sign in' }).click()
+  await expect(steps).toHaveText(['1Choose who to greetTap the access groups under Greets, below.', '2Sign in at example.com'])
+  await expect(steps.nth(0)).toHaveAttribute('aria-current', 'step')
+  await screenshot(page, 'steps')
+
+  await sheet(page).getByRole('group', { name: 'Greets' }).getByRole('button', { name: 'Home' }).click()
+  await expect(steps).toHaveText(['✓Those chosen are greetedSee it · example.com', '2Sign in at example.comUse any account.Press Continue.'])
+  await expect(steps.nth(0).getByRole('img', { name: 'Done' })).toBeVisible()
+  await expect(steps.nth(1)).toHaveAttribute('aria-current', 'step')
+  const link = steps.nth(0).getByRole('link', { name: 'See it · example.com' })
+  await expect(link).toHaveAttribute('href', 'https://example.com/greeted')
+  await expect(link).toHaveAttribute('target', '_blank')
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  await expect(foot(page)).toHaveText(['Sign in · example.com', 'Remove'])
+  await screenshot(page, 'steps-next')
+})
+
 test('a plugin that stops says so, and one that says what it should not is shown as plain text', async ({ testbed }) => {
   const page = await installed(testbed)
   await testbed.sim('plugin', 'stops')

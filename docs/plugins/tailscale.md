@@ -4,13 +4,18 @@ Reach home, and manage your router, from your own phone and computers, wherever 
 
 ## Set it up
 
-1. **Settings › Plugins › Tailscale › Install.**
-2. **Sign in** opens Tailscale. Sign in with the account your devices use. The router appears there as `wrenway`, and the plugin says whose network it is connected to. **Everyone in that network reaches the router's sign-in page**, so choose your own, not a company's.
-3. **Manage the router from outside:** open `https://wrenway` on a device with Tailscale, and sign in with the admin password. The plugin shows the address, which is another if you already had a machine called `wrenway`. The browser warns about the router's certificate, as it did at home, and may do so again each week. **Go on only while Tailscale's app says it is connected, and with its DNS on,** as it is unless you turned it off: otherwise what answers may not be your router.
-4. **Reach these from outside:** choose the access groups. None is chosen at first, and then only the router can be reached.
-5. **Approve** what you chose. The plugin says so, with a link to Tailscale's list of machines: open `wrenway` there, then **Edit route settings**, and tick what is new. Tailscale asks again when you choose another group.
+**Settings › Plugins › Tailscale › Install.** The plugin then lists what to do under **Set up**, and ticks each step off by itself:
 
-Then open what you want by its address, such as `192.0.2.20`. A device needs nothing set up, except one with Linux, which takes the home's addresses after `tailscale set --accept-routes`.
+1. **Sign in** opens Tailscale. Sign in with the account your devices use. The router appears there as `wrenway`, and the plugin says whose network it is connected to. **Everyone in that network reaches the router's sign-in page**, so choose your own, not a company's.
+2. **Choose what to reach from outside:** the access groups, under **Reach these from outside**. None is chosen at first, and then only the router can be reached: that a device is in Home isn't enough.
+3. **Approve** each group. **Open Tailscale** opens the router's own page there: press **Edit route settings**, tick the subnets the plugin names, and save. Tailscale asks again when you choose another group, and so does the plugin.
+
+**Try it** from a phone with Tailscale's app, off the home's Wi-Fi:
+
+- **The router** is at `https://wrenway`: sign in with the admin password. The plugin shows the address, which is another if you already had a machine called `wrenway`. The browser warns about the router's certificate, as it did at home, and may do so again each week. **Go on only while Tailscale's app says it is connected, and with its DNS on,** as it is unless you turned it off: otherwise what answers may not be your router.
+- **Each group** has a **Try it** of its own, which opens the router at its address in that group. When that works, open the devices there the same way, each by its own address, such as `192.0.2.20`: it is on the device's sheet, under **Devices**.
+
+A device outside needs nothing set up, except one with Linux, which takes the home's addresses after `tailscale set --accept-routes`.
 
 **Use home's internet from outside** makes the router an exit node: a device that chooses it in Tailscale's app has all its traffic go through home, as if it were there. It is approved in the same place.
 
@@ -21,10 +26,11 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 | It says | Do |
 | --- | --- |
 | Not signed in, or Signed out | **Sign in** |
-| Approve the router, its subnets, or it as exit node | **Open Tailscale**, and approve it |
+| Approve the router, `192.0.2.0/24` or the exit node | **Open Tailscale**, and approve it as the step says |
 | Sign the router for the tailnet lock | Sign it from a device that may: you turned Tailscale's tailnet lock on |
 | Turn off randomizeClientPort in Tailscale to use home's internet | **Open Tailscale**, and take `randomizeClientPort` (or `randomize-client-port`) out of the access rules. While it is on, the router can't tell who at home would take the internet through it, so it isn't offered, from half a minute after it was turned on at the latest; the rest works. If it isn't there, restart the router |
 | The sign-in ends on a date | **Open Tailscale**, and **Disable key expiry** for `wrenway` |
+| Connected to example.com. Only the router can be reached, at https://wrenway | Choose the access groups to reach, if you want more than to manage the router |
 | Connected to example.com. The router is at https://wrenway | Open that address outside, to manage the router. If the network isn't yours, **Remove** the plugin |
 | Connected. Another machine serves the subnets. | Nothing: they are reached through that machine. The router takes over when it is gone, once its subnets are approved |
 | Can't reach Tailscale | See whether the internet works. Devices already connected may go on for a while |
@@ -45,6 +51,14 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 
 1. Outside: remove it in Tailscale's list of machines. It is out within seconds, or, if Tailscale's service is down just then, once it is back. If the router's web UI was open on it, change the admin password too, which signs it out: there is no page for that yet, only the REST API (`PATCH /api/v1/accounts/root`).
 2. At home: move it to the Black hole.
+
+## Approving without Tailscale's page
+
+Tailscale can approve the groups by itself, by a rule of yours (`autoApprovers`). It has to be written by hand into the network's access rules, with the subnets and who may have them approved, so it takes more than ticking them once, and pays off only if you choose other groups often:
+
+```json
+"autoApprovers": { "routes": { "192.0.2.0/24": ["you@example.com"] } }
+```
 
 ## Limits
 

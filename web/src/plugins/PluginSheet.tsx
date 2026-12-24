@@ -1,6 +1,6 @@
 // One plugin in a bottom sheet (docs/design/plugins.md: The owner's view), laid out the same in every
-// state: its name and what it does, how it is and its version, its settings once it is here, and at the
-// foot its one main button, with Remove under it once it is installed.
+// state: its name and what it does, how it is and its version, the steps that set it up where it has any, its
+// settings once it is here, and at the foot its one main button, with Remove under it once it is installed.
 //
 // The main button is what it asks the owner for, a link such as Sign in, which opens in a new tab and says
 // where it leads; or else Install, Try again for a file that couldn't be used, or Update to 1.2.0, which is
@@ -20,6 +20,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { ProgressRing } from '../ui/ProgressRing'
 import { useOpenSheet, type SheetProps } from '../ui/sheets'
 import { PluginSettings } from './PluginSettings'
+import { PluginSteps } from './PluginSteps'
 import { mainAction, PLUGIN_ICON, ruledOutLine, stateLine, UNDERWAY, versionLine } from './stage'
 import { StatusText } from './StatusText'
 
@@ -55,6 +56,7 @@ export function PluginSheet({ id, open, onClose }: SheetProps & { id: string }) 
       {status.summary && <p className="mt-3 px-1 text-slate-700">{status.summary}</p>}
       <PluginDetails plugin={plugin} />
       {why && <p className="mt-4 px-1 text-sm text-slate-600">{why}</p>}
+      <PluginSteps steps={status.says?.steps ?? []} />
       <PluginSettings plugin={plugin} />
       <ConfirmDialog
         open={open && removing}
