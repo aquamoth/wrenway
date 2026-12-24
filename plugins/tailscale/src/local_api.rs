@@ -9,10 +9,11 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wrenway_plugin::Endpoint;
 
-/// How long a call may take. tailscaled holds the first ones until it has started.
-const CALL_TIME_LIMIT: Duration = Duration::from_secs(20);
+/// How long a call may take. tailscaled holds the first ones until it has started, and what it takes
+/// longer for goes on beside the call.
+const CALL_TIME_LIMIT: Duration = Duration::from_secs(5);
 
-/// The longest answer read. One without the other devices is a few KiB.
+/// The longest answer read. A status is a few KiB, and one or two more for each machine it lists.
 const MOST_ANSWER: u64 = 4 << 20;
 
 /// tailscaled, at its socket.

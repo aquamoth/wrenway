@@ -5,11 +5,11 @@
 
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::Instant};
 use wrenway_plugin::{Configuration, Info, Plugin, Status, async_trait};
 
 use crate::{
@@ -19,8 +19,12 @@ use crate::{
 
 const EVERY: Duration = Duration::from_secs(3);
 
-/// How long tailscaled may leave every call unanswered before it is given up, and started again.
-const DEAF_FOR: Duration = Duration::from_secs(60);
+/// How long tailscaled may leave every call unanswered before the owner is told.
+const TOLD_AFTER: Duration = Duration::from_secs(10);
+
+/// How long before it is given up, and started again. This plugin ends then, and must well within the
+/// minute an update of it is on trial, so that a tailscaled that hangs is undone.
+const DEAF_FOR: Duration = Duration::from_secs(30);
 
 pub struct Keeper {
     tailscaled: LocalApi,
@@ -55,6 +59,9 @@ impl Keeper {
                         tracing::warn!("{e}");
                         match e {
                             ApiError::NoAnswer(_) if answered.elapsed() > DEAF_FOR => return,
+                            ApiError::NoAnswer(_) if answered.elapsed() > TOLD_AFTER => {
+                                *lock(&self.shown) = Status::problem("Tailscale doesn't answer");
+                            }
                             ApiError::NoAnswer(_) => {}
                             ApiError::Refused(_) => {
                                 answered = Instant::now();
@@ -87,7 +94,7 @@ impl Keeper {
             tracing::warn!("tailscaled's status can't be read: {e}");
             Seen::default()
         });
-        let now = Instant::now();
+        let now = Instant::now().into_std();
         if watch.asks_for_a_link(&seen, now) {
             self.tailscaled.tell("POST", "login-interactive", None).await?;
         }
@@ -126,4 +133,35 @@ impl Plugin for Tailscale {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::{net::UnixListener, time::sleep_until};
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tailscaled_that_never_answers_is_shown_and_given_up_within_a_trial() {
+        let dir = tempfile::tempdir().unwrap();
+        let _deaf = UnixListener::bind(dir.path().join("deaf")).unwrap();
+        for socket in ["deaf", "never made"] {
+            let tailscaled = LocalApi::new(dir.path().join(socket));
+            let plugin = Tailscale(Arc::new(Keeper::new(tailscaled, None)));
+            plugin.configure(Configuration::default()).await.unwrap();
+            let start = Instant::now();
+            let given_up = async {
+                plugin.0.keep().await;
+                start.elapsed()
+            };
+            let shown = async {
+                sleep_until(start + Duration::from_secs(9)).await;
+                assert_eq!(plugin.status().await, Status::well("Starting"), "{socket}: it may be slow");
+                sleep_until(start + Duration::from_secs(20)).await;
+                assert_eq!(plugin.status().await, Status::problem("Tailscale doesn't answer"), "{socket}");
+            };
+            let (after, ()) = tokio::join!(given_up, shown);
+            assert!((30..45).contains(&after.as_secs()), "{socket}: {after:?}");
+        }
+    }
 }

@@ -64,7 +64,7 @@ async fn plugin() -> std::process::ExitCode {
             ExitCode::FAILURE
         }
         () = keeper.keep() => {
-            tracing::error!("tailscaled hasn't answered for a minute");
+            tracing::error!("tailscaled doesn't answer: starting it again");
             ExitCode::FAILURE
         }
     }

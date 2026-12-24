@@ -25,6 +25,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 | Connected. Choose what to reach. | Choose an access group, or the exit node |
 | Connected | |
 | Can't reach Tailscale | See whether the internet works. Devices already connected may go on for a while |
+| Tailscale doesn't answer | Wait: it is started again by itself |
 | Tailscale can't be set up | Restart the router. If it stays, please report it |
 
 ## What can be reached, and what can't
