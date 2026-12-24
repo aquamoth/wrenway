@@ -25,8 +25,11 @@ start_service() {
 	# A socket made here is the group's.
 	chown root:wrenway-hal /run/wrenway
 	chmod 2750 /run/wrenway
+	# A model whose ports the general rule can't find has a table of its own.
+	local ports="/usr/lib/wrenway/boards/$(board_name)/ports.conf"
+	[ -f "$ports" ] && ports="--ports $ports" || ports=
 	procd_open_instance
-	procd_set_param command /usr/libexec/wrenway/wrenway-debian-hal $(cat /etc/wrenway-hal.args 2>/dev/null)
+	procd_set_param command /usr/libexec/wrenway/wrenway-debian-hal $ports $(cat /etc/wrenway-hal.args 2>/dev/null)
 	procd_set_param env RUNTIME_DIRECTORY=/run/wrenway-hal
 	procd_set_param respawn 3600 1 0
 	procd_set_param stdout 1

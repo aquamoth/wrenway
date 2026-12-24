@@ -316,7 +316,9 @@ pub async fn reload() -> Result<(), String> {
     Ok(())
 }
 
-/// Brings each of `links` to its file.
+/// Brings each of `links` to its file, as far as it goes: what the kernel refuses on one (a port whose
+/// NIC is broken won't come up) holds up neither the rest of it nor the other links, as with networkd,
+/// and is told by the readback that follows.
 pub async fn reconfigure(links: &[&str]) -> Result<(), String> {
     let files = tools::networkd_files()?;
     // The clients that go first: each takes its lease's address with it.
@@ -335,11 +337,16 @@ pub async fn reconfigure(links: &[&str]) -> Result<(), String> {
         for (program, lines) in [("ip", &plan.ip), ("bridge", &plan.bridge)] {
             if !lines.is_empty() {
                 tracing::info!("{link}: {}", lines.join("; "));
-                run_with_input(program, &["-batch", "-"], Some(&format!("{}\n", lines.join("\n")))).await?;
+                let batch = format!("{}\n", lines.join("\n"));
+                if let Err(e) = run_with_input(program, &["-force", "-batch", "-"], Some(&batch)).await {
+                    tracing::warn!("{link}: {e}");
+                }
             }
         }
-        if let Some(client) = &network.dhcp {
-            dhcp_client::start(link, client).await?;
+        if let Some(client) = &network.dhcp
+            && let Err(e) = dhcp_client::start(link, client).await
+        {
+            tracing::warn!("{link}: {e}");
         }
     }
     Ok(())
