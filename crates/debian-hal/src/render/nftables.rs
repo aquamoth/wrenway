@@ -23,10 +23,12 @@
 //!     only for a group that has the internet, and back out of the LAN bridge, routed from one of
 //!     the LAN's subnets to another (the group subnets), for any group: the bridge table's `output`
 //!     decides whether it reaches its destination. Nothing is opened from outside.
-//!   - `output`: what the box itself sends passes, but a plugin's connections to management on any of the
-//!     box's own addresses, which all go over the loopback: whoever got into a plugin could guess at the
-//!     web UI's passwords there. Every plugin runs in one group of the image's ([`crate::plugins::GROUP`])
-//!     and may not leave it, and nothing else runs in it.
+//!   - `output`: what the box itself sends passes, but what a plugin sends to any of the box's own
+//!     addresses, the loopback's included, goes to `from_a_plugin`: it gets to the resolver's listener
+//!     for plugins ([`FOR_PLUGINS`]), and is refused by everything else. A plugin may make connections
+//!     for somebody outside, as a VPN's does, and nothing of the box's own is theirs to reach. Every
+//!     plugin runs in one group of the image's ([`crate::plugins::GROUP`]) and may not leave it, and
+//!     nothing else runs in it.
 //!   - `postrouting`: NAT out of the WAN port.
 //!   - `captive`, only while a group is captive (before Activate): a captive group's DNS, to any
 //!     address, is redirected to Unbound's captive listener ([`CAPTIVE_PORT`]), which answers every
@@ -70,7 +72,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use wrenway_hal::Reachability;
 
-use super::{BRIDGE, networkd::vlan_interface, unbound::CAPTIVE_PORT};
+use super::{
+    BRIDGE,
+    networkd::vlan_interface,
+    unbound::{CAPTIVE_PORT, FOR_PLUGINS},
+};
 use crate::drift::Area;
 
 /// The name of each of the HAL's tables.
@@ -82,6 +88,9 @@ pub const MANAGEMENT: [u16; 2] = [80, 443];
 /// The appliance's DNS, DHCP server and mDNS ports, which every device on the LAN that isn't
 /// paused reaches, and nothing on the WAN side does.
 pub const DNS: u16 = 53;
+
+/// The chain of what a plugin sends to the box itself.
+const FROM_A_PLUGIN: &str = "from_a_plugin";
 pub const DHCP_SERVER: u16 = 67;
 pub const MDNS: u16 = 5353;
 pub const DHCP_CLIENT: u16 = 68;
@@ -526,7 +535,8 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         ),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
-        base("output", hook("filter", "output", 0, "accept"), vec![management_from_a_plugin()]),
+        base("output", hook("filter", "output", 0, "accept"), vec![to_the_box_from_a_plugin()]),
+        Chain { name: FROM_A_PLUGIN.into(), hook: None, rules: from_a_plugin() },
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
     if !redirects.is_empty() {
@@ -722,14 +732,29 @@ fn from_the_lan() -> Value {
     is(meta("iifname"), json!(BRIDGE))
 }
 
-/// Drops what a plugin sends to management on the box itself. The core and `wrenway-trial`, which asks
-/// the web UI whether it answers, run in groups of their own.
-fn management_from_a_plugin() -> Vec<Value> {
+/// What a plugin sends to the box itself, on any of its addresses, and to a whole subnet at once. The core
+/// and `wrenway-trial`, which asks the web UI whether it answers, run in groups of their own.
+fn to_the_box_from_a_plugin() -> Vec<Value> {
     vec![
-        is(meta("oif"), json!("lo")),
         is(meta("skgid"), json!(crate::plugins::GROUP)),
-        is(payload("tcp", "dport"), set(&MANAGEMENT)),
-        drop(),
+        is(json!({"fib": {"result": "type", "flags": ["daddr"]}}), json!({"set": ["local", "broadcast"]})),
+        jump(FROM_A_PLUGIN),
+    ]
+}
+
+/// The resolver, and nothing else: refused at once, not dropped, so that a plugin with a wrong address
+/// doesn't wait for it.
+fn from_a_plugin() -> Vec<Vec<Value>> {
+    let refuse = |how: Value| json!({"reject": how});
+    let dns = |protocol: &str| {
+        let resolver = is(payload("ip", "daddr"), json!(FOR_PLUGINS));
+        vec![resolver, is(payload(protocol, "dport"), json!(DNS)), accept()]
+    };
+    vec![
+        dns("udp"),
+        dns("tcp"),
+        vec![is(meta("l4proto"), json!("tcp")), refuse(json!({"type": "tcp reset"}))],
+        vec![refuse(json!({"type": "icmpx", "expr": "admin-prohibited"}))],
     ]
 }
 
@@ -931,19 +956,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_plugin_never_reaches_management_and_all_else_the_box_sends_passes() {
+    fn a_plugin_reaches_only_the_resolver_on_the_box_and_all_else_the_box_sends_passes() {
         for reachability in [reachability(), Reachability::default()] {
             let ruleset = ruleset(Some("wp1"), &vlans(), &reachability).unwrap();
             let output = chain(table(&ruleset, Family::Inet), "output");
 
             assert_eq!(output.hook.as_ref().unwrap().policy, "accept");
+            let own = json!({"fib": {"result": "type", "flags": ["daddr"]}});
             let plugins = vec![
-                is(meta("oif"), json!("lo")),
                 is(meta("skgid"), json!("wrenway-plugins")),
-                is(payload("tcp", "dport"), json!({"set": [80, 443]})),
-                drop(),
+                is(own, json!({"set": ["local", "broadcast"]})),
+                jump("from_a_plugin"),
             ];
             assert_eq!(output.rules, [plugins]);
+            let rules = &chain(table(&ruleset, Family::Inet), "from_a_plugin").rules;
+            let passed: Vec<_> = rules.iter().filter(|rule| rule.contains(&accept())).collect();
+            for (rule, protocol) in passed.iter().zip(["udp", "tcp"]) {
+                assert_eq!(rule[0], is(payload("ip", "daddr"), json!("127.0.0.2")));
+                assert_eq!(rule[1], is(payload(protocol, "dport"), json!(53)));
+            }
+            assert_eq!(passed.len(), 2);
+            let last = rules.last().unwrap();
+            assert_eq!(last.len(), 1, "whatever is left is refused: {last:?}");
+            assert!(last[0].get("reject").is_some());
         }
     }
 
