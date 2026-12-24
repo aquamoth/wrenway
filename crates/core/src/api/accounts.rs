@@ -34,7 +34,6 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(update_account))
         .routes(routes!(sign_in).layer(middleware::from_fn(small_and_soon)))
         .routes(routes!(hand_off))
-        .layer(Extension(Arc::new(SignIns::default())))
 }
 
 /// Every account.

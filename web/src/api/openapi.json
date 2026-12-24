@@ -3023,6 +3023,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -3050,6 +3060,16 @@
           },
           "401": {
             "description": "That isn't the admin password, or there is none yet (`wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3325,6 +3345,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -3544,6 +3574,16 @@
           },
           "422": {
             "description": "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); or the appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
             "content": {
               "application/json": {
                 "schema": {

@@ -5,16 +5,19 @@
 //!   are looked at at once, then each waits longer, up to [`LONGEST`]. A try counts from when it begins,
 //!   so many at once are no way around it; the right password starts the count again. Devices outside
 //!   all come from the router's own address, so they wait together, and never keep one at home waiting.
+//! - **What takes the admin password again** once signed in, such as a download of the configuration,
+//!   counts with them ([`takes_the_password`]): a browser found signed in is no way to guess it faster.
 //! - **The request itself** must be small and arrive soon ([`small_and_soon`]).
 
 use std::{
     collections::HashMap,
     net::IpAddr,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 use axum::{
+    Extension,
     body::{Body, to_bytes},
     extract::Request,
     http::StatusCode,
@@ -22,7 +25,7 @@ use axum::{
     response::Response,
 };
 
-use super::error::Rejection;
+use super::{caller::Caller, error::Rejection};
 use crate::refusal::Refusal;
 
 /// How many wrong passwords an address may send before the next one waits.
@@ -81,6 +84,22 @@ impl SignIns {
     pub(super) fn right_from(&self, address: Option<IpAddr>) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&address);
     }
+}
+
+/// Counts a request that takes the admin password as a try, before its body is read. Only one that did
+/// what it asked had the right one.
+pub(super) async fn takes_the_password(
+    Extension(sign_ins): Extension<Arc<SignIns>>,
+    Extension(caller): Extension<Caller>,
+    request: Request,
+    next: Next,
+) -> Result<Response, Rejection> {
+    sign_ins.try_from(caller.address, Instant::now())?;
+    let response = next.run(request).await;
+    if response.status().is_success() {
+        sign_ins.right_from(caller.address);
+    }
+    Ok(response)
 }
 
 /// The most a sign-in's body may be, and how long it may take to arrive. It holds the longest password

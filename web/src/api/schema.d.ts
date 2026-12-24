@@ -7258,6 +7258,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     factory_reset: {
@@ -7282,6 +7291,15 @@ export interface operations {
             };
             /** @description That isn't the admin password, or there is none yet (`wrong_password`) */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7536,6 +7554,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     get_old_address: {
@@ -7746,6 +7773,15 @@ export interface operations {
             };
             /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
