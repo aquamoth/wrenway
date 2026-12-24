@@ -3,9 +3,13 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    process::Stdio,
 };
 
-use tokio::process::{Child, Command};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, BufReader},
+    process::{Child, Command},
+};
 
 /// What of tailscaled is left out: what lets the owner's devices or Tailscale's admin console do more on
 /// the router than reach what the owner chose (files put on its disk, a shell, new versions), and what
@@ -29,7 +33,7 @@ pub fn start(folder: &Path, state: &Path) -> io::Result<(Child, PathBuf)> {
     let programs = own.join("bin");
     offer_ping(&programs)?;
     let socket = own.join("tailscaled.sock");
-    let child = Command::new(folder.join("tailscaled"))
+    let mut child = Command::new(folder.join("tailscaled"))
         .arg("--tun=userspace-networking")
         .arg(format!("--statedir={}", state.display()))
         .arg(format!("--socket={}", socket.display()))
@@ -40,8 +44,12 @@ pub fn start(folder: &Path, state: &Path) -> io::Result<(Child, PathBuf)> {
         .env("PATH", &programs)
         .env("TS_DISABLE_FEATURE", LEFT_OUT)
         .env("GOMEMLIMIT", MEMORY)
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    if let Some(log) = child.stderr.take() {
+        tokio::spawn(pass_on(log));
+    }
     Ok((child, socket))
 }
 
@@ -54,4 +62,52 @@ fn offer_ping(programs: &Path) -> io::Result<()> {
         _ => {}
     }
     std::os::unix::fs::symlink(std::env::current_exe()?, link)
+}
+
+/// Passes on what tailscaled logs, but for the links in it: it logs the sign-in link whole, and whoever
+/// has that can sign the router in to a network of their own.
+async fn pass_on(log: impl AsyncRead + Unpin) {
+    let mut lines = BufReader::new(log).split(b'\n');
+    while let Ok(Some(line)) = lines.next_segment().await {
+        eprintln!("{}", without_links(&String::from_utf8_lossy(&line)));
+    }
+}
+
+/// `line` with each web address in it cut to its host.
+fn without_links(line: &str) -> String {
+    let mut parts = line.split("https://");
+    let mut kept = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let host = part.find(|c: char| !(c.is_ascii_alphanumeric() || ".-:".contains(c))).unwrap_or(part.len());
+        let address = part.find(|c: char| c.is_whitespace() || "\"'<>()".contains(c)).unwrap_or(part.len());
+        kept += &format!("https://{}", &part[..host]);
+        if address > host {
+            kept += "/…";
+        }
+        kept += &part[address.max(host)..];
+    }
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_tailscaled_logs_is_passed_on_without_the_sign_in_link() {
+        for (logged, passed) in [
+            ("AuthURL is https://login.example.com/a/1b2c3d", "AuthURL is https://login.example.com/…"),
+            (
+                "To start, visit: \"https://login.example.com/a/1b2c3d\" (now)",
+                "To start, visit: \"https://login.example.com/…\" (now)",
+            ),
+            (
+                "https://a.example.com:443 and https://b.example.com?k=1 fail",
+                "https://a.example.com:443 and https://b.example.com/… fail",
+            ),
+            ("magicsock: ready", "magicsock: ready"),
+        ] {
+            assert_eq!(without_links(logged), passed);
+        }
+    }
 }
