@@ -112,6 +112,6 @@ export function sections(plugins: Plugin[]): { installed: Plugin[]; onOffer: Plu
  */
 export function noOffers(offers: Schemas['Offers'] | undefined, wasUnreachable: boolean, anyInstalled: boolean): Line | null {
   if (offers === 'known') return anyInstalled ? null : { tone: 'plain', text: 'No plugins on offer.' }
-  if (offers === 'unreachable' || wasUnreachable) return WAITS.internet
+  if (offers === 'unreachable' || wasUnreachable) return { tone: 'attention', text: "The list couldn't be fetched" }
   return anyInstalled ? null : { tone: 'busy', text: 'Fetching the list…' }
 }
