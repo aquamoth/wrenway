@@ -348,6 +348,7 @@ async fn it_starts_tailscaled_beside_it_and_ends_with_it() {
         "--tun=userspace-networking".into(),
         format!("--statedir={}", plugin.path("state").display()),
         format!("--socket={}", own.join("tailscaled.sock").display()),
+        format!("--config={}", own.join("at-first.json").display()),
         "--port=41641".into(),
         "--no-logs-no-support".into(),
         "--encrypt-state=false".into(),

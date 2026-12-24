@@ -28,6 +28,10 @@ pub const TUNNEL: u16 = 41641;
 /// the whole plugin (`MemoryMax=`).
 const MEMORY: &str = "160MiB";
 
+/// What tailscaled starts with, on top of what it was last set to: it serves nobody until the keeper has
+/// set it as wanted now, and lets it be set (`ipn/conf.go` in its source).
+const AT_FIRST: &str = r#"{ "version": "alpha0", "Locked": false, "Enabled": false }"#;
+
 /// The plugin's folder for what lasts as long as it runs.
 fn own() -> PathBuf {
     std::env::temp_dir().join("wrenway-tailscale")
@@ -46,10 +50,13 @@ pub fn socket() -> PathBuf {
 pub fn start(folder: &Path, state: &Path) -> io::Result<Child> {
     let programs = own().join("bin");
     offer_ping(&programs)?;
+    let at_first = own().join("at-first.json");
+    std::fs::write(&at_first, AT_FIRST)?;
     let mut child = Command::new(folder.join("tailscaled"))
         .arg("--tun=userspace-networking")
         .arg(format!("--statedir={}", state.display()))
         .arg(format!("--socket={}", socket().display()))
+        .arg(format!("--config={}", at_first.display()))
         .arg(format!("--port={TUNNEL}"))
         .arg("--no-logs-no-support")
         // The data must be readable on another router's hardware as here, and to other versions.

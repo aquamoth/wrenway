@@ -6,7 +6,7 @@ Reach home, and manage your router, from your own phone and computers, wherever 
 
 1. **Settings › Plugins › Tailscale › Install.**
 2. **Sign in** opens Tailscale. Sign in with the account your devices use. The router appears there as `wrenway`, and the plugin says whose network it is connected to. **Everyone in that network reaches the router's sign-in page**, so choose your own, not a company's.
-3. **Manage the router from outside:** open `https://wrenway` on a device with Tailscale, and sign in with the admin password. The plugin shows the address, which is another if you already had a machine called `wrenway`. The browser warns about the router's certificate, as it did at home, and may do so again each week. **Go on only while Tailscale's app says it is connected:** without it, what answers may not be your router.
+3. **Manage the router from outside:** open `https://wrenway` on a device with Tailscale, and sign in with the admin password. The plugin shows the address, which is another if you already had a machine called `wrenway`. The browser warns about the router's certificate, as it did at home, and may do so again each week. **Go on only while Tailscale's app says it is connected, and with its DNS on,** as it is unless you turned it off: otherwise what answers may not be your router.
 4. **Reach these from outside:** choose the access groups. None is chosen at first, and then only the router can be reached.
 5. **Approve** what you chose. The plugin says so, with a link to Tailscale's list of machines: open `wrenway` there, then **Edit route settings**, and tick what is new. Tailscale asks again when you choose another group.
 
@@ -14,7 +14,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 
 **Use home's internet from outside** makes the router an exit node: a device that chooses it in Tailscale's app has all its traffic go through home, as if it were there. It is approved in the same place.
 
-**Tell Tailscale to keep the router signed in:** a sign-in lasts 180 days there. In the list of machines, **Disable key expiry** for `wrenway`. Otherwise the plugin says when the sign-in ends, from two weeks before. After that nothing at home can be reached from outside, and you sign in again at home.
+**Tell Tailscale to keep the router signed in:** a sign-in lasts 180 days there, unless you chose another time. In the list of machines, **Disable key expiry** for `wrenway`. Otherwise the plugin says when the sign-in ends, from two weeks before. After that nothing at home can be reached from outside, and you sign in again at home.
 
 ## What it says
 
@@ -54,7 +54,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 - **TCP, UDP and ping only.** What finds devices by asking the whole home, such as casting or a printer that is looked for, doesn't work.
 - **It reaches in, not out:** nothing at home can start a connection to a device outside.
 - **It takes the router's processor** to encrypt, so a small box is slower through it than without. Well over a hundred downloads left paused at once can fill the plugin's memory: it then starts again by itself, and connections through it are cut.
-- **Remove** erases the sign-in on the router but can't tell Tailscale: delete `wrenway` in the list of machines yourself. Installed again once it is gone, it signs in as a new machine.
+- **Remove** erases the sign-in on the router, once the change is confirmed, but can't tell Tailscale: delete `wrenway` in the list of machines yourself. Installed again once it is gone, it signs in as a new machine.
 - **New versions of Tailscale** come as new versions of the plugin, which you install with **Update**. The one in Tailscale's own list doesn't apply.
 
 The router sends Tailscale no logs. Tailscale knows which machines are in your network, their addresses and the subnets you chose, but can't read the traffic.
