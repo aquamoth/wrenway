@@ -379,9 +379,9 @@ fn a_small_disk_keeps_a_year_and_says_since_when() {
 
 #[test]
 fn a_disk_too_small_for_a_year_keeps_the_latest_that_fits() {
-    let (mut counting, days, holds) = on_a_disk_of(2 << 20);
+    let (mut counting, days, holds) = on_a_disk_of(1 << 20);
 
-    assert!(holds <= (2 << 20) / 3, "{holds}");
+    assert!(holds <= (1 << 20) / 2, "{holds}");
     assert!((60..366).contains(&days), "{days}");
     let month = counting.usage(UsagePeriod::Month, Some(date(2031, 1, 15)), "UTC");
     assert_eq!(month.total.received_bytes, 31 * 24 * MB, "last month is whole");

@@ -8,7 +8,7 @@ use super::slots::DAY;
 const SMALL: u64 = 256 << 20;
 
 /// The part of a small disk the usage may take.
-const PART: u64 = 3;
+const PART: u64 = 2;
 
 /// How long hours are kept on a small disk at most, in seconds: a year, a leap day in it.
 pub(super) const YEAR: i64 = 366 * DAY;
@@ -29,8 +29,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_routers_flash_gives_a_third_and_a_disk_keeps_it_all() {
-        assert_eq!(most(13 << 20), Some((13 << 20) / 3));
+    fn a_routers_flash_gives_half_and_a_disk_keeps_it_all() {
+        assert_eq!(most(13 << 20), Some((13 << 20) / 2));
         assert_eq!(most(512 << 20), None, "the smallest /var the images make");
     }
 }
