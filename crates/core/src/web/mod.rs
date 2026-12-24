@@ -27,6 +27,9 @@ use tower::Layer;
 
 use crate::{api, engine::Engine};
 
+/// The most requests a client may have open on one connection (HTTP/2). A browser waits with the rest.
+const REQUESTS_AT_ONCE: u32 = 32;
+
 /// The two ports the web server answers on, already bound, so the caller knows their addresses
 /// (a test binds port 0 and reads which port it got), or passed by systemd ([`systemd::listeners`]).
 pub struct Listeners {
@@ -53,7 +56,10 @@ pub async fn serve(
     http.set_nonblocking(true)?;
     // axum-server does the TLS handshakes, each in a task of its own, so a slow client can't hold
     // up the others; axum alone serves plain HTTP only.
-    let secure = axum_server::from_tcp_rustls(https, RustlsConfig::from_config(certificate.tls()))
+    let mut secure = axum_server::from_tcp_rustls(https, RustlsConfig::from_config(certificate.tls()));
+    // The firewall limits the connections from outside; what each may hold is limited here.
+    secure.http_builder().http2().max_concurrent_streams(REQUESTS_AT_ONCE);
+    let secure = secure
         // And the appliance's own end of each, which tells which of its addresses a browser came by.
         .map(|tls| tls.acceptor(WithLocalAddress))
         // Each connection's address goes with its requests: it is how the API tells which device a

@@ -324,7 +324,7 @@ async fn homes_internet_is_withdrawn_when_the_tunnels_stray_from_their_port() {
     plugin.tailscaled().status = at(41641);
     plugin.set(json!({ "exit_node": true })).await;
     plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
-    assert_eq!(plugin.pref("AdvertiseRoutes"), everywhere);
+    until("it is offered", async || plugin.pref("AdvertiseRoutes") == everywhere).await;
 
     plugin.tailscaled().status = at(50123);
     let stray = Status::attention("Turn off randomizeClientPort in Tailscale to use home's internet");

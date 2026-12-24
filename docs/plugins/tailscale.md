@@ -23,7 +23,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 | Not signed in, or Signed out | **Sign in** |
 | Approve the router, its subnets, or it as exit node | **Open Tailscale**, and approve it |
 | Sign the router for the tailnet lock | Sign it from a device that may: you turned Tailscale's tailnet lock on |
-| Turn off randomizeClientPort in Tailscale to use home's internet | **Open Tailscale**, and take `randomizeClientPort` (or `randomize-client-port`) out of the access rules. While it is on, the router can't tell who at home would take the internet through it, so it isn't offered; the rest works |
+| Turn off randomizeClientPort in Tailscale to use home's internet | **Open Tailscale**, and take `randomizeClientPort` (or `randomize-client-port`) out of the access rules. While it is on, the router can't tell who at home would take the internet through it, so it isn't offered; the rest works. If it isn't there, restart the router |
 | The sign-in ends on a date | **Open Tailscale**, and **Disable key expiry** for `wrenway` |
 | Connected to example.com. The router is at https://wrenway | Open that address outside, to manage the router. If the network isn't yours, **Remove** the plugin |
 | Connected. Another machine serves the subnets. | Nothing: they are reached through that machine. The router takes over when it is gone, once its subnets are approved |

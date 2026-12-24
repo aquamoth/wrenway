@@ -196,14 +196,16 @@ impl Seen {
         self.own.iter().flat_map(|own| &own.sent).any(|sent| sent.contains(route))
     }
 
-    /// Whether its tunnels use another port than [`TUNNEL`], which the firewall goes by: tailscaled takes
-    /// any where the owner's network has `randomizeClientPort` on. A device at home would then get the
-    /// internet through the router whether its group may have it or not. What the internet sees may be
-    /// another port all the same, so the addresses at home tell.
-    pub fn strays(&self) -> bool {
+    /// Whether its tunnels use [`TUNNEL`], the port the firewall goes by; none while that isn't known.
+    /// tailscaled takes any where the owner's network has `randomizeClientPort` on. A device at home would
+    /// then get the internet through the router whether its group may have it or not. What the internet sees
+    /// may be another port all the same, so the addresses at home tell.
+    pub fn keeps_its_port(&self) -> Option<bool> {
         let at_home = |address: &&SocketAddr| matches!(address.ip(), IpAddr::V4(ip) if ip.is_private());
         let endpoints = self.own.iter().flat_map(|own| &own.endpoints).flatten();
-        endpoints.filter(at_home).any(|address| address.port() != TUNNEL)
+        let mut kept = endpoints.filter(at_home).map(|address| address.port() == TUNNEL).peekable();
+        kept.peek()?;
+        Some(kept.all(|kept| kept))
     }
 
     /// Where the owner's devices open the router: its name there, or its address where names are off.
@@ -228,15 +230,15 @@ pub struct Watch {
     asked: Option<Instant>,
     /// Since when Tailscale isn't reached.
     unreached: Option<Instant>,
-    /// Whether its tunnels used another port ([`Seen::strays`]).
-    strays: bool,
+    /// Whether its tunnels were seen to use the port the firewall goes by ([`Seen::keeps_its_port`]).
+    keeps_its_port: bool,
 }
 
 impl Watch {
-    /// What to offer of what the owner chose: not home's internet while the firewall couldn't tell who at
+    /// What to offer of what the owner chose: home's internet only while the firewall can tell who at
     /// home takes it.
     pub fn offered(&self, wanted: &Wanted) -> Wanted {
-        Wanted { exit_node: wanted.exit_node && !self.strays, ..wanted.clone() }
+        Wanted { exit_node: wanted.exit_node && self.keeps_its_port, ..wanted.clone() }
     }
 
     /// Whether tailscaled is to be asked for a link to sign in with. It knows itself when the one it has is
@@ -256,7 +258,7 @@ impl Watch {
 
     /// How it is, for the owner, who chose `wanted`, at `now`, which the box's clock calls `clock`.
     pub fn status(&mut self, seen: &Seen, wanted: &Wanted, now: Instant, clock: Timestamp) -> Status {
-        self.strays = seen.strays();
+        self.keeps_its_port = seen.keeps_its_port() == Some(true);
         if let Some(status) = settled(seen, wanted, clock) {
             self.unreached = None;
             return status;
@@ -295,17 +297,21 @@ fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     }
     let missing = wanted.subnets.iter().filter(|subnet| !seen.is_sent(subnet));
     let (elsewhere, waiting): (Vec<_>, Vec<_>) = missing.partition(|subnet| seen.is_sent_elsewhere(subnet));
-    let strays = wanted.exit_node && seen.strays();
-    let internet = wanted.exit_node && !strays && INTERNET.iter().any(|route| !seen.is_sent(route));
+    let port = if wanted.exit_node { seen.keeps_its_port() } else { Some(true) };
+    let internet = wanted.exit_node && port == Some(true) && INTERNET.iter().any(|route| !seen.is_sent(route));
     match (!waiting.is_empty(), internet) {
         (true, true) => return in_tailscale("Approve the router's subnets and exit node in Tailscale"),
         (true, false) => return in_tailscale("Approve the router's subnets in Tailscale"),
         (false, true) => return in_tailscale("Approve the router as exit node in Tailscale"),
         (false, false) => {}
     }
-    if strays {
-        return Status::attention("Turn off randomizeClientPort in Tailscale to use home's internet")
-            .with_link("Open Tailscale", ACCESS_RULES);
+    match port {
+        Some(true) => {}
+        Some(false) => {
+            return Status::attention("Turn off randomizeClientPort in Tailscale to use home's internet")
+                .with_link("Open Tailscale", ACCESS_RULES);
+        }
+        None => return Status::well("Connecting"),
     }
     let ends = seen.own.as_ref().and_then(|own| own.ends);
     if let Some(end) = ends.filter(|end| end.duration_since(clock) < TOLD_BEFORE_THE_END) {
@@ -346,7 +352,7 @@ mod tests {
 
     /// Signed in and online, with the routes `approved`.
     fn running(approved: &[&str]) -> Seen {
-        let own = json!({ "Online": true, "AllowedIPs": approved });
+        let own = json!({ "Online": true, "AllowedIPs": approved, "Addrs": ["192.168.1.1:41641"] });
         seen(json!({ "BackendState": "Running", "AuthURL": "", "HaveNodeKey": true, "Self": own, "Health": null }))
     }
 
@@ -449,23 +455,29 @@ mod tests {
     }
 
     #[test]
-    fn homes_internet_isnt_offered_while_the_tunnels_use_another_port_than_the_firewall_goes_by() {
+    fn homes_internet_is_offered_only_while_the_tunnels_use_the_port_the_firewall_goes_by() {
         let own = "100.64.0.1/32";
         let at = |endpoints: &[&str]| {
             let own = json!({ "Online": true, "AllowedIPs": [own, "192.0.2.0/24"], "Addrs": endpoints });
             seen(json!({ "BackendState": "Running", "AuthURL": "", "Self": own }))
         };
         // The internet sees what a router in front makes of it.
-        assert!(!at(&["192.168.1.1:41641", "203.0.113.5:1025", "[2001:db8::1]:41641"]).strays());
-        assert!(!at(&[]).strays() && !running(&[own]).strays(), "not known yet");
-
+        let kept = at(&["192.168.1.1:41641", "203.0.113.5:1025", "[2001:db8::1]:41641"]);
+        let stray = at(&["203.0.113.5:41641", "192.168.1.1:50123", "10.0.0.1:41641"]);
+        let unknown = at(&["203.0.113.5:41641"]);
         let (mut watch, both) = (Watch::default(), wanted(&["192.0.2.0/24"], true));
-        assert_eq!(watch.offered(&both), both);
-        let status = watch.status(&at(&["203.0.113.5:41641", "192.168.1.1:50123"]), &both, Instant::now(), today());
-        assert_eq!(status.text.unwrap(), "Turn off randomizeClientPort in Tailscale to use home's internet");
-        assert_eq!(watch.offered(&both), wanted(&["192.0.2.0/24"], false), "the groups are");
-        watch.status(&at(&["192.168.1.1:41641"]), &both, Instant::now(), today());
-        assert_eq!(watch.offered(&both), both);
+        let groups_alone = wanted(&["192.0.2.0/24"], false);
+        assert_eq!(watch.offered(&both), groups_alone, "not before it is known");
+        for (seen, says, offered) in [
+            (&unknown, "Connecting", &groups_alone),
+            (&kept, "Approve the router as exit node in Tailscale", &both),
+            (&stray, "Turn off randomizeClientPort in Tailscale to use home's internet", &groups_alone),
+            (&kept, "Approve the router as exit node in Tailscale", &both),
+        ] {
+            assert_eq!(watch.status(seen, &both, Instant::now(), today()).text.unwrap(), says);
+            assert_eq!(watch.offered(&both), *offered, "{says}");
+        }
+        assert_eq!(watch.status(&unknown, &groups_alone, Instant::now(), today()).text.unwrap(), "Connected");
     }
 
     #[test]

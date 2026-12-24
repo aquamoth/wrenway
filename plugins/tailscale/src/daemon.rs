@@ -21,7 +21,7 @@ const LEFT_OUT: &str = "appconnectors,capture,clientupdate,conn25,debugportmappe
 /// The port its tunnels use, Tailscale's own choice where it has one: the router's firewall goes by it
 /// where a device at home whose internet is off has a tunnel to the router
 /// (`crates/debian-hal/src/render/nftables.rs`, `TUNNEL`). tailscaled takes another when the owner's
-/// network tells it to ([`crate::tailnet::Seen::strays`]).
+/// network tells it to ([`crate::tailnet::Seen::keeps_its_port`]).
 pub const TUNNEL: u16 = 41641;
 
 /// The memory tailscaled's garbage collector stays under where it can, well within what the unit gives
