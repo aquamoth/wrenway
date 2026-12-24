@@ -12,7 +12,8 @@
 // so the line is always there and nothing moves when another port is tapped. The name of what is at
 // the other end follows the cable there (FollowLink.tsx). A port with PoE has a second line, its PoE,
 // with a switch that turns it on or off where the router sets it (PoeLine.tsx, #237). Under them is the
-// port's traffic, live, where the item tells any (#386, traffic/LiveChart.tsx).
+// port's traffic, live (#386, traffic/LiveChart.tsx), there from the start, before any is read, so
+// nothing moves when it is; not in the Black hole, where nothing is read.
 import { useState, type ReactNode } from 'react'
 import type { Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
@@ -78,7 +79,7 @@ export function PortPanel({ item, initial, follow, beforeSetUp = false }: { item
       </div>
       <PortLine port={selected} numbered={ports.length > 1} follow={follow} />
       {ports.some((p) => p.poe) && <PoeLine item={item} port={selected.port} poe={selected.poe} />}
-      {ports.some((p) => p.traffic) && <PortChart item={item} port={selected} />}
+      {!item.spec.black_hole && <PortChart item={item} port={selected} />}
     </section>
   )
 }

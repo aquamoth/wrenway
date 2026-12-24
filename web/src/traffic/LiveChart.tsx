@@ -57,8 +57,9 @@ export function LiveChart({ of, names = INTERNET, ranges = RANGE_NAMES, range: f
 
   const speed = (bps: number) => speedIn(bps, unit)
   const total = (parts: number[]) => parts.reduce((a, b) => a + b, 0)
-  const now = frame?.now
-  const label = !now
+  // Nothing was read yet while there is no point: no speed is known, not even that there is none.
+  const now = frame?.points.length ? frame.now : undefined
+  const label = !frame || !now
     ? 'Traffic'
     : of.kind === 'home'
       ? `${way} now: ${speed(total(now.parts))} ${unit} in all${frame.listed.map(({ part, speed: bps }) => (bps === undefined ? '' : `, ${part.name} ${speed(bps)}`)).join('')}`
@@ -76,7 +77,7 @@ export function LiveChart({ of, names = INTERNET, ranges = RANGE_NAMES, range: f
   }
 
   return (
-    <div data-live-chart={frame ? 'drawn' : undefined}>
+    <div data-live-chart={frame ? 'drawn' : 'waiting'}>
       {/* Above the names: how many there are depends on them, and a button mustn't move as it is tapped. */}
       {(ranges.length > 1 || of.kind === 'home') && (
         <div className="mb-2 flex flex-wrap justify-between gap-2">

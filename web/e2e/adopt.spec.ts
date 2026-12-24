@@ -439,7 +439,7 @@ const watchLayout = (sheet: Locator) =>
     const seen = new Set<string>()
     ;(window as unknown as { layouts: Set<string> }).layouts = seen
     const note = () => {
-      const parts = [...root.querySelectorAll('section, [role="group"], dl > div, input, button, [data-switch-has]')]
+      const parts = [...root.querySelectorAll('section, [role="group"], dl > div, input, button, [data-switch-has], [data-live-chart]')].filter((part) => !part.matches('[data-live-chart] dl > div'))
       seen.add(parts.map((part) => part.getBoundingClientRect()).map((r) => [r.x, r.y, r.width, r.height].map(Math.round).join()).join(' '))
       requestAnimationFrame(note)
     }
@@ -508,6 +508,8 @@ test('a switch’s port panel shows each port’s traffic while it is open: its 
     return { sheet, port }
   }
   let { sheet, port } = await open()
+  // Its chart is there with the panel, before any traffic is read, so it never comes in under a finger (#386).
+  expect(await sheet.getByRole('region', { name: 'Ports' }).evaluate((ports) => ports.querySelectorAll('[data-live-chart]').length)).toBe(1)
   // Read every 3 seconds while the panel is open: two readings tell a rate.
   await expect(port.locator('[data-traffic]')).toHaveAttribute('data-traffic', 'busy', { timeout: 20_000 })
   await expect(sheet.getByText(/^Port 3 · .* · 37( \/ \d+)? Mbit\/s$/)).toBeVisible()

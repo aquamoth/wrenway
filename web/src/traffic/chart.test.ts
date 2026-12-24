@@ -37,15 +37,14 @@ describe("the live chart's points", () => {
     const begin = recording.end! - 62
     for (const range of ['Hour', 'Year'] as const) {
       const x = timeScale(WIDTH, RANGES[range])
-      for (const age of [1, 4, 15, 60, 250, 900]) {
-        const moment = begin - age
-        let was: number | undefined
-        for (let t = 0; t < 60; t += 1 / 30) {
-          const now = begin + t
-          const height = heightAt(points(recording, now, x, RANGES[range]), x(now - moment))
+      const was = new Map<number, number>()
+      for (let now = begin; now < begin + 60; now += 1 / 30) {
+        const all = points(recording, now, x, RANGES[range])
+        for (const age of [1, 4, 15, 60, 250, 900]) {
+          const height = heightAt(all, x(now - begin + age))
           // Of up to 8 Mbit/s: less than a pixel or two in a frame.
-          if (was !== undefined) expect(Math.abs(height - was)).toBeLessThan(400_000)
-          was = height
+          if (was.has(age)) expect(Math.abs(height - was.get(age)!)).toBeLessThan(400_000)
+          was.set(age, height)
         }
       }
     }

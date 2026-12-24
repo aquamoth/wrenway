@@ -855,7 +855,7 @@ test('a box with one port shows that port alone on its sheet, the Internet on it
   await expect(reachable(internet(page))).toBeVisible()
   await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
   const ports = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Ports' })
-  await expect(ports.getByRole('button')).toHaveCount(1)
+  await expect(ports.getByRole('button', { name: /^Port/ })).toHaveCount(1)
   await expect(ports.getByRole('button', { name: 'Port 1' })).toHaveAttribute('aria-pressed', 'true')
   await expect(ports.getByRole('button', { name: 'Port 1' }).getByRole('img', { name: 'Internet' })).toBeVisible()
   await expect(ports).toContainText('Internet')
