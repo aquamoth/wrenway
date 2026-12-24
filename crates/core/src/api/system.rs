@@ -12,14 +12,19 @@ use axum::{
     Extension,
     extract::{DefaultBodyLimit, Multipart, Request, State, multipart::MultipartRejection},
     http::{StatusCode, header},
+    middleware::from_fn,
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
+use utoipa_axum::{
+    router::{OpenApiRouter, UtoipaMethodRouterExt},
+    routes,
+};
 
 use super::{
     caller::{Caller, arrived_at},
     error::{ApiError, Json, Rejection},
+    sign_ins::takes_the_password,
 };
 use crate::{
     engine::{Brought, Engine, Restored},
@@ -33,18 +38,18 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(get_firmware))
         .routes(routes!(upgrade, cancel_upgrade))
         .routes(routes!(go_back))
-        .routes(routes!(factory_reset))
+        .routes(routes!(factory_reset).layer(from_fn(takes_the_password)))
         .routes(routes!(get_recovery))
         .routes(routes!(get_old_address))
         .routes(routes!(factory_reset_alone))
-        .routes(routes!(download))
+        .routes(routes!(download).layer(from_fn(takes_the_password)))
         .merge(
             OpenApiRouter::new()
-                .routes(routes!(install))
-                .routes(routes!(restore))
+                .routes(routes!(install).layer(from_fn(takes_the_password)))
+                .routes(routes!(restore).layer(from_fn(takes_the_password)))
                 .routes(routes!(restore_alone))
                 .layer(DefaultBodyLimit::max(most_uploaded()))
-                .layer(axum::middleware::from_fn(one_upload_at_a_time)),
+                .layer(from_fn(one_upload_at_a_time)),
         )
 }
 
@@ -214,7 +219,8 @@ pub struct FactoryReset {
     request_body = FactoryReset,
     responses(
         (status = 202, description = "The factory reset is under way; the box powers off once it is done"),
-        (status = 401, description = "That isn't the admin password, or there is none yet (`wrong_password`)", body = ApiError)
+        (status = 401, description = "That isn't the admin password, or there is none yet (`wrong_password`)", body = ApiError),
+        (status = 429, description = "Too many wrong passwords came from this address (`too_many_passwords`)", body = ApiError)
     )
 )]
 async fn factory_reset(
@@ -301,7 +307,8 @@ pub struct ConfigurationFile(Vec<u8>);
     request_body = Download,
     responses(
         (status = 200, description = "The configuration file, as an attachment", content_type = "application/octet-stream", body = ConfigurationFile),
-        (status = 401, description = "That isn't the admin password, or there is none yet (`wrong_password`)", body = ApiError)
+        (status = 401, description = "That isn't the admin password, or there is none yet (`wrong_password`)", body = ApiError),
+        (status = 429, description = "Too many wrong passwords came from this address (`too_many_passwords`)", body = ApiError)
     )
 )]
 async fn download(State(engine): State<Arc<Engine>>, Json(download): Json<Download>) -> Result<Response, Rejection> {
@@ -436,7 +443,8 @@ impl Form {
         (status = 202, description = "The router had no History: the core starts again on the restored configuration"),
         (status = 401, description = "Incorrect admin password (`wrong_password`), or file password (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
         (status = 409, description = "The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same", body = ApiError),
-        (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+        (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError),
+        (status = 429, description = "Too many wrong passwords came from this address (`too_many_passwords`)", body = ApiError)
     )
 )]
 async fn restore(
@@ -533,7 +541,8 @@ pub struct Install {
         (status = 202, description = "The install, running", body = Job),
         (status = 401, description = "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
         (status = 409, description = "The router doesn't run from the USB stick (`not_live`), an install runs already (`installing`), or the file was made on another box (`another_box`)", body = ApiError),
-        (status = 422, description = "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`)", body = ApiError)
+        (status = 422, description = "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`)", body = ApiError),
+        (status = 429, description = "Too many wrong passwords came from this address (`too_many_passwords`)", body = ApiError)
     )
 )]
 async fn install(

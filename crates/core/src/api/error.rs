@@ -43,6 +43,7 @@ impl From<Refusal> for Rejection {
             RefusalKind::Conflict => StatusCode::CONFLICT,
             RefusalKind::WrongPassword | RefusalKind::NotSignedIn => StatusCode::UNAUTHORIZED,
             RefusalKind::Forbidden => StatusCode::FORBIDDEN,
+            RefusalKind::TooOften => StatusCode::TOO_MANY_REQUESTS,
         };
         Rejection::new(status, r.code(), r.message())
     }

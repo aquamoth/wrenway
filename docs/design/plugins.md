@@ -104,6 +104,8 @@ chain output {
 ```
 
 - **256 connections to the router itself,** since the core may have 1024 files open, and one that can't open another serves nobody.
+- **The sign-in,** which a VPN's plugin opens to devices outside: after five wrong passwords from an address each waits longer, up to a minute. What comes through a plugin comes from the router's own address, so it never keeps anyone at home waiting (`crates/core/src/api/sign_ins.rs`).
+- **The internet:** a VPN's plugin may give a device at home the internet as the router's own traffic. So the firewall drops what comes through a tunnel (UDP 41641) from a group without the internet, or whose internet is off. A plugin that uses another port for its tunnels must have it added (`TUNNEL` in `crates/debian-hal/src/render/nftables.rs`).
 - **A ping** from a plugin needs no privilege: the image lets every group ping (`net.ipv4.ping_group_range`).
 
 ## Settings and the web UI

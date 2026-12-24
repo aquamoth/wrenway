@@ -114,6 +114,45 @@ async fn a_wrong_password_signs_nobody_in() {
 }
 
 #[tokio::test]
+async fn after_five_wrong_passwords_not_even_the_right_one_is_looked_at_until_a_wait_is_over() {
+    let core = TestCore::signed_in().await;
+    let mut browser = core.anonymous();
+    for _ in 0..5 {
+        assert_eq!(browser.sign_in("otter-maple-canyon-ember-418").await.0, 401);
+    }
+
+    let (status, refusal) = browser.sign_in(PASSWORD).await;
+
+    assert_eq!((status, refusal["code"].as_str()), (429, Some("too_many_passwords")));
+    assert_eq!(refusal["message"], "Too many wrong passwords. Try again in 1 second.");
+    assert_eq!(core.get("/api/v1/devices").await.0, 200, "who is signed in goes on");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(browser.sign_in(PASSWORD).await.0, 204);
+    assert_eq!(browser.sign_in("otter-maple-canyon-ember-418").await.0, 401, "counted afresh");
+}
+
+#[tokio::test]
+async fn a_sign_in_far_larger_than_a_password_isnt_read() {
+    let core = TestCore::signed_in().await;
+
+    let (status, refusal) = core.anonymous().sign_in(&"x".repeat(20_000)).await;
+
+    assert_eq!((status, refusal["code"].as_str()), (413, Some("too_large")));
+}
+
+#[tokio::test]
+async fn only_a_page_of_the_address_itself_may_open_live_updates_in_a_browser() {
+    let core = TestCore::signed_in().await;
+    let own = core.client.base.clone();
+
+    assert!(core.client.try_live_from(Some(&own)).await.is_ok());
+    // The browser sends the session's cookie from the second too: it counts the two as one site.
+    for other in ["https://www.example.com", "https://laptop.example.ts.net", "null"] {
+        assert_eq!(core.client.try_live_from(Some(other)).await.err(), Some(403), "{other}");
+    }
+}
+
+#[tokio::test]
 async fn before_the_password_exists_there_is_no_account_to_sign_in_to() {
     let core = TestCore::start().await;
 

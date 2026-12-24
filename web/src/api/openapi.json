@@ -84,7 +84,7 @@
         "tags": [
           "accounts"
         ],
-        "summary": "Change what people set for an account: its password. Every session stays signed in.",
+        "summary": "Change what people set for an account: its password. Every other session of the account ends; the\none that changes it stays signed in.",
         "operationId": "update_account",
         "parameters": [
           {
@@ -118,6 +118,16 @@
               }
             }
           },
+          "401": {
+            "description": "The current password is wrong (`wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -128,7 +138,17 @@
             }
           },
           "422": {
-            "description": "The password can't be used, such as one that is too short",
+            "description": "The password can't be used, such as one that is too short, or the current one is needed too (`current_password_needed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -244,8 +264,38 @@
               }
             }
           },
+          "408": {
+            "description": "The request took too long to arrive (`too_slow`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is too large for a sign-in (`too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Neither the password nor a handoff, or both (`password_or_handoff`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`): the message says for how many seconds none is looked at",
             "content": {
               "application/json": {
                 "schema": {
@@ -1095,6 +1145,16 @@
         "responses": {
           "101": {
             "description": "Switching to the WebSocket protocol"
+          },
+          "403": {
+            "description": "The page that opens it is another site's (`another_site`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -2963,6 +3023,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -2990,6 +3060,16 @@
           },
           "401": {
             "description": "That isn't the admin password, or there is none yet (`wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3265,6 +3345,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -3484,6 +3574,16 @@
           },
           "422": {
             "description": "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong passwords came from this address (`too_many_passwords`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3919,7 +4019,7 @@
               "string",
               "null"
             ],
-            "description": "A new password: at least 12 characters. The appliance keeps only a hash of it.",
+            "description": "A new password: 12 to 1024 characters. The appliance keeps only a hash of it.",
             "example": "harbor-violet-quartz-meadow-208"
           }
         },
@@ -3936,6 +4036,14 @@
           "spec"
         ],
         "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The admin password as it is now, which a new one takes from Activate on.",
+            "example": "otter-maple-canyon-ember-417"
+          },
           "spec": {
             "$ref": "#/components/schemas/AccountSpecPatch"
           }
@@ -8020,7 +8128,7 @@
         "properties": {
           "password": {
             "type": "string",
-            "description": "The admin password: at least 12 characters. The appliance keeps only a hash of it.",
+            "description": "The admin password: 12 to 1024 characters. The appliance keeps only a hash of it.",
             "example": "otter-maple-canyon-ember-417"
           },
           "time_zone": {

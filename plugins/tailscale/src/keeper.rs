@@ -38,42 +38,58 @@ pub struct Keeper {
     control: Option<String>,
 }
 
+/// Why a look failed.
+enum Trouble {
+    Api(ApiError),
+    /// tailscaled goes on with what the owner no longer wants, and can't be told to stop.
+    Unstoppable(ApiError),
+}
+
+impl From<ApiError> for Trouble {
+    fn from(e: ApiError) -> Self {
+        Trouble::Api(e)
+    }
+}
+
 impl Keeper {
     pub fn new(tailscaled: LocalApi, control: Option<String>) -> Self {
         let shown = Mutex::new(Status::well("Starting"));
         Keeper { tailscaled, wanted: Mutex::default(), changed: Notify::new(), shown, control }
     }
 
-    /// Goes on until tailscaled doesn't answer any more.
+    /// Waits until the core has said what is wanted.
+    pub async fn told(&self) {
+        while lock(&self.wanted).is_none() {
+            self.changed.notified().await;
+        }
+    }
+
+    /// Goes on until tailscaled doesn't answer any more, or does what it shouldn't.
     pub async fn keep(&self) {
         let mut watch = Watch::default();
         let mut answered = Instant::now();
         loop {
-            // Before the core has said what is wanted, tailscaled runs as it was last set.
-            let wanted = lock(&self.wanted).clone();
-            if let Some(wanted) = wanted {
-                match self.look(&wanted, &mut watch).await {
-                    Ok(status) => {
-                        answered = Instant::now();
-                        *lock(&self.shown) = status;
-                    }
-                    Err(e) => {
-                        tracing::warn!("{e}");
-                        match e {
-                            ApiError::NoAnswer(_) if answered.elapsed() > DEAF_FOR => return,
-                            ApiError::NoAnswer(_) if answered.elapsed() > TOLD_AFTER => {
-                                *lock(&self.shown) = Status::problem("Tailscale doesn't answer");
-                            }
-                            ApiError::NoAnswer(_) => {}
-                            ApiError::Refused(_) | ApiError::Strange(_) => {
-                                answered = Instant::now();
-                                *lock(&self.shown) = Status::problem("Tailscale can't be set up");
-                            }
+            let wanted = lock(&self.wanted).clone().unwrap_or_default();
+            match self.look(&wanted, &mut watch).await {
+                Ok(status) => {
+                    answered = Instant::now();
+                    *lock(&self.shown) = status;
+                }
+                Err(Trouble::Unstoppable(e)) => return tracing::error!("it can't be set as wanted, nor stopped: {e}"),
+                Err(Trouble::Api(e)) => {
+                    tracing::warn!("{e}");
+                    match e {
+                        ApiError::NoAnswer(_) if answered.elapsed() > DEAF_FOR => return,
+                        ApiError::NoAnswer(_) if answered.elapsed() > TOLD_AFTER => {
+                            *lock(&self.shown) = Status::problem("Tailscale doesn't answer");
+                        }
+                        ApiError::NoAnswer(_) => {}
+                        ApiError::Refused(_) | ApiError::Strange(_) => {
+                            answered = Instant::now();
+                            *lock(&self.shown) = Status::problem("Tailscale can't be set up");
                         }
                     }
                 }
-            } else {
-                answered = Instant::now();
             }
             tokio::select! {
                 () = tokio::time::sleep(EVERY) => {}
@@ -82,18 +98,20 @@ impl Keeper {
         }
     }
 
-    async fn look(&self, wanted: &Wanted, watch: &mut Watch) -> Result<Status, ApiError> {
+    async fn look(&self, wanted: &Wanted, watch: &mut Watch) -> Result<Status, Trouble> {
         let prefs = self.tailscaled.get("prefs").await?;
         if let Some(control) = self.control.as_ref().filter(|control| prefs["ControlURL"] != **control) {
             self.use_control(control, prefs).await?;
             return Ok(Status::well("Connecting"));
         }
-        if let Some(change) = wanted.change(&prefs) {
-            let prefs = self.tailscaled.tell("PATCH", "prefs", Some(&change)).await?;
-            // It passes over a preference it doesn't know, and still says that all is well.
-            if let Some(left) = wanted.change(&prefs) {
-                return Err(ApiError::Strange(format!("it doesn't take {left}")));
-            }
+        let offered = watch.offered(wanted);
+        if let Err(e) = self.set(&offered, prefs).await {
+            // Else it went on with what was chosen before, such as a group that no longer is.
+            return Err(match e {
+                ApiError::NoAnswer(_) => Trouble::Api(e),
+                _ if self.stops().await => Trouble::Api(e),
+                _ => Trouble::Unstoppable(e),
+            });
         }
         let mut seen: Seen = self.status("status?peers=false").await?;
         if wanted.waits_for_a_subnet(&seen) {
@@ -106,6 +124,25 @@ impl Keeper {
             self.tailscaled.tell("POST", "login-interactive", None).await?;
         }
         Ok(watch.status(&seen, wanted, now, Timestamp::now()))
+    }
+
+    /// Makes `prefs`, tailscaled's preferences, what is wanted.
+    async fn set(&self, wanted: &Wanted, mut prefs: Value) -> Result<(), ApiError> {
+        while let Some(change) = wanted.change(&prefs) {
+            prefs = self.tailscaled.tell("PATCH", "prefs", Some(&change)).await?;
+            // It passes over a preference it doesn't know, and still says that all is well.
+            let left = wanted.change(&prefs).unwrap_or_default();
+            if left.as_object().is_some_and(|left| left.keys().any(|name| !change[name].is_null())) {
+                return Err(ApiError::Strange(format!("it doesn't take {left}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether tailscaled stops: it stays signed in, and serves nobody.
+    async fn stops(&self) -> bool {
+        let stop = json!({ "WantRunning": false, "WantRunningSet": true });
+        self.tailscaled.tell("PATCH", "prefs", Some(&stop)).await.is_ok_and(|prefs| prefs["WantRunning"] == false)
     }
 
     async fn status<T: DeserializeOwned>(&self, what: &str) -> Result<T, ApiError> {

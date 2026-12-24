@@ -1,7 +1,7 @@
 {
   "id": "tailscale",
   "name": "Tailscale",
-  "summary": "Reach home from your own devices, wherever they are.",
+  "summary": "Reach home from the devices in your Tailscale network, wherever they are.",
   "interface": 1,
   "settings": [
     { "name": "groups", "label": "Reach these from outside", "kind": "groups", "default": [] },

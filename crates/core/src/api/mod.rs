@@ -40,6 +40,7 @@ mod revisions;
 mod schedules;
 mod session;
 mod setup;
+mod sign_ins;
 mod system;
 mod traffic;
 mod wans;
@@ -125,6 +126,8 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(wifi::routes())
         .merge(traffic::routes())
         .merge(events::routes())
+        // One count for all that takes the admin password.
+        .layer(axum::Extension(Arc::new(sign_ins::SignIns::default())))
 }
 
 fn routes() -> OpenApiRouter<Arc<Engine>> {

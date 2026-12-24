@@ -12,31 +12,52 @@ use tokio::{
 };
 
 /// What of tailscaled is left out: what lets the owner's devices or Tailscale's admin console do more on
-/// the router than reach what the owner chose (files put on its disk, a shell, new versions), and what
-/// tells Tailscale more of it than it needs (its programs' ports, its serial number). Named as in
-/// tailscaled's source (`feature/`).
+/// the router than reach what the owner chose (files put on its disk, a shell, new versions), what opens
+/// a port towards the internet on a router in front of this one, and what tells Tailscale more of it than
+/// it needs (its programs' ports, its serial number). Named as in tailscaled's source (`feature/`).
 const LEFT_OUT: &str = "appconnectors,capture,clientupdate,conn25,debugportmapper,doctor,drive,netlog,portlist,\
-                        posture,relayserver,remoteconfig,ssh,taildrop,wakeonlan";
+                        portmapper,posture,relayserver,remoteconfig,ssh,taildrop,wakeonlan";
+
+/// The port its tunnels use, Tailscale's own choice where it has one: the router's firewall goes by it
+/// where a device at home whose internet is off has a tunnel to the router
+/// (`crates/debian-hal/src/render/nftables.rs`, `TUNNEL`). tailscaled takes another when the owner's
+/// network tells it to ([`crate::tailnet::Seen::keeps_its_port`]).
+pub const TUNNEL: u16 = 41641;
 
 /// The memory tailscaled's garbage collector stays under where it can, well within what the unit gives
 /// the whole plugin (`MemoryMax=`).
 const MEMORY: &str = "160MiB";
 
-/// Starts the tailscaled in `folder`, with its data in `state`, and gives it with its socket. It uses no
+/// What tailscaled starts with, on top of what it was last set to: it serves nobody until the keeper has
+/// set it as wanted now, and lets it be set (`ipn/conf.go` in its source).
+const AT_FIRST: &str = r#"{ "version": "alpha0", "Locked": false, "Enabled": false }"#;
+
+/// The plugin's folder for what lasts as long as it runs.
+fn own() -> PathBuf {
+    std::env::temp_dir().join("wrenway-tailscale")
+}
+
+/// Where tailscaled takes calls once it is started.
+pub fn socket() -> PathBuf {
+    own().join("tailscaled.sock")
+}
+
+/// Starts the tailscaled in `folder`, with its data in `state`. It uses no
 /// network device (`userspace-networking`): it speaks for the owner's devices with connections of its
 /// own, as any program of the box may make them.
 ///
 /// It is killed when it is dropped; when this program is killed itself, systemd stops what is left.
-pub fn start(folder: &Path, state: &Path) -> io::Result<(Child, PathBuf)> {
-    let own = std::env::temp_dir().join("wrenway-tailscale");
-    std::fs::create_dir_all(&own)?;
-    let programs = own.join("bin");
+pub fn start(folder: &Path, state: &Path) -> io::Result<Child> {
+    let programs = own().join("bin");
     offer_ping(&programs)?;
-    let socket = own.join("tailscaled.sock");
+    let at_first = own().join("at-first.json");
+    std::fs::write(&at_first, AT_FIRST)?;
     let mut child = Command::new(folder.join("tailscaled"))
         .arg("--tun=userspace-networking")
         .arg(format!("--statedir={}", state.display()))
-        .arg(format!("--socket={}", socket.display()))
+        .arg(format!("--socket={}", socket().display()))
+        .arg(format!("--config={}", at_first.display()))
+        .arg(format!("--port={TUNNEL}"))
         .arg("--no-logs-no-support")
         // The data must be readable on another router's hardware as here, and to other versions.
         .args(["--encrypt-state=false", "--hardware-attestation=false"])
@@ -50,7 +71,7 @@ pub fn start(folder: &Path, state: &Path) -> io::Result<(Child, PathBuf)> {
     if let Some(log) = child.stderr.take() {
         tokio::spawn(pass_on(log));
     }
-    Ok((child, socket))
+    Ok(child)
 }
 
 /// Makes this program tailscaled's `ping` ([`crate::ping`]), in the folder `programs`.

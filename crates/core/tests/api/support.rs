@@ -801,7 +801,7 @@ impl Drop for TestCore {
 /// with every write, as the web UI does.
 #[derive(Clone)]
 pub struct Client {
-    base: String,
+    pub base: String,
     http: reqwest::Client,
     /// The session cookie's value, once the core has given one.
     pub session: Option<String>,
@@ -953,10 +953,18 @@ impl Client {
 
     /// A live-updates socket, or the HTTP status it was refused with.
     pub async fn try_live(&self) -> Result<Live, u16> {
+        self.try_live_from(None).await
+    }
+
+    /// The same, opened by a page of `origin`, as a browser says it.
+    pub async fn try_live_from(&self, origin: Option<&str>) -> Result<Live, u16> {
         let url = format!("{}/api/v1/events", self.base.replacen("http", "ws", 1));
         let mut request = url.into_client_request().unwrap();
         if let Some(session) = &self.session {
             request.headers_mut().insert(COOKIE, format!("{SESSION_COOKIE}={session}").parse().unwrap());
+        }
+        if let Some(origin) = origin {
+            request.headers_mut().insert(reqwest::header::ORIGIN, origin.parse().unwrap());
         }
         let socket = TcpSocket::new_v4().unwrap();
         if let Some(from) = self.from {

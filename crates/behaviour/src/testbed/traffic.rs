@@ -153,6 +153,20 @@ impl Testbed {
         dns::records(id, &out.stdout)
     }
 
+    /// `client` answers each UDP datagram to its `port` with the same.
+    pub async fn answers_datagrams(&self, client: &Client, port: u16) {
+        let name = &client.name;
+        self.run(&format!(
+            "systemd-run --quiet --unit=datagrams-{name} \\
+               nsenter --net=/run/netns/{name} socat UDP4-RECVFROM:{port},fork EXEC:cat\n\
+             for i in $(seq 50); do\n\
+               nsenter --net=/run/netns/{name} ss -Hlun 'sport = :{port}' | grep -q . && exit 0; sleep 0.1\n\
+             done\n\
+             echo {name} never listened; exit 1\n"
+        ))
+        .await;
+    }
+
     /// The core's stand-in on the box: ports 80 and 443 on every address, as systemd binds them for
     /// the core, each answering each line with the same line.
     pub async fn serve_as_core(&self) {

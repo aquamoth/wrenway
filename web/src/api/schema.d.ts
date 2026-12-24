@@ -42,7 +42,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Change what people set for an account: its password. Every session stays signed in. */
+        /**
+         * Change what people set for an account: its password. Every other session of the account ends; the
+         *     one that changes it stays signed in.
+         */
         patch: operations["update_account"];
         trace?: never;
     };
@@ -1600,7 +1603,7 @@ export interface components {
         };
         AccountSpecPatch: {
             /**
-             * @description A new password: at least 12 characters. The appliance keeps only a hash of it.
+             * @description A new password: 12 to 1024 characters. The appliance keeps only a hash of it.
              * @example harbor-violet-quartz-meadow-208
              */
             password?: string | null;
@@ -1612,6 +1615,11 @@ export interface components {
         AccountStatus: Record<string, never>;
         /** @description A change to an account: the fields of its `spec` to change. */
         AccountUpdate: {
+            /**
+             * @description The admin password as it is now, which a new one takes from Activate on.
+             * @example otter-maple-canyon-ember-417
+             */
+            current_password?: string | null;
             spec: components["schemas"]["AccountSpecPatch"];
         };
         /** @description The admin password the router gave a switch it adopted. */
@@ -3425,7 +3433,7 @@ export interface components {
         };
         NewAccountSpec: {
             /**
-             * @description The admin password: at least 12 characters. The appliance keeps only a hash of it.
+             * @description The admin password: 12 to 1024 characters. The appliance keeps only a hash of it.
              * @example otter-maple-canyon-ember-417
              */
             password: string;
@@ -4924,6 +4932,15 @@ export interface operations {
                     "application/json": components["schemas"]["Account"];
                 };
             };
+            /** @description The current password is wrong (`wrong_password`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4932,8 +4949,17 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The password can't be used, such as one that is too short */
+            /** @description The password can't be used, such as one that is too short, or the current one is needed too (`current_password_needed`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5025,8 +5051,35 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description The request took too long to arrive (`too_slow`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The request is too large for a sign-in (`too_large`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Neither the password nor a handoff, or both (`password_or_handoff`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`): the message says for how many seconds none is looked at */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5714,6 +5767,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The page that opens it is another site's (`another_site`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };
@@ -7202,6 +7264,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     factory_reset: {
@@ -7226,6 +7297,15 @@ export interface operations {
             };
             /** @description That isn't the admin password, or there is none yet (`wrong_password`) */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7480,6 +7560,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     get_old_address: {
@@ -7690,6 +7779,15 @@ export interface operations {
             };
             /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

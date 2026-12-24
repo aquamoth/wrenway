@@ -48,7 +48,7 @@ struct Tailscaled {
     /// The other machines in the owner's network, which it lists when it is asked for them too.
     peers: Value,
     told: Vec<String>,
-    /// A call it refuses.
+    /// A preference it refuses to change.
     refuses: &'static str,
     /// A preference it doesn't know, and so passes over without a word.
     passes_over: &'static str,
@@ -185,7 +185,6 @@ async fn answer_one(stream: UnixStream, tailscaled: &Mutex<Tailscaled>) -> std::
     let answer = {
         let mut tailscaled = tailscaled.lock().unwrap();
         match call.as_str() {
-            refused if refused == tailscaled.refuses => ("403 Forbidden", "access denied".to_string()),
             "GET prefs" => ("200 OK", tailscaled.prefs.to_string()),
             "GET status?peers=false" => ("200 OK", tailscaled.status.to_string()),
             "GET status" => {
@@ -195,13 +194,17 @@ async fn answer_one(stream: UnixStream, tailscaled: &Mutex<Tailscaled>) -> std::
             }
             "PATCH prefs" => {
                 let change: Value = serde_json::from_slice(&body).unwrap();
-                for (name, value) in change.as_object().unwrap().iter().filter(|(name, _)| !name.ends_with("Set")) {
-                    assert!(!change[format!("{name}Set")].is_null(), "tailscaled passes over {name}");
-                    if name != tailscaled.passes_over {
-                        tailscaled.prefs[name] = value.clone();
+                if !change[tailscaled.refuses].is_null() {
+                    ("403 Forbidden", "access denied".to_string())
+                } else {
+                    for (name, value) in change.as_object().unwrap().iter().filter(|(name, _)| !name.ends_with("Set")) {
+                        assert!(!change[format!("{name}Set")].is_null(), "tailscaled passes over {name}");
+                        if name != tailscaled.passes_over {
+                            tailscaled.prefs[name] = value.clone();
+                        }
                     }
+                    ("200 OK", tailscaled.prefs.to_string())
                 }
-                ("200 OK", tailscaled.prefs.to_string())
             }
             "POST login-interactive" => {
                 tailscaled.status["AuthURL"] = json!("https://example.com/a/1");
@@ -234,7 +237,7 @@ fn configuration(set: Value) -> Configuration {
 /// The status of a tailscaled that is signed in, with the routes `approved`.
 fn signed_in(approved: &[&str]) -> Value {
     let own = json!({ "Online": true, "AllowedIPs": approved, "DNSName": "wrenway.example.ts.net." });
-    let tailnet = json!({ "MagicDNSEnabled": true });
+    let tailnet = json!({ "Name": "example.com", "MagicDNSEnabled": true });
     json!({ "BackendState": "Running", "AuthURL": "", "HaveNodeKey": true, "Self": own, "CurrentTailnet": tailnet })
 }
 
@@ -249,18 +252,18 @@ async fn the_owner_signs_in_and_chooses_what_to_reach() {
     // Its client takes no plugin but the one its manifest names, and sends it its settings first.
     plugin.shows(Status::attention("Not signed in").with_link("Sign in", "https://example.com/a/1")).await;
     assert_eq!((plugin.pref("WantRunning"), plugin.pref("ShieldsUp")), (json!(true), json!(false)));
-    assert_eq!(plugin.tailscaled().told, ["PATCH prefs", "POST login-interactive"]);
+    assert_eq!(plugin.tailscaled().told, ["PATCH prefs", "PATCH prefs", "POST login-interactive"]);
 
     // Nothing tells it that the owner did: it looks every few seconds.
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32"]);
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
 
     plugin.set(json!({ "groups": ["home"] })).await;
     plugin.shows(approve("Approve the router's subnets in Tailscale")).await;
     assert_eq!(plugin.pref("AdvertiseRoutes"), json!(["192.0.2.0/24"]));
 
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
 }
 
 #[tokio::test]
@@ -276,29 +279,68 @@ async fn another_machine_may_serve_the_subnets() {
 async fn a_tailscaled_that_cant_be_set_as_wanted_is_a_problem() {
     let plugin = Plugin::start().await;
     plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
     let problem = Status::problem("Tailscale can't be set up");
 
-    plugin.tailscaled().refuses = "PATCH prefs";
+    plugin.tailscaled().refuses = "AdvertiseRoutes";
     plugin.set(json!({ "groups": ["home"] })).await;
     plugin.shows(problem.clone()).await;
+    assert_eq!(plugin.pref("WantRunning"), json!(false), "it doesn't go on as it was set before");
     plugin.tailscaled().refuses = "";
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
 
     // A later tailscaled may have another name for it.
     plugin.tailscaled().passes_over = "AdvertiseRoutes";
     plugin.set(json!({})).await;
     plugin.shows(problem.clone()).await;
+    assert_eq!(plugin.pref("WantRunning"), json!(false));
     plugin.tailscaled().passes_over = "";
-    plugin.shows(Status::well("Connected. The router is at https://wrenway")).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
+    assert_eq!(plugin.pref("WantRunning"), json!(true));
 
     plugin.tailscaled().status = json!({ "State": "Running" });
     plugin.shows(problem).await;
 }
 
 #[tokio::test]
+async fn it_ends_a_tailscaled_that_can_neither_be_set_nor_stopped() {
+    let mut plugin = Plugin::start().await;
+    plugin.shows(Status::attention("Not signed in").with_link("Sign in", "https://example.com/a/1")).await;
+    plugin.tailscaled().refuses = "AdvertiseRoutes";
+    plugin.tailscaled().passes_over = "WantRunning";
+    plugin.set(json!({ "groups": ["home"] })).await;
+    assert!(!plugin.ends().await, "tailscaled ends with it, and systemd starts both again");
+}
+
+#[tokio::test]
+async fn homes_internet_is_withdrawn_when_the_tunnels_stray_from_their_port() {
+    let plugin = Plugin::start().await;
+    let everywhere = json!(["0.0.0.0/0", "::/0"]);
+    let at = |port: u16| {
+        let mut status = signed_in(&["100.64.0.1/32", "0.0.0.0/0", "::/0"]);
+        status["Self"]["Addrs"] = json!([format!("192.0.2.1:{port}"), format!("192.168.1.1:{port}")]);
+        status
+    };
+    plugin.tailscaled().status = at(41641);
+    plugin.set(json!({ "exit_node": true })).await;
+    plugin.shows(Status::well("Connected to example.com. The router is at https://wrenway")).await;
+    until("it is offered", async || plugin.pref("AdvertiseRoutes") == everywhere).await;
+
+    plugin.tailscaled().status = at(50123);
+    let stray = Status::attention("Turn off randomizeClientPort in Tailscale to use home's internet");
+    plugin.shows(stray.with_link("Open Tailscale", "https://login.tailscale.com/admin/acls/file")).await;
+    until("it is withdrawn", async || plugin.pref("AdvertiseRoutes") == json!([])).await;
+
+    plugin.tailscaled().status = at(41641);
+    until("it is offered again", async || plugin.pref("AdvertiseRoutes") == everywhere).await;
+}
+
+#[tokio::test]
 async fn it_starts_tailscaled_beside_it_and_ends_with_it() {
     let mut plugin = Plugin::start().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!plugin.path("root/pid").exists(), "not as it was last set, before it is told what is wanted");
+    plugin.set(json!({})).await;
     let own = plugin.path("tmp/wrenway-tailscale");
     let command = [
         "/bin/sh".to_string(),
@@ -306,6 +348,8 @@ async fn it_starts_tailscaled_beside_it_and_ends_with_it() {
         "--tun=userspace-networking".into(),
         format!("--statedir={}", plugin.path("state").display()),
         format!("--socket={}", own.join("tailscaled.sock").display()),
+        format!("--config={}", own.join("at-first.json").display()),
+        "--port=41641".into(),
         "--no-logs-no-support".into(),
         "--encrypt-state=false".into(),
         "--hardware-attestation=false".into(),
@@ -313,8 +357,8 @@ async fn it_starts_tailscaled_beside_it_and_ends_with_it() {
     assert_eq!(plugin.noted("command").await, command);
     let mut environment = plugin.noted("environment").await;
     environment.sort();
-    let left_out = "appconnectors,capture,clientupdate,conn25,debugportmapper,doctor,drive,netlog,portlist,posture,\
-                    relayserver,remoteconfig,ssh,taildrop,wakeonlan";
+    let left_out = "appconnectors,capture,clientupdate,conn25,debugportmapper,doctor,drive,netlog,portlist,\
+                    portmapper,posture,relayserver,remoteconfig,ssh,taildrop,wakeonlan";
     let expected = [
         "GOMEMLIMIT=160MiB".to_string(),
         format!("PATH={}", own.join("bin").display()),
@@ -331,6 +375,7 @@ async fn it_starts_tailscaled_beside_it_and_ends_with_it() {
 #[tokio::test]
 async fn it_leaves_no_tailscaled_when_it_is_stopped() {
     let mut plugin = Plugin::start().await;
+    plugin.set(json!({})).await;
     plugin.noted("command").await;
     let pid = std::fs::read_to_string(plugin.path("root/pid")).unwrap();
     assert!(Command::new("kill").arg(plugin.child.id().to_string()).status().unwrap().success());
@@ -344,6 +389,8 @@ async fn it_leaves_no_tailscaled_when_it_is_stopped() {
 #[tokio::test]
 async fn it_pings_for_tailscaled() {
     let plugin = Plugin::start().await;
+    plugin.set(json!({})).await;
+    plugin.noted("command").await;
     // As tailscaled runs it, which finds it on its path.
     let ping = |address: &str| {
         let ping = plugin.path("tmp/wrenway-tailscale/bin/ping");

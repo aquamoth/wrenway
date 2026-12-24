@@ -10,6 +10,10 @@
 //!   it routes a group's traffic only to the internet, so nothing else is touched: what reaches the
 //!   box (management, DNS, DHCP) and what passes between devices on the LAN (the bridge table)
 //!   follow the reachability area alone.
+//! - **`internet_off_tunnel`**, a chain hooked on `input` just before the reachability's own: it drops
+//!   what comes from such a group's devices through a tunnel to a VPN's plugin ([`TUNNEL`]), which would
+//!   take them to the internet as the box's own traffic, where the plugin is let ("Use home's internet
+//!   from outside" of Tailscale's). A device at home needs no tunnel to reach the box or its peers.
 //!
 //! Who is off is the set's elements, added and deleted like the groups', so turning a group's
 //! internet off or on changes nothing else and loads no rules.
@@ -20,17 +24,20 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
-use super::nftables::{Chain, Element, Hook, MARK, Set, Table, drop, is};
+use super::nftables::{Chain, Element, Hook, MARK, Set, TUNNEL, Table, drop, is, payload};
 use crate::drift::Area;
 
 /// The name of the set, and of the chain.
 pub const NAME: &str = "internet_off";
 
-/// The priority of the chain: on `forward`, before the reachability's chain (0), so a reply it
+/// The name of the chain that cuts the tunnels.
+const TUNNELS: &str = "internet_off_tunnel";
+
+/// The priority of the chains: on `forward` and `input`, before the reachability's chain (0), so a reply it
 /// would let through is dropped first.
 const CUTTING: i32 = -10;
 
-/// Adds the set of the groups whose internet is off (`marks`) and the chain that cuts them off to
+/// Adds the set of the groups whose internet is off (`marks`) and the chains that cut them off to
 /// the HAL's `inet` table.
 pub fn add(inet: &mut Table, marks: &BTreeSet<u32>) {
     inet.sets.push(Set {
@@ -40,11 +47,16 @@ pub fn add(inet: &mut Table, marks: &BTreeSet<u32>) {
         map: None,
         elements: marks.iter().map(|m| Element::mark(*m)).collect(),
     });
-    inet.chains.push(Chain {
-        name: NAME.into(),
-        hook: Some(Hook { kind: "filter", hook: "forward", priority: CUTTING, policy: "accept", device: None }),
-        rules: vec![vec![is(json!({"ct": {"key": "mark"}}), json!(format!("@{NAME}"))), drop()]],
-    });
+    let off = || is(json!({"ct": {"key": "mark"}}), json!(format!("@{NAME}")));
+    let mut cut = |name: &str, hook: &'static str, rule| {
+        inet.chains.push(Chain {
+            name: name.into(),
+            hook: Some(Hook { kind: "filter", hook, priority: CUTTING, policy: "accept", device: None }),
+            rules: vec![rule],
+        });
+    };
+    cut(NAME, "forward", vec![off(), drop()]);
+    cut(TUNNELS, "input", vec![is(payload("udp", "dport"), json!(TUNNEL)), off(), drop()]);
 }
 
 #[cfg(test)]
@@ -79,7 +91,12 @@ mod tests {
         let chain = inet.chains.iter().find(|c| c.name == "internet_off").unwrap();
         let hook = chain.hook.as_ref().unwrap();
         assert_eq!((hook.hook, hook.priority, hook.policy), ("forward", -10, "accept"), "before the forward chain");
-        assert_eq!(chain.rules, [vec![is(json!({"ct": {"key": "mark"}}), json!("@internet_off")), drop()]]);
+        let off = is(json!({"ct": {"key": "mark"}}), json!("@internet_off"));
+        assert_eq!(chain.rules, [vec![off.clone(), drop()]]);
+        let tunnels = inet.chains.iter().find(|c| c.name == "internet_off_tunnel").unwrap();
+        let hook = tunnels.hook.as_ref().unwrap();
+        assert_eq!((hook.hook, hook.priority, hook.policy), ("input", -10, "accept"), "before the input chain");
+        assert_eq!(tunnels.rules, [vec![is(payload("udp", "dport"), json!(41641)), off, drop()]]);
         assert_eq!(
             set.declaration(Family::Inet),
             json!({"set": {"family": "inet", "table": "wrenway", "name": "internet_off", "type": "mark"}})
