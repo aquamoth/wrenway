@@ -108,7 +108,8 @@ impl Ubus {
     /// `wait`: what it answered, its `size` as it got it, or its `failure`.
     pub async fn upload(&mut self, at: Ipv4Addr, path: &str, file: &Path, wait: Duration) -> Result<Value, Failure> {
         let fields = [("sessionid", self.session.as_str()), ("filename", path)];
-        let answer = self.web.upload(at, "/cgi-bin/cgi-upload", &fields, "filedata", file, wait).await?;
+        let answer =
+            self.web.upload(at, "/cgi-bin/cgi-upload", &fields, ("filedata", "firmware.bin"), file, wait).await?;
         let answer = answer.ok_or_else(|| Failure::new("it took too long to take the file"))?;
         serde_json::from_str(answer.trim()).map_err(|_| Failure::new("it didn't say whether it took the file"))
     }

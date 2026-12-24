@@ -8,16 +8,34 @@
 
 mod zip;
 
+use std::path::{Path, PathBuf};
+
 use wrenway_adoption::{
-    FirmwareFile, FirmwareRelease, FirmwareStep, FirmwareTrouble, Internet, Timestamp, firmware_token,
+    Failure, FirmwareFile, FirmwareRelease, FirmwareStep, FirmwareTrouble, Internet, Timestamp, firmware_token,
 };
 
-pub use zip::unpack;
+use zip::unpack;
 
 /// Zyxel's download page, for the model that follows, as in [`page_of`].
 pub const PAGE: &str = "https://www.zyxel.com/global/en/support/download?model=";
 /// Where Zyxel keeps its files: a link on the page that goes anywhere else isn't followed.
 pub const FILES: &str = "https://download.zyxel.com/";
+
+/// The image in Zyxel's zip at `zip`, the file in it whose name ends in `.<extension>`: unpacked beside
+/// the zip, and its name.
+pub async fn image_in(zip: &Path, extension: &'static str) -> Result<(PathBuf, String), Failure> {
+    let image = zip.with_extension("image");
+    let (zip, to) = (zip.to_path_buf(), image.clone());
+    let name = tokio::task::spawn_blocking(move || unpack(&zip, extension, &to))
+        .await
+        .map_err(|e| Failure::new(e.to_string()))?
+        .map_err(|e| Failure::new(format!("Zyxel's file couldn't be unpacked: {e}")))?;
+    // It goes into commands and headers.
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.()".contains(c)) {
+        return Err(Failure::new("Zyxel's file holds an image with an unexpected name"));
+    }
+    Ok((image, name))
+}
 
 /// The address of Zyxel's download page for `model`: `…?model=nwa50ax-pro`.
 pub fn page_of(model: &str) -> String {

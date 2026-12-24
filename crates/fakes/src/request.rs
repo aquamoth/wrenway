@@ -7,6 +7,7 @@ pub(crate) struct Request {
     pub method: String,
     fields: Vec<(String, String)>,
     cookies: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 
 impl Request {
@@ -17,6 +18,16 @@ impl Request {
     /// Every value of field `name`, as a form sends one for each box ticked.
     pub fn all(&self, name: &str) -> Vec<String> {
         self.fields.iter().filter(|(n, _)| n == name).map(|(_, v)| v.clone()).collect()
+    }
+
+    /// The part named `name` of a form with files (`multipart/form-data`), as it was sent.
+    pub fn part(&self, name: &str) -> Option<Vec<u8>> {
+        let find = |of: &[u8], what: &[u8]| of.windows(what.len()).position(|w| w == what);
+        let named = format!(" name=\"{name}\"");
+        let at = find(&self.body, named.as_bytes())?;
+        let start = at + find(&self.body[at..], b"\r\n\r\n")? + 4;
+        let end = start + find(&self.body[start..], b"\r\n--")?;
+        Some(self.body[start..end].to_vec())
     }
 
     pub fn cookie(&self, name: &str) -> Option<String> {
@@ -64,7 +75,8 @@ pub(crate) async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Optio
     let body = String::from_utf8_lossy(&bytes[head_end..]).into_owned();
     let query = target.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
     let fields = [query.as_str(), body.as_str()].iter().flat_map(|part| form_fields(part)).collect();
-    Some(Request { method, target, fields, cookies })
+    let body = bytes[head_end..].to_vec();
+    Some(Request { method, target, fields, cookies, body })
 }
 
 /// The fields of a form, `a=1&b=2`, decoded.

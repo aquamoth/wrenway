@@ -107,7 +107,12 @@ impl Makers {
         let plain = version.trim_start_matches('V');
         let image = image("zyxel", holds, &[]);
         let short: String = plain.chars().filter(char::is_ascii_alphanumeric).collect();
-        let zip = zip(&format!("{short}C0.bin"), &image);
+        // A switch's is in a folder of its own.
+        let name = match model.starts_with("GS") {
+            true => format!("{model}_{short}C0/runtime-{model}-{version}.bix"),
+            false => format!("{short}C0.bin"),
+        };
+        let zip = zip(&name, &image);
         let mut sha256 = Sha256::default();
         sha256.update(&zip);
         let sha256 = sha256.finish().to_ascii_uppercase();

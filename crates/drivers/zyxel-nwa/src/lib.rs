@@ -343,15 +343,7 @@ impl Driver for ZyxelNwa {
     async fn install_firmware(&self, reach: &Reach, creds: &Credentials, file: &Path) -> Result<(), Failure> {
         let password =
             creds.admin_password.as_deref().ok_or_else(|| Failure::new("no admin password is kept for it"))?;
-        let image = file.with_extension("image");
-        let (zip, to) = (file.to_path_buf(), image.clone());
-        let name = tokio::task::spawn_blocking(move || wrenway_zyxel_downloads::unpack(&zip, "bin", &to))
-            .await
-            .map_err(|e| Failure::new(e.to_string()))?
-            .map_err(|e| Failure::new(format!("Zyxel's file couldn't be unpacked: {e}")))?;
-        if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
-            return Err(Failure::new("Zyxel's file holds an image with an unexpected name"));
-        }
+        let (image, name) = wrenway_zyxel_downloads::image_in(file, "bin").await?;
         let signed_in = |e: ssh::Error| match e {
             ssh::Error::Password | ssh::Error::Locked => Failure::refused(e.failure("couldn't sign in to it").0),
             e => e.failure("couldn't sign in to it"),

@@ -249,14 +249,14 @@ impl Web {
     }
 
     /// Posts the file at `path` to `target` at `at` as a browser's form does (`multipart/form-data`):
-    /// `fields` first, in their order, then the file as `field`. Its answer's body, or `None` when it
+    /// `fields` first, in their order, then the file as the field and by the name of `file`. Its answer's body, or `None` when it
     /// gave none within `wait`, which the whole upload takes from.
     pub async fn upload(
         &mut self,
         at: Ipv4Addr,
         target: &str,
         fields: &[(&str, &str)],
-        field: &str,
+        (field, name): (&str, &str),
         path: &Path,
         wait: Duration,
     ) -> Result<Option<Body>, Failure> {
@@ -271,7 +271,7 @@ impl Web {
             ));
         }
         head.push_str(&format!(
-            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"firmware.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
         ));
         let tail = format!("\r\n--{BOUNDARY}--\r\n");
         let request = format!(
@@ -640,7 +640,8 @@ mod tests {
             .pinned_to(Some(pin));
         let path = std::env::temp_dir().join(format!("wrenway-upload-{}", std::process::id()));
         std::fs::write(&path, b"\x1f\x8bimage").unwrap();
-        let answer = web.upload(at, "/up", &[("name", "value")], "file", &path, Duration::from_secs(5)).await;
+        let answer =
+            web.upload(at, "/up", &[("name", "value")], ("file", "firmware.bin"), &path, Duration::from_secs(5)).await;
         std::fs::remove_file(&path).unwrap();
         assert_eq!(answer.unwrap().as_deref(), Some("ok"));
         let head = read.lock().unwrap()[0].clone();
