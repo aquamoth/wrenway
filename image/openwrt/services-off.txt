@@ -2,6 +2,7 @@
 # configures every link and radio, which is what `network` (netifd) is for.
 dnsmasq
 network
+radius
 radiusd
 unbound
 wpad
