@@ -11,8 +11,12 @@ import type { Recording, Speeds } from './recording'
 const TAU = 5
 /** How wide a slice is, in pixels, when it opens into its halves. */
 const SPLIT = 3
-/** How much longer than a slice the readings in it may be: those of a second are a little over one. */
-const OVER = 1.5
+/**
+ * How much longer than a slice the readings in it may be. Readings come 1, 3 or 10 seconds apart, a little
+ * more or less, so none of those may be at the limit, or slices would open and close by chance: with 1.7
+ * the limits are 0.85, 1.7, 3.4, 6.8 and 13.6 seconds.
+ */
+const OVER = 1.7
 /** The longest slices, 2^25 seconds: a year and a bit. */
 const LONGEST = 25
 
@@ -130,21 +134,38 @@ export function areaPath(points: Point[], y: (speed: number) => number, of: (p: 
   return `${linePath(points, y, of)}L${xy(points[points.length - 1].x, y(0))}L${xy(points[0].x, y(0))}Z`
 }
 
+/** How high a layer is at least, in pixels, to be drawn at all. */
+const SEEN = 0.5
+/** How thick two layers both are at least, in pixels, for a line between them. */
+const THICK = 4
+
 /**
  * An area for each layer, on top of one another, the first at the bottom: the top edge is where the
- * whole is on the scale, and each layer has its share of the height under it.
+ * whole is on the scale, and each layer has its share of the height under it. Each goes on down behind
+ * the ones under it, so nothing shows between them: draw the last first. `seams` is the lines between
+ * two layers, only where both are thick, measured across them, so none eats a narrow peak.
  */
-export function stackPaths(points: Point[], y: (speed: number) => number, layers: ((p: Point) => number)[]): string[] {
-  if (!points.length) return layers.map(() => '')
-  const parts = points.map((p) => layers.map((of) => of(p)))
-  const whole = parts.map((row) => row.reduce((a, b) => a + b, 0))
+export function stackPaths(points: Point[], y: (speed: number) => number, layers: ((p: Point) => number)[]): { areas: string[]; seams: string } {
+  if (!points.length) return { areas: layers.map(() => ''), seams: '' }
+  const floor = y(0)
   const under = points.map(() => 0)
-  const edge = () => points.map((p, n) => xy(p.x, y(0) - (y(0) - y(whole[n])) * (whole[n] ? under[n] / whole[n] : 0)))
-  return layers.map((_, layer) => {
-    const low = edge().reverse()
-    parts.forEach((row, n) => (under[n] += row[layer]))
-    return `M${edge().join('L')}L${low.join('L')}Z`
+  const whole = points.map((p) => layers.reduce((sum, of) => sum + of(p), 0))
+  const tops = layers.map((of) => points.map((p, n) => ((under[n] += of(p)), floor - (whole[n] ? ((floor - y(whole[n])) * under[n]) / whole[n] : 0))))
+  const height = (layer: number, n: number) => (layer ? tops[layer - 1][n] : floor) - tops[layer][n]
+  const areas = tops.map((top, layer) => {
+    const low = points.map((p, n) => xy(p.x, height(layer, n) >= SEEN ? floor : top[n])).reverse()
+    return `M${points.map((p, n) => xy(p.x, top[n])).join('L')}L${low.join('L')}Z`
   })
+  const seams = tops.slice(0, -1).flatMap((edge, layer) =>
+    points.slice(1).map((p, n) => {
+      const least = (of: number) => Math.min(height(of, n), height(of, n + 1))
+      const above = tops.findIndex((_, of) => of > layer && Math.max(height(of, n), height(of, n + 1)) >= SEEN)
+      const [across, up] = [p.x - points[n].x, edge[n + 1] - edge[n]]
+      const thick = above > 0 && (Math.min(least(layer), least(above)) * across) / Math.hypot(across, up) > THICK
+      return thick ? `M${xy(points[n].x, edge[n])}L${xy(p.x, edge[n + 1])}` : ''
+    }),
+  )
+  return { areas, seams: seams.join('') }
 }
 
 /** How long ago, in a few words. */

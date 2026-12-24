@@ -68,6 +68,22 @@ describe("the live chart's points", () => {
     }
   })
 
+  it.each([1, 3, 10])('never jump at their newest end with a reading every %i s, a little more or less', (every) => {
+    const recording = recorded(Math.ceil(200 / every), [every - 0.001, every + 0.002])
+    const x = timeScale(390, RANGES.Hour)
+    const y = speedScale(170, 10e6)
+    const begin = recording.end! - 60
+    const was = new Map<number, number>()
+    for (let now = begin; now < begin + 60 - every - 1; now += 1 / 60) {
+      const all = points(recording, now, x, RANGES.Hour)
+      for (let moment = Math.ceil(now - 12); moment < now - every / 4; moment += 0.5) {
+        const height = y(heightAt(all, x(now - moment)))
+        if (was.has(moment)) expect(Math.abs(height - was.get(moment)!)).toBeLessThan(2)
+        was.set(moment, height)
+      }
+    }
+  })
+
   it('are the same slices with the same speeds a moment later', () => {
     const recording = recorded(60)
     const x = timeScale(WIDTH, RANGES.Hour)
@@ -115,19 +131,34 @@ describe('the axes', () => {
 
 describe('the stacked areas', () => {
   const point = (x: number): Point => ({ x, age: 0, drawn: [], own: [] })
+  /** The heights in each part of a path. */
   const heights = (path: string) => [...path.matchAll(/([\d.]+) ([\d.]+)/g)].map((m) => Number(m[2]))
+  // A square root: of 100, 25 is half way up.
+  const y = speedScale(132, 100)
 
-  it('have the whole at its height, and each layer its share of that', () => {
-    // A square root: of 100, 25 is half way up.
-    const y = speedScale(132, 100)
-    const [low, high] = stackPaths([point(0), point(10)], y, [() => 5, () => 20])
+  it('have the whole at its height, and each layer its share of that, going on down behind the ones under it', () => {
+    const [low, high] = stackPaths([point(0), point(10)], y, [() => 5, () => 20]).areas
     expect(heights(low)).toEqual([100, 100, 110, 110])
-    expect(heights(high)).toEqual([60, 60, 100, 100])
+    expect(heights(high)).toEqual([60, 60, 110, 110])
   })
 
-  it('are flat where nothing is carried', () => {
-    const y = speedScale(132, 100)
-    expect(heights(stackPaths([point(0)], y, [() => 0, () => 0])[1])).toEqual([110, 110])
+  it('are nothing where nothing is carried, or too little to see', () => {
+    expect(heights(stackPaths([point(0)], y, [() => 0, () => 0]).areas[1])).toEqual([110, 110])
+    const { areas, seams } = stackPaths([point(0), point(10)], y, [() => 25, () => 0.01])
+    const [a, b, c, d] = heights(areas[1])
+    expect([d, c]).toEqual([a, b])
+    expect(seams).toBe('')
+  })
+
+  it('have a line between two only where both are thick, never in a narrow peak', () => {
+    const both = [() => 12, () => 13]
+    expect(heights(stackPaths([point(0), point(10)], y, both).seams)).toEqual([86, 86])
+    // The upper is too thin; and one too little to see between the two is none.
+    expect(stackPaths([point(0), point(10)], y, [() => 24, () => 1]).seams).toBe('')
+    expect(heights(stackPaths([point(0), point(10)], y, [() => 12, () => 0, () => 13]).seams).slice(0, 2)).toEqual([86, 86])
+    // A peak four pixels wide.
+    const peak = (p: Point) => (p.x === 2 ? 40 : 8)
+    expect(stackPaths([point(0), point(2), point(4)], y, [peak, peak]).seams).toBe('')
   })
 })
 

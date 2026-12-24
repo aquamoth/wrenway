@@ -102,6 +102,18 @@ describe('following the traffic', () => {
     expect(history).toHaveBeenCalledTimes(2)
   })
 
+  it('goes on for hours without reading it again, and once a day does, so the readings don’t pile up', async () => {
+    const { history, hear, pass, answer } = following()
+    await answer(until(1000))
+    for (let n = 1; n <= 86_400; n++) {
+      pass(1000)
+      hear(reading(1000 + n))
+    }
+    expect(history).toHaveBeenCalledTimes(1)
+    hear(reading(1000 + 86_401))
+    expect(history).toHaveBeenCalledTimes(2)
+  })
+
   it('says why it can’t be read, and tries again with a later reading', async () => {
     const { follower, history, hear, pass, answer } = following()
     await answer({ failed: "Couldn't reach the router. Try again." })

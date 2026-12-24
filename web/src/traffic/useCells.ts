@@ -1,6 +1,7 @@
 // The bars and squares of a chart, each to be pointed at, tapped and reached by keyboard: one tab stop
 // for them all, and the arrow keys from one to the next. The one that is on is the one whose tip shows:
-// under the pointer until it leaves, under the finger until a tap elsewhere, or with the focus.
+// under the pointer until it leaves, under the finger until a tap elsewhere or the page scrolls with it,
+// or with the focus.
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react'
 
 export type Cell = { row: number; column: number }
@@ -41,6 +42,8 @@ export function useCells(svg: RefObject<SVGSVGElement | null>, at: (x: number, y
       onPointerLeave: () => {
         if (!touched.current) setOn(null)
       },
+      // The finger scrolls the page.
+      onPointerCancel: () => setOn(null),
       onKeyDown: (e: KeyboardEvent) => {
         const by = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key]
         if (!by) return

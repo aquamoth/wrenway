@@ -1,7 +1,5 @@
 //! The history a live chart starts from: days, then hours, then 5 minutes, then the readings in memory.
 
-use std::collections::BTreeMap;
-
 use super::{
     file::Counted,
     recent::STRETCH,
@@ -151,10 +149,7 @@ impl Tally {
         // When the slot memory begins in starts, and which slice tells its part from before.
         let begins_in = floor(memory.div_euclid(1000), FIVE_MINUTES);
         let before = slices.len().checked_sub(1).filter(|n| slices[*n].start == begins_in * 1000);
-        let mut in_slot: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
-        in_slot.entry(begins_in).or_default().extend(before);
         for sample in self.recent.samples().filter(|sample| booted + sample.until > since) {
-            in_slot.entry(sample.slot).or_default().push(slices.len());
             slices.push(Slice { start: booted + sample.from, length: sample.length() });
             for (line, column) in lines.iter().zip(&mut columns) {
                 let mut amount = Amount::default();
@@ -162,25 +157,14 @@ impl Tally {
                 column.push(Slot { amount, peak: sample.speed(amount) });
             }
         }
-        // What the slots memory has part of hold more than it: from before it began, and what was counted
-        // at the same time of day before the clock was set back.
-        for (line, column) in lines.iter().zip(&mut columns) {
-            for series in &line.series {
-                let recalled = self.recalled(*series);
-                for (start, slot) in self.file.slots(FIVE_MINUTES, *series, begins_in, now.div_euclid(1000) + 1)? {
-                    let known = recalled.get(&start).copied().unwrap_or_default();
-                    let more = less(slot.amount, known.amount);
-                    let filled = self.filled.max(memory).min((start + FIVE_MINUTES) * 1000);
-                    // Nothing after now is told.
-                    if more.is_zero() || filled > now {
-                        continue;
-                    }
-                    let within = in_slot.get(&start).into_iter().flatten().copied();
-                    let within: Vec<usize> = within.filter(|n| slices[*n].start < filled).collect();
-                    share(more, &within, &slices, column);
-                    if let Some(first) = before.filter(|first| within.contains(first)) {
-                        let peak = peak_before(slot.peak, known.peak, more);
-                        column[first].peak = column[first].peak.max(peak);
+        // The slot memory begins in holds what was carried before it too.
+        if let Some(first) = before {
+            for (line, column) in lines.iter().zip(&mut columns) {
+                for series in &line.series {
+                    let known = self.recalled(*series, begins_in);
+                    for (_, slot) in self.file.slots(FIVE_MINUTES, *series, begins_in, begins_in + 1)? {
+                        let more = less(slot.amount, known.amount);
+                        column[first].join(Slot { amount: more, peak: peak_before(slot.peak, known.peak, more) });
                     }
                 }
             }
@@ -188,13 +172,12 @@ impl Tally {
         Ok(told(&slices, &lines, &columns, now))
     }
 
-    /// What memory has of `series` in each slot of 5 minutes, by when that starts, in seconds: how much,
-    /// and its highest speed.
-    fn recalled(&self, series: u32) -> BTreeMap<i64, Slot> {
-        let mut recalled: BTreeMap<i64, Slot> = BTreeMap::new();
-        for sample in self.recent.samples() {
-            let Some(amount) = sample.amounts.get(&series) else { continue };
-            recalled.entry(sample.slot).or_default().join(Slot { amount: *amount, peak: sample.speed(*amount) });
+    /// What memory has of `series` in the slot of 5 minutes that starts at `start`.
+    fn recalled(&self, series: u32, start: i64) -> Slot {
+        let mut recalled = Slot::default();
+        for sample in self.recent.samples().filter(|sample| sample.slot == start) {
+            let amount = sample.amounts.get(&series).copied().unwrap_or_default();
+            recalled.join(Slot { amount, peak: sample.speed(amount) });
         }
         recalled
     }
@@ -212,18 +195,6 @@ impl Tally {
             })
             .unzip();
         told(&slices, &[Line { group: None, series: vec![] }], &[column], now)
-    }
-}
-
-/// Spreads `amount` over the slices of `column` that `within` names, by how long each is.
-fn share(amount: Amount, within: &[usize], slices: &[Slice], column: &mut [Slot]) {
-    let whole: i64 = within.iter().map(|n| slices[*n].length).sum();
-    let (mut gone, mut told) = (0, Amount::default());
-    for n in within {
-        gone += slices[*n].length;
-        let by_its_end = amount.part(gone, whole);
-        column[*n].amount += less(by_its_end, told);
-        told = by_its_end;
     }
 }
 

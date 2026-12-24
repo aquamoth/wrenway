@@ -172,29 +172,6 @@ fn a_clock_that_jumps_moves_where_readings_land_and_never_what_they_come_to() {
 }
 
 #[test]
-fn what_an_hour_told_before_the_clock_was_set_back_is_in_the_chart_as_that_time_comes_again() {
-    let mut counting = Counting::in_memory("2030-06-12T10:00:00Z[UTC]");
-    (0..720).for_each(|_| counting.carry(10, MB, 0));
-    counting.clock.now -= 3_600_000;
-    for step in 1..=3 * 360 {
-        counting.carry(10, MB, 0);
-        if step % 7 != 0 {
-            continue;
-        }
-        let history = counting.history();
-        assert!(without_gaps(&history));
-        let again = (step as f64 / 360.0).min(1.0);
-        let missing = (720 + step) * MB - received(&history);
-        // Up to 5 minutes at a time, once those are over.
-        let most = ((1.0 - again) * 360.0) as u64 + 31;
-        assert!(missing <= most * MB, "{step}: {missing}");
-        assert!(step < 360 || missing == 0, "{step}: {missing}");
-        let highest = history.series[0].peak_received_bps.iter().max().unwrap();
-        assert!(*highest <= 3 * 8 * MB / 10, "{step}: about twice the speed, where it was counted twice: {highest}");
-    }
-}
-
-#[test]
 fn a_chart_adds_up_to_the_usage_however_the_readings_lie_over_the_slots() {
     let mut counting = Counting::in_memory("2030-06-12T10:00:00Z[UTC]");
     // 10 MB every 7 seconds, read every second; the readings put together never fit the 5 minutes.
@@ -289,6 +266,22 @@ fn a_first_start_by_a_clock_not_set_yet_is_no_time_counted() {
     assert_eq!(year.counted_since, Some(date(2030, 2, 28)));
     assert_eq!(year.usual_week.by_hour[5].unwrap().received_bytes, 1000);
     assert_eq!(counting.usage(UsagePeriod::Month, None, "UTC").before, None);
+}
+
+#[test]
+fn a_box_switched_off_for_months_goes_on_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(FILE);
+    let mut counting = Counting::from("2030-05-01T00:00:00Z[UTC]", Tally::kept_in(&file));
+    counting.hours(100 * 24, 1000);
+    for restarted in ["2031-02-25T00:00:00Z[UTC]", "2031-03-06T00:00:00Z[UTC]", "2031-03-15T00:00:00Z[UTC]"] {
+        counting.restart(restarted, &file);
+        counting.hours(9 * 24, 1000);
+        let usage = counting.usage(UsagePeriod::Month, None, "UTC");
+        assert_eq!(usage.counted_since, Some(date(2030, 4, 30)), "{restarted}");
+    }
+    assert_eq!(received(&counting.history()), 127 * 24 * 1000);
+    assert!(counting.usage(UsagePeriod::Month, None, "UTC").before.is_some());
 }
 
 #[test]
@@ -453,6 +446,30 @@ fn a_forgotten_devices_usage_is_gone_for_good_once_it_is_heard_again() {
     let usage = counting.tally.usage(&tablet, UsagePeriod::Day, None, &now).unwrap();
     assert_eq!(usage.total, Amount::default());
     assert_eq!(counting.usage(UsagePeriod::Day, None, "UTC").total.received_bytes, 5000, "the group keeps it");
+}
+
+#[test]
+fn a_device_forgotten_while_the_file_cant_be_opened_is_gone_from_it_once_it_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(FILE);
+    let mut counting = Counting::from("2030-06-12T10:00:00Z[UTC]", Tally::kept_in(&file));
+    counting.carry(10, 5000, 50);
+    counting.tally.write();
+    counting.tally = Tally::in_memory();
+    let in_the_way = dir.path().join(format!("{FILE}-wal"));
+    std::fs::create_dir(&in_the_way).unwrap();
+    counting.tally = Tally::kept_in(&file);
+    counting.carry(10, 100, 0);
+    counting.tally.start_anew(&[TABLET.to_string()]);
+    std::fs::remove_dir(&in_the_way).unwrap();
+    counting.tally.write();
+    counting.carry(10, 30, 0);
+
+    let tablet = Whose::Device { addresses: vec![TABLET.into()], first_seen: 0 };
+    let now = Timestamp::from_millisecond(counting.clock.now).unwrap().to_zoned(TimeZone::UTC);
+    let usage = counting.tally.usage(&tablet, UsagePeriod::Day, None, &now).unwrap();
+    assert_eq!(usage.total.received_bytes, 130, "only what it carried since the file's last counters");
+    assert_eq!(counting.usage(UsagePeriod::Day, None, "UTC").total.received_bytes, 5130, "the group keeps it");
 }
 
 #[test]

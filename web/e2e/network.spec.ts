@@ -635,7 +635,8 @@ test('a switch’s sheet has Untrust and no Forget: Untrust drops it back to the
   await expect(byHand).toHaveCount(0)
   await expect(actions).toHaveText(['Move to the Black hole'])
   await expect(sheet.getByRole('region', { name: 'Details' })).toContainText('SetupNot trusted')
-  expect(await place(trust)).toEqual(next)
+  // The sheet may still slide to a new height as its details change.
+  await expect.poll(() => place(trust)).toEqual(next)
   await expect(sheet.getByRole('img', { name: 'Switch, not trusted yet' })).toBeVisible()
   await expect.poll(() => trunks(testbed)).toEqual([])
   // A risky change, which this page confirms as it reaches the router: it stays.

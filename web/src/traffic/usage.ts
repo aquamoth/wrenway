@@ -2,7 +2,7 @@
 // no React: the appliance counts and compares; this only picks and words it.
 import type { Schemas } from '../api/client'
 import { speedIn, type TrafficUnit } from '../ui/trafficUnit'
-import { addDays, dayOfMonth, hourName, monthShort, periodName, two, usualWeekOf, WEEKDAYS } from './format'
+import { addDays, addMonths, dayOfMonth, hourName, monthShort, periodName, two, usualWeekOf, WEEKDAYS } from './format'
 import { partIn, type Part } from './groups'
 
 export type Usage = Schemas['Usage']
@@ -17,22 +17,39 @@ export function bytesOf(way: Way, amount: { received_bytes: number; sent_bytes: 
   return (way === 'Upload' ? 0 : amount.received_bytes) + (way === 'Download' ? 0 : amount.sent_bytes)
 }
 
-/** The day to ask for to see the period before or after. */
-export const earlier = (usage: Usage) => addDays(usage.from, -1)
-export const later = (usage: Usage) => usage.until
+/** What is asked for: which period, and a day in it; today's without one. */
+export type Asked = { period: Period; date?: string }
 
-/** Whether anything was counted before the period, and whether there is a period after it yet. */
-export const hasEarlier = (usage: Usage) => !!usage.counted_since && usage.counted_since < usage.from
-export const hasLater = (usage: Usage) => !usage.so_far && !!usage.counted_since
+/** The first day of the period `date` is in, and of the one after it. */
+const firstDay = (period: Period, date: string) => (period === 'day' ? date : period === 'month' ? addMonths(date, 0) : `${date.slice(0, 4)}-01-01`)
+const nextFirst = (period: Period, date: string) => (period === 'day' ? addDays(date, 1) : addMonths(firstDay(period, date), period === 'month' ? 1 : 12))
 
-/** How it compares with the period before, up to the same time while this one goes on: "+7 % against the same time in November". */
+/** The latest day an answer tells has begun: while its period goes on, today, or of a year this month's first; else the day after it. */
+export const latestDay = (usage: Usage): string => (usage.so_far ? (usage.bars.at(-1)?.from.slice(0, 10) ?? usage.from) : usage.until)
+
+/**
+ * The first days of the period before and the one after what was last asked for, which the
+ * appliance may not have answered yet; none before the counting started, nor after `today`, the latest
+ * day known to have begun. And whether what was asked for still goes on.
+ */
+export function steps(asked: Asked, today: string, countedSince?: string | null): { earlier?: string; later?: string; now: boolean } {
+  const from = firstDay(asked.period, asked.date ?? today)
+  const next = nextFirst(asked.period, from)
+  return { earlier: countedSince && countedSince < from ? firstDay(asked.period, addDays(from, -1)) : undefined, later: countedSince && next <= today ? next : undefined, now: from <= today && today < next }
+}
+
+/** How it compares with the period before, up to the same time while this one goes on: "+7 % against November so far", "12× November", "Same as November". */
 export function comparison(usage: Usage, way: Way): string | undefined {
   const before = usage.before && bytesOf(way, usage.before)
   if (!before) return undefined
-  const change = Math.round(100 * (bytesOf(way, usage.total) / before - 1))
-  const month = periodName('month', earlier(usage)).split(' ')[0]
-  const [then, whole] = { day: ['the day before', 'the day before'], month: [`in ${month}`, month], year: ['the year before', 'the year before'] }[usage.period]
-  return `${change < 0 ? '−' : '+'}${Math.abs(change)} % against ${usage.so_far ? `the same time ${then}` : whole}`
+  const times = bytesOf(way, usage.total) / before
+  // Next to nothing before: there is nothing to compare with.
+  if (times > 100) return undefined
+  const last = addDays(usage.from, -1)
+  const than = { day: usage.so_far ? 'yesterday' : 'the day before', month: periodName('month', last).split(' ')[0], year: periodName('year', last) }[usage.period]
+  const change = Math.round(100 * (times - 1))
+  const how = times >= 10 ? `${Math.round(times)}×` : change === 0 ? 'Same as' : `${change < 0 ? '−' : '+'}${Math.abs(change)} % against`
+  return `${how} ${than}${usage.so_far ? ' so far' : ''}`
 }
 
 /** The highest speed in the period, each way: "Highest 240 Mbit/s down, 35 Mbit/s up". */

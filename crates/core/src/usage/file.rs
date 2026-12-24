@@ -73,6 +73,9 @@ impl Clock {
 /// How far apart two stretches of counting may lie and still be one, in milliseconds: a week.
 const APART: i64 = 7 * DAY * 1000;
 
+/// How long a box may run on a clock that isn't set, in milliseconds: a day.
+const SHORT: i64 = DAY * 1000;
+
 /// A stretch of time the counting went on in, by the HAL's clock, in milliseconds since 1970.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Span {
@@ -82,18 +85,19 @@ pub(super) struct Span {
 
 impl Span {
     /// Whether `next`, counted later, goes on from it. One that lies before it was counted by a clock
-    /// that is behind. One that lies further after it than it is long says that it was counted by a
-    /// clock that wasn't set yet, as at a box's first start.
+    /// that is behind. A short one long before `next` was counted by a clock that wasn't set yet, as at a
+    /// box's first start; a longer one is real, however long the box was off after it.
     pub(super) fn goes_on_in(&self, next: &Span) -> bool {
-        next.until >= self.from && next.from - self.until <= APART.max(self.until - self.from)
+        let real = next.from - self.until <= APART || self.until - self.from > SHORT;
+        next.until >= self.from && real
     }
 
-    /// Both as one when `next` goes on from it, otherwise the longer: the shorter had the wrong clock.
+    /// Both as one when `next` goes on from it, otherwise the one that had the right clock: the later.
     pub(super) fn join(self, next: Span) -> Span {
         if self.goes_on_in(&next) {
             return Span { from: self.from.min(next.from), until: self.until.max(next.until) };
         }
-        if next.until - next.from > self.until - self.from { next } else { self }
+        if next.until < self.from { self } else { next }
     }
 }
 
@@ -152,6 +156,11 @@ impl File {
             tracing::warn!("the usage can't be kept in {} now, only in memory: {e}", path.display());
             (File { path: Some(path.to_path_buf()), ..File::in_memory() }, Kept::default())
         })
+    }
+
+    /// Whether it is in memory only until the one on the disk can be opened.
+    pub(super) fn waits(&self) -> bool {
+        self.in_memory && self.path.is_some()
     }
 
     /// The file on the disk, once it can be opened, for one kept in memory because it couldn't.

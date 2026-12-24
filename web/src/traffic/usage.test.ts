@@ -3,7 +3,7 @@ import type { Group } from '../api/client'
 import { addDays, addMonths, bytesText, hourName, periodName } from './format'
 import { partIn, partsOf } from './groups'
 import { DELETED } from './recording'
-import { barsOf, cellName, comparison, earlier, hasEarlier, hasLater, highest, later, roundUp, weekOf, type Usage } from './usage'
+import { barsOf, cellName, comparison, highest, latestDay, roundUp, steps, weekOf, type Asked, type Usage } from './usage'
 
 const GB = 1e9
 const groups = ['home', '1', 'visitors'].map((id) => ({ id, spec: { name: id === '1' ? 'Children' : id } }) as Group)
@@ -49,22 +49,42 @@ describe('periods', () => {
   })
 
   it('go back to where the counting started, and on to now', () => {
-    const month = usage({})
-    expect([earlier(month), later(month)]).toEqual(['2030-01-31', '2030-03-01'])
-    expect([hasEarlier(month), hasLater(month)]).toEqual([true, true])
-    expect(hasEarlier(usage({ counted_since: '2030-02-01' }))).toBe(false)
-    expect(hasEarlier(usage({ counted_since: null }))).toBe(false)
-    expect(hasLater(usage({ so_far: true }))).toBe(false)
+    const from = (asked: Asked, since: string | null = '2029-11-20') => steps(asked, '2030-02-14', since)
+    expect(from({ period: 'month' })).toEqual({ earlier: '2030-01-01', later: undefined, now: true })
+    expect(from({ period: 'month', date: '2030-01-31' })).toEqual({ earlier: '2029-12-01', later: '2030-02-01', now: false })
+    expect(from({ period: 'month', date: '2029-11-30' })).toEqual({ earlier: undefined, later: '2029-12-01', now: false })
+    expect(from({ period: 'day', date: '2030-02-13' })).toEqual({ earlier: '2030-02-12', later: '2030-02-14', now: false })
+    expect(from({ period: 'year' })).toEqual({ earlier: '2029-01-01', later: undefined, now: true })
+    expect(from({ period: 'month' }, null)).toMatchObject({ earlier: undefined, later: undefined })
+  })
+
+  it('tell the latest day there is', () => {
+    const days = [bar('2030-02-01T00:00:00Z', ''), bar('2030-02-02T00:00:00+01:00', '')]
+    expect(latestDay(usage({ so_far: true, bars: days }))).toBe('2030-02-02')
+    expect(latestDay(usage({ so_far: true }))).toBe('2030-02-01')
+    // One that is over: the day after it has begun.
+    expect(latestDay(usage({ bars: days }))).toBe('2030-03-01')
   })
 
   it('compare with the one before, up to the same time while they go on', () => {
     const before = { received_bytes: 40 * GB, sent_bytes: 40 * GB }
     expect(comparison(usage({ before }), 'Total')).toBe('+25 % against January')
-    expect(comparison(usage({ before, so_far: true }), 'Upload')).toBe('−75 % against the same time in January')
-    expect(comparison(usage({ before, so_far: true, period: 'day' }), 'Total')).toBe('+25 % against the same time the day before')
-    expect(comparison(usage({ before, period: 'year' }), 'Total')).toBe('+25 % against the year before')
+    expect(comparison(usage({ before, so_far: true }), 'Upload')).toBe('−75 % against January so far')
+    expect(comparison(usage({ before, so_far: true, period: 'day' }), 'Total')).toBe('+25 % against yesterday so far')
+    expect(comparison(usage({ before, period: 'day' }), 'Total')).toBe('+25 % against the day before')
+    expect(comparison(usage({ before, from: '2030-01-01', period: 'year' }), 'Total')).toBe('+25 % against 2029')
     expect(comparison(usage({}), 'Total')).toBeUndefined()
     expect(comparison(usage({ before: { received_bytes: 0, sent_bytes: 5 } }), 'Download')).toBeUndefined()
+  })
+
+  it('compare in plain words however little or much there was before', () => {
+    // Of 90 GB.
+    const against = (gb: number, so_far = false) => comparison(usage({ before: { received_bytes: gb * GB, sent_bytes: 0 }, so_far }), 'Download')
+    expect([90, 90.3, 89.7].map((gb) => against(gb))).toEqual(Array(3).fill('Same as January'))
+    expect(against(90, true)).toBe('Same as January so far')
+    expect([10, 9, 7.5, 0.9].map((gb) => against(gb))).toEqual(['+800 % against January', '10× January', '12× January', '100× January'])
+    expect(against(0.8)).toBeUndefined()
+    expect(against(9000)).toBe('−99 % against January')
   })
 })
 

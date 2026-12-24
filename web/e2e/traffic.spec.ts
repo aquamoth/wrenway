@@ -164,3 +164,67 @@ test('the usage says how much was used in a day, a month and a year, by group or
   await page.keyboard.press('ArrowRight')
   await expect(week.getByRole('img', { name: 'Mondays, 01:00–02:00: Not counted yet' })).toBeFocused()
 })
+
+test('on the narrowest phone, what a device downloads and uploads is on one line, and stays where it is (#386)', async ({ testbed }) => {
+  const page = await home(testbed)
+  await page.setViewportSize({ width: 360, height: 780 })
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Devices' }).click()
+  await page.getByRole('button', { name: /^tablet/ }).click()
+  await page.getByRole('dialog', { name: 'tablet', exact: true }).getByRole('button', { name: /^Traffic/ }).click()
+  const traffic = page.getByRole('dialog', { name: 'tablet’s traffic' })
+  await expect(traffic.getByRole('img', { name: 'Now: Download 20 Mbit/s, Upload 1 Mbit/s' })).toBeVisible(SOON)
+  const [download, upload] = [traffic.locator('dt', { hasText: 'Download' }), traffic.locator('dt', { hasText: 'Upload' })]
+  const where = (await upload.boundingBox())!
+  expect(where.y).toBe((await download.boundingBox())!.y)
+  await testbed.sim('device-traffic', TABLET, '1234000000', '4000')
+  await expect(traffic.getByRole('img', { name: /^Now: Download 12\d\d Mbit\/s, Upload <0.01 Mbit\/s$/ })).toBeVisible(SOON)
+  expect(await upload.boundingBox()).toEqual(where)
+})
+
+test('a finger that scrolls from a bar leaves no tip behind (#387)', async ({ testbed }) => {
+  const page = await home(testbed)
+  await expect(card(page)).toContainText('Download 25', { timeout: 25_000 })
+  const usage = (await openTraffic(page)).getByRole('region', { name: 'Usage' })
+  const bar = usage.getByRole('button', { name: /\d{4} so far: / })
+  await bar.scrollIntoViewIfNeeded()
+  const { x, y, width, height } = (await bar.boundingBox())!
+  const at = { x: x + width / 2, y: y + height / 2 }
+  const tip = usage.getByText('in all').first()
+  const touch = await page.context().newCDPSession(page)
+  const finger = (type: 'touchStart' | 'touchMove' | 'touchEnd', by = 0) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: at.x, y: at.y - by }] })
+  await finger('touchStart')
+  await expect(tip).toBeVisible()
+  for (let by = 10; by <= 120; by += 10) await finger('touchMove', by)
+  await finger('touchEnd')
+  await expect(tip).toBeHidden()
+})
+
+test('quick taps on Earlier and Later each go one period on, whatever is answered yet (#387)', async ({ testbed }) => {
+  const page = await home(testbed)
+  // A router that has counted for years, and is slow to answer.
+  await page.addInitScript(() => {
+    const fetched = window.fetch
+    window.fetch = async (...asked) => {
+      const answer = await fetched(...asked)
+      if (!answer.url.includes('/api/v1/usage') || !answer.ok) return answer
+      const usage = await answer.json()
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      return Response.json({ ...usage, counted_since: '2015-01-01' })
+    }
+  })
+  await page.reload()
+  const usage = (await openTraffic(page)).getByRole('region', { name: 'Usage' })
+  const shown = usage.getByRole('heading', { level: 3 }).first()
+  await expect(shown).toHaveText(/^[A-Z][a-z]+ \d{4}$/)
+  const now = (await shown.textContent())!
+  const back = new Date(`1 ${now} UTC`)
+  back.setUTCMonth(back.getUTCMonth() - 3)
+  const tap = async (name: string) => {
+    for (let n = 0; n < 3; n++) await usage.getByRole('button', { name }).click()
+  }
+  await tap('Earlier')
+  await expect(shown).toHaveText(back.toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }))
+  await tap('Later')
+  await expect(shown).toHaveText(now)
+  await expect(usage.getByRole('button', { name: 'Later' })).toBeDisabled()
+})

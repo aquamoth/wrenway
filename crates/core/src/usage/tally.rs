@@ -78,9 +78,6 @@ pub struct Tally {
     began: i64,
     /// When it went on before that boot.
     earlier: Option<Span>,
-    /// Until when slots were filled when memory last began, in milliseconds since 1970: later than
-    /// memory begins when the clock was set back since.
-    pub(super) filled: i64,
     /// The latest reading of the HAL's clock, and when it was read.
     clock: Option<(Clock, Instant)>,
     stretch: Option<Stretch>,
@@ -90,6 +87,8 @@ pub struct Tally {
     /// The latest of each, for the live topics' first word.
     pub latest: Option<TrafficReading>,
     pub latest_ports: BTreeMap<InfrastructureId, PortsReading>,
+    /// The hardware addresses to start anew in the file too, once it can be opened.
+    anew: BTreeSet<String>,
     /// Whether the last write failed: said once.
     failing: bool,
     /// When slots of 5 minutes were last deleted, by the time since the box booted.
@@ -123,13 +122,13 @@ impl Tally {
             boot,
             began,
             earlier,
-            filled: last.map_or(0, |last| last.now),
             clock: None,
             stretch: None,
             recent: Recent::default(),
             ports: BTreeMap::new(),
             latest: None,
             latest_ports: BTreeMap::new(),
+            anew: BTreeSet::new(),
             failing: false,
             tidied: None,
         }
@@ -206,7 +205,6 @@ impl Tally {
         // One so long says nothing of now: the slots have it.
         if length > FIVE_MINUTES * 1000 {
             self.recent.clear();
-            self.filled = self.filled.max(clock.now);
             return None;
         }
         // A part for each slot of 5 minutes, just what that slot got.
@@ -219,7 +217,6 @@ impl Tally {
         if let Some(last) = self.last.take() {
             let span = Span { from: last.booted() + self.began, until: last.now };
             self.earlier = Some(self.earlier.map_or(span, |earlier| earlier.join(span)));
-            self.filled = self.filled.max(last.now);
         }
         self.began = 0;
         self.counters.clear();
@@ -235,7 +232,6 @@ impl Tally {
     fn follow_jump(&mut self, last: &Clock, now: &Clock) {
         if (now.booted() - last.booted()).abs() > JUMP {
             self.recent.clear();
-            self.filled = self.filled.max(last.now);
         }
     }
 
@@ -346,6 +342,7 @@ impl Tally {
         if let Some((clock, _)) = self.clock {
             on_disk.told(clock, &self.boot);
         }
+        on_disk.start_anew(&std::mem::take(&mut self.anew).into_iter().collect::<Vec<_>>());
         *self = Tally {
             clock: self.clock,
             ports: std::mem::take(&mut self.ports),
@@ -374,6 +371,9 @@ impl Tally {
     /// the device they are of was forgotten and is new now. What the home and its groups did stays. It is
     /// written at once.
     pub fn start_anew(&mut self, addresses: &[String]) {
+        if self.file.waits() {
+            self.anew.extend(addresses.iter().cloned());
+        }
         let anew: Vec<Counted> = self
             .series
             .keys()

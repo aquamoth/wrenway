@@ -23,6 +23,16 @@ describe('a frame of the live chart', () => {
     expect(sent.now.parts).toEqual([2e5, 1e5, 2e5])
   })
 
+  it('lists the groups that carried anything as far back as it goes, the same both ways, and the deleted ones without a speed', () => {
+    // Visitors and a group since deleted were there two hours ago; the console only sends.
+    const old = (group: string | null, bytes: number[]) => ({ group, received_bytes: bytes, sent_bytes: bytes, peak_received_bps: [0, 0], peak_sent_bps: [0, 0] })
+    const recording = new Recording({ starts: [START, START + 7200], seconds: [300, 10], series: [old('home', [0, 1000]), old('visitors', [1000, 0]), old(null, [1000, 0])] }, true)
+    const listed = (over: Partial<Setting>, now = START + 7208) => frameAt(recording, now, setting(over)).listed.map((l) => [l.part.name, l.speed])
+    expect(listed({ range: 'Day' })).toEqual([['home', 800], ['visitors', 0], ['Deleted groups', undefined]])
+    expect(listed({ range: 'Day', view: { by: 'group', way: 'sent', parts } })).toEqual([['home', 800], ['visitors', 0], ['Deleted groups', undefined]])
+    expect(listed({ range: 'Hour' })).toEqual([['home', 800]])
+  })
+
   it('shows both ways of one thing, in the unit asked for', () => {
     const recording = new Recording({ ...seconds, series: [series(null, 12_500_000)] }, false)
     const frame = frameAt(recording, START + 58, setting({ view: { by: 'way' }, unit: 'MB/s' }))

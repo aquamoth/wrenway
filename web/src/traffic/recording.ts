@@ -99,6 +99,11 @@ export class Recording {
     )
   }
 
+  /** Whether each lane carried anything between two moments, either way. */
+  carried(from: number, until: number): boolean[] {
+    return [...this.lanes.values()].map((l) => this.starts.length > 0 && [l.received, l.sent].some((sums) => this.total(sums, until) > this.total(sums, from)))
+  }
+
   /**
    * How fast each lane was in slice `i` of those 2^k seconds long, counted from 1970: always cut at the
    * same moments, so once one is over its speeds never change, and nothing moves up or down because

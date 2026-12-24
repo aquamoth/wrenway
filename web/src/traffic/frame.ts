@@ -3,7 +3,7 @@
 import { BITS_IN, type TrafficUnit } from '../ui/trafficUnit'
 import { areaPath, linePath, points, RANGES, speedScale, speedTicks, stackPaths, timeScale, timeTicks, topOf, type Point, type Range } from './chart'
 import { partIn, type Part } from './groups'
-import type { Recording, Speeds } from './recording'
+import { DELETED, type Recording, type Speeds } from './recording'
 
 /** What a chart shows: both ways of one device, group or port, or one way of the whole home by access group. */
 export type View = { by: 'way' } | { by: 'group'; way: 'received' | 'sent'; parts: Part[] }
@@ -15,12 +15,17 @@ export type Frame = {
   points: Point[]
   /** The parts there is anything of, in order; empty for one by way. */
   parts: Part[]
+  /** Those that carried anything as far back as the chart goes, either way, and how fast each is now; the deleted groups have no speed. */
+  listed: { part: Part; speed?: number }[]
   /** The top of the speed axis, on its way to where it should be. */
   top: number
   times: ReturnType<typeof timeTicks>
   speeds: { value: number; y: number }[]
   paths: { highest: string; area: string; received: string; sent: string } | null
+  /** From the bottom up, each drawn before the ones under it. */
   layers: { part: Part; path: string }[]
+  /** The lines between the layers. */
+  seams: string
   /** How fast it is now, in bits per second. */
   now: Said
   /** How fast it was at a point. */
@@ -56,11 +61,15 @@ export function frameAt(recording: Recording, now: number, setting: Setting, bef
   const top = same && Math.abs(before.top - goal) > goal / 500 ? before.top + (goal - before.top) * 0.15 : goal
   const y = speedScale(height, top * per)
 
+  const stack = stackPaths(all, y, parts.map((_, n) => (p) => partOf(p.drawn, n)))
+  const carried = recording.carried(now - max, now)
   const said = (speeds: Speeds[]): Said => ({ ...only(speeds), parts: parts.map((_, n) => partOf(speeds, n)) })
+  const latest = said(recording.speeds(now))
   return {
     setting,
     points: all,
     parts,
+    listed: parts.map((part, n) => ({ part, speed: part.key === DELETED ? undefined : latest.parts[n] })).filter((_, n) => made[n].some((lane) => carried[lane])),
     top,
     times: timeTicks(width, max),
     speeds: speedTicks(height, goal).map((value) => ({ value, y: y(value * per) })).filter((s) => s.y > 0),
@@ -73,8 +82,9 @@ export function frameAt(recording: Recording, now: number, setting: Setting, bef
             sent: linePath(all, y, (p) => only(p.drawn).sent),
           }
         : null,
-    layers: view.by === 'group' ? stackPaths(all, y, parts.map((_, n) => (p) => partOf(p.drawn, n))).map((path, n) => ({ part: parts[n], path })) : [],
-    now: said(recording.speeds(now)),
+    layers: parts.map((part, n) => ({ part, path: stack.areas[n] })),
+    seams: stack.seams,
+    now: latest,
     said: (point) => said(point.own),
   }
 }

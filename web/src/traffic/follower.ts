@@ -6,8 +6,8 @@ import type { Reading, Recording } from './recording'
 
 /** Not read again sooner than this after the last time, in milliseconds. */
 const READ_AGAIN = 5_000
-/** After this many live readings, the history is read again: it keeps old ones in fewer. */
-const MANY = 3600
+/** After this many live readings, a day of a second each, the history is read again, so they don't pile up for ever. */
+const MANY = 86_400
 
 /** Where the readings come from: the history, or what to say instead, and the live readings. */
 export type Source = {
