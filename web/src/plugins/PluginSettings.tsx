@@ -1,6 +1,7 @@
 // A plugin's settings, drawn from what its version here declares (docs/design/plugins.md: Settings and the
 // web UI): a switch, a text, a choice or a set of access groups, each named by its label. No code of the
-// plugin's runs in the page. Each change is saved as it is made, and the plugin is sent it at once.
+// plugin's runs in the page. Each change is saved as it is made, and the plugin is sent it at once: a text
+// only when the owner is done with it, since a plugin would work with a half-typed address too.
 //
 // The router says each setting's kind and value, so a value of another type than its kind's never comes;
 // were one to, it reads as an empty one.
@@ -44,7 +45,7 @@ function Setting({ setting: { kind, label, value, options }, save }: { setting: 
     case 'text':
       return (
         <Named label={label}>
-          <InlineField label={label} value={text} save={save} maxLength={MAX_PLUGIN_TEXT} optional />
+          <InlineField label={label} value={text} save={save} maxLength={MAX_PLUGIN_TEXT} optional whole />
         </Named>
       )
     case 'choice':
