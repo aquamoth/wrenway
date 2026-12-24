@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::{sync::Notify, time::Instant};
@@ -99,7 +100,7 @@ impl Keeper {
         if watch.asks_for_a_link(&seen, now) {
             self.tailscaled.tell("POST", "login-interactive", None).await?;
         }
-        Ok(watch.status(&seen, wanted, now))
+        Ok(watch.status(&seen, wanted, now, Timestamp::now()))
     }
 
     async fn status<T: DeserializeOwned>(&self, what: &str) -> Result<T, ApiError> {

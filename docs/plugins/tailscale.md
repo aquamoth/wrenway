@@ -13,7 +13,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 
 **Use home's internet from outside** makes the router an exit node: a device that chooses it in Tailscale's app has all its traffic go through home, as if it were there. It is approved in the same place.
 
-**Tell Tailscale to keep the router signed in:** a sign-in lasts 180 days there. In the list of machines, **Disable key expiry** for `wrenway`. Otherwise the plugin asks you to sign in again, which is best done before you travel.
+**Tell Tailscale to keep the router signed in:** a sign-in lasts 180 days there. In the list of machines, **Disable key expiry** for `wrenway`. Otherwise the plugin says when the sign-in ends, from two weeks before. After that nothing at home can be reached from outside, and you sign in again at home.
 
 ## What it says
 
@@ -23,6 +23,7 @@ Then open what you want by its address, such as `192.0.2.20`. A device needs not
 | Approve the router, its subnets, or it as exit node | **Open Tailscale**, and approve it |
 | Sign the router for the tailnet lock | Sign it from a device that may: you turned Tailscale's tailnet lock on |
 | Connected. Choose what to reach. | Choose an access group, or the exit node |
+| The sign-in ends on a date | **Open Tailscale**, and **Disable key expiry** for `wrenway` |
 | Connected | |
 | Can't reach Tailscale | See whether the internet works. Devices already connected may go on for a while |
 | Tailscale doesn't answer | Wait: it is started again by itself |

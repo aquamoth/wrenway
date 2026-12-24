@@ -106,6 +106,7 @@ varlinkctl call unix:/tmp/tailscale.sock org.wrenway.Plugin1.Configure '{"config
 varlinkctl call unix:/tmp/tailscale.sock org.wrenway.Plugin1.Status '{}'    # the link to sign in with
 headscale auth register --user owner --auth-id <the link's last part>
 headscale nodes approve-routes -i 1 -r 192.0.2.0/24
+headscale nodes expire -i 1 -e 2030-01-03T10:00:00Z                         # when the sign-in ends
 ```
 
 `plugin` needs `tailscaled` beside it, as in the packed plugin's folder, headscale needs a certificate the plugin's computer trusts, and the device outside runs Tailscale's own command with `--login-server` and `--accept-routes`. What a device outside must not reach is worth trying on a box or in the behaviour suite's container, where the firewall's rule is: the router's address at home, its address in the tailnet, and a group that wasn't chosen.

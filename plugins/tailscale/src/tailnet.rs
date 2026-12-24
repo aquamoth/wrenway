@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use wrenway_plugin::{Configuration, Status};
@@ -24,6 +25,10 @@ const LINK_COMES_WITHIN: Duration = Duration::from_secs(60);
 
 /// How often to ask while there is a link. tailscaled keeps the one it has until it is about to be too old.
 const LINK_ASKED_EVERY: Duration = Duration::from_secs(3600);
+
+/// How long before the sign-in ends the owner is told. Once it has ended nobody gets in from outside, not
+/// even to sign in again.
+const TOLD_BEFORE_THE_END: SignedDuration = SignedDuration::from_hours(14 * 24);
 
 /// How long it may take to reach Tailscale before that is a problem.
 const REACHED_WITHIN: Duration = Duration::from_secs(30);
@@ -123,6 +128,9 @@ struct Own {
     /// and nor may be one that is approved while another machine serves it.
     #[serde(rename = "AllowedIPs")]
     sent: Option<BTreeSet<String>>,
+    /// When its sign-in ends; none when it doesn't.
+    #[serde(rename = "KeyExpiry")]
+    ends: Option<Timestamp>,
 }
 
 impl Seen {
@@ -162,9 +170,9 @@ impl Watch {
         asks
     }
 
-    /// How it is, for the owner, who chose `wanted`.
-    pub fn status(&mut self, seen: &Seen, wanted: &Wanted, now: Instant) -> Status {
-        if let Some(status) = settled(seen, wanted) {
+    /// How it is, for the owner, who chose `wanted`, at `now`, which the box's clock calls `clock`.
+    pub fn status(&mut self, seen: &Seen, wanted: &Wanted, now: Instant, clock: Timestamp) -> Status {
+        if let Some(status) = settled(seen, wanted, clock) {
             self.unreached = None;
             return status;
         }
@@ -183,20 +191,20 @@ fn in_tailscale(text: &str) -> Status {
 }
 
 /// How it is, unless it is on its way to Tailscale.
-fn settled(seen: &Seen, wanted: &Wanted) -> Option<Status> {
+fn settled(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Option<Status> {
     match seen.state.as_str() {
         "NeedsLogin" if !seen.sign_in.is_empty() => {
             let text = if seen.has_signed_in { "Signed out" } else { "Not signed in" };
             Some(Status::attention(text).with_link("Sign in", seen.sign_in.as_str()))
         }
         "NeedsMachineAuth" => Some(in_tailscale("Approve the router in Tailscale")),
-        "Running" if seen.is_connected() => Some(connected(seen, wanted)),
+        "Running" if seen.is_connected() => Some(connected(seen, wanted, clock)),
         _ => None,
     }
 }
 
 /// How it is once it is signed in and Tailscale is reached: the first thing the owner has to do, if any.
-fn connected(seen: &Seen, wanted: &Wanted) -> Status {
+fn connected(seen: &Seen, wanted: &Wanted, clock: Timestamp) -> Status {
     if seen.troubles.iter().flatten().any(|text| text.contains("locked out")) {
         return in_tailscale("Sign the router for the tailnet lock");
     }
@@ -207,6 +215,10 @@ fn connected(seen: &Seen, wanted: &Wanted) -> Status {
         (true, false) => return in_tailscale("Approve the router's subnets in Tailscale"),
         (false, true) => return in_tailscale("Approve the router as exit node in Tailscale"),
         (false, false) => {}
+    }
+    let ends = seen.own.as_ref().and_then(|own| own.ends);
+    if let Some(end) = ends.filter(|end| end.duration_since(clock) < TOLD_BEFORE_THE_END) {
+        return in_tailscale(&format!("The sign-in ends on {}", end.to_zoned(TimeZone::UTC).strftime("%-d %B")));
     }
     Status::well(if wanted.nothing() { "Connected. Choose what to reach." } else { "Connected" })
 }
@@ -241,9 +253,14 @@ mod tests {
         seen(json!({ "BackendState": "NeedsLogin", "AuthURL": link, "HaveNodeKey": false, "Self": null }))
     }
 
+    /// What the box's clock says in these tests.
+    fn today() -> Timestamp {
+        "2026-12-24T18:00:00Z".parse().unwrap()
+    }
+
     /// What is shown at once.
     fn shown(seen: &Seen, wanted: &Wanted) -> (Health, String, Option<String>) {
-        let status = Watch::default().status(seen, wanted, Instant::now());
+        let status = Watch::default().status(seen, wanted, Instant::now(), today());
         let text = status.text.unwrap();
         assert!(text.chars().count() <= 100, "{text}");
         (status.health, text, status.link.map(|link| link.label))
@@ -326,6 +343,24 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_the_sign_in_is_told_two_weeks_before_unless_something_waits() {
+        let home = wanted(&["192.0.2.0/24"], false);
+        let ending = |approved: &[&str], end: &str| {
+            let own = json!({ "Online": true, "AllowedIPs": approved, "KeyExpiry": end });
+            seen(json!({ "BackendState": "Running", "AuthURL": "", "Self": own }))
+        };
+        let far = ending(&["192.0.2.0/24"], "2027-01-07T18:00:00Z");
+        assert_eq!(shown(&far, &home), (Health::Well, "Connected".into(), None));
+
+        let told = |text: &str| (Health::Attention, text.to_string(), Some("Open Tailscale".to_string()));
+        let near = ending(&["192.0.2.0/24"], "2027-01-07T17:59:59Z");
+        assert_eq!(shown(&near, &home), told("The sign-in ends on 7 January"));
+        let near = ending(&[], "2027-01-03T08:00:00Z");
+        assert_eq!(shown(&near, &wanted(&[], false)), told("The sign-in ends on 3 January"));
+        assert_eq!(shown(&near, &home), told("Approve the router's subnets in Tailscale"));
+    }
+
+    #[test]
     fn a_status_that_says_it_otherwise_is_found_out() {
         for status in [
             json!({}),
@@ -346,10 +381,10 @@ mod tests {
         // Nor is there a link to sign in with, then.
         let starting = seen(json!({ "BackendState": "Starting", "AuthURL": "" }));
         for seen in [offline, waiting_to_sign_in(""), starting] {
-            assert_eq!(watch.status(&seen, &home, start), Status::well("Connecting"), "{seen:?}");
-            let later = watch.status(&seen, &home, start + REACHED_WITHIN);
+            assert_eq!(watch.status(&seen, &home, start, today()), Status::well("Connecting"), "{seen:?}");
+            let later = watch.status(&seen, &home, start + REACHED_WITHIN, today());
             assert_eq!(later, Status::problem("Can't reach Tailscale"), "{seen:?}");
-            let back = watch.status(&running(&["192.0.2.0/24"]), &home, start + REACHED_WITHIN);
+            let back = watch.status(&running(&["192.0.2.0/24"]), &home, start + REACHED_WITHIN, today());
             assert_eq!(back, Status::well("Connected"));
         }
     }
