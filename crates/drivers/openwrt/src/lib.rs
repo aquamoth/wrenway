@@ -9,6 +9,7 @@
 //! from what it runs: what wasn't saved is staged again; one set up as the router set it is taken
 //! as done, and one changed since is left as it is.
 
+mod firmware;
 mod guard;
 mod ports;
 pub mod read;
@@ -19,15 +20,17 @@ pub mod wifi;
 use std::{
     collections::BTreeMap,
     net::{Ipv4Addr, SocketAddrV4},
+    path::Path,
     time::Duration,
 };
 
 use serde_json::{Value, json};
 use wrenway_adoption::{
     AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
-    DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, Learned, MacAuthSupport, ModelPattern, ModelSpec,
-    PortRole, PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session,
-    StepOutcome, StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
+    DriverRead, FactoryProbe, Failure, FeatureSupport, FirmwareFile, FirmwareNews, FirmwareTrouble, HouseholdWifi,
+    Internet, Learned, MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsReading,
+    PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing, Unread, Watch,
+    WebPorts, WifiApplied, WifiCapabilities, http::Web,
 };
 
 use crate::ubus::Ubus;
@@ -104,6 +107,17 @@ impl OpenWrt {
             Err(ubus::Error::OtherPin) => Err(Unread::OtherPin),
             Err(e) => Err(Unread::NoAnswer(e.failure("its ubus couldn't be reached").0)),
         }
+    }
+
+    /// A session signed in with the password the router keeps for it.
+    async fn keeping(&self, reach: &Reach, creds: &Credentials) -> Result<Ubus, Failure> {
+        let password = creds.admin_password.as_deref().filter(|_| reach.pin.is_some());
+        let password = password.ok_or_else(|| Failure::new("no root password is kept for it"))?;
+        self.signed_in(reach, password).await.map_err(|unread| match unread {
+            Unread::NoAnswer(why) => Failure::new(why),
+            Unread::Password => Failure::refused("it refuses the password the router gave it"),
+            Unread::OtherPin => Failure::new(wrenway_adoption::http::OTHER_PIN),
+        })
     }
 
     /// What tells one OpenWrt from another to [`table::changing`]: its address, and the port its
@@ -329,6 +343,41 @@ impl Driver for OpenWrt {
         plan: &PortsPlan,
     ) -> Result<Option<PortsApplied>, Failure> {
         ports::configure(self, reach, creds, plan).await
+    }
+
+    async fn firmware_news(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        _model: &str,
+        running: Option<&str>,
+        internet: &dyn Internet,
+    ) -> Result<FirmwareNews, FirmwareTrouble> {
+        let Some(running) = running else { return Ok(FirmwareNews::default()) };
+        let mut ubus = self.keeping(reach, creds).await.map_err(FirmwareTrouble::Device)?;
+        let board = firmware::board(&mut ubus, reach.at).await.map_err(FirmwareTrouble::Device)?;
+        Ok(FirmwareNews { running: Some(running.into()), newer: firmware::newer(running, &board, internet).await? })
+    }
+
+    async fn firmware_file(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        _model: &str,
+        version: &str,
+        internet: &dyn Internet,
+    ) -> Result<FirmwareFile, FirmwareTrouble> {
+        let mut ubus = self.keeping(reach, creds).await.map_err(FirmwareTrouble::Device)?;
+        let board = firmware::board(&mut ubus, reach.at).await.map_err(FirmwareTrouble::Device)?;
+        firmware::file(version, &board, self.timing.poll * 20, internet).await
+    }
+
+    /// Held off while its settings are applied or its packages installed, and holding them off.
+    async fn install_firmware(&self, reach: &Reach, creds: &Credentials, file: &Path) -> Result<(), Failure> {
+        let changing = table::changing(self.key(reach.at));
+        let _changing = changing.lock().await;
+        let mut ubus = self.keeping(reach, creds).await?;
+        firmware::install(&mut ubus, reach.at, file).await
     }
 
     fn reads_ports(&self) -> bool {

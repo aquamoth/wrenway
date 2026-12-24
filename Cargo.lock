@@ -5071,6 +5071,7 @@ dependencies = [
  "wrenway-adoption",
  "wrenway-fakes",
  "wrenway-snmp",
+ "wrenway-zyxel-downloads",
 ]
 
 [[package]]
@@ -5099,6 +5100,7 @@ dependencies = [
  "tracing",
  "wrenway-adoption",
  "wrenway-fakes",
+ "wrenway-zyxel-downloads",
 ]
 
 [[package]]
@@ -5261,6 +5263,17 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zlink-core",
+]
+
+[[package]]
+name = "wrenway-zyxel-downloads"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "flate2",
+ "tempfile",
+ "tokio",
+ "wrenway-adoption",
 ]
 
 [[package]]

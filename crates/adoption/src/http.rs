@@ -19,6 +19,7 @@
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
+    path::Path,
     str::FromStr,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
@@ -27,7 +28,7 @@ use std::{
 use rustls::{
     DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    pki_types::{CertificateDer, ServerName, UnixTime},
+    pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject},
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -45,6 +46,12 @@ pub const OTHER_PIN: &str = "it showed a different identity key than the one pin
 /// A certificate's SHA-256 fingerprint, as it is pinned and kept: 64 lowercase hex digits.
 pub fn fingerprint(der: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, der).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The fingerprint of the first certificate in `text`, in PEM, as a device's CLI prints one.
+pub fn fingerprint_of_pem(text: &str) -> Option<String> {
+    let at = text.find("-----BEGIN CERTIFICATE-----")?;
+    CertificateDer::from_pem_slice(&text.as_bytes()[at..]).ok().map(|der| fingerprint(&der))
 }
 
 /// A byte stream to a device: a TCP connection, or a HAL's relay to it.
@@ -208,14 +215,7 @@ impl Web {
         body: Option<&str>,
     ) -> Result<Option<Body>, Failure> {
         let body = body.unwrap_or_default();
-        let mut matching: Vec<_> = self.cookies.iter().filter(|c| c.matches(target)).collect();
-        matching.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
-        let cookies = if matching.is_empty() {
-            String::new()
-        } else {
-            let all: Vec<_> = matching.iter().map(|c| format!("{}={}", c.name, c.value)).collect();
-            format!("Cookie: {}\r\n", all.join("; "))
-        };
+        let cookies = self.cookies_for(target);
         let request = format!(
             "{method} {target} HTTP/1.0\r\nHost: {at}\r\n{cookies}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
@@ -246,6 +246,73 @@ impl Web {
             self.cookies.push(cookie);
         }
         Ok(body_of(&bytes))
+    }
+
+    /// Posts the file at `path` to `target` at `at` as a browser's form does (`multipart/form-data`):
+    /// `fields` first, in their order, then the file as `field`. Its answer's body, or `None` when it
+    /// gave none within `wait`, which the whole upload takes from.
+    pub async fn upload(
+        &mut self,
+        at: Ipv4Addr,
+        target: &str,
+        fields: &[(&str, &str)],
+        field: &str,
+        path: &Path,
+        wait: Duration,
+    ) -> Result<Option<Body>, Failure> {
+        const BOUNDARY: &str = "----WrenwayFormBoundary7d1c3f0a5b2e4968";
+        let unread = |e: std::io::Error| Failure::new(format!("the file to send it couldn't be read: {e}"));
+        let file = tokio::fs::File::open(path).await.map_err(unread)?;
+        let size = file.metadata().await.map_err(unread)?.len();
+        let mut head = String::new();
+        for (name, value) in fields {
+            head.push_str(&format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            ));
+        }
+        head.push_str(&format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"firmware.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        ));
+        let tail = format!("\r\n--{BOUNDARY}--\r\n");
+        let request = format!(
+            "POST {target} HTTP/1.0\r\nHost: {at}\r\n{}Content-Type: multipart/form-data; boundary={BOUNDARY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}",
+            self.cookies_for(target),
+            head.len() as u64 + size + tail.len() as u64,
+        );
+        let tls_config = match self.scheme {
+            Scheme::Https => Some(self.tls_config()?),
+            Scheme::Http => None,
+        };
+        let answer = async {
+            let mut stream: Box<dyn Stream> = match tls_config {
+                Some(config) => Box::new(self.tls(config, at).await?),
+                None => self
+                    .connector
+                    .connect(at, self.ports.http)
+                    .await
+                    .map_err(|e| Failure::new(format!("its web UI at {at} doesn't answer: {e}")))?,
+            };
+            let broke = |e: std::io::Error| Failure::new(format!("its web UI broke off: {e}"));
+            stream.write_all(request.as_bytes()).await.map_err(broke)?;
+            // Never more than was announced, whatever became of the file meanwhile.
+            tokio::io::copy(&mut file.take(size), &mut stream).await.map_err(broke)?;
+            exchange(stream, &tail).await
+        };
+        match tokio::time::timeout(wait, answer).await {
+            Ok(bytes) => Ok(body_of(&bytes?)),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The `Cookie` line for `target`, or nothing.
+    fn cookies_for(&self, target: &str) -> String {
+        let mut matching: Vec<_> = self.cookies.iter().filter(|c| c.matches(target)).collect();
+        matching.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+        if matching.is_empty() {
+            return String::new();
+        }
+        let all: Vec<_> = matching.iter().map(|c| format!("{}={}", c.name, c.value)).collect();
+        format!("Cookie: {}\r\n", all.join("; "))
     }
 
     /// The shared TLS client configuration for this `Web`, created once so `rustls` resumes TLS
@@ -283,6 +350,20 @@ impl Web {
             .await
             .map_err(|_| Failure::new(format!("its web UI at {at} doesn't answer")))?
     }
+}
+
+/// TLS over `stream`, a connection to the device at `at` that isn't its web UI, such as its FTP
+/// server's: refused before anything is sent unless it shows the certificate whose fingerprint is
+/// `pin`.
+pub async fn pinned_tls(stream: Box<dyn Stream>, at: Ipv4Addr, pin: &str) -> Result<Box<dyn Stream>, Failure> {
+    let name = ServerName::IpAddress(std::net::IpAddr::V4(at).into());
+    let connected = tokio_rustls::TlsConnector::from(pinned_tls_config(pin)?).connect(name, stream).await;
+    connected.map(|tls| Box::new(tls) as Box<dyn Stream>).map_err(|e| {
+        match e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
+            Some(rustls::Error::General(why)) => Failure::new(why.clone()),
+            _ => Failure::new(format!("it didn't take TLS: {e}")),
+        }
+    })
 }
 
 /// Builds a `rustls::ClientConfig` pinned to `pinned` with in-memory TLS session resumption.
@@ -506,6 +587,15 @@ mod tests {
         assert!(!verify(&other), "another");
     }
 
+    #[test]
+    fn a_certificate_a_cli_prints_has_the_fingerprint_it_is_pinned_by() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap().self_signed(&key).unwrap();
+        let printed = format!("show ca …\ncertificate: default\n{}\nRouter(config)# ", certificate.pem());
+        assert_eq!(fingerprint_of_pem(&printed), Some(fingerprint(certificate.der())));
+        assert_eq!(fingerprint_of_pem("% Parse error"), None);
+    }
+
     async fn served() -> (std::net::SocketAddr, String, Arc<std::sync::Mutex<Vec<String>>>) {
         let key = rcgen::KeyPair::generate().unwrap();
         let certificate = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap().self_signed(&key).unwrap();
@@ -539,6 +629,23 @@ mod tests {
             }
         });
         (address, pin, read)
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_up_as_a_browsers_form_sends_it() {
+        let (address, pin, read) = served().await;
+        let at = Ipv4Addr::new(192, 0, 2, 1);
+        let mut web = Web::https_only(WebPorts { http: 80, https: 443 }, Duration::from_secs(5))
+            .through(Connector::relayed(at, Endpoint::Tcp(address)))
+            .pinned_to(Some(pin));
+        let path = std::env::temp_dir().join(format!("wrenway-upload-{}", std::process::id()));
+        std::fs::write(&path, b"\x1f\x8bimage").unwrap();
+        let answer = web.upload(at, "/up", &[("name", "value")], "file", &path, Duration::from_secs(5)).await;
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(answer.unwrap().as_deref(), Some("ok"));
+        let head = read.lock().unwrap()[0].clone();
+        assert!(head.starts_with("POST /up HTTP/1.0\r\n"), "{head}");
+        assert!(head.contains("multipart/form-data; boundary="), "{head}");
     }
 
     #[tokio::test]

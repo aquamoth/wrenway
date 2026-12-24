@@ -12,6 +12,7 @@ members = [
     "crates/drivers/gs108t",
     "crates/drivers/gs1900",
     "crates/drivers/openwrt",
+    "crates/drivers/zyxel-downloads",
     "crates/drivers/zyxel-nwa",
     "crates/fakes",
     "crates/core",
@@ -36,6 +37,7 @@ default-members = [
     "crates/drivers/gs108t",
     "crates/drivers/gs1900",
     "crates/drivers/openwrt",
+    "crates/drivers/zyxel-downloads",
     "crates/drivers/zyxel-nwa",
     "crates/fakes",
     "crates/core",
@@ -61,6 +63,7 @@ wrenway-adoption = { path = "crates/adoption" }
 wrenway-driver-gs108t = { path = "crates/drivers/gs108t" }
 wrenway-driver-gs1900 = { path = "crates/drivers/gs1900" }
 wrenway-driver-openwrt = { path = "crates/drivers/openwrt" }
+wrenway-zyxel-downloads = { path = "crates/drivers/zyxel-downloads" }
 wrenway-driver-zyxel-nwa = { path = "crates/drivers/zyxel-nwa" }
 wrenway-core = { path = "crates/core" }
 wrenway-snmp = { path = "crates/snmp" }
@@ -131,6 +134,8 @@ ring = "0.17"
 # Zstandard: the compressed image, which is the upgrade file too. The box reads it; `cargo xtask image`
 # writes it, on every processor (`zstdmt`, xtask's own).
 zstd = { version = "0.13", default-features = false }
+# The deflate inside a vendor's zip: a device's firmware is unpacked from it.
+flate2 = "1"
 # SSH, for the access points whose only channel is their CLI (the Zyxel NWA driver and its fake):
 # client and server, on Tokio, its cryptography on `ring` like every TLS crate here. Only the
 # algorithms such a unit may offer: AES, Diffie-Hellman and ECDH, RSA and ECDSA host keys.

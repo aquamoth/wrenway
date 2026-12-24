@@ -236,6 +236,18 @@ pub async fn read_own(at: Ipv4Addr, port: u16, wait: Duration, own: &str) -> Opt
     read_wiring(&client).await
 }
 
+/// The text at `oid`, such as a vendor's own object with the firmware's version, read at `at:port`
+/// with `community`: `None` where it gives none.
+pub async fn text(at: Ipv4Addr, port: u16, wait: Duration, community: &str, oid: &[u32]) -> Option<String> {
+    let client = Client::connect(SocketAddr::from((at, port)), community, wait).await.ok()?;
+    match client.get(&[Oid::new(oid)]).await.ok()?.into_iter().next()? {
+        Answer::Value(_, Value::Bytes(text)) => {
+            Some(String::from_utf8_lossy(&text).trim().to_string()).filter(|t| !t.is_empty())
+        }
+        _ => None,
+    }
+}
+
 /// Whether `at:port` answers SNMP with `community`.
 pub async fn answers(at: Ipv4Addr, port: u16, wait: Duration, community: &str) -> bool {
     let Ok(client) = Client::connect(SocketAddr::from((at, port)), community, wait).await else {
@@ -449,6 +461,7 @@ impl Table {
         let ports = self.ports();
         let octets = self.octets(&ports);
         ItemReading {
+            firmware: None,
             vlans: self.vlans(&ports),
             ports,
             neighbours: self.neighbours(),

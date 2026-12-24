@@ -6,7 +6,7 @@
 //! stays valid at any address the device moves to, so a call made after its management moved goes
 //! on where the last left off. What `uci` stages is staged per session.
 
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, path::Path, time::Duration};
 
 use serde_json::{Value, json};
 use wrenway_adoption::{
@@ -102,6 +102,15 @@ impl Ubus {
     /// `object`'s `method` with `args`, in the session at `at`: what it answered, `{}` for nothing.
     pub async fn call(&mut self, at: Ipv4Addr, object: &str, method: &str, args: Value) -> Result<Value, Error> {
         call(&mut self.web, at, &self.session, object, method, args).await
+    }
+
+    /// Puts the file at `file` on the device as `path`, as LuCI's upload does (`cgi-io`), within
+    /// `wait`: what it answered, its `size` as it got it, or its `failure`.
+    pub async fn upload(&mut self, at: Ipv4Addr, path: &str, file: &Path, wait: Duration) -> Result<Value, Failure> {
+        let fields = [("sessionid", self.session.as_str()), ("filename", path)];
+        let answer = self.web.upload(at, "/cgi-bin/cgi-upload", &fields, "filedata", file, wait).await?;
+        let answer = answer.ok_or_else(|| Failure::new("it took too long to take the file"))?;
+        serde_json::from_str(answer.trim()).map_err(|_| Failure::new("it didn't say whether it took the file"))
     }
 }
 

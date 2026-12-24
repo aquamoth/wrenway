@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 wrenway-adoption.workspace = true
+wrenway-zyxel-downloads.workspace = true
 async-trait.workspace = true
 ring.workspace = true
 russh.workspace = true

@@ -37,8 +37,9 @@ use std::{
 
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, Factory, Failure,
-    MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach,
-    ReadAuth, Resumed, Session, StepOutcome, StepSpec, Timing, WebPorts, http::Web, snmp,
+    FirmwareNews, FirmwareTrouble, Internet, MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied,
+    PortsPlan, PortsReading, PortsSupport, Reach, ReadAuth, Resumed, Session, StepOutcome, StepSpec, Timing, WebPorts,
+    http::Web, snmp,
 };
 use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
 
@@ -123,7 +124,10 @@ impl Driver for Gs1900 {
 
     async fn read(&self, reach: &Reach, creds: &Credentials) -> DriverRead {
         let wait = self.timing.answer.min(SNMP_WAIT);
-        let (reading, auth) = snmp::read(reach.at, self.snmp_port, wait, creds).await;
+        let (mut reading, auth) = snmp::read(reach.at, self.snmp_port, wait, creds).await;
+        if let (Some(reading), ReadAuth::Own, Some(own)) = (&mut reading, &auth, creds.snmp_community.as_deref()) {
+            reading.firmware = snmp::text(reach.at, self.snmp_port, wait, own, mib::ZYXEL_SYS_SW_VERSION_STRING).await;
+        }
         let survey = if auth == ReadAuth::Factory && creds.trusted {
             snmp::survey_factory(reach.at, self.snmp_port, wait, &FACTORY, Some(mib::ZYXEL_SYS_SW_VERSION_STRING)).await
         } else {
@@ -152,6 +156,22 @@ impl Driver for Gs1900 {
         plan: &PortsPlan,
     ) -> Result<Option<PortsApplied>, Failure> {
         ports::configure(self.snmp_port, self.web, self.timing, reach, creds, plan).await
+    }
+
+    /// Told of alone: how its web UI takes an image was never captured.
+    async fn firmware_news(
+        &self,
+        _reach: &Reach,
+        _creds: &Credentials,
+        model: &str,
+        running: Option<&str>,
+        internet: &dyn Internet,
+    ) -> Result<FirmwareNews, FirmwareTrouble> {
+        let newer = match running {
+            Some(running) => Some(wrenway_zyxel_downloads::newer(model, running, false, internet).await?),
+            None => None,
+        };
+        Ok(FirmwareNews { running: running.map(str::to_string), newer })
     }
 
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {

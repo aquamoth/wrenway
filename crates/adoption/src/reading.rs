@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 /// What a driver or SNMP reader read from one switch or access point.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemReading {
+    /// Its firmware, as it tells it, its version first; `None` where it doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
     /// Its ports, in order.
     pub ports: Vec<ReadPort>,
     /// Each LLDP neighbour it hears, in the order of its ports.

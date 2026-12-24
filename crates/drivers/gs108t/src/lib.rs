@@ -20,9 +20,9 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use wrenway_adoption::{
     AdoptionPlan, BURST, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, FactoryProbe,
-    Failure, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsReading,
-    PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing, WebPorts,
-    firmware_token,
+    Failure, FirmwareNews, FirmwareTrouble, Internet, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, PortRole,
+    PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome,
+    StepSpec, Survey, Timing, WebPorts, firmware_token,
     http::{self, Web},
     snmp,
 };
@@ -155,6 +155,34 @@ impl Driver for Gs108t {
 
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {
         Box::new(self.setup(reach))
+    }
+
+    /// Its version is on its system page alone, behind its one web session, so no reading tells it.
+    /// Nothing newer is looked for: this driver has nothing to install it with.
+    async fn firmware_news(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        _model: &str,
+        running: Option<&str>,
+        _internet: &dyn Internet,
+    ) -> Result<FirmwareNews, FirmwareTrouble> {
+        if let Some(running) = running {
+            return Ok(FirmwareNews { running: Some(running.into()), newer: None });
+        }
+        let password = creds.admin_password.as_deref();
+        let password =
+            password.ok_or_else(|| FirmwareTrouble::Device(Failure::new("no admin password is kept for it")))?;
+        let mut setup = self.setup(reach);
+        let read = async {
+            setup.sign_in(password).await?;
+            let page = setup.get("/sysInfo.html").await?;
+            pages::identity(&page)
+        };
+        let read = read.await;
+        setup.close().await;
+        let (_, version) = read.map_err(FirmwareTrouble::Device)?;
+        Ok(FirmwareNews { running: Some(version), newer: None })
     }
 
     async fn burst(&self, reach: &Reach) {
