@@ -8,7 +8,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -20,10 +20,12 @@ use tokio::{
 use wrenway_plugin::{Client, Configuration, Endpoint, Group, Info, Status};
 use wrenway_plugin_file::{Source, settings};
 
-/// Stands in for tailscaled: it notes what it was started with, and stays.
+/// Stands in for tailscaled: it notes what it was started with, each part ended by a zero as the kernel
+/// keeps it, and stays.
 const TAILSCALED: &str = r#"#!/bin/sh
 echo $$ > "${0%/*}/pid"
-echo "$@" "$TS_DISABLE_FEATURE" > "${0%/*}/started"
+/bin/cat /proc/$$/environ > "${0%/*}/environment"
+/bin/cat /proc/$$/cmdline > "${0%/*}/command"
 exec /bin/sleep 600
 "#;
 
@@ -43,7 +45,13 @@ struct Plugin {
 struct Tailscaled {
     prefs: Value,
     status: Value,
+    /// The other machines in the owner's network, which it lists when it is asked for them too.
+    peers: Value,
     told: Vec<String>,
+    /// A call it refuses.
+    refuses: &'static str,
+    /// A preference it doesn't know, and so passes over without a word.
+    passes_over: &'static str,
 }
 
 impl Plugin {
@@ -56,7 +64,10 @@ impl Plugin {
         let tailscaled = Arc::new(Mutex::new(Tailscaled {
             prefs: json!({ "ControlURL": "https://example.com", "WantRunning": false, "AdvertiseRoutes": null }),
             status: json!({ "BackendState": "NeedsLogin", "AuthURL": "", "HaveNodeKey": false, "Self": null }),
+            peers: json!({}),
             told: Vec::new(),
+            refuses: "",
+            passes_over: "",
         }));
         let listener = UnixListener::bind(path("tmp/wrenway-tailscale/tailscaled.sock")).unwrap();
         tokio::spawn(answer(listener, tailscaled.clone()));
@@ -86,17 +97,44 @@ impl Plugin {
         self.dir.path().join(name)
     }
 
-    /// Sets it to `set`, and waits until it shows `expected`. Being set again makes it look at once.
-    async fn shows(&self, set: Value, expected: Status) {
-        let is_so = async || {
-            self.client.configure(configuration(set.clone())).await.unwrap();
-            self.client.status().await == Ok(expected.clone())
-        };
-        until(&format!("{expected:?}"), is_so).await;
+    /// Sets it to `set`, once.
+    async fn set(&self, set: Value) {
+        self.client.configure(configuration(set)).await.unwrap();
+    }
+
+    /// Waits until it shows `expected`, which it must come to by itself.
+    async fn shows(&self, expected: Status) {
+        until(&format!("{expected:?}"), async || self.client.status().await == Ok(expected.clone())).await;
+    }
+
+    fn tailscaled(&self) -> MutexGuard<'_, Tailscaled> {
+        self.tailscaled.lock().unwrap()
     }
 
     fn pref(&self, name: &str) -> Value {
-        self.tailscaled.lock().unwrap().prefs[name].clone()
+        self.tailscaled().prefs[name].clone()
+    }
+
+    /// The parts of what the tailscaled it started noted in `name`.
+    async fn noted(&self, name: &str) -> Vec<String> {
+        let mut noted = String::new();
+        until(&format!("tailscaled noted its {name}"), async || {
+            noted = std::fs::read_to_string(self.path("root").join(name)).unwrap_or_default();
+            noted.ends_with('\0')
+        })
+        .await;
+        noted.split_terminator('\0').map(String::from).collect()
+    }
+
+    /// Waits until it ends, and says whether it ended well.
+    async fn ends(&mut self) -> bool {
+        let mut ended = None;
+        until("the plugin ends", async || {
+            ended = self.child.try_wait().unwrap();
+            ended.is_some()
+        })
+        .await;
+        ended.unwrap().success()
     }
 }
 
@@ -147,13 +185,21 @@ async fn answer_one(stream: UnixStream, tailscaled: &Mutex<Tailscaled>) -> std::
     let answer = {
         let mut tailscaled = tailscaled.lock().unwrap();
         match call.as_str() {
+            refused if refused == tailscaled.refuses => ("403 Forbidden", "access denied".to_string()),
             "GET prefs" => ("200 OK", tailscaled.prefs.to_string()),
             "GET status?peers=false" => ("200 OK", tailscaled.status.to_string()),
+            "GET status" => {
+                let mut status = tailscaled.status.clone();
+                status["Peer"] = tailscaled.peers.clone();
+                ("200 OK", status.to_string())
+            }
             "PATCH prefs" => {
                 let change: Value = serde_json::from_slice(&body).unwrap();
                 for (name, value) in change.as_object().unwrap().iter().filter(|(name, _)| !name.ends_with("Set")) {
                     assert!(!change[format!("{name}Set")].is_null(), "tailscaled passes over {name}");
-                    tailscaled.prefs[name] = value.clone();
+                    if name != tailscaled.passes_over {
+                        tailscaled.prefs[name] = value.clone();
+                    }
                 }
                 ("200 OK", tailscaled.prefs.to_string())
             }
@@ -191,47 +237,124 @@ fn signed_in(approved: &[&str]) -> Value {
     json!({ "BackendState": "Running", "AuthURL": "", "HaveNodeKey": true, "Self": own, "Health": null })
 }
 
+/// Asks the owner for what is done in Tailscale's admin console.
+fn approve(text: &str) -> Status {
+    Status::attention(text).with_link("Open Tailscale", "https://login.tailscale.com/admin/machines")
+}
+
 #[tokio::test]
 async fn the_owner_signs_in_and_chooses_what_to_reach() {
     let plugin = Plugin::start().await;
     // Its client takes no plugin but the one its manifest names, and sends it its settings first.
-    let sign_in = Status::attention("Not signed in").with_link("Sign in", "https://example.com/a/1");
-    plugin.shows(json!({}), sign_in).await;
+    plugin.shows(Status::attention("Not signed in").with_link("Sign in", "https://example.com/a/1")).await;
     assert_eq!((plugin.pref("WantRunning"), plugin.pref("ShieldsUp")), (json!(true), json!(true)));
-    assert_eq!(plugin.tailscaled.lock().unwrap().told, ["PATCH prefs", "POST login-interactive"]);
+    assert_eq!(plugin.tailscaled().told, ["PATCH prefs", "POST login-interactive"]);
 
-    plugin.tailscaled.lock().unwrap().status = signed_in(&["100.64.0.1/32"]);
-    plugin.shows(json!({}), Status::well("Connected. Choose what to reach.")).await;
+    // Nothing tells it that the owner did: it looks every few seconds.
+    plugin.tailscaled().status = signed_in(&["100.64.0.1/32"]);
+    plugin.shows(Status::well("Connected. Choose what to reach.")).await;
 
-    let home = json!({ "groups": ["home"] });
-    let approve = Status::attention("Approve the router's subnets in Tailscale")
-        .with_link("Open Tailscale", "https://login.tailscale.com/admin/machines");
-    plugin.shows(home.clone(), approve).await;
+    plugin.set(json!({ "groups": ["home"] })).await;
+    plugin.shows(approve("Approve the router's subnets in Tailscale")).await;
     assert_eq!((plugin.pref("AdvertiseRoutes"), plugin.pref("ShieldsUp")), (json!(["192.0.2.0/24"]), json!(false)));
 
-    plugin.tailscaled.lock().unwrap().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
-    plugin.shows(home, Status::well("Connected")).await;
+    plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
+    plugin.shows(Status::well("Connected")).await;
+}
+
+#[tokio::test]
+async fn another_machine_may_serve_the_subnets() {
+    let plugin = Plugin::start().await;
+    plugin.tailscaled().status = signed_in(&["100.64.0.1/32"]);
+    plugin.tailscaled().peers = json!({ "nodekey:1": { "PrimaryRoutes": ["192.0.2.0/24"] } });
+    plugin.set(json!({ "groups": ["home"] })).await;
+    plugin.shows(Status::well("Connected. Another machine serves the subnets.")).await;
+}
+
+#[tokio::test]
+async fn a_tailscaled_that_cant_be_set_as_wanted_is_a_problem() {
+    let plugin = Plugin::start().await;
+    plugin.tailscaled().status = signed_in(&["100.64.0.1/32", "192.0.2.0/24"]);
+    plugin.shows(Status::well("Connected. Choose what to reach.")).await;
+    let problem = Status::problem("Tailscale can't be set up");
+
+    plugin.tailscaled().refuses = "PATCH prefs";
+    plugin.set(json!({ "groups": ["home"] })).await;
+    plugin.shows(problem.clone()).await;
+    plugin.tailscaled().refuses = "";
+    plugin.shows(Status::well("Connected")).await;
+
+    // A later tailscaled may have another name for it.
+    plugin.tailscaled().passes_over = "ShieldsUp";
+    plugin.set(json!({})).await;
+    plugin.shows(problem.clone()).await;
+    plugin.tailscaled().passes_over = "";
+    plugin.shows(Status::well("Connected. Choose what to reach.")).await;
+
+    plugin.tailscaled().status = json!({ "State": "Running" });
+    plugin.shows(problem).await;
 }
 
 #[tokio::test]
 async fn it_starts_tailscaled_beside_it_and_ends_with_it() {
     let mut plugin = Plugin::start().await;
-    until("tailscaled was started", async || plugin.path("root/started").exists()).await;
-    until("it said how", async || std::fs::read(plugin.path("root/started")).is_ok_and(|said| !said.is_empty())).await;
-    let started = std::fs::read_to_string(plugin.path("root/started")).unwrap();
-    for said in ["--tun=userspace-networking", "--no-logs-no-support", "clientupdate", "ssh"] {
-        assert!(started.contains(said), "{said}: {started}");
-    }
-    assert!(started.contains(&format!("--statedir={} ", plugin.path("state").display())), "{started}");
+    let own = plugin.path("tmp/wrenway-tailscale");
+    let command = [
+        "/bin/sh".to_string(),
+        plugin.path("root/tailscaled").display().to_string(),
+        "--tun=userspace-networking".into(),
+        format!("--statedir={}", plugin.path("state").display()),
+        format!("--socket={}", own.join("tailscaled.sock").display()),
+        "--no-logs-no-support".into(),
+        "--encrypt-state=false".into(),
+        "--hardware-attestation=false".into(),
+    ];
+    assert_eq!(plugin.noted("command").await, command);
+    let mut environment = plugin.noted("environment").await;
+    environment.sort();
+    let left_out = "appconnectors,capture,clientupdate,conn25,debugportmapper,doctor,drive,netlog,portlist,posture,\
+                    relayserver,remoteconfig,ssh,taildrop,wakeonlan";
+    let expected = [
+        "GOMEMLIMIT=160MiB".to_string(),
+        format!("PATH={}", own.join("bin").display()),
+        format!("TS_DISABLE_FEATURE={left_out}"),
+    ];
+    assert_eq!(environment, expected, "and nothing of the plugin's own");
 
     let pid = std::fs::read_to_string(plugin.path("root/pid")).unwrap();
     assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success());
     std::fs::remove_file(plugin.path("root/pid")).unwrap();
-    let mut ended = None;
-    until("the plugin ends", async || {
-        ended = plugin.child.try_wait().unwrap();
-        ended.is_some()
-    })
-    .await;
-    assert!(!ended.unwrap().success(), "systemd starts it again after a failure");
+    assert!(!plugin.ends().await, "systemd starts it again after a failure");
+}
+
+#[tokio::test]
+async fn it_leaves_no_tailscaled_when_it_is_stopped() {
+    let mut plugin = Plugin::start().await;
+    plugin.noted("command").await;
+    let pid = std::fs::read_to_string(plugin.path("root/pid")).unwrap();
+    assert!(Command::new("kill").arg(plugin.child.id().to_string()).status().unwrap().success());
+    assert!(plugin.ends().await);
+    let is_gone =
+        async || !Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success();
+    until("its tailscaled is gone", is_gone).await;
+    std::fs::remove_file(plugin.path("root/pid")).unwrap();
+}
+
+#[tokio::test]
+async fn it_pings_for_tailscaled() {
+    let plugin = Plugin::start().await;
+    // As tailscaled runs it, which finds it on its path.
+    let ping = |address: &str| {
+        let ping = plugin.path("tmp/wrenway-tailscale/bin/ping");
+        Command::new(ping).args(["-c", "1", "-W", "3", address]).output().unwrap()
+    };
+    // The kernel lets nobody ping everybody without asking for it.
+    assert!(!ping("255.255.255.255").status.success());
+    assert!(!ping("nowhere").status.success());
+    let answered = ping("127.0.0.1");
+    if String::from_utf8_lossy(&answered.stderr).contains("Permission denied") {
+        eprintln!("skipped: this group may not open a ping socket (net.ipv4.ping_group_range)");
+        return;
+    }
+    assert!(answered.status.success(), "{answered:?}");
 }
