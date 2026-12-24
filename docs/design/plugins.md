@@ -110,7 +110,7 @@ chain from_a_plugin {
 - **The resolver** answers plugins on `127.0.0.2`, which their own `resolv.conf` names. On `127.0.0.1` it would answer whoever is outside too. The owner's own devices may still ask for the home's names through tailscaled itself, which answers them whatever is chosen.
 - **Broadcast** is in it so that nothing outside can call to a whole subnet at once.
 - **It refuses rather than drops,** so that a wrong address fails at once.
-- **A ping** from a plugin needs no privilege once `net.ipv4.ping_group_range` takes the plugins' group in.
+- **A ping** from a plugin needs no privilege: the image lets every group ping (`net.ipv4.ping_group_range`).
 
 ## Settings and the web UI
 
