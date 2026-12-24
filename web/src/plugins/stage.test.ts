@@ -127,10 +127,10 @@ describe('the list', () => {
   it('says why none is on offer, the same while the router tries again', () => {
     expect(noOffers(undefined, false, false)?.text).toBe('Fetching the list…')
     expect(noOffers('checking', false, false)?.text).toBe('Fetching the list…')
-    expect(noOffers('unreachable', true, false)?.text).toBe('Waiting for the internet')
-    expect(noOffers('checking', true, false)?.text).toBe('Waiting for the internet')
+    expect(noOffers('unreachable', true, false)?.text).toBe("The list couldn't be fetched")
+    expect(noOffers('checking', true, false)?.text).toBe("The list couldn't be fetched")
     expect(noOffers('known', false, false)?.text).toBe('No plugins on offer.')
-    expect(noOffers('unreachable', true, true)?.text).toBe('Waiting for the internet')
+    expect(noOffers('unreachable', true, true)?.text).toBe("The list couldn't be fetched")
     expect(noOffers('known', false, true), 'the installed ones are all there is').toBeNull()
     expect(noOffers('checking', false, true), 'they may be, and nothing moves').toBeNull()
   })

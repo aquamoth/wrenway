@@ -365,7 +365,7 @@ test('without the internet the list waits, and comes by itself; and so does an i
   await testbed.activate()
   await testbed.sim('plugin-list', 'unreachable')
   const page = await openList(testbed)
-  await expect(list(page).getByRole('region', { name: 'On offer' }).getByRole('status')).toHaveText('Waiting for the internet')
+  await expect(list(page).getByRole('region', { name: 'On offer' }).getByRole('status')).toHaveText("The list couldn't be fetched")
   await screenshot(page, 'list-waiting')
   await testbed.sim('plugin-list', '1.0.0')
   await expect(row(page)).toBeVisible({ timeout: 15_000 })

@@ -49,7 +49,9 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
     let on_disk = live.on_disk(id);
     let manifest = on_disk.iter().find(|(v, _)| Some(v) == here).map(|(_, manifest)| *manifest);
 
-    let answer = live.answers.get(id).filter(|answer| running.as_ref() == Some(&answer.version));
+    // While the version that runs is stopped for the one to run, neither its answer nor its stops are its successor's.
+    let replaced = running.is_some() && running.as_ref() != here;
+    let answer = live.answers.get(id).filter(|answer| !replaced && running.as_ref() == Some(&answer.version));
     let (stage, waits_for) = match set.is_some() {
         false if matches!(offer, Offer::TooNew) => (PluginStage::NeedsNewerWrenway, None),
         false => (PluginStage::OnOffer, None),
@@ -61,7 +63,7 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
             updating: update.is_some(),
             fetching: live.fetches.contains_key(id),
             unpacking: live.told_of(id).is_some_and(|told| told.state == PluginActivity::Unpacking),
-            restarting: live.told_of(id).is_some_and(|told| told.state == PluginActivity::Restarting),
+            restarting: !replaced && live.told_of(id).is_some_and(|told| told.state == PluginActivity::Restarting),
             refusal: live.refusal(id),
             unusable: live.refused.contains_key(id),
             later: live.later.get(id).map(|later| later.why),
@@ -376,6 +378,26 @@ mod tests {
         let shown = plugin(&state(json!({})), &BTreeMap::new(), &live, &id("example")).unwrap().status;
 
         assert_eq!((shown.stage, shown.says), (PluginStage::Starting, None));
+    }
+
+    #[test]
+    fn going_back_from_a_version_that_failed_its_trial_is_starting_the_one_before() {
+        let example = id("example");
+        let failed = KeptPlugin { version: Some(version("1.0.0")), failed: Some(version("1.1.0")), erase: false };
+        let kept = BTreeMap::from([(example.clone(), failed)]);
+        let mut live = running("1.0.0");
+        live.answers.insert(example.clone(), Answer { version: version("1.1.0"), said: None });
+        for state_told in [PluginActivity::Running, PluginActivity::Restarting] {
+            live.hears(told(&["1.0.0", "1.1.0"], Some("1.1.0"), state_told));
+
+            let shown = plugin(&state(json!({})), &kept, &live, &example).unwrap().status;
+
+            assert_eq!(
+                (shown.stage, shown.version.as_deref()),
+                (PluginStage::Starting, Some("1.0.0")),
+                "{state_told:?}"
+            );
+        }
     }
 
     #[test]

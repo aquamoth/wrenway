@@ -23,7 +23,7 @@
 //!
 //! - **The box's own traffic, and the replies to it, always pass**, whatever the reachability area
 //!   says. The replies of switches and access points to the core's SNMP reads fall under this. The one
-//!   exception is a plugin's connections to management on the box itself: they never pass.
+//!   exception is what a plugin sends to the box itself: only its DNS lookups pass.
 //! - **Management means the core's served ports, 80 and 443**, a fixed fact: the reachability area
 //!   says who on the LAN reaches them. The WAN side reaches none of them.
 //! - **NAT, forwarding and the one default route go out the WAN port** the networks area names.
