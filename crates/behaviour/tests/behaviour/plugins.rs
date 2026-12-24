@@ -441,7 +441,7 @@ async fn a_plugin_reaches_the_web_ui_the_resolver_and_the_household_but_no_other
 /// its tunnel to the router (docs/plugins/tailscale.md).
 #[tokio::test]
 async fn a_group_without_the_internet_or_with_it_off_has_no_tunnel_to_a_plugin_either() {
-    let bed = Testbed::start().await;
+    let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
     let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] };

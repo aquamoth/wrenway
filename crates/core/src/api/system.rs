@@ -43,14 +43,17 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(get_old_address))
         .routes(routes!(factory_reset_alone))
         .routes(routes!(download).layer(from_fn(takes_the_password)))
+        // A password that must wait is refused before it waits for another upload.
         .merge(
-            OpenApiRouter::new()
-                .routes(routes!(install).layer(from_fn(takes_the_password)))
-                .routes(routes!(restore).layer(from_fn(takes_the_password)))
-                .routes(routes!(restore_alone))
-                .layer(DefaultBodyLimit::max(most_uploaded()))
-                .layer(from_fn(one_upload_at_a_time)),
+            uploads(OpenApiRouter::new().routes(routes!(install)).routes(routes!(restore)))
+                .layer(from_fn(takes_the_password)),
         )
+        .merge(uploads(OpenApiRouter::new().routes(routes!(restore_alone))))
+}
+
+/// The routes that take a configuration file.
+fn uploads(routes: OpenApiRouter<Arc<Engine>>) -> OpenApiRouter<Arc<Engine>> {
+    routes.layer(DefaultBodyLimit::max(most_uploaded())).layer(from_fn(one_upload_at_a_time))
 }
 
 /// The largest configuration file a restore takes: far more than a store with years of History holds,
