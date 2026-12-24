@@ -206,11 +206,14 @@ impl DebianHal {
         Ok(())
     }
 
-    /// Reads which versions the store has, and that their signatures stand.
+    /// Reads which versions the store has, and that their signatures stand, with the room they leave: the
+    /// core must not take a version for unpacked and the room for what it was before.
     async fn list_plugins(&self) {
         let listed = tokio::task::spawn_blocking(|| plugin_store::on_disk(Path::new(STORE), &Trust::of_the_image()));
         if let Ok(on_disk) = listed.await {
-            self.plugins().on_disk = on_disk;
+            let mut now = self.plugins();
+            now.on_disk = on_disk;
+            now.free_bytes = plugin_store::free_bytes(Path::new(DISK));
         }
     }
 

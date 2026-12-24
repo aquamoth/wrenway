@@ -497,18 +497,6 @@ async fn a_list_that_cant_be_had_is_told_from_a_plugin_that_is_withdrawn() {
 }
 
 #[tokio::test]
-async fn an_index_older_than_one_seen_before_is_refused() {
-    let plugins = PluginBox::new();
-    let core = with_the_list(&plugins).await;
-
-    plugins.published.publishes_as(1, vec![]).unwrap();
-    let (_, list) = core.post(CHECK, json!({})).await;
-
-    assert_eq!(list["offers"], "unreachable");
-    assert_eq!(list["items"][0]["id"], "example", "what was on offer still is");
-}
-
-#[tokio::test]
 async fn a_file_that_cant_be_used_is_refused_and_not_fetched_over_and_over() {
     let plugins = PluginBox::new();
     plugins.published.damages("1.0.0").unwrap();

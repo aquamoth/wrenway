@@ -543,7 +543,7 @@ impl Engine {
             let came = setup.source.index(setup.timing.stalled).await;
             // Whoever asked meanwhile is answered by this one too.
             self.live_plugins().index_asked = false;
-            if let Err(e) = came.map_err(|e| e.to_string()).and_then(|index| self.take_index(index)) {
+            if let Err(e) = came.map_err(|e| e.to_string()).and_then(|index| self.take_index(index, &setup.source)) {
                 tracing::warn!("the plugin index can't be used: {e}");
                 let mut live = self.live_plugins();
                 let later =
@@ -571,16 +571,19 @@ impl Engine {
         Ok(later.or(live.index_came.map(|at| at + timing.index_every)).unwrap_or(now))
     }
 
-    /// Takes `index`, unless it is older than one this router took before: that one may offer again what
-    /// was withdrawn since.
-    fn take_index(&self, index: wrenway_plugin_file::Index) -> Result<(), String> {
+    /// Takes `index`, which came from `source`, unless it is older than one this router took from the web
+    /// before: that one may offer again what was withdrawn since. A folder's isn't counted: its numbers
+    /// are of its own, and the project's would be refused after them.
+    pub(super) fn take_index(&self, index: wrenway_plugin_file::Index, source: &Source) -> Result<(), String> {
         let mut store = self.store();
-        let newest = store.plugin_index_serial().map_err(|e| e.to_string())?;
-        if index.serial < newest {
-            return Err(format!("it is number {}, and this router has seen number {newest}", index.serial));
-        }
-        if index.serial > newest {
-            store.save_plugin_index_serial(index.serial).map_err(|e| e.to_string())?;
+        if source.is_web() {
+            let newest = store.plugin_index_serial().map_err(|e| e.to_string())?;
+            if index.serial < newest {
+                return Err(format!("it is number {}, and this router has seen number {newest}", index.serial));
+            }
+            if index.serial > newest {
+                store.save_plugin_index_serial(index.serial).map_err(|e| e.to_string())?;
+            }
         }
         let mut live = self.live_plugins();
         if live.index.as_ref().is_none_or(|had| had.serial != index.serial) {

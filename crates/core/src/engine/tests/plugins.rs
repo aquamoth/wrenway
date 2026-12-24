@@ -1,9 +1,12 @@
-//! Who may install, update and remove plugins. The rest is tested over the API
+//! Who may install, update and remove plugins, and which index is taken. The rest is tested over the API
 //! (`crates/core/tests/api/plugins.rs`), where there is no other account than root yet.
 
 use super::*;
 use crate::{
-    plugins::tests::{id, index, listed, told},
+    plugins::{
+        Source,
+        tests::{id, index, listed, told},
+    },
     state::PluginSpecPatch,
 };
 
@@ -51,4 +54,22 @@ pub(super) async fn only_the_root_account_installs_updates_and_removes_plugins()
     there.upgrade_plugin(&example, root()).unwrap();
     assert_eq!(there.live_plugins().updates.len(), 1);
     assert!(there.apply(&remove, root(), None).await.unwrap().status.revision.is_some());
+}
+
+#[tokio::test]
+pub(super) async fn only_the_webs_index_is_refused_once_a_newer_one_was_seen() {
+    let engine = with_the_example(false).await;
+    let trust = wrenway_upgrade_file::Trust::default;
+    let web = Source::named("https://plugins.example.com/", trust()).unwrap();
+    let folder = Source::named("/plugins", trust()).unwrap();
+    let numbered =
+        |serial| wrenway_plugin_file::Index { serial, ..(*index(vec![listed("1.0.0", 1)]).unwrap()).clone() };
+
+    // A folder's numbers are its own, and leave the web's alone.
+    engine.take_index(numbered(900), &folder).unwrap();
+    engine.take_index(numbered(5), &web).unwrap();
+    engine.take_index(numbered(5), &web).unwrap();
+    assert!(engine.take_index(numbered(4), &web).unwrap_err().contains("has seen number 5"));
+    assert_eq!(engine.live_plugins().index.as_ref().unwrap().serial, 5, "what was on offer still is");
+    engine.take_index(numbered(4), &folder).unwrap();
 }

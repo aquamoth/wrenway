@@ -55,7 +55,7 @@ By hand, without a box: `cargo run -p wrenway-plugin-example -- --listen unix:/t
 1. It builds the program in a container with Rust on Debian 13, pinned by digest, so the same source gives the same bytes on any computer.
 2. It puts the plugin's root folder together: `plugin`, `third-party-notices.txt` (every crate in the program, musl, and what `downloads.json` brings; a licence that isn't on the list in `xtask/src/notices.rs` fails it), and the third-party programs.
 3. It packs that into `<id>-<version>-<platform>.wrenway-plugin`, signed with the development key, and opens and unpacks the file as a router does.
-4. It writes `index.tar`, the index of what this run packed. Its serial number is the time, so a box always takes a later one.
+4. It writes `index.tar`, the index of what this run packed. Its serial number is the time. The core neither checks nor remembers a folder's serial number, so a box goes back to the project's releases afterwards.
 
 `target/plugins/` holds what the last run packed and nothing else. Delete it to go back to none.
 

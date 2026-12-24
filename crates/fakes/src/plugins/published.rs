@@ -118,7 +118,14 @@ impl Published {
                 return Ok(());
             }
         };
-        let listed = Listed { id: example.id, name: example.name, summary: example.summary, versions, replaced_by };
+        let listed = Listed {
+            id: example.id,
+            name: example.name,
+            summary: example.summary,
+            versions,
+            withdrawn: vec![],
+            replaced_by,
+        };
         let mut plugins = vec![listed];
         if *listing == Listing::Withdrawn {
             // It has no file here: installing it only says that it can't be fetched.
@@ -131,6 +138,7 @@ impl Published {
                 name: "Example Two".into(),
                 summary: "Took the example's place.".into(),
                 versions: vec![first],
+                withdrawn: vec![],
                 replaced_by: None,
             });
         }
@@ -148,7 +156,7 @@ impl Published {
     }
 
     /// Publishes an index numbered `serial`, of `plugins`: an old one again, say.
-    pub fn publishes_as(&self, serial: u64, plugins: Vec<Listed>) -> io::Result<()> {
+    fn publishes_as(&self, serial: u64, plugins: Vec<Listed>) -> io::Result<()> {
         let index = write_index(&Index { format: FORMAT, serial, plugins }, &self.key, b"")?;
         let new = self.folder.join("index.new");
         fs::write(&new, index)?;

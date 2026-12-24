@@ -115,6 +115,11 @@ impl Source {
         Ok(Source { from: From::Web { client, base: format!("{}/", base.trim_end_matches('/')) }, trust })
     }
 
+    /// Whether it is on the web, and not a folder on this computer.
+    pub fn is_web(&self) -> bool {
+        matches!(self.from, From::Web { .. })
+    }
+
     /// Whose signatures are taken.
     fn trust(&self) -> Trust {
         let mut trust = self.trust.clone();

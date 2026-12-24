@@ -501,7 +501,7 @@ pub(crate) mod tests {
     /// An index of the example plugin in `versions`.
     pub(crate) fn index(versions: Vec<ListedVersion>) -> Option<Arc<Index>> {
         let (name, summary) = ("Example".into(), "Says hello.".into());
-        let plugins = vec![Listed { id: id("example"), name, summary, versions, replaced_by: None }];
+        let plugins = vec![Listed { id: id("example"), name, summary, versions, withdrawn: vec![], replaced_by: None }];
         Some(Arc::new(Index { format: 1, serial: 7, plugins }))
     }
 
