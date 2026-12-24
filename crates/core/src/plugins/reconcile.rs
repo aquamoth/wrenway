@@ -2,15 +2,12 @@
 //! kept, what is on the disk and what is going on: so nothing that stops the router in between leaves a
 //! state it can't get out of. Pure.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use tokio::time::Instant;
-use wrenway_hal::{PluginActivity, PluginRun};
+use wrenway_hal::{PluginActivity, PluginRefusal, PluginRun};
 
-use super::Live;
+use super::{Live, Timing};
 use crate::{
     state::{PluginId, PluginVersion},
     store::KeptPlugin,
@@ -34,8 +31,9 @@ pub struct Plan {
 
 /// What the HAL should have, and what is left to do, when the owner wants `installed`.
 ///
-/// - **`settled`**: no confirm window is open and Wrenway isn't on trial. Only then is anything erased:
-///   a Remove that reverts loses nothing.
+/// - **`settled`**: no confirm window is open and Wrenway isn't on trial. Only then is anything erased,
+///   so a Remove that reverts loses nothing; and only then is the mark taken off a plugin that was brought
+///   back, so a rollback that reverts doesn't undo its Remove.
 /// - **A plugin that isn't installed** is in neither list, so it is stopped and nothing of it is erased.
 /// - **With the disk full** none runs, but what was removed is still erased, which makes room.
 pub fn plan(installed: &BTreeSet<PluginId>, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live, settled: bool) -> Plan {
@@ -43,7 +41,9 @@ pub fn plan(installed: &BTreeSet<PluginId>, kept: &BTreeMap<PluginId, KeptPlugin
     for (id, was) in kept.iter().filter(|(_, was)| was.erase) {
         if installed.contains(id) {
             // It was brought back before it was erased.
-            plan.keep.insert(id.clone(), KeptPlugin { erase: false, ..was.clone() });
+            if settled {
+                plan.keep.insert(id.clone(), KeptPlugin { erase: false, ..was.clone() });
+            }
         } else if live.told_of_this_area()
             && live.handed.as_ref().is_some_and(|area| area.erase.iter().any(|e| e == id.as_str()))
             && live.told_of(id).is_some_and(|told| told.state == PluginActivity::Erased)
@@ -95,26 +95,35 @@ pub enum Trial {
     Passed,
     /// The version before is to run again, and this one isn't offered any more.
     Failed(&'static str),
+    /// The version before is to run again, and this one stays on offer: it never ran, so nothing says that
+    /// it doesn't work.
+    Undone(&'static str),
 }
 
-/// How the trial of the update of plugin `id` is going at `now`, a trial of this `length`: the new version
-/// must run on without stopping, and answer how it is, as itself, at the end. One the HAL can't run at
-/// all has failed too, but for want of room, or by a fault of the box's.
-pub fn trial(id: &PluginId, live: &Live, now: Instant, length: Duration) -> Trial {
+/// How the trial of the update of plugin `id` is going at `now`: the new version must run on for as long as
+/// a trial takes without stopping, and answer how it is, as itself, at the end. One that the box can't run,
+/// or hasn't in time, is undone; for want of room it may yet, in that time.
+pub fn trial(id: &PluginId, live: &Live, now: Instant, timing: &Timing) -> Trial {
     let Some(update) = live.updates.get(id) else { return Trial::On };
-    use wrenway_hal::PluginRefusal::{Damaged, NotSigned, WrongPlatform};
-    if live.refusal(id).is_some_and(|why| matches!(why, NotSigned | Damaged | WrongPlatform))
-        && live.handed_version(id).as_ref() == Some(&update.version)
-    {
-        return Trial::Failed("its file couldn't be used");
+    if live.handed_version(id).as_ref() == Some(&update.version) {
+        match live.refusal(id) {
+            None | Some(PluginRefusal::NoSpace) => {}
+            Some(PluginRefusal::Failed) => return Trial::Undone("the box failed at it"),
+            Some(_) => return Trial::Undone("its file couldn't be used"),
+        }
     }
-    let Some(since) = update.since else { return Trial::On };
+    let Some(since) = update.since else {
+        return match update.here.is_some_and(|here| now >= here + timing.starts_within) {
+            true => Trial::Undone("it didn't run in time"),
+            false => Trial::On,
+        };
+    };
     let told = live.told_of(id);
     let runs = live.running(id).as_ref() == Some(&update.version);
     if !runs || told.is_some_and(|told| told.restarts > 0 || told.state == PluginActivity::Restarting) {
         return Trial::Failed("it stopped");
     }
-    if now < since + length {
+    if now < since + timing.trial {
         return Trial::On;
     }
     match live.answers.get(id) {
@@ -133,13 +142,15 @@ impl Live {
 
 #[cfg(test)]
 mod tests {
-    use wrenway_hal::{PluginRefusal, Plugins};
+    use std::time::Duration;
+
+    use wrenway_hal::Plugins;
     use wrenway_plugin::Status;
 
     use super::*;
     use crate::plugins::{
         Answer, Fetch, Update,
-        tests::{id, told, version},
+        tests::{id, listed, told, version},
     };
 
     fn installed() -> BTreeSet<PluginId> {
@@ -158,7 +169,7 @@ mod tests {
     }
 
     fn fetched(text: &str) -> Fetch {
-        Fetch { version: version(text), percent: 100, file: Some("/cache/example".into()) }
+        Fetch::here(&listed(text, 1), "/cache/example".into())
     }
 
     fn run(version: &str, file: Option<&str>) -> Vec<PluginRun> {
@@ -202,9 +213,13 @@ mod tests {
         let forget = Plan { forget: vec![id("example")], ..Plan::default() };
         assert_eq!(plan(&BTreeSet::new(), &removed, &live, true), forget);
 
-        let back = plan(&installed(), &removed, &there(&["1.0.0"]), true);
+        let live = there(&["1.0.0"]);
+        let back = plan(&installed(), &removed, &live, true);
         assert_eq!((back.run, back.erase.len()), (run("1.0.0", None), 0));
         assert_eq!(back.keep, kept(Some("1.0.0"), None, false), "it came back first");
+        // In a window that may yet revert, it is still to be erased should it do so.
+        let may_go_again = plan(&installed(), &removed, &live, false);
+        assert_eq!(may_go_again, Plan { run: run("1.0.0", None), ..Plan::default() });
     }
 
     #[test]
@@ -242,7 +257,7 @@ mod tests {
     fn on_trial(now: Instant) -> Live {
         let mut live = there(&["1.0.0", "1.1.0"]);
         live.hears(told(&["1.0.0", "1.1.0"], Some("1.1.0"), PluginActivity::Running));
-        live.updates.insert(id("example"), Update { version: version("1.1.0"), since: Some(now), tried: 0 });
+        live.updates.insert(id("example"), Update { since: Some(now), ..Update::to(version("1.1.0")) });
         live
     }
 
@@ -250,7 +265,7 @@ mod tests {
     fn a_trial_passes_after_a_minute_in_which_it_ran_on_and_answered() {
         let now = Instant::now();
         let mut live = on_trial(now);
-        let over = |live: &Live, after: Duration| trial(&id("example"), live, now + after, MINUTE);
+        let over = |live: &Live, after: Duration| trial(&id("example"), live, now + after, &Timing::REAL);
         assert_eq!(over(&live, MINUTE / 2), Trial::On);
         assert_eq!(over(&live, MINUTE), Trial::Failed("it didn't answer"));
 
@@ -268,17 +283,17 @@ mod tests {
         let mut states = live.told.clone().unwrap();
         states.plugins[0].restarts = 1;
         live.hears(states);
-        assert_eq!(trial(&id("example"), &live, now, MINUTE), Trial::Failed("it stopped"));
+        assert_eq!(trial(&id("example"), &live, now, &Timing::REAL), Trial::Failed("it stopped"));
     }
 
     #[test]
-    fn a_trial_fails_for_a_file_that_cant_be_used_and_waits_for_want_of_room() {
+    fn an_update_the_box_cant_run_is_undone_and_one_without_room_waits_a_while() {
         let now = Instant::now();
         for (why, expected) in [
-            (PluginRefusal::NotSigned, Trial::Failed("its file couldn't be used")),
-            (PluginRefusal::Damaged, Trial::Failed("its file couldn't be used")),
+            (PluginRefusal::NotSigned, Trial::Undone("its file couldn't be used")),
+            (PluginRefusal::Damaged, Trial::Undone("its file couldn't be used")),
             (PluginRefusal::NoSpace, Trial::On),
-            (PluginRefusal::Failed, Trial::On),
+            (PluginRefusal::Failed, Trial::Undone("the box failed at it")),
         ] {
             let mut live = there(&["1.0.0"]);
             live.updates.insert(id("example"), Update::to(version("1.1.0")));
@@ -286,7 +301,23 @@ mod tests {
             let mut states = told(&["1.0.0"], Some("1.0.0"), PluginActivity::Refused);
             states.plugins[0].reason = Some(why);
             live.hears(states);
-            assert_eq!(trial(&id("example"), &live, now, MINUTE), expected, "{why:?}");
+            assert_eq!(trial(&id("example"), &live, now, &Timing::REAL), expected, "{why:?}");
         }
+    }
+
+    #[test]
+    fn an_update_that_never_runs_is_undone_in_time_whatever_the_box_says() {
+        let now = Instant::now();
+        let within = Timing::REAL.starts_within;
+        let mut live = there(&["1.0.0", "1.1.0"]);
+        let after = |live: &Live, after: Duration| trial(&id("example"), live, now + after, &Timing::REAL);
+        live.updates.insert(id("example"), Update::to(version("1.1.0")));
+        assert_eq!(after(&live, within * 100), Trial::On, "its file isn't here yet: it may wait for the internet");
+
+        live.updates.insert(id("example"), Update { here: Some(now), ..Update::to(version("1.1.0")) });
+        assert_eq!(after(&live, within - MINUTE), Trial::On);
+        assert_eq!(after(&live, within), Trial::Undone("it didn't run in time"));
+        live.hal_gone();
+        assert_eq!(after(&live, within), Trial::Undone("it didn't run in time"), "nor with another HAL");
     }
 }

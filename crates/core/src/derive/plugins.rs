@@ -389,12 +389,12 @@ mod tests {
         };
         live.updates.insert(example.clone(), Update::to(version("1.1.0")));
         assert_eq!(shown(&live), Some(0));
-        live.fetches.insert(example.clone(), Fetch { version: version("1.1.0"), percent: 40, file: None });
+        live.fetches.insert(example.clone(), Fetch { percent: 40, ..Fetch::of(&listed("1.1.0", 1)) });
         assert_eq!(shown(&live), Some(20));
         live.fetches.clear();
         live.hears(told(&["1.0.0", "1.1.0"], Some("1.1.0"), PluginActivity::Running));
         let since = Some(tokio::time::Instant::now());
-        live.updates.insert(example.clone(), Update { version: version("1.1.0"), since, tried: 30 });
+        live.updates.insert(example.clone(), Update { since, tried: 30, ..Update::to(version("1.1.0")) });
         assert_eq!(shown(&live), Some(65));
     }
 

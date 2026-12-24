@@ -720,8 +720,8 @@ export interface paths {
         put?: never;
         /**
          * Fetch the list of what is on offer, as a page does when it opens. It answers with every plugin once
-         *     the list came, or couldn't be had (`offers: unreachable`), or after ten seconds with what the router
-         *     has by then, and a subscriber to `plugins` hears the rest.
+         *     the list came, or couldn't be had (`offers: unreachable`), or after five seconds with what the router
+         *     has by then (`offers: checking`), and a subscriber to `plugins` and `plugin_offers` hears the rest.
          */
         post: operations["check_plugins"];
         delete?: never;
@@ -742,8 +742,9 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Remove a plugin. It stops at once, and its data is erased, once no confirm window is open; its settings
-         *     stay in the history.
+         * Remove a plugin. It stops at once, and its data is erased, once no confirm window is open and Wrenway
+         *     itself isn't on trial; its settings stay in the history. Installed again before that, or brought back by
+         *     a rollback, it has its data still.
          */
         delete: operations["remove_plugin"];
         options?: never;
@@ -785,8 +786,10 @@ export interface paths {
         /**
          * Update a plugin to the version `status.update` offers. It is fetched, and then on trial for a minute:
          *     if it doesn't start, stops or doesn't answer, the version before runs again, `status.failed` names the
-         *     one that failed, and only a newer one is offered from then on. It is no change of the configuration,
-         *     so it isn't in the history. While an update is under way, nothing changes.
+         *     one that failed, and only a newer one is offered from then on. An update that ends before its version
+         *     ran (its file was damaged on the way, or the router failed at it) is still offered, and `status.failed`
+         *     says nothing of it. It is no change of the configuration, so it isn't in the history. While an update is
+         *     under way, nothing changes.
          */
         post: operations["update_plugin"];
         delete?: never;
@@ -1966,6 +1969,21 @@ export interface components {
                 id: string;
                 spec: components["schemas"]["PluginSpec"];
                 status: components["schemas"]["PluginStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_PluginOffers: {
+            items: {
+                offers: components["schemas"]["Offers"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /** @description Whether the router has the list of the plugins on offer. */
+            item: {
+                offers: components["schemas"]["Offers"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -3927,6 +3945,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Plugin"] & {
             /** @enum {string} */
             topic: "plugins";
+        }) | (components["schemas"]["CollectionEvent_PluginOffers"] & {
+            /** @enum {string} */
+            topic: "plugin_offers";
         }) | {
             /**
              * Format: int64
@@ -4040,7 +4061,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "plugins";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "plugins" | "plugin_offers";
         /** @description Warning for an untested model or firmware offered with an explicit go-ahead. */
         UntestedAdoption: {
             kind: components["schemas"]["UntestedKind"];

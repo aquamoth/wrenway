@@ -31,8 +31,10 @@ use crate::{
     store::KeptPlugin,
 };
 
-/// How long an owner who opens the list waits for it at most: it goes on being fetched after that.
-const LIST_WITHIN: Duration = Duration::from_secs(10);
+/// How long an owner who opens the list waits for it at most: it goes on being fetched after that. Well
+/// within the 8 seconds the web UI gives a request (`REQUEST_WITHIN` in `web/src/api/client.ts`), so that
+/// a slow internet connection doesn't look like a router that is gone.
+const LIST_WITHIN: Duration = Duration::from_secs(5);
 
 /// How long a plugin that just started, or whose settings just changed, is asked eagerly how it is.
 const EAGERLY_FOR: Duration = Duration::from_secs(30);
@@ -49,8 +51,8 @@ pub(super) struct Plugins {
     changed: watch::Sender<u64>,
     /// Counts the times the index was asked for and came, or didn't.
     checked: watch::Sender<u64>,
-    /// The plugins as clients last heard of them.
-    shown: Mutex<Vec<Plugin>>,
+    /// The plugins as clients last heard of them, and whether the router has the list of those on offer.
+    shown: Mutex<(Vec<Plugin>, Offers)>,
     /// Where they come from, and how fast it all goes, once the core said ([`Engine::plugins_from`]).
     setup: std::sync::OnceLock<Setup>,
 }
@@ -173,6 +175,7 @@ impl Engine {
             tracing::info!("plugin {id} is updated to {version}, as {} asked", by.account);
             let mut live = self.live_plugins();
             live.later.remove(id);
+            live.refused.remove(id);
             live.updates.insert(id.clone(), Update::to(version));
         }
         self.plugins_changed();
@@ -217,7 +220,7 @@ impl Engine {
         Ok(Known { kept, live: self.live_plugins().clone(), runs_live: self.runs_live() })
     }
 
-    fn live_plugins(&self) -> MutexGuard<'_, Live> {
+    pub(super) fn live_plugins(&self) -> MutexGuard<'_, Live> {
         lock(&self.plugins.live)
     }
 
@@ -333,10 +336,20 @@ impl Engine {
             }
         }
 
+        // A file the HAL has unpacked, or that nobody waits for any more, is of no more use.
+        let unpacked =
+            |live: &Live, id: &PluginId, version: &PluginVersion| live.on_disk(id).iter().any(|(v, _)| v == version);
+
         // How each trial goes.
+        let mut over = BTreeSet::new();
         for id in live.updates.keys().cloned().collect::<Vec<_>>() {
             let runs = live.running(&id);
+            let is_here = live.updates.get(&id).is_some_and(|update| {
+                let fetched = live.fetches.get(&id).is_some_and(|f| f.file.is_some() && f.version == update.version);
+                fetched || unpacked(&live, &id, &update.version)
+            });
             let Some(update) = live.updates.get_mut(&id) else { continue };
+            update.here = is_here.then(|| update.here.unwrap_or(now));
             if update.since.is_none() && runs.as_ref() == Some(&update.version) {
                 update.since = Some(now);
             }
@@ -346,30 +359,33 @@ impl Engine {
             }
             let version = update.version.clone();
             let mut kept = store.kept_plugins()?.remove(&id).unwrap_or_default();
-            match reconcile::trial(&id, &live, now, setup.timing.trial) {
+            // Kept before the trial is over: a store that fails leaves it on.
+            match reconcile::trial(&id, &live, now, &setup.timing) {
                 Trial::On => continue,
                 Trial::Passed => {
                     tracing::info!("plugin {id} {version} passed its trial");
                     kept = KeptPlugin { version: Some(version), failed: None, ..kept };
+                    store.keep_plugin(&id, &kept)?;
                 }
                 Trial::Failed(why) => {
                     tracing::warn!("plugin {id} {version} failed its trial: {why}. The version before runs again");
                     kept.failed = Some(version);
+                    store.keep_plugin(&id, &kept)?;
+                }
+                Trial::Undone(why) => {
+                    tracing::warn!("plugin {id} isn't updated to {version}: {why}. The version before runs on");
                 }
             }
-            // Kept before the trial is over: a store that fails leaves it on.
-            store.keep_plugin(&id, &kept)?;
             live.updates.remove(&id);
             live.later.remove(&id);
+            over.insert(id);
         }
 
-        let again = self.note_refusals(&mut live, &installed, now, setup.timing.again);
-        // A file the HAL has unpacked, or that nobody waits for any more, is of no more use.
-        let unpacked = |live: &Live, id: &PluginId, version| live.on_disk(id).iter().any(|(v, _)| v == version);
+        let again = self.note_refusals(&mut live, &installed, &over, now, setup.timing.again);
         let used: Vec<PluginId> = live
             .fetches
             .iter()
-            .filter(|(id, fetch)| fetch.file.is_some() && unpacked(&live, id, &fetch.version))
+            .filter(|(id, fetch)| fetch.file.is_some() && (unpacked(&live, id, &fetch.version) || over.contains(*id)))
             .map(|(id, _)| id.clone())
             .collect();
         used.iter().for_each(|id| drop(live.fetches.remove(id)));
@@ -403,11 +419,13 @@ impl Engine {
     }
 
     /// Notes what the HAL refused of the area it has: a file that can't be used isn't fetched again, and
-    /// what the box failed at is tried again later. Whether the time to try something again has come.
+    /// what the box failed at is tried again later, but for an update whose trial is `over`. Whether the time
+    /// to try something again has come.
     fn note_refusals(
         &self,
         live: &mut Live,
         installed: &BTreeSet<PluginId>,
+        over: &BTreeSet<PluginId>,
         now: Instant,
         again: (Duration, Duration),
     ) -> bool {
@@ -435,6 +453,10 @@ impl Engine {
                     continue;
                 }
             }
+            // The next area names the version before.
+            if over.contains(id) {
+                continue;
+            }
             // A file that is gone from the cache is fetched again.
             if live.fetches.get(id).and_then(|fetch| fetch.file.as_ref()).is_some_and(|file| !file.exists()) {
                 live.fetches.remove(id);
@@ -458,6 +480,8 @@ impl Engine {
         if live.updates.values().any(|update| update.since.is_some()) {
             next = next.min(now + (timing.trial / 50).max(Duration::from_millis(20)));
         }
+        let starting = live.updates.values().filter(|update| update.since.is_none()).filter_map(|update| update.here);
+        next = starting.map(|here| here + timing.starts_within).fold(next, Instant::min);
         if live.wrenway_on_trial == Some(true) {
             next = next.min(now + timing.ask_every);
         }
@@ -503,6 +527,7 @@ impl Engine {
                 continue;
             }
             self.live_plugins().offers = Offers::Checking;
+            self.announce_plugins();
             let came = setup.source.index(setup.timing.stalled).await;
             // Whoever asked meanwhile is answered by this one too.
             self.live_plugins().index_asked = false;
@@ -514,6 +539,7 @@ impl Engine {
                 live.index_later = Some(later);
                 live.offers = Offers::Unreachable;
             }
+            self.announce_plugins();
             self.plugins.checked.send_modify(|count| *count += 1);
             self.plugins_changed();
         }
@@ -614,20 +640,34 @@ impl Engine {
             if live.fetches.contains_key(&id) {
                 continue;
             }
+            // Another index may have come since the owner asked: the update goes to the newest version now,
+            // which is what they asked for, and ends when none is newer.
+            if let Some(update) = live.updates.get(&id) {
+                let was = kept.get(&id);
+                let newest = live.preferred(&id, was).and_then(|here| live.newer(&id, &here, was));
+                let newest = newest.map(|listed| listed.version.clone());
+                if newest.as_ref() != Some(&update.version) {
+                    tracing::info!(
+                        "plugin {id} is updated to {}, not {}: the index changed",
+                        newest.as_ref().map_or("nothing", |v| v.as_str()),
+                        update.version
+                    );
+                    // Clients hear of it either way.
+                    self.plugins_changed();
+                    let Some(version) = newest else {
+                        live.updates.remove(&id);
+                        continue;
+                    };
+                    live.updates.insert(id.clone(), Update::to(version));
+                }
+            }
             if let Some(later) = live.later.get(&id).filter(|later| later.at > now) {
                 next = next.min(later.at);
                 continue;
             }
-            let listed = match (live.updates.get(&id), live.offer(&id)) {
-                // Another index may have come since the owner asked.
-                (Some(update), offer) => match offer {
-                    Offer::Version(listed) if listed.version == update.version => listed.clone(),
-                    _ => {
-                        live.updates.remove(&id);
-                        continue;
-                    }
-                },
-                (None, Offer::Version(listed)) if live.refused.get(&id) != Some(&listed.version) => listed.clone(),
+            let updated = live.updates.contains_key(&id);
+            let listed = match live.offer(&id) {
+                Offer::Version(listed) if updated || live.refused.get(&id) != Some(&listed.version) => listed.clone(),
                 _ => continue,
             };
             if !live.room_for(&listed) {
@@ -637,7 +677,7 @@ impl Engine {
                 live.later.insert(id, later);
                 continue;
             }
-            live.fetches.insert(id.clone(), Fetch { version: listed.version.clone(), percent: 0, file: None });
+            live.fetches.insert(id.clone(), Fetch::of(&listed));
             return Ok(Ok((id, listed)));
         }
         Ok(Err(next))
@@ -662,14 +702,13 @@ impl Engine {
         listed: &ListedVersion,
         fetched: Option<Result<PathBuf, source::Trouble>>,
     ) {
-        let mut store = self.store();
         let mut live = self.live_plugins();
         let version = &listed.version;
         let waited_for = live.fetches.get(id).is_some_and(|fetch| fetch.version == *version);
         let why = match fetched {
             Some(Ok(file)) if waited_for => {
                 tracing::info!("{} is here", listed.file);
-                live.fetches.insert(id.clone(), Fetch { version: version.clone(), percent: 100, file: Some(file) });
+                live.fetches.insert(id.clone(), Fetch::here(listed, file));
                 // Had the HAL failed at it, the next try waits as long as if it hadn't been fetched again.
                 if live.later.get(id).is_some_and(|later| later.why == Trouble::Internet) {
                     live.later.remove(id);
@@ -690,14 +729,9 @@ impl Engine {
                 live.refused.insert(id.clone(), version.clone());
                 // Another file may be listed since: with a newer index it is tried again.
                 live.index_asked = true;
-                // An update that can't be used has failed: the version before runs on.
-                if live.updates.remove(id).is_some() {
-                    let kept = store.kept_plugins().map(|mut kept| kept.remove(id).unwrap_or_default());
-                    let kept = kept.map(|kept| KeptPlugin { failed: Some(version.clone()), ..kept });
-                    if let Err(e) = kept.and_then(|kept| store.keep_plugin(id, &kept)) {
-                        tracing::error!("that plugin {id} {version} failed wasn't kept: {e}");
-                    }
-                }
+                // An update ends there, and stays on offer: the version itself never ran, so one damaged
+                // download, whoever damaged it, doesn't keep the owner from it.
+                live.updates.remove(id);
                 return;
             }
             source::Trouble::Unreachable(why) => (Trouble::Internet, why),
@@ -799,18 +833,24 @@ impl Engine {
         }
     }
 
-    /// Tells clients each plugin that isn't as they last heard of it: every one, when one is gone.
+    /// Tells clients each plugin that isn't as they last heard of it: every one, when one is gone. And
+    /// then whether the router has the list of those on offer, once that changed.
     fn announce_plugins(&self) {
         let now = match self.plugins() {
             Ok(now) => now,
             Err(e) => return tracing::warn!("clients don't hear of the plugins: {e}"),
         };
+        let offers = self.plugin_offers();
         let mut shown = lock(&self.plugins.shown);
-        let changed = match shown.iter().any(|was| !now.iter().any(|plugin| plugin.id == was.id)) {
+        let (was, were_offers) = &*shown;
+        let mut changed = match was.iter().any(|gone| !now.iter().any(|plugin| plugin.id == gone.id)) {
             true => vec![Changed::Plugins(now.clone())],
-            false => now.iter().filter(|plugin| !shown.contains(plugin)).cloned().map(Changed::Plugin).collect(),
+            false => now.iter().filter(|plugin| !was.contains(plugin)).cloned().map(Changed::Plugin).collect(),
         };
-        *shown = now;
+        if *were_offers != offers {
+            changed.push(Changed::PluginOffers(offers));
+        }
+        *shown = (now, offers);
         drop(shown);
         self.announce_all(changed);
     }

@@ -33,8 +33,8 @@ use super::{caller::Caller, deadline, session};
 use crate::{
     engine::{Changed, Engine},
     resources::{
-        Anomaly, ConfirmWindow, Device, Group, Infrastructure, Job, Link, Plugin, RevertNotice, Revision, Schedule,
-        Setup, Wan, Wifi,
+        Anomaly, ConfirmWindow, Device, Group, Infrastructure, Job, Link, Plugin, PluginOffers, RevertNotice, Revision,
+        Schedule, Setup, Wan, Wifi,
     },
 };
 
@@ -96,6 +96,10 @@ pub enum Topic {
     /// Every plugin, installed or on offer: each as it is installed, goes on and says something else of
     /// itself, and the whole `snapshot` again when one is gone.
     Plugins,
+    /// Whether the router has the list of the plugins on offer: a list of one item, which has no id, so
+    /// the topic sends its `snapshot` again with every change (it is being fetched, came, or couldn't be
+    /// had). The plugins in it come first, on `plugins`.
+    PluginOffers,
 }
 
 /// What a client sends on the socket.
@@ -127,6 +131,7 @@ pub enum ServerMessage {
     Wifi(CollectionEvent<Wifi>),
     RevertNotice(CollectionEvent<RevertNotice>),
     Plugins(CollectionEvent<Plugin>),
+    PluginOffers(CollectionEvent<PluginOffers>),
     /// The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,
     /// subscribed or not. It is no topic: nobody subscribes to it.
     Heartbeat {
@@ -257,6 +262,10 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
             Ok(ServerMessage::RevertNotice(Snapshot { items: engine.revert_notice().into_iter().collect() }))
         }
         Topic::Plugins => engine.plugins().map(|items| ServerMessage::Plugins(Snapshot { items })),
+        Topic::PluginOffers => {
+            let items = vec![PluginOffers { offers: engine.plugin_offers() }];
+            Ok(ServerMessage::PluginOffers(Snapshot { items }))
+        }
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -302,6 +311,11 @@ fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Optio
         ),
         Changed::Plugin(item) => (Topic::Plugins, ServerMessage::Plugins(Item { item })),
         Changed::Plugins(items) => (Topic::Plugins, ServerMessage::Plugins(CollectionEvent::Snapshot { items })),
+        // It has no id either.
+        Changed::PluginOffers(offers) => {
+            let items = vec![PluginOffers { offers }];
+            (Topic::PluginOffers, ServerMessage::PluginOffers(CollectionEvent::Snapshot { items }))
+        }
     };
     topics.contains(&topic).then_some(message)
 }

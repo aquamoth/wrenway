@@ -1768,7 +1768,7 @@
         "tags": [
           "plugins"
         ],
-        "summary": "Fetch the list of what is on offer, as a page does when it opens. It answers with every plugin once\nthe list came, or couldn't be had (`offers: unreachable`), or after ten seconds with what the router\nhas by then, and a subscriber to `plugins` hears the rest.",
+        "summary": "Fetch the list of what is on offer, as a page does when it opens. It answers with every plugin once\nthe list came, or couldn't be had (`offers: unreachable`), or after five seconds with what the router\nhas by then (`offers: checking`), and a subscriber to `plugins` and `plugin_offers` hears the rest.",
         "operationId": "check_plugins",
         "responses": {
           "200": {
@@ -1836,7 +1836,7 @@
         "tags": [
           "plugins"
         ],
-        "summary": "Remove a plugin. It stops at once, and its data is erased, once no confirm window is open; its settings\nstay in the history.",
+        "summary": "Remove a plugin. It stops at once, and its data is erased, once no confirm window is open and Wrenway\nitself isn't on trial; its settings stay in the history. Installed again before that, or brought back by\na rollback, it has its data still.",
         "operationId": "remove_plugin",
         "parameters": [
           {
@@ -2021,7 +2021,7 @@
         "tags": [
           "plugins"
         ],
-        "summary": "Update a plugin to the version `status.update` offers. It is fetched, and then on trial for a minute:\nif it doesn't start, stops or doesn't answer, the version before runs again, `status.failed` names the\none that failed, and only a newer one is offered from then on. It is no change of the configuration,\nso it isn't in the history. While an update is under way, nothing changes.",
+        "summary": "Update a plugin to the version `status.update` offers. It is fetched, and then on trial for a minute:\nif it doesn't start, stops or doesn't answer, the version before runs again, `status.failed` names the\none that failed, and only a newer one is offered from then on. An update that ends before its version\nran (its file was damaged on the way, or the router failed at it) is still offered, and `status.failed`\nsays nothing of it. It is no change of the configuration, so it isn't in the history. While an update is\nunder way, nothing changes.",
         "operationId": "update_plugin",
         "parameters": [
           {
@@ -4721,6 +4721,70 @@
                   },
                   "status": {
                     "$ref": "#/components/schemas/PluginStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_PluginOffers": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "Whether the router has the list of the plugins on offer.",
+                  "required": [
+                    "offers"
+                  ],
+                  "properties": {
+                    "offers": {
+                      "$ref": "#/components/schemas/Offers"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "Whether the router has the list of the plugins on offer.",
+                "required": [
+                  "offers"
+                ],
+                "properties": {
+                  "offers": {
+                    "$ref": "#/components/schemas/Offers"
                   }
                 }
               },
@@ -9241,6 +9305,27 @@
             ]
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_PluginOffers"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "plugin_offers"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
             "type": "object",
             "description": "The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,\nsubscribed or not. It is no topic: nobody subscribes to it.",
             "required": [
@@ -9474,7 +9559,8 @@
           "jobs",
           "wifi",
           "revert_notice",
-          "plugins"
+          "plugins",
+          "plugin_offers"
         ]
       },
       "UntestedAdoption": {

@@ -47,7 +47,11 @@ pub struct Timing {
     pub ask_eagerly: Duration,
     /// How long a new version is on trial.
     pub trial: Duration,
-    /// A download that brings no more than a trickle for this long is given up.
+    /// How long the box has to run a new version once its file is here: it unpacks and checks it first,
+    /// after whatever else it is at. An update that takes longer is given up.
+    pub starts_within: Duration,
+    /// A download that brings no more than a trickle for this long is given up, and so is one that takes
+    /// longer than this and its size allow ([`source`]).
     pub stalled: Duration,
     /// How long after a failure it is tried again: twice as long each time, up to the second.
     pub again: (Duration, Duration),
@@ -60,6 +64,7 @@ impl Timing {
         ask_every: Duration::from_secs(10),
         ask_eagerly: Duration::from_secs(2),
         trial: Duration::from_secs(60),
+        starts_within: Duration::from_secs(5 * 60),
         stalled: Duration::from_secs(60),
         again: (Duration::from_secs(60), Duration::from_secs(3600)),
         index_every: Duration::from_secs(24 * 3600),
@@ -107,7 +112,8 @@ pub struct Live {
     /// The file being fetched, and those fetched that the HAL hasn't unpacked yet.
     pub fetches: BTreeMap<PluginId, Fetch>,
     /// The version of each plugin whose file couldn't be used. It isn't fetched again until another
-    /// index comes.
+    /// index comes, or the owner asks for the update again. In memory alone: the file may have been
+    /// damaged on its way, and the next be whole.
     pub refused: BTreeMap<PluginId, PluginVersion>,
     /// What went wrong and is tried again later.
     pub later: BTreeMap<PluginId, Later>,
@@ -119,6 +125,9 @@ pub struct Live {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Update {
     pub version: PluginVersion,
+    /// When the new version was here first, its file or what was unpacked of it: from then on the box has
+    /// [`Timing::starts_within`] to run it.
+    pub here: Option<Instant>,
     /// When the new version began to run: its trial goes on from then.
     pub since: Option<Instant>,
     /// How much of its trial is over, in percent.
@@ -127,7 +136,7 @@ pub struct Update {
 
 impl Update {
     pub fn to(version: PluginVersion) -> Self {
-        Update { version, since: None, tried: 0 }
+        Update { version, here: None, since: None, tried: 0 }
     }
 }
 
@@ -139,6 +148,20 @@ pub struct Fetch {
     pub percent: u32,
     /// The file, once it is here whole and its signature stands.
     pub file: Option<PathBuf>,
+    /// The room on the disk it still takes, in bytes: the file, until it is here, and what it unpacks to.
+    pub takes: u64,
+}
+
+impl Fetch {
+    /// `listed`, of which nothing is here yet.
+    pub fn of(listed: &ListedVersion) -> Self {
+        Fetch { version: listed.version.clone(), percent: 0, file: None, takes: listed.size + listed.unpacked }
+    }
+
+    /// `listed`, whose whole file is at `file`.
+    pub fn here(listed: &ListedVersion, file: PathBuf) -> Self {
+        Fetch { version: listed.version.clone(), percent: 100, file: Some(file), takes: listed.unpacked }
+    }
 }
 
 /// Something that is tried again.
@@ -255,11 +278,13 @@ impl Live {
         (listed.version > *version && failed.is_none_or(|failed| listed.version > *failed)).then_some(listed)
     }
 
-    /// Whether there is room for `listed`: its file, and what it unpacks to beside it. A HAL that can't
-    /// tell the space finds out itself.
+    /// Whether there is room for `listed`: its file, and what it unpacks to beside it, once every other
+    /// file on its way or waiting for the HAL has taken its own. A HAL that can't tell the space finds out
+    /// itself.
     pub fn room_for(&self, listed: &ListedVersion) -> bool {
         let free = self.told.as_ref().and_then(|told| told.free_bytes);
-        free.is_none_or(|free| free >= LEAST_FREE + listed.size + listed.unpacked)
+        let promised: u64 = self.fetches.values().map(|fetch| fetch.takes).sum();
+        free.is_none_or(|free| free >= LEAST_FREE + promised + listed.size + listed.unpacked)
     }
 
     /// The HAL reported: what it says of the plugins now, and whether their disk is full.
@@ -279,7 +304,8 @@ impl Live {
         self.wrenway_on_trial = None;
         self.answers.clear();
         for update in self.updates.values_mut() {
-            *update = Update::to(update.version.clone());
+            // The next one has no more time to run it.
+            *update = Update { here: update.here, ..Update::to(update.version.clone()) };
         }
     }
 
@@ -526,6 +552,24 @@ pub(crate) mod tests {
         let known = Live { index: index(vec![]), ..Live::default() };
         assert_eq!(known.offer(&id("another")), Offer::Withdrawn);
         assert_eq!(Live::default().offer(&id("example")), Offer::Unknown, "and never withdrawn");
+    }
+
+    #[test]
+    fn what_is_on_its_way_or_waits_to_be_unpacked_has_its_room_already() {
+        let large = ListedVersion { size: 100 << 20, unpacked: 500 << 20, ..listed("1.0.0", 1) };
+        let mut live = Live::default();
+        let mut room = |fetch: Option<Fetch>, free: u64| {
+            live.fetches = fetch.map(|fetch| (id("another"), fetch)).into_iter().collect();
+            live.hears(PluginStates { free_bytes: Some(free << 20), ..PluginStates::default() });
+            live.room_for(&large)
+        };
+        assert!(room(None, 664));
+        assert!(!room(None, 663));
+        assert!(!room(Some(Fetch::of(&large)), 1263));
+        assert!(room(Some(Fetch::of(&large)), 1264));
+        // Its file is in what is free already.
+        assert!(!room(Some(Fetch::here(&large, "/cache/another".into())), 1163));
+        assert!(room(Some(Fetch::here(&large, "/cache/another".into())), 1164));
     }
 
     #[test]

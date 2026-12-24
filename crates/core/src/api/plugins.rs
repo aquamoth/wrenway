@@ -52,8 +52,8 @@ async fn list_plugins(State(engine): State<Arc<Engine>>) -> Result<Json<PluginLi
 }
 
 /// Fetch the list of what is on offer, as a page does when it opens. It answers with every plugin once
-/// the list came, or couldn't be had (`offers: unreachable`), or after ten seconds with what the router
-/// has by then, and a subscriber to `plugins` hears the rest.
+/// the list came, or couldn't be had (`offers: unreachable`), or after five seconds with what the router
+/// has by then (`offers: checking`), and a subscriber to `plugins` and `plugin_offers` hears the rest.
 #[utoipa::path(
     post,
     path = "/plugins/check",
@@ -109,8 +109,10 @@ async fn install_plugin(
 
 /// Update a plugin to the version `status.update` offers. It is fetched, and then on trial for a minute:
 /// if it doesn't start, stops or doesn't answer, the version before runs again, `status.failed` names the
-/// one that failed, and only a newer one is offered from then on. It is no change of the configuration,
-/// so it isn't in the history. While an update is under way, nothing changes.
+/// one that failed, and only a newer one is offered from then on. An update that ends before its version
+/// ran (its file was damaged on the way, or the router failed at it) is still offered, and `status.failed`
+/// says nothing of it. It is no change of the configuration, so it isn't in the history. While an update is
+/// under way, nothing changes.
 #[utoipa::path(
     post,
     path = "/plugins/{id}/update",
@@ -159,8 +161,9 @@ async fn configure_plugin(
     Ok(Json(engine.update_plugin(&plugin_id(&id)?, &update.spec, by).await?))
 }
 
-/// Remove a plugin. It stops at once, and its data is erased, once no confirm window is open; its settings
-/// stay in the history.
+/// Remove a plugin. It stops at once, and its data is erased, once no confirm window is open and Wrenway
+/// itself isn't on trial; its settings stay in the history. Installed again before that, or brought back by
+/// a rollback, it has its data still.
 #[utoipa::path(
     delete,
     path = "/plugins/{id}",

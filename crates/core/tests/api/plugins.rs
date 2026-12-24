@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use wrenway_core::plugins::Timing;
 use wrenway_fakes::plugins::{Listing, Program};
-use wrenway_hal::{Firmware, Observation};
+use wrenway_hal::{Firmware, Observation, PluginRefusal};
 use wrenway_plugin_file::PluginId;
 
 use crate::support::{PASSWORD, PLUGINS_SOON, PluginBox, TestCore};
@@ -57,6 +57,21 @@ async fn runs(core: &TestCore, version: &str) -> Value {
 
 fn code(answer: (u16, Value)) -> (u16, String) {
     (answer.0, answer.1["code"].as_str().unwrap_or_default().to_owned())
+}
+
+/// The owner confirms every change pending, which closes the window.
+async fn confirms(core: &TestCore) {
+    let (status, window) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(status, 200, "a window is open: {window}");
+    let last = &window["status"]["revisions"].as_array().unwrap().last().unwrap()["id"];
+    let confirm = json!({ "id": window["id"], "revision": last });
+    let (status, answer) = core.post("/api/v1/changesets/pending/confirm", confirm).await;
+    assert_eq!(status, 204, "{answer}");
+}
+
+/// Gives the loop time to do what it shouldn't.
+async fn a_while() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
 /// The files fetched and not taken away yet.
@@ -136,7 +151,7 @@ async fn a_plugin_is_installed_set_up_updated_and_removed() {
 }
 
 #[tokio::test]
-async fn only_the_root_account_on_an_activated_box_with_its_own_disk_may_install() {
+async fn a_box_takes_plugins_once_it_is_activated_and_runs_from_its_own_disk() {
     let plugins = PluginBox::new();
     let mut core = TestCore::signed_in().await;
     core.takes_plugins(&plugins).await;
@@ -228,6 +243,97 @@ async fn an_update_that_doesnt_answer_is_undone_after_its_trial() {
 }
 
 #[tokio::test]
+async fn an_update_the_box_cant_run_is_undone_and_stays_on_offer() {
+    let plugins = PluginBox::new();
+    let core = installed(&plugins).await;
+    plugins.published.lists(&up_to("1.1.0")).unwrap();
+    core.post(CHECK, json!({})).await;
+
+    let fails = |fails: bool| plugins.host.refuses(&id(), fails.then_some(PluginRefusal::Failed));
+    let stops_and_fails = |fails: bool| plugins.host.fails_to_start(&id(), fails);
+    // It says so until the update is given up.
+    let has_no_room = |fails: bool| plugins.host.refuses(&id(), fails.then_some(PluginRefusal::NoSpace));
+    let boxes: [(&str, &dyn Fn(bool)); 3] =
+        [("fails", &fails), ("has no room", &has_no_room), ("stops the one before first", &stops_and_fails)];
+    for (what, fails) in boxes {
+        fails(true);
+        assert_eq!(core.post(UPDATE, json!({})).await.1["status"]["stage"], "updating", "a box that {what}");
+        let back = runs(&core, "1.0.0").await;
+        assert_eq!((&back["update"], &back["failed"]), (&json!("1.1.0"), &json!(null)), "a box that {what}");
+        core.get_until(LIST, |_| in_the_cache(&plugins) == 0).await;
+        fails(false);
+    }
+
+    assert_eq!(core.post(UPDATE, json!({})).await.0, 202);
+    runs(&core, "1.1.0").await;
+}
+
+#[tokio::test]
+async fn an_update_whose_download_is_damaged_ends_and_can_be_had_once_it_is_whole() {
+    let plugins = PluginBox::new();
+    let core = installed(&plugins).await;
+    plugins.published.lists(&up_to("1.1.0")).unwrap();
+    core.post(CHECK, json!({})).await;
+    plugins.published.damages("1.1.0").unwrap();
+
+    core.post(UPDATE, json!({})).await;
+    let back = runs(&core, "1.0.0").await;
+    assert_eq!((&back["update"], &back["failed"]), (&json!("1.1.0"), &json!(null)), "it never ran");
+
+    // The same byte again: it is whole.
+    plugins.published.damages("1.1.0").unwrap();
+    assert_eq!(core.post(UPDATE, json!({})).await.0, 202);
+    runs(&core, "1.1.0").await;
+}
+
+#[tokio::test]
+async fn an_update_that_waits_for_the_internet_goes_to_the_newest_or_ends_and_clients_hear_it() {
+    let plugins = PluginBox::new();
+    let core = installed(&plugins).await;
+    let mut live = core.live().await;
+    live.subscribe("plugins").await;
+    // Listed, but gone from the server.
+    for file in std::fs::read_dir(plugins.published.folder()).unwrap().flatten() {
+        if ["1.1.0", "1.2.0"].iter().any(|v| file.file_name().to_str().unwrap().contains(v)) {
+            std::fs::remove_file(file.path()).unwrap();
+        }
+    }
+    plugins.published.lists(&up_to("1.1.0")).unwrap();
+    core.post(CHECK, json!({})).await;
+    core.post(UPDATE, json!({})).await;
+    live.next_where(|m| m["item"]["status"]["to"] == "1.1.0" && m["item"]["status"]["waits_for"] == "internet").await;
+
+    plugins.published.lists(&up_to("1.2.0")).unwrap();
+    core.post(CHECK, json!({})).await;
+    live.next_where(|m| m["item"]["status"]["to"] == "1.2.0").await;
+
+    plugins.published.lists(&Listing::Withdrawn).unwrap();
+    core.post(CHECK, json!({})).await;
+    let ended = live.next_where(|m| m["item"]["status"]["stage"] == "running").await;
+    let status = &ended["item"]["status"];
+    assert_eq!((&status["version"], &status["to"]), (&json!("1.0.0"), &json!(null)));
+}
+
+#[tokio::test]
+async fn clients_hear_whether_the_list_is_there() {
+    let plugins = PluginBox::new();
+    let mut core = TestCore::activated().await;
+    core.takes_plugins(&plugins).await;
+    let mut live = core.live().await;
+    let offers =
+        |offers: &str| json!({ "topic": "plugin_offers", "kind": "snapshot", "items": [{ "offers": offers }] });
+    live.subscribe("plugin_offers").await;
+    assert_eq!(live.next().await, offers("unasked"));
+
+    core.post(CHECK, json!({})).await;
+    assert_eq!((live.next().await, live.next().await), (offers("checking"), offers("known")));
+
+    plugins.published.lists(&Listing::Unreachable).unwrap();
+    core.post(CHECK, json!({})).await;
+    assert_eq!((live.next().await, live.next().await), (offers("checking"), offers("unreachable")));
+}
+
+#[tokio::test]
 async fn a_core_that_restarts_in_the_middle_of_a_trial_returns_to_the_version_before() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("store.sqlite");
@@ -268,9 +374,10 @@ async fn a_rollback_past_its_installation_costs_nothing() {
     // Back to revision 1, before it was installed.
     assert_eq!(core.post("/api/v1/revisions/1/rollback", json!({})).await.0, 201);
     at(&core, "on_offer").await;
-    core.post("/api/v1/changesets/pending/confirm", json!({})).await;
+    confirms(&core).await;
     let stopped = |plugins: &PluginBox| plugins.host.states().plugins.first().is_some_and(|p| p.running.is_none());
     core.get_until(LIST, |_| stopped(&plugins)).await;
+    a_while().await;
     assert_eq!(plugins.host.states().plugins[0].on_disk.len(), 1, "its files stay");
 
     // And forward again, without the internet.
@@ -306,6 +413,30 @@ async fn a_window_that_reverts_a_removal_brings_everything_back() {
 }
 
 #[tokio::test]
+async fn a_removal_waits_out_a_rollback_that_reverts() {
+    let plugins = PluginBox::new();
+    let core = installed(&plugins).await;
+    // Wrenway is on trial since the box restarted, so nothing is erased.
+    core.mock.set_firmware(Firmware { trial: true, ..Firmware::default() });
+    core.mock.end_observations();
+    at(&core, "starting").await;
+    core.mock.report(Observation::plugins(plugins.host.states()));
+    runs(&core, "1.0.0").await;
+    assert_eq!(core.delete(EXAMPLE).await.0, 204);
+
+    // Back to when it was installed, which nobody confirms.
+    assert_eq!(core.post("/api/v1/revisions/2/rollback", json!({})).await.0, 201);
+    runs(&core, "1.0.0").await;
+    core.mock.jump_to("2030-01-01T00:02:00Z".parse().unwrap());
+    at(&core, "on_offer").await;
+    a_while().await;
+    assert_eq!(plugins.host.states().plugins[0].on_disk.len(), 1, "Wrenway is still on trial");
+
+    core.mock.set_firmware(Firmware::default());
+    core.get_until(LIST, |_| plugins.host.states().plugins.is_empty()).await;
+}
+
+#[tokio::test]
 async fn a_restored_router_fetches_its_plugins_by_itself() {
     let (first, second) = (PluginBox::new(), PluginBox::new());
     let file = {
@@ -319,7 +450,7 @@ async fn a_restored_router_fetches_its_plugins_by_itself() {
     core.takes_plugins(&second).await;
     let (status, answer) = core.client.restore("/api/v1/system/restore", &file, PASSWORD, None).await;
     assert!(status < 300, "{status} {answer}");
-    core.post("/api/v1/changesets/pending/confirm", json!({})).await;
+    confirms(&core).await;
 
     let waiting = at(&core, "waiting").await;
     assert_eq!((&waiting["waits_for"], &waiting["version"]), (&json!("internet"), &json!(null)));
@@ -448,7 +579,7 @@ async fn while_wrenway_is_on_trial_nothing_of_the_plugins_changes() {
 
     // A restore during the trial names one: it waits for the trial's end.
     core.client.restore("/api/v1/system/restore", &file, PASSWORD, None).await;
-    core.post("/api/v1/changesets/pending/confirm", json!({})).await;
+    confirms(&core).await;
     assert_eq!(at(&core, "waiting").await["waits_for"], "wrenway_trial");
 
     core.mock.set_firmware(Firmware { trial: false, ..Firmware::default() });

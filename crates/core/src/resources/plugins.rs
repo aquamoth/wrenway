@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wrenway_plugin_file::settings::{Choice, Kind, Setting};
 
-use crate::state::PluginId;
+use crate::{plugins::Offers, state::PluginId};
 
 /// A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is
 /// `status.stage`, with the fields that go with it: a client works out nothing by itself.
@@ -14,6 +14,12 @@ pub struct Plugin {
     pub id: PluginId,
     pub spec: PluginSpec,
     pub status: PluginStatus,
+}
+
+/// Whether the router has the list of the plugins on offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PluginOffers {
+    pub offers: Offers,
 }
 
 /// What owners set of a plugin.

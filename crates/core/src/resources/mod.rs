@@ -36,8 +36,8 @@ pub use infrastructure::{
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
 pub use plugins::{
-    Plugin, PluginHealth, PluginLink, PluginOption, PluginSays, PluginSetting, PluginSettingKind, PluginSpec,
-    PluginStage, PluginStatus, PluginSuccessor, PluginWait,
+    Plugin, PluginHealth, PluginLink, PluginOffers, PluginOption, PluginSays, PluginSetting, PluginSettingKind,
+    PluginSpec, PluginStage, PluginStatus, PluginSuccessor, PluginWait,
 };
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};

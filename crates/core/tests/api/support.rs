@@ -97,6 +97,7 @@ pub const PLUGINS_SOON: Timing = Timing {
     ask_every: Duration::from_millis(100),
     ask_eagerly: Duration::from_millis(25),
     trial: Duration::from_millis(400),
+    starts_within: Duration::from_millis(800),
     stalled: Duration::from_millis(500),
     again: (Duration::from_millis(100), Duration::from_secs(1)),
     index_every: Duration::from_secs(3600),

@@ -200,6 +200,8 @@ pub enum Changed {
     Plugin(crate::resources::Plugin),
     /// Every plugin, as they are now: after one is gone, so that clients drop it.
     Plugins(Vec<crate::resources::Plugin>),
+    /// Whether the router has the list of the plugins on offer: it was asked for, came, or couldn't be had.
+    PluginOffers(crate::plugins::Offers),
 }
 
 pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
