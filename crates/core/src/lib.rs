@@ -64,6 +64,7 @@ pub mod community;
 pub mod configuration;
 pub mod credentials;
 pub mod derive;
+pub mod device_firmware;
 pub mod disks;
 pub mod engine;
 pub mod factory_reset;

@@ -1,5 +1,6 @@
-//! How the core fetches what the project publishes, the plugins and the versions of Wrenway: over
-//! HTTPS, or in development and in the lab from a folder.
+//! How the core fetches what the project publishes, the plugins and the versions of Wrenway, and what
+//! the makers of switches and access points do (#416): over HTTPS, or in development and in the lab
+//! from a folder.
 //!
 //! **A download** stays on HTTPS, redirects included, stops at the size it was said to have, and is
 //! given up once a while (`stalled`) brings no more than a trickle, or once it has taken as long as its
@@ -41,6 +42,16 @@ enum From {
     Folder(PathBuf),
 }
 
+/// What a page answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    /// The HTTP status.
+    pub status: u16,
+    pub body: Vec<u8>,
+    /// When it last changed, where that is told.
+    pub modified: Option<jiff::Timestamp>,
+}
+
 /// Why something couldn't be had from the source.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Trouble {
@@ -64,19 +75,18 @@ impl Place {
     /// certificate authorities the box trusts, or the absolute path of one on this computer.
     pub fn named(text: &str) -> Result<Place, String> {
         if text.contains("://") {
-            let mut roots = rustls::RootCertStore::empty();
-            let found = rustls_native_certs::load_native_certs();
-            let (_, unread) = roots.add_parsable_certificates(found.certs);
-            if roots.is_empty() || unread > 0 {
-                tracing::warn!("the certificate authorities read: {}, not read: {unread}", roots.len());
-            }
-            return Place::web(text, roots);
+            return Place::web(text, trusted());
         }
         let folder = PathBuf::from(text);
         match folder.is_absolute() {
             true => Ok(Place(From::Folder(folder))),
             false => Err(format!("{text} is neither an https:// address nor an absolute path")),
         }
+    }
+
+    /// The whole web, where each file is named by its https:// address.
+    pub fn the_web() -> Result<Place, String> {
+        Place::web("https://", trusted())
     }
 
     /// The folder on the web at `base`, whose server shows a certificate one of `roots` stands for.
@@ -145,33 +155,77 @@ impl Place {
         stalled: Duration,
         mut progress: impl FnMut(u32),
     ) -> Result<String, Trouble> {
+        let (sha256, here) = self.up_to(name, size, to, stalled, |here, _| progress(percent(here, size))).await?;
+        if here != size {
+            return Err(Trouble::Unreachable(format!("{name}: only {here} bytes of {size} came")));
+        }
+        Ok(sha256)
+    }
+
+    /// Fetches the file `name`, of at most `most` bytes, to the file `to`, and answers its SHA-256 and
+    /// its size. `progress` hears how many bytes of it are here, and of how many, where the server says
+    /// it. What is there of one that didn't come whole is the caller's to delete.
+    pub async fn up_to(
+        &self,
+        name: &str,
+        most: u64,
+        to: &Path,
+        stalled: Duration,
+        mut progress: impl FnMut(u64, Option<u64>),
+    ) -> Result<(String, u64), Trouble> {
         let mut file = tokio::fs::File::create(to).await.map_err(|e| failed(to, &e))?;
-        let mut reading = self.read(name, size, stalled).await?;
+        let mut reading = self.read(name, most, stalled).await?;
         let mut sha256 = Sha256::default();
         while let Some(piece) = reading.next().await? {
             sha256.update(&piece);
             file.write_all(&piece).await.map_err(|e| failed(to, &e))?;
-            progress(percent(reading.here, size));
+            progress(reading.here, reading.of);
         }
         file.flush().await.map_err(|e| failed(to, &e))?;
-        if reading.here != size {
-            return Err(Trouble::Unreachable(format!("{name}: only {} bytes of {size} came", reading.here)));
+        Ok((sha256.finish(), reading.here))
+    }
+
+    /// What `name` answers, whatever its status, and when it last changed: to a plain request, or to the
+    /// JSON `body` posted to it. In a folder a file that is there answers either; one that isn't, 404.
+    pub async fn page(&self, name: &str, body: Option<String>, most: u64, stalled: Duration) -> Result<Page, Trouble> {
+        let unreachable = |e: String| Trouble::Unreachable(format!("{name}: {e}"));
+        let (status, modified, from) = match &self.0 {
+            From::Web { client, base } => {
+                let address = address_of(base, name);
+                let request = match body {
+                    Some(body) => {
+                        client.post(address).header(reqwest::header::CONTENT_TYPE, "application/json").body(body)
+                    }
+                    None => client.get(address),
+                };
+                let asked = tokio::time::timeout(stalled, request.send()).await;
+                let answer = asked.map_err(|_| unreachable("no answer".into()))?.map_err(|e| unreachable(whole(&e)))?;
+                let modified = answer.headers().get(reqwest::header::LAST_MODIFIED).and_then(|at| at.to_str().ok());
+                let modified = modified.and_then(|at| jiff::fmt::rfc2822::parse(at).ok()).map(|at| at.timestamp());
+                (answer.status().as_u16(), modified, Pieces::Web(answer))
+            }
+            From::Folder(folder) => {
+                let gone = Page { status: 404, body: Vec::new(), modified: None };
+                let Ok(file) = tokio::fs::File::open(folder.join(name)).await else { return Ok(gone) };
+                let modified = file.metadata().await.ok().and_then(|m| m.modified().ok());
+                (200, modified.and_then(|at| jiff::Timestamp::try_from(at).ok()), Pieces::File(file))
+            }
+        };
+        let mut reading = Reading::of(name, from, most, stalled);
+        let mut body = Vec::new();
+        while let Some(piece) = reading.next().await? {
+            body.extend_from_slice(&piece);
         }
-        Ok(sha256.finish())
+        Ok(Page { status, body, modified })
     }
 
     /// Begins to read the file `name`, of which at most `most` bytes are taken. On the web `name` may
     /// be a whole https:// address too, as a list there names its files.
     async fn read(&self, name: &str, most: u64, stalled: Duration) -> Result<Reading, Trouble> {
         let unreachable = |e: String| Trouble::Unreachable(format!("{name}: {e}"));
-        let until = Instant::now() + allowed(most, stalled);
         let from = match &self.0 {
             From::Web { client, base } => {
-                let address = match name.starts_with("https://") {
-                    true => name.to_owned(),
-                    false => format!("{base}{name}"),
-                };
-                let asked = tokio::time::timeout(stalled, client.get(address).send()).await;
+                let asked = tokio::time::timeout(stalled, client.get(address_of(base, name)).send()).await;
                 let answer = asked.map_err(|_| unreachable("no answer".into()))?.map_err(|e| unreachable(whole(&e)))?;
                 if answer.status() != reqwest::StatusCode::OK {
                     return Err(unreachable(format!("the server answered {}", answer.status())));
@@ -183,8 +237,24 @@ impl Place {
                 Pieces::File(file.map_err(|e| unreachable(e.to_string()))?)
             }
         };
-        Ok(Reading { name: name.into(), from, most, until, stalled, here: 0, since: Instant::now(), lately: 0 })
+        Ok(Reading::of(name, from, most, stalled))
     }
+}
+
+/// The certificate authorities this computer trusts.
+fn trusted() -> rustls::RootCertStore {
+    let mut roots = rustls::RootCertStore::empty();
+    let found = rustls_native_certs::load_native_certs();
+    let (_, unread) = roots.add_parsable_certificates(found.certs);
+    if roots.is_empty() || unread > 0 {
+        tracing::warn!("the certificate authorities read: {}, not read: {unread}", roots.len());
+    }
+    roots
+}
+
+/// The address of `name` on the web: itself where it is a whole https:// address, or behind `base`.
+fn address_of(base: &str, name: &str) -> String {
+    if name.starts_with("https://") { name.to_owned() } else { format!("{base}{name}") }
 }
 
 /// A file being read.
@@ -196,6 +266,8 @@ struct Reading {
     /// When it is given up, however it goes.
     until: Instant,
     stalled: Duration,
+    /// How large it is, where the server says it.
+    of: Option<u64>,
     /// How much of it is here.
     here: u64,
     /// How much came lately, and since when: a server that sends a byte now and then doesn't hold the
@@ -205,9 +277,15 @@ struct Reading {
 }
 
 impl Reading {
+    fn of(name: &str, from: Pieces, most: u64, stalled: Duration) -> Reading {
+        let (now, of) = (Instant::now(), from.size());
+        let until = now + allowed(most, stalled);
+        Reading { name: name.into(), from, most, until, stalled, of, here: 0, since: now, lately: 0 }
+    }
+
     /// The next piece of it, or `None` at its end.
     async fn next(&mut self) -> Result<Option<Vec<u8>>, Trouble> {
-        let Reading { name, from, most, until, stalled, here, since, lately } = self;
+        let Reading { name, from, most, until, stalled, here, since, lately, of: _ } = self;
         let unreachable = |e: String| Trouble::Unreachable(format!("{name}: {e}"));
         let piece = tokio::time::timeout_at((*since + *stalled).min(*until), from.next()).await;
         let piece = piece.map_err(|_| unreachable("it is too slow".into()))?.map_err(unreachable)?;
@@ -231,6 +309,13 @@ enum Pieces {
 }
 
 impl Pieces {
+    fn size(&self) -> Option<u64> {
+        match self {
+            Pieces::Web(answer) => answer.content_length(),
+            Pieces::File(_) => None,
+        }
+    }
+
     async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
         match self {
             Pieces::Web(answer) => Ok(answer.chunk().await.map_err(|e| whole(&e))?.map(|bytes| bytes.to_vec())),

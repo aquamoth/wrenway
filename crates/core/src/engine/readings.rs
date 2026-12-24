@@ -353,7 +353,7 @@ impl Engine {
     /// credentials once adopted, skipping if the driver requires a pin and none is kept), and then
     /// its factory address through the HAL's relay while the latest probe recognised it there
     /// (never sending the router's own credentials to a factory address). Nothing while it is
-    /// being adopted.
+    /// being adopted or upgraded.
     pub(super) fn via(
         &self,
         state: &state::State,
@@ -365,7 +365,7 @@ impl Engine {
         };
         let address = seen.hardware_address.to_ascii_lowercase();
         let adoptions = self.adoptions();
-        if adoptions.running.as_ref().is_some_and(|(id, _)| *id == seen.id) {
+        if adoptions.running.as_ref().is_some_and(|running| running.item == seen.id) {
             return Via::Nothing;
         }
         let trusted = communities.trusted();
@@ -560,7 +560,7 @@ pub(super) enum Via {
     Driver(DriverVia),
     /// Over SNMP, for an item whose model has no registered driver.
     Snmp,
-    /// Not at all: one being adopted, or one with no reachable way right now.
+    /// Not at all: one being adopted or upgraded, or one with no reachable way right now.
     Nothing,
 }
 

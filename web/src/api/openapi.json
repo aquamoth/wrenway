@@ -1919,6 +1919,47 @@
         }
       }
     },
+    "/api/v1/infrastructure/{id}/firmware/check": {
+      "post": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "Look up whether an adopted switch or access point has newer firmware (#416), as its sheet opens: at\nits maker's site, unless that was read a moment ago. It answers with the item, what was found in\n`status.adoption.upgrade`, within 5 seconds; what takes longer live subscribers hear once it came.\nOne that isn't adopted, or is offline, is answered as it is.",
+        "operationId": "check_firmware",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The switch's or access point's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The switch or access point, with what was found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Infrastructure"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/infrastructure/{id}/ports/{port}/traffic": {
       "get": {
         "tags": [
@@ -1969,6 +2010,78 @@
           },
           "422": {
             "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/infrastructure/{id}/upgrade": {
+      "post": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "Upgrade the firmware of an adopted switch or access point (#416): the router fetches the version from\nits maker, checks that it is the file the maker names, and has the device install it. The device\nrestarts, and what is connected to it is offline meanwhile; it keeps its settings and the admin\npassword the router gave it.",
+        "description": "It runs on by itself as a job (`kind` `upgrade_device`, followed on the `jobs` topic), step by step\n(`status.steps`), and is done once the device is back on that version and passed its check. One that\nfails says why (`status.error`, and `status.adoption.upgrade.failure` on the item), and may be tried\nagain.",
+        "operationId": "upgrade",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The switch's or access point's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceUpgradeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The upgrade, running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another device is being adopted (`adopting`) or upgraded, or the router itself is (`upgrading`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The router didn't adopt it (`not_adopted`), it is offline (`offline`), there is no such version for the router to install on it (`no_such_version`), or no HAL is connected (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4186,7 +4299,7 @@
               "string",
               "null"
             ],
-            "description": "Its firmware, as it tells it, where it does.",
+            "description": "Its firmware, as it tells it, where it does; of one adopted the version alone.",
             "example": "V2.90(AAZI.3)"
           },
           "guard_unavailable": {
@@ -4259,6 +4372,17 @@
               {
                 "$ref": "#/components/schemas/UntestedAdoption",
                 "description": "Present when the model or firmware wasn't tested for adoption: the owner must confirm\nexplicitly (`confirm_untested: true`) to proceed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "upgrade": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeviceUpgrade",
+                "description": "On an adopted one (#416): the newer firmware there is for it, and how its last upgrade went."
               },
               {
                 "type": "null"
@@ -6565,6 +6689,57 @@
         },
         "additionalProperties": false
       },
+      "DeviceUpgrade": {
+        "type": "object",
+        "description": "The newer firmware there is for an adopted switch or access point (#416), as last looked up\n(`POST /infrastructure/{id}/firmware/check`), and how its last upgrade went.",
+        "properties": {
+          "failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why its last upgrade failed, for people, until one works.",
+            "example": "The upgrade to 25.12.7 failed: it didn't come back."
+          },
+          "job": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The upgrade under way, or the last one since the appliance started, by its job's id."
+          },
+          "newer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NewerFirmware",
+                "description": "The version the router offers: null while it knows of none, or can't look for its model."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unreachable": {
+            "type": "boolean",
+            "description": "Its maker's site couldn't be read the last time: what is told is from before."
+          }
+        }
+      },
+      "DeviceUpgradeRequest": {
+        "type": "object",
+        "description": "The version to upgrade a switch or an access point to.",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "As `status.adoption.upgrade.newer.version` tells it.",
+            "example": "V2.90(AAZI.4)"
+          }
+        },
+        "additionalProperties": false
+      },
       "Difference": {
         "oneOf": [
           {
@@ -7946,7 +8121,8 @@
         "enum": [
           "install",
           "adopt",
-          "upgrade"
+          "upgrade",
+          "upgrade_device"
         ]
       },
       "JobList": {
@@ -7995,7 +8171,7 @@
               "string",
               "null"
             ],
-            "description": "The switch or access point an adoption adopts, by id: null for any other job."
+            "description": "The switch or access point an adoption adopts, or an upgrade is of, by id: null for any other\njob."
           },
           "kind": {
             "$ref": "#/components/schemas/JobKind",
@@ -8041,28 +8217,28 @@
               "string",
               "null"
             ],
-            "description": "The id of the step an adoption is at, or failed at: null for any other job. `progress.done`\ncounts the steps done."
+            "description": "The id of the step it is at, or failed at: null for a job without `steps`. `progress.done`\ncounts the steps done."
           },
           "step_label": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Plain-words label of the step an adoption is at, or failed at: null for any other job."
+            "description": "Plain-words label of the step it is at, or failed at: null for a job without `steps`."
           },
           "steps": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/JobStep"
             },
-            "description": "The steps of an adoption job, in order, declared by its driver; empty for any other job."
+            "description": "The steps of an adoption, in order, declared by its driver, or of a device's upgrade; empty for\nany other job."
           },
           "version": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The version an upgrade writes, as its file says: null for any other job.",
+            "description": "The version an upgrade, of the box or of a device, is to: null for any other job.",
             "example": "1.2.0"
           }
         }
@@ -8388,6 +8564,24 @@
           }
         },
         "additionalProperties": false
+      },
+      "NewerFirmware": {
+        "type": "object",
+        "description": "A version newer than the one a switch or an access point runs.",
+        "required": [
+          "version",
+          "installs"
+        ],
+        "properties": {
+          "installs": {
+            "type": "boolean",
+            "description": "Whether the router can install it (`POST /infrastructure/{id}/upgrade`); otherwise the owner\ndoes, on the device's own settings page."
+          },
+          "version": {
+            "type": "string",
+            "example": "V2.90(AAZI.4)"
+          }
+        }
       },
       "Offers": {
         "type": "string",

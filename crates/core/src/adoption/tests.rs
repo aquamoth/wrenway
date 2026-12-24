@@ -273,10 +273,15 @@ fn a_switch_nothing_could_read_heard_tagged_at_no_address_or_silent_at_one_needs
     assert_eq!(shown(silent_at_one, &state, &Adoptions::default()).status.adoption, None, "not read yet");
 }
 
+/// The adoption of item 2, under way.
+fn running() -> Running {
+    Running { item: InfrastructureId("2".into()), job: JobId("7".into()), what: Work::Adopts }
+}
+
 #[test]
 fn one_under_way_is_adopting_one_failed_says_why_and_one_adopted_shows_its_password() {
     let mut adoptions = surveyed(Ok(()), Some(FIRMWARE));
-    adoptions.running = Some((InfrastructureId("2".into()), JobId("7".into())));
+    adoptions.running = Some(running());
     let adopting = shown(switch(MODEL), &State::default(), &adoptions).status.adoption.unwrap();
     assert_eq!((adopting.state, adopting.job), (AdoptionState::Adopting, Some(JobId("7".into()))));
 
@@ -330,7 +335,7 @@ fn while_one_is_adopted_every_other_waits_for_it_by_name() {
     assert_eq!(failed, Some((AdoptionState::Failed, true, None)));
     assert_eq!(unknown, None);
 
-    adoptions.running = Some((InfrastructureId("2".into()), JobId("7".into())));
+    adoptions.running = Some(running());
     let [hall, offered, failed, _] = annotated(&adoptions);
     let wait = Some("Wait while the router adopts Hall switch.".to_string());
     assert_eq!(hall, Some((AdoptionState::Adopting, false, None)));

@@ -147,6 +147,7 @@ impl Engine {
 
     async fn sync_wifi(&self) -> Result<(), Error> {
         let Some(registry) = self.drivers.get() else { return Ok(()) };
+        let _one_round = self.setting_wifi.lock().await;
         let (state, seen) = {
             let store = self.store();
             (store.state()?, store.seen_infrastructure()?)
@@ -166,11 +167,15 @@ impl Engine {
                 live.missed_wifi.remove(&ap.id);
             }
         }
-        // Not one that refused the password kept for it (#296).
-        let shut_out = self.adoptions().shut_out.clone();
+        // Not one that refused the password kept for it (#296), nor one being upgraded (#416).
+        let (shut_out, running) = {
+            let live = self.adoptions();
+            (live.shut_out.clone(), live.running.as_ref().map(|running| running.item.clone()))
+        };
         let work = seen
             .iter()
             .filter(|ap| trusted.contains(&ap.id) && !ap.over_wifi && online.contains(&ap.hardware_address))
+            .filter(|ap| running.as_ref() != Some(&ap.id))
             .filter_map(|ap| {
                 let (manifest, caps, driver) = registry.wifi_driver(ap.model.as_deref())?;
                 let mac = ap.hardware_address.to_ascii_lowercase();

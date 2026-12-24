@@ -152,8 +152,9 @@ pub struct Adoptions {
     pub follow_again: BTreeSet<InfrastructureId>,
     /// What each device it can adopt told when last surveyed at its factory settings.
     pub surveys: BTreeMap<InfrastructureId, Survey>,
-    /// The adoption under way, if any: one at a time.
-    pub running: Option<(InfrastructureId, JobId)>,
+    /// The adoption or the upgrade of a device under way, if any: one at a time. Nothing else signs in
+    /// to that device meanwhile.
+    pub running: Option<Running>,
     /// The last adoption of each item that ended, with why it failed, if it did.
     pub ended: BTreeMap<InfrastructureId, (JobId, Option<String>)>,
     /// The items that answered the router's own credentials when last read: set up already.
@@ -179,6 +180,36 @@ pub struct Adoptions {
     /// it, since the password kept is the same after one. Kept in memory only: after the core
     /// restarts, one more try tells it again. With why, which its check tells.
     pub shut_out: BTreeMap<String, ShutOut>,
+    /// What the router found of each adopted one's newer firmware (#416).
+    pub firmware: BTreeMap<InfrastructureId, crate::device_firmware::Found>,
+    /// The last upgrade of each item that ended, with why it failed, if it did (#416).
+    pub upgraded: BTreeMap<InfrastructureId, (JobId, Option<String>)>,
+}
+
+/// What the router does with a device alone ([`Adoptions::running`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    pub item: InfrastructureId,
+    pub job: JobId,
+    pub what: Work,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// It is adopted (#205).
+    Adopts,
+    /// Its firmware is upgraded (#416).
+    Upgrades,
+}
+
+impl Work {
+    /// What another has to wait for, while this is done with the one called `name`.
+    pub fn wait(self, name: &str) -> String {
+        match self {
+            Work::Adopts => format!("Wait while the router adopts {name}."),
+            Work::Upgrades => format!("Wait while the router upgrades {name}."),
+        }
+    }
 }
 
 /// Why the router stops signing in to an adopted device with what it kept for it
@@ -363,9 +394,9 @@ pub fn annotate(
         })
         .collect();
     // One at a time (#354): each other that Adopt or Try again would start waits for it, by name.
-    let running = adoptions.running.as_ref().map(|(running, _)| {
-        let name = items.iter().find(|i| i.id == *running).map_or(&running.0, |i| &i.spec.name);
-        (running.clone(), format!("Wait while the router adopts {name}."))
+    let running = adoptions.running.as_ref().map(|running| {
+        let name = items.iter().find(|i| i.id == running.item).map_or(&running.item.0, |i| &i.spec.name);
+        (running.item.clone(), running.what.wait(name))
     });
     for (item, waits) in items.iter_mut().zip(waits) {
         if let (Some(adoption), Some((state, why))) = (item.status.adoption.as_mut(), waits) {
@@ -560,7 +591,8 @@ fn adoption_of(
     let survey = adoptions.surveys.get(&item.id);
     let ended = adoptions.ended.get(&item.id);
     let failed = ended.and_then(|(_, why)| why.clone());
-    let running = adoptions.running.as_ref().filter(|(id, _)| *id == item.id).map(|(_, job)| job.clone());
+    let running = adoptions.running.as_ref().filter(|r| r.item == item.id && r.what == Work::Adopts);
+    let running = running.map(|running| running.job.clone());
     let wifi_caps = matched.and_then(|(_, spec)| spec.wifi.as_ref());
     // Offline, it has no Wi-Fi to tell of, and the Wi-Fi loop leaves it until it is back (#260).
     let radio = wifi_caps.filter(|_| adopted.is_some() && state.activated && item.status.online).map(|caps| {
@@ -620,6 +652,7 @@ fn adoption_of(
             recovery_password_available: kept_retry.is_some_and(|r| r.may_have_password) && running.is_none(),
             asks_label_password: matched.is_some_and(|(manifest, _)| manifest.asks_label_password),
             firmware: survey.and_then(|s| s.firmware.clone()),
+            upgrade: None,
             job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),
             user: matched.and_then(|(manifest, _)| manifest.admin_user.clone()),
         }
@@ -738,11 +771,12 @@ pub fn vlan_name(vlan: u16, infrastructure: u16) -> String {
 }
 
 /// `state` with every adopted switch `current` has, as `current` has it: a rollback, a revert or a
-/// restore keeps the admin password each has now, to before its adoption or an earlier one. What Try again needs (#258) is
-/// `current`'s alone: it tells each device as it is now, whatever an older state or a file says.
+/// restore keeps the admin password each has now, to before its adoption or an earlier one. What Try again needs (#258),
+/// and which upgrade of a device failed (#416), are `current`'s alone: they tell each device as it is now, whatever an older state or a file says.
 pub fn kept_from(mut state: State, current: &State) -> State {
     state.adopted.extend(current.adopted.clone());
     state.retries = current.retries.clone();
+    state.failed_upgrades = current.failed_upgrades.clone();
     state
 }
 

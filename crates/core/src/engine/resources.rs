@@ -430,6 +430,10 @@ impl Engine {
             }
             (state, seen)
         };
+        // One being upgraded (#416) is checked once it is back.
+        if self.adoptions().running.as_ref().is_some_and(|running| running.item == *id) {
+            return self.infrastructure_item(id);
+        }
         // An adopted switch whose ports the router sets is read, and set to the plan first where it
         // differs (#259): a port set otherwise by hand is put back.
         if derive::follows(&state, &seen, self.catalog()) {

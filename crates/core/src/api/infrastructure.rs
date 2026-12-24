@@ -21,6 +21,8 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(check))
         .routes(routes!(watch))
         .routes(routes!(adopt))
+        .routes(routes!(check_firmware))
+        .routes(routes!(upgrade))
         .routes(routes!(admin_password))
 }
 
@@ -233,5 +235,68 @@ async fn adopt(
     let author = by.map(|Extension(author)| author);
     let job =
         engine.adopt_with(&InfrastructureId(id), author, request.confirm_untested, request.label_password).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// Look up whether an adopted switch or access point has newer firmware (#416), as its sheet opens: at
+/// its maker's site, unless that was read a moment ago. It answers with the item, what was found in
+/// `status.adoption.upgrade`, within 5 seconds; what takes longer live subscribers hear once it came.
+/// One that isn't adopted, or is offline, is answered as it is.
+#[utoipa::path(
+    post,
+    path = "/infrastructure/{id}/firmware/check",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's or access point's id")),
+    responses(
+        (status = 200, description = "The switch or access point, with what was found", body = Infrastructure),
+        (status = 404, body = ApiError)
+    )
+)]
+async fn check_firmware(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+) -> Result<Json<Infrastructure>, Rejection> {
+    Ok(Json(engine.check_device_firmware(&InfrastructureId(id)).await?))
+}
+
+/// The version to upgrade a switch or an access point to.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceUpgradeRequest {
+    /// As `status.adoption.upgrade.newer.version` tells it.
+    #[schema(example = "V2.90(AAZI.4)")]
+    pub version: String,
+}
+
+/// Upgrade the firmware of an adopted switch or access point (#416): the router fetches the version from
+/// its maker, checks that it is the file the maker names, and has the device install it. The device
+/// restarts, and what is connected to it is offline meanwhile; it keeps its settings and the admin
+/// password the router gave it.
+///
+/// It runs on by itself as a job (`kind` `upgrade_device`, followed on the `jobs` topic), step by step
+/// (`status.steps`), and is done once the device is back on that version and passed its check. One that
+/// fails says why (`status.error`, and `status.adoption.upgrade.failure` on the item), and may be tried
+/// again.
+#[utoipa::path(
+    post,
+    path = "/infrastructure/{id}/upgrade",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's or access point's id")),
+    request_body = DeviceUpgradeRequest,
+    responses(
+        (status = 202, description = "The upgrade, running", body = Job),
+        (status = 404, body = ApiError),
+        (status = 409, description = "Another device is being adopted (`adopting`) or upgraded, or the router itself is (`upgrading`)", body = ApiError),
+        (status = 422, description = "The router didn't adopt it (`not_adopted`), it is offline (`offline`), there is no such version for the router to install on it (`no_such_version`), or no HAL is connected (`no_hal`)", body = ApiError)
+    )
+)]
+async fn upgrade(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    Path(id): Path<String>,
+    Json(request): Json<DeviceUpgradeRequest>,
+) -> Result<(StatusCode, Json<Job>), Rejection> {
+    let by = by.map(|Extension(author)| author);
+    let job = engine.upgrade_device(&InfrastructureId(id), &request.version, by).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }

@@ -23,8 +23,8 @@ use super::*;
 use crate::{
     adoption::{
         AdoptionPlan, Adoptions, Catalog, Driver, DriverManifest, FactoryProbe, Failure, ManagedOn, ModelSpec, Reach,
-        ReadAuth, Registry, Resumed, Retry, Session, StepPhase, StepSpec, WifiCapabilities, household_wifi,
-        http::Connector,
+        ReadAuth, Registry, Resumed, Retry, Running, Session, StepPhase, StepSpec, WifiCapabilities, Work,
+        household_wifi, http::Connector,
     },
     resources::{AdoptionState, JobStep},
 };
@@ -276,17 +276,16 @@ impl Engine {
         let before = self.shown()?;
         let job = {
             let mut adoptions = self.adoptions();
-            if let Some((other, _)) = &adoptions.running {
-                return Err(Refusal::conflict(
-                    "adopting",
-                    format!("The router is adopting device {other} already: one at a time."),
-                )
-                .into());
+            if let Some(running) = adoptions.running.clone() {
+                drop(adoptions);
+                return Err(self.at_work(&running)?.into());
             }
             let mut job = self.held_jobs().start(JobKind::Adopt, job_steps.len() as u32, by, at);
-            adoptions.running = Some((id.clone(), job.id.clone()));
+            adoptions.running = Some(Running { item: id.clone(), job: job.id.clone(), what: Work::Adopts });
             adoptions.surveys.remove(id);
             adoptions.ended.remove(id);
+            adoptions.firmware.remove(id);
+            adoptions.upgraded.remove(id);
             job.status.item = Some(id.clone());
             job.status.steps = job_steps.clone();
             job
@@ -313,6 +312,20 @@ impl Engine {
             kept,
         ));
         Ok(job)
+    }
+
+    /// Refused: the router works on another device, or on this one, which it does with one at a time.
+    pub(super) fn at_work(&self, running: &Running) -> Result<Refusal, Error> {
+        let (state, seen) = {
+            let store = self.store();
+            (store.state()?, store.seen_infrastructure_item(&running.item)?)
+        };
+        let name = seen.map(|seen| derive::infrastructure_spec(&state, &seen).name);
+        let code = match running.what {
+            Work::Adopts => "adopting",
+            Work::Upgrades => "upgrading",
+        };
+        Ok(Refusal::conflict(code, running.what.wait(name.as_ref().unwrap_or(&running.item.0))))
     }
 
     /// What adopting `item` sets it up as: the plan's VLANs and its ports by role (if any), the
@@ -887,6 +900,7 @@ impl Engine {
         let mut store = self.store();
         let mut state = store.state().map_err(|e| Failure::new(format!("its admin password couldn't be kept: {e}")))?;
         crate::adoption::adopt(&mut state, hardware_address, password, pin);
+        state.failed_upgrades.remove(&hardware_address.to_ascii_lowercase());
         // One the owner un-adopted before is adopted again (#364).
         if let Some(intent) = state.infrastructure.get_mut(id) {
             intent.unadopted = false;
@@ -923,7 +937,9 @@ impl Engine {
         let hardware_address = hardware_address.to_ascii_lowercase();
         {
             let mut adoptions = self.adoptions();
-            if adoptions.shut_out.contains_key(&hardware_address) {
+            // One being upgraded (#416) may answer anything while it restarts: its upgrade tells.
+            let upgraded = |r: &Running| r.item == *id && r.what == Work::Upgrades;
+            if adoptions.shut_out.contains_key(&hardware_address) || adoptions.running.as_ref().is_some_and(upgraded) {
                 return;
             }
             adoptions.shut_out.insert(hardware_address.clone(), why);

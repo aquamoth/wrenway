@@ -32,7 +32,7 @@ use tokio_tungstenite::{
 };
 use wrenway_core::{
     api,
-    engine::{COUNT_EVERY, Engine, READ_EVERY},
+    engine::{COUNT_EVERY, DeviceFirmwareTiming, Engine, READ_EVERY},
     factory_reset::Files,
     hal_link,
     plugins::{Source, Timing},
@@ -113,6 +113,16 @@ pub const RELEASES_SOON: releases::Timing = releases::Timing {
     fresh: Duration::ZERO,
     look_every: Duration::from_millis(20),
     again: (Duration::from_millis(50), Duration::from_millis(200)),
+};
+
+/// How fast upgrading adopted devices goes in tests ([`TestCore::upgrades_devices`]): their fakes restart in
+/// 300 ms.
+pub const DEVICES_SOON: DeviceFirmwareTiming = DeviceFirmwareTiming {
+    fresh: Duration::ZERO,
+    poll: Duration::from_millis(25),
+    back_within: Duration::from_secs(3),
+    password_again: Duration::from_millis(25),
+    check_within: Duration::from_secs(2),
 };
 
 /// A box's plugins, and where a core gets them from (`wrenway-fakes`). They outlive a core: another that
@@ -332,6 +342,13 @@ impl TestCore {
         let source = releases::Source::named(from, wrenway_upgrade_file::Trust::default()).unwrap();
         self.engine.upgrades_from(source, cache.to_owned(), RELEASES_SOON);
         self.tasks.push(tokio::spawn(self.engine.clone().keep_up_to_date()));
+    }
+
+    /// The firmware of adopted devices comes from the folder `makers` has, as the program has it come,
+    /// faster ([`DEVICES_SOON`]). `cache` is where files are fetched to.
+    pub fn upgrades_devices(&self, makers: &wrenway_fakes::makers::Makers, cache: &Path) {
+        let source = wrenway_core::device_firmware::Makers::in_folder(makers.folder(), RELEASES_SOON.stalled).unwrap();
+        self.engine.device_firmware_from(source, cache.to_owned(), DEVICES_SOON);
     }
 
     /// The core stops, as in a power cut: nothing of it goes on.
