@@ -368,7 +368,12 @@ impl Driver for OpenWrt {
         internet: &dyn Internet,
     ) -> Result<FirmwareFile, FirmwareTrouble> {
         let mut ubus = self.keeping(reach, creds).await.map_err(FirmwareTrouble::Device)?;
-        let board = firmware::board(&mut ubus, reach.at).await.map_err(FirmwareTrouble::Device)?;
+        let board = {
+            // Listed once those being installed are in: the image has none it leaves out.
+            let changing = table::changing(self.key(reach.at));
+            let _changing = changing.lock().await;
+            firmware::board(&mut ubus, reach.at).await.map_err(FirmwareTrouble::Device)?
+        };
         firmware::file(version, &board, self.timing.poll * 20, internet).await
     }
 
