@@ -461,7 +461,11 @@ test('one that needs a newer Wrenway, one whose file is damaged, and one no long
   await expect(value(page, 'State')).toHaveText("The file couldn't be used")
   await expect(foot(page)).toHaveText(['Try again', 'Remove'])
   await screenshot(page, 'refused')
+  // The page says so already: only the router tells when this try has ended too.
+  const again = page.waitForResponse('**/api/v1/plugins/example/install')
   await foot(page).getByText('Try again').click()
+  await again
+  await expect.poll(async () => ((await testbed.get('/api/v1/plugins/example')).body as { status: { stage: string } }).status.stage).toBe('refused')
   await expect(value(page, 'State')).toHaveText("The file couldn't be used")
 
   await testbed.sim('plugin', 'as-packed')
